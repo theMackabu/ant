@@ -52,6 +52,34 @@ static bool reclaimed_after(ant_t *js, void (*first_collection)(ant_t *)) {
   return target_finalized;
 }
 
+static uintptr_t native_deepest;
+
+__attribute__((noinline)) static void leave_native_residue(ant_t *js) {
+  ant_object_t *volatile words[256];
+  for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); i++) words[i] = js_obj_ptr(target);
+  native_deepest = (uintptr_t)&words[0];
+}
+
+__attribute__((noinline)) static void native_call(ant_t *js, bool scrub) {
+  leave_native_residue(js);
+  if (scrub) gc_scrub_stack_to(native_deepest);
+}
+
+static bool reclaimed_after_native(ant_t *js, bool scrub) {
+  target_finalized = false;
+  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_PIN(js, target);
+  target = Ant_Object_CreateBare(js);
+  js_set_finalizer(target, finalize_target);
+  native_call(js, scrub);
+  target = Ant_Value_Undefined;
+  GC_ROOT_RESTORE(js, mark);
+  js_setstackbase(js, (void *)gc_native_sp());
+  collect_next_turn(js);
+  js_setstackbase(js, NULL);
+  return target_finalized;
+}
+
 int main(void) {
   ant_t *js = Ant_Create(NULL);
   assert(js);
@@ -60,8 +88,10 @@ int main(void) {
   js_setstackbase(js, NULL);
   assert(reclaimed_after(js, gc_run_minor) && "minor GC left a stale root");
   assert(reclaimed_after(js, gc_run) && "major GC left a stale root");
+  assert(!reclaimed_after_native(js, false) && "native residue control no longer reaches the scan");
+  assert(reclaimed_after_native(js, true) && "scrubbed native residue still retained the object");
   Ant_Destroy(js);
-  puts("PASS stack residue from a collection does not retain an unreachable object");
+  puts("PASS stack residue from a collection or a scrubbed native call does not retain an unreachable object");
 }
 #else
 int main(void) { puts("SKIP native stack residue test requires arm64 or x86-64"); }

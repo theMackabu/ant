@@ -28,9 +28,6 @@ bool parse_array_index(const char *key, size_t klen, ant_offset_t max_len, unsig
 ant_object_t *array_obj_ptr(ant_value_t obj);
 ant_object_t *real_array_obj_ptr(ant_value_t obj);
 
-bool array_dense_storage(const ant_object_t *ptr);
-bool array_dense_covers(const ant_object_t *ptr, ant_offset_t n);
-bool array_dense_read(const ant_object_t *ptr, ant_offset_t idx, ant_value_t *out);
 bool array_may_have_holes(ant_value_t obj);
 bool array_may_have_dense_elements(ant_value_t obj);
 
@@ -133,17 +130,6 @@ bool arr_fill_dense_values(ant_value_t arr, ant_offset_t doff, ant_offset_t len)
 ant_value_t proxy_read_target(ant_t *js, ant_value_t obj);
 ant_value_t proxy_aware_length_slow(ant_t *js, ant_value_t obj, ant_offset_t *out_len);
 
-static inline ant_value_t proxy_aware_length(ant_t *js, ant_value_t obj, ant_offset_t *out_len) {
-  if (vtype(obj) == kTypeArray) {
-    const ant_object_t *ptr = (const ant_object_t *)vptr(obj);
-    if (ant_object_is_array(ptr) && !ptr->flags.is_exotic) {
-      *out_len = (ant_offset_t)ptr->u.array.len;
-      return Ant_Value_Undefined;
-    }
-  }
-  return proxy_aware_length_slow(js, obj, out_len);
-}
-
 bool array_method_dense_element(ant_value_t arr, ant_offset_t idx, ant_value_t *out);
 ant_object_t *array_method_elements(ant_value_t arr);
 
@@ -161,3 +147,30 @@ ant_value_t alloc_array_with_proto_capacity(
   ant_t *js, ant_value_t proto, uint32_t minimum_capacity,
   uint32_t overwritten_prefix, bool exact_capacity
 );
+
+static inline bool array_dense_storage(const ant_object_t *ptr) {
+  return ptr && ptr->flags.fast_array && !ptr->flags.is_exotic && ptr->u.array.data;
+}
+
+static inline bool array_dense_covers(const ant_object_t *ptr, ant_offset_t n) {
+  return array_dense_storage(ptr) && n <= ptr->u.array.len && n <= ptr->u.array.cap;
+}
+
+static inline bool array_dense_read(const ant_object_t *ptr, ant_offset_t idx, ant_value_t *out) {
+  if (!array_dense_storage(ptr) || idx >= ptr->u.array.len || idx >= ptr->u.array.cap) return false;
+  ant_value_t value = ptr->u.array.data[idx];
+  if (is_empty_slot(value)) return false;
+  *out = value;
+  return true;
+}
+
+static inline ant_value_t proxy_aware_length(ant_t *js, ant_value_t obj, ant_offset_t *out_len) {
+  if (vtype(obj) == kTypeArray) {
+    const ant_object_t *ptr = (const ant_object_t *)vptr(obj);
+    if (ant_object_is_array(ptr) && !ptr->flags.is_exotic) {
+      *out_len = (ant_offset_t)ptr->u.array.len;
+      return Ant_Value_Undefined;
+    }
+  }
+  return proxy_aware_length_slow(js, obj, out_len);
+}

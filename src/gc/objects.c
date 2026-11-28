@@ -1338,6 +1338,17 @@ void gc_scrub_dead_stack(void) {
 #endif
 }
 
+static constexpr size_t GC_STACK_SCRUB_MARGIN = 512;
+
+__attribute__((noinline))
+void gc_scrub_stack_to(uintptr_t low) {
+  uintptr_t here = (uintptr_t)__builtin_frame_address(0);
+  size_t bytes = (here > low ? here - low : 0) + GC_STACK_SCRUB_MARGIN;
+  uint8_t *words = __builtin_alloca(bytes);
+  memset(words, 0, bytes);
+  __asm__ volatile("" : : "r"(words) : "memory");
+}
+
 __attribute__((noinline))
 void gc_stack_live_ranges(ant_t *js, gc_stack_range_fn fn, void *ctx) {
   gc_walk_current_stack(js, fn, ctx);

@@ -7,6 +7,7 @@
 #include "internal.h"
 #include "keys.h"
 #include "gc/roots.h"
+#include "gc/objects.h"
 #include "gc/strings.h"
 #include "descriptors.h"
 #include "silver/call.h"
@@ -26,6 +27,7 @@ typedef struct {
   collection_table_t *seen;
   collection_table_t *transfer;
   gc_temp_root_scope_t roots;
+  uintptr_t deepest;
 } sc_t;
 
 static ant_value_t sc_clone_rec(ant_t *js, ant_value_t val, sc_t *sc);
@@ -466,6 +468,9 @@ static ant_value_t sc_clone_rec(ant_t *js, ant_value_t val, sc_t *sc) {
   if (t == kTypeFunction || t == kTypeBuiltin) return sc_clone_error(js, "() => {} could not be cloned");
   if (t != kTypeObject && t != kTypeArray && t != kTypeTypedArray) return sc_clone_error(js, "Value could not be cloned");
   if (sv_check_c_stack_overflow(js)) return js_mkerr_typed(js, JS_ERR_RANGE, "Maximum call stack size exceeded");
+  
+  uintptr_t frame = (uintptr_t)__builtin_frame_address(0);
+  if (frame < sc->deepest) sc->deepest = frame;
 
   ant_value_t existing = sc_lookup(js, sc, val);
   if (vtype(existing) != kTypeUndefined) return existing;
@@ -543,7 +548,7 @@ static void sc_commit_transfer(ant_t *js, sc_t *sc) {
 ant_value_t js_structured_clone(ant_params_t) {
   if (nargs < 1) return Ant_Value_Undefined;
 
-  sc_t sc = {0};
+  sc_t sc = { .deepest = (uintptr_t)__builtin_frame_address(0) };
   gc_temp_root_scope_begin(js, &sc.roots);
 
   ant_value_t result = sc_collect_transfer(js, &sc, nargs > 1 ? args[1] : Ant_Value_Undefined);
@@ -551,6 +556,7 @@ ant_value_t js_structured_clone(ant_params_t) {
   if (!is_err(result)) result = sc_clone_rec(js, args[0], &sc);
   if (!is_err(result)) sc_commit_transfer(js, &sc);
 
+  if (sc.seen) gc_scrub_stack_to(sc.deepest);
   collections_table_free(sc.seen);
   collections_table_free(sc.transfer);
   gc_temp_root_scope_end(&sc.roots);

@@ -62,22 +62,6 @@ ant_object_t *real_array_obj_ptr(ant_value_t obj) {
   return ant_object_is_array(ptr) ? ptr : NULL;
 }
 
-bool array_dense_storage(const ant_object_t *ptr) {
-  return ptr && ptr->flags.fast_array && !ptr->flags.is_exotic && ptr->u.array.data;
-}
-
-bool array_dense_covers(const ant_object_t *ptr, ant_offset_t n) {
-  return array_dense_storage(ptr) && n <= ptr->u.array.len && n <= ptr->u.array.cap;
-}
-
-bool array_dense_read(const ant_object_t *ptr, ant_offset_t idx, ant_value_t *out) {
-  if (!array_dense_storage(ptr) || idx >= ptr->u.array.len || idx >= ptr->u.array.cap) return false;
-  ant_value_t value = ptr->u.array.data[idx];
-  if (is_empty_slot(value)) return false;
-  *out = value;
-  return true;
-}
-
 bool array_may_have_holes(ant_value_t obj) {
   ant_object_t *ptr = array_obj_ptr(obj);
   return ptr ? ptr->flags.may_have_holes : true;
