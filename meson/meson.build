@@ -144,8 +144,8 @@ tools_npm_ci = custom_target(
   ],
   output: 'tools_npm_ci.stamp',
   command: [
-    python,
-    files('npm_ci.py'),
+    node,
+    files('npm_ci.mjs'),
     npm.full_path(),
     src_root / 'src' / 'tools',
     '@OUTPUT@',

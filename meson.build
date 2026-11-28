@@ -10,7 +10,7 @@ project('ant', ['c', 'cpp'], default_options: [
   'warning_level=2'
 ], subproject_dir: 'vendor')
 
-python = find_program('python3')
+node = find_program('node', version: '>=22')
 fs = import('fs')
 is_static = get_option('static_link')
 is_wasi = host_machine.system() == 'wasi'
@@ -21,35 +21,32 @@ include = include_directories('include')
 sandbox_backend_include = include_directories('src/sandbox/backends')
 sandbox_opt = get_option('sandbox')
 
+source_groups = {}
+foreach line : run_command(node, files('meson/sources.mjs'), files('sources.json'), check: true).stdout().split('\n')
+  if line == ''
+    continue
+  endif
+  entry = line.split('\t')
+  source_groups += {entry[0]: entry[1].split()}
+endforeach
+
 sandbox_supported = not sandbox_opt.disabled() and not ['windows', 'wasi'].contains(host_machine.system())
 if sandbox_opt.enabled() and not sandbox_supported
   error('the sandbox is not available on ' + host_machine.system())
 endif
 
-sandbox_shared_sources = files(run_command(
-  python, files('meson/sources.py'), files('sources.json'), 'sandbox_backend:shared',
-  check: true
-).stdout().strip().split())
+sandbox_shared_sources = files(source_groups['sandbox_backend:shared'])
 
 sandbox_backend_sources = []
 darwin_hvf_supported = host_machine.system() == 'darwin' and host_machine.cpu_family() == 'aarch64'
 if host_machine.system() == 'darwin'
-  sandbox_backend_sources += files(run_command(
-    python, files('meson/sources.py'), files('sources.json'), 'sandbox_backend:darwin',
-    check: true
-  ).stdout().strip().split())
+  sandbox_backend_sources += files(source_groups['sandbox_backend:darwin'])
   if darwin_hvf_supported
-    sandbox_backend_sources += files(run_command(
-      python, files('meson/sources.py'), files('sources.json'), 'sandbox_backend:darwin_hvf',
-      check: true
-    ).stdout().strip().split())
+    sandbox_backend_sources += files(source_groups['sandbox_backend:darwin_hvf'])
     sandbox_backend_sources += sandbox_shared_sources
   endif
 elif host_machine.system() == 'linux'
-  sandbox_backend_sources += files(run_command(
-    python, files('meson/sources.py'), files('sources.json'), 'sandbox_backend:linux',
-    check: true
-  ).stdout().strip().split())
+  sandbox_backend_sources += files(source_groups['sandbox_backend:linux'])
   sandbox_backend_sources += sandbox_shared_sources
 endif
 
@@ -58,20 +55,21 @@ subdir('meson')
 messages_h = custom_target('messages_h',
   input: 'src/cli/messages.toml',
   output: 'messages.h',
-  command: [python, files('meson/messages.py'), '@INPUT@'],
+  command: [node, files('meson/messages.mjs'), '@INPUT@'],
+  depend_files: files('meson/lib/toml.mjs'),
   capture: true,
 )
 
 generic_step_h = custom_target('generic_step_h',
   input: ['src/silver/engine.c', 'src/silver/ops/handlers.h', 'meson/generic_step.ops'],
   output: 'generic_step_cases.h',
-  command: [python, files('meson/generic_step.py'), '@INPUT0@', '@INPUT1@', '@INPUT2@'],
-  depend_files: files('meson/generic_step.py'),
+  command: [node, files('meson/generic_step.mjs'), '@INPUT0@', '@INPUT1@', '@INPUT2@'],
+  depend_files: files('meson/generic_step.mjs'),
   capture: true,
 )
 
-defgen = generator(python,
-  arguments: [src_root / 'meson/defgen.py', '@INPUT@', '@OUTPUT@', '@DEPFILE@'],
+defgen = generator(node,
+  arguments: [src_root / 'meson/defgen.mjs', '@INPUT@', '@OUTPUT@', '@DEPFILE@'],
   output: '@BASENAME@',
   depfile: '@BASENAME@.d',
 )
@@ -81,21 +79,22 @@ silver_macros_h = defgen.process('src/silver/ops/macros.h.in', preserve_path_fro
 theme_h = custom_target('theme_h',
   input: 'src/highlight/theme.toml',
   output: 'theme.h',
-  command: [python, files('meson/theme.py'), '@INPUT@'],
+  command: [node, files('meson/theme.mjs'), '@INPUT@'],
+  depend_files: files('meson/lib/toml.mjs'),
   capture: true,
 )
 
 unicode_data_h = custom_target('unicode_data_h',
   output: 'unicode_data.h',
-  command: [python, files('meson/unicode_tables.py'), utf8proc_srcdir, '@OUTPUT@'],
-  depend_files: files('meson/unicode_tables.py'),
+  command: [node, files('meson/unicode_tables.mjs'), utf8proc_srcdir, '@OUTPUT@'],
+  depend_files: files('meson/unicode_tables.mjs'),
 )
 
 unicode_id_h = custom_target('unicode_id_h',
   input: ucd_derived_core_properties,
   output: 'unicode_id.h',
-  command: [python, files('meson/unicode_id.py'), '@INPUT@', '@OUTPUT@'],
-  depend_files: files('meson/unicode_id.py'),
+  command: [node, files('meson/unicode_id.mjs'), '@INPUT@', '@OUTPUT@'],
+  depend_files: files('meson/unicode_id.mjs'),
 )
 
 if is_wasi
@@ -103,24 +102,15 @@ if is_wasi
   subdir_done()
 endif
 
-lib_sources = files(run_command(
-  python, files('meson/sources.py'), files('sources.json'), 'engine',
-  check: true
-).stdout().strip().split())
+lib_sources = files(source_groups['engine'])
 
 section_gc_c_args = host_machine.system() != 'darwin' ? ['-ffunction-sections', '-fdata-sections'] : []
 
 sandbox_link_whole = []
 if sandbox_supported
-  lib_sources += files(run_command(
-    python, files('meson/sources.py'), files('sources.json'), 'sandbox_host',
-    check: true
-  ).stdout().strip().split())
+  lib_sources += files(source_groups['sandbox_host'])
 
-  sandbox_vm_sources = files(run_command(
-    python, files('meson/sources.py'), files('sources.json'), 'sandbox_vm',
-    check: true
-  ).stdout().strip().split())
+  sandbox_vm_sources = files(source_groups['sandbox_vm'])
 
   libsandbox_vm = static_library(
     'sandbox_vm',
@@ -193,7 +183,7 @@ if host_machine.system() == 'darwin'
   ant_exports = custom_target('ant_exports',
     input: [libant, libuv_lib],
     output: 'ant.exports',
-    command: [python, files('meson/exports.py'), llvm_nm, '@INPUT@'],
+    command: [node, files('meson/exports.mjs'), llvm_nm, '@INPUT@'],
     capture: true,
   )
   ant_link_args += [
@@ -242,10 +232,7 @@ endif
 
 runtime_binary = get_option('runtime_binary')
 if not runtime_binary.disabled()
-  runtime_sources = files(run_command(
-    python, files('meson/sources.py'), files('sources.json'), 'runtime',
-    check: true
-  ).stdout().strip().split())
+  runtime_sources = files(source_groups['runtime'])
 
   build_runtime_by_default = runtime_binary.enabled()
 
@@ -285,7 +272,7 @@ if not runtime_binary.disabled()
     ant_runtime_exports = custom_target('ant_runtime_exports',
       input: [libant_runtime, libuv_lib],
       output: 'ant-runtime.exports',
-      command: [python, files('meson/exports.py'), llvm_nm, '@INPUT@'],
+      command: [node, files('meson/exports.mjs'), llvm_nm, '@INPUT@'],
       capture: true,
     )
     ant_runtime_link_args += [
@@ -352,7 +339,7 @@ if embed_archiver.found() and embed_nm.found()
   embed_dist = custom_target('embed_dist',
     output: 'libant',
     command: [
-      python, files('meson/embed.py'), 'bundle',
+      node, files('meson/embed.mjs'), 'bundle',
       '--build-root', meson.project_build_root(),
       '--source-root', meson.project_source_root(),
       '--exe', ant_exe,
@@ -382,7 +369,7 @@ if embed_archiver.found() and embed_nm.found()
     input: files('examples/embed/embed.c'),
     output: 'embed-example',
     command: [
-      python, files('meson/embed.py'), 'example',
+      node, files('meson/embed.mjs'), 'example',
       '--dist', embed_dist,
       '--source', '@INPUT@',
       '--out', '@OUTPUT@',

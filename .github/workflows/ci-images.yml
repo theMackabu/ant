@@ -104,7 +104,6 @@ jobs:
             ninja --version
             cmake --version
             node --version
-            python3 -c 'import tomli'
             jq --version
           "
 
@@ -224,7 +223,6 @@ jobs:
             ninja --version
             cmake --version
             node --version
-            python3 -c 'import tomli'
             jq --version
             bash --version
           "

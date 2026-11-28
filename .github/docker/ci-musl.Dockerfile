@@ -6,5 +6,5 @@ RUN apk add --no-cache                                  \
   bash ca-certificates curl git jq tar xz zstd          \
   clang cmake lld llvm meson ninja pkgconf              \
   libunwind-dev libunwind-static linux-headers musl-dev \
-  nodejs npm py3-tomli                                  \
+  nodejs npm                                            \
   tzdata util-linux-dev util-linux-static

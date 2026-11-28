@@ -45,6 +45,6 @@ apt-get install -y --no-install-recommends \
 ln -sf "/usr/bin/clang-${LLVM_VERSION}" /usr/local/bin/cc
 ln -sf "/usr/bin/clang++-${LLVM_VERSION}" /usr/local/bin/c++
 
-pip3 install --no-cache-dir meson tomli
+pip3 install --no-cache-dir meson
 rm -rf /var/lib/apt/lists/*
 EOF

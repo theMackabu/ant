@@ -126,12 +126,11 @@ finish_step
 start_step "Install Meson"
 meson_version=1.10.1
 if [[ ! -x "$HOME/.local/bin/meson" ]] \
-  || [[ "$($HOME/.local/bin/meson --version)" != "$meson_version" ]] \
-  || ! /usr/bin/python3 -c 'import tomli' >/dev/null 2>&1; then
+  || [[ "$($HOME/.local/bin/meson --version)" != "$meson_version" ]]; then
   /usr/bin/python3 -m pip install --user --break-system-packages \
-    "meson==$meson_version" tomli
+    "meson==$meson_version"
 else
-  echo "Meson $meson_version and tomli are already installed."
+  echo "Meson $meson_version is already installed."
 fi
 finish_step
 

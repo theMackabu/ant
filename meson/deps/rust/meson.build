@@ -106,17 +106,17 @@ if rust_want_temporal or rust_want_encoding or rust_want_sandbox or rust_want_sa
       ', features: ' + ','.join(rust_features) + ')'
     )
 
-    rust_sources = files(run_command(
-      python, files(src_root / 'meson/sources.py'), files(src_root / 'sources.json'), 'rust', src_root,
-      check: true
-    ).stdout().strip().split())
+    rust_sources = []
+    foreach f : source_groups['rust']
+      rust_sources += files(src_root / f)
+    endforeach
 
     rust_lib = custom_target('rust_staticlib',
       input: rust_sources + temporal_capi_inputs,
       output: rust_want_sandbox ? [rust_lib_name, 'ant_sandbox_devices.h'] : [rust_lib_name],
       build_by_default: true,
       command: [
-        python, files(src_root / 'meson/rust.py'),
+        node, files(src_root / 'meson/rust.mjs'),
         '--crate', src_root / 'src/rust',
         '--temporal-capi', temporal_capi_source,
         '--cache', src_root / '.cache/rust',

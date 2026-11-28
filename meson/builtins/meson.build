@@ -1,14 +1,12 @@
-node = find_program('node', required: true)
+builtin_files = []
+foreach f : source_groups['builtins']
+  builtin_files += files(src_root / f)
+endforeach
 
-builtin_files = files(run_command(
-  python, files('../sources.py'), src_root / 'sources.json', 'builtins', src_root,
-  check: true
-).stdout().strip().split())
-
-builtin_dep_files = files(run_command(
-  python, files('../sources.py'), src_root / 'sources.json', 'builtin_deps', src_root,
-  check: true
-).stdout().strip().split())
+builtin_dep_files = []
+foreach f : source_groups['builtin_deps']
+  builtin_dep_files += files(src_root / f)
+endforeach
 
 upm_sub = subproject('upm')
 

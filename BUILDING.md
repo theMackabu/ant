@@ -84,8 +84,8 @@ The following tools are required to build Ant regardless of platform:
 - **[Meson](https://mesonbuild.com/)** build system (and Ninja backend)
 - **[CMake](https://cmake.org/)** (for the tlsuv subproject)
 - **pkg-config**
-- **Node.js** >= 22 and **npm** (used to generate bundled JavaScript sources at
-  build time)
+- **Node.js** >= 22 and **npm** (runs the build scripts under `meson/` and generates bundled JavaScript
+  sources at build time)
 - **Git**
 
 Dependencies are vendored as Meson subprojects under `vendor/`
@@ -137,7 +137,7 @@ script generates with `cbindgen`. Windows builds have no sandbox: there is no
 `ant:sandbox` module and no `ant sandbox` command. `-Dsandbox=disabled` builds
 any other target the same way.
 
-Rust is not a local build prerequisite. On the first build, `meson/rust.py`
+Rust is not a local build prerequisite. On the first build, `meson/rust.mjs`
 installs the pinned `nightly-2026-08-12` toolchain and its `rust-src`
 component into `.cache/rust/`, then builds the locked dependency graph. The
 cache is outside the Meson build directory, so it survives a clean

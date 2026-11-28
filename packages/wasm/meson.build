@@ -1,14 +1,15 @@
-node = find_program('node')
 abi_json = files('abi.json')
 abi_value = files('scripts/abi-value.mjs')
 
 initial_memory = run_command(node, abi_value, abi_json, 'INITIAL_MEMORY', check: true).stdout().strip()
 maximum_memory = run_command(node, abi_value, abi_json, 'MAX_MEMORY_LIMIT', check: true).stdout().strip()
 
-wasm_sources = files(run_command(
-  python, src_root / 'meson/sources.py', src_root / 'sources.json', 'wasm', src_root, '../..',
-  check: true,
-).stdout().strip().split()) + files(
+wasm_sources = []
+foreach f : source_groups['wasm']
+  wasm_sources += files('../..' / f)
+endforeach
+
+wasm_sources += files(
   'src/bridge.c',
   'src/host_call.c',
   'src/host_stub.c',
