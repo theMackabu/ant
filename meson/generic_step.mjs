@@ -9,6 +9,7 @@ const DENIED_TOKENS = [
 ];
 
 const ASSIGNED = /(?<![\w.>])(ip|frame|func|lp)\s*(=(?!=)|\+=|-=|\+\+|--)/;
+const ADDRESS_TAKEN = /(?<!&)&\s*(ip|frame|func|lp)\b(?!\s*(?:->|\.|\[))/;
 const GOTO = /\bgoto\s+(\w+)/g;
 const STATIC_FN = /^(?:__attribute__\(\([^)]*\)\)\s*)?static\b[^;=]*?\b(\w+)\s*\(/gm;
 const LABEL = /^\s*L_(\w+):[ \t]*(\{|\S.*;[ \t]*$)/dgm;
@@ -42,6 +43,8 @@ function skipReason(name, body, statics) {
   if (token) return `token ${token}`;
   const assigned = ASSIGNED.exec(body);
   if (assigned) return `assigns ${assigned[1]}`;
+  const escaped = ADDRESS_TAKEN.exec(body);
+  if (escaped) return `takes address of ${escaped[1]}`;
   const label = [...body.matchAll(GOTO)].map(m => m[1]).find(g => g !== 'sv_throw');
   if (label) return `goto ${label}`;
   const called = statics.find(fn => fn.call.test(body));
