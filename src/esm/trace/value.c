@@ -6,6 +6,8 @@
 
 #include "trace_internal.h"
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 static constexpr size_t TRACE_ARENA_CHUNK = 16 * 1024;
 
 struct trace_arena_chunk {
@@ -308,3 +310,5 @@ const char *trace_target_arch(void) {
   return "unknown";
 #endif
 }
+
+#pragma clang attribute pop

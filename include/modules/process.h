@@ -6,8 +6,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
-__attribute__((cold)) ant_value_t process_library(ant_t *js);
-__attribute__((cold)) void init_process_module(ant_t *js);
+__attribute__((cold, minsize)) ant_value_t process_library(ant_t *js);
+__attribute__((cold, minsize)) void init_process_module(ant_t *js);
 
 void cleanup_process_module(ant_t *js);
 void free_process_module(ant_t *js);

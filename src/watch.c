@@ -19,6 +19,9 @@
 #include <time.h>
 #include <unistd.h>
 #include <crprintf.h>
+#include <uthash.h>
+
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
 
 static constexpr uint64_t WATCH_DEBOUNCE_MS = 75;
 static constexpr uint64_t WATCH_SETTLE_MS = 250;
@@ -31,10 +34,14 @@ typedef struct {
   bool present;
 } watch_stat_t;
 
+typedef struct watch_dir watch_dir_t;
+
 typedef struct watch_file {
-  struct watch_file *next;
   char *name;
+  watch_dir_t *dir;
+  struct watch_file *unsettled_next;
   watch_stat_t stat;
+  UT_hash_handle hh;
 } watch_file_t;
 
 typedef struct {
@@ -42,12 +49,12 @@ typedef struct {
   watch_stat_t stat;
 } watch_pending_t;
 
-typedef struct watch_dir {
+struct watch_dir {
   uv_fs_event_t event;
-  struct watch_dir *next;
   char *path;
   watch_file_t *files;
-} watch_dir_t;
+  UT_hash_handle hh;
+};
 
 struct ant_watch {
   uv_mutex_t lock;
@@ -62,6 +69,7 @@ struct ant_watch {
   uv_signal_t sigint;
   uv_signal_t sigterm;
   watch_dir_t *dirs;
+  watch_file_t *unsettled;
 
   watch_pending_t *pending;
   size_t pending_len;
@@ -221,9 +229,13 @@ static void watch_on_fs_event(uv_fs_event_t *handle, const char *filename, int e
   if ((events & (UV_CHANGE | UV_RENAME)) == 0) return;
 
   bool changed = false;
-  for (watch_file_t *file = dir->files; file; file = file->next) {
-    if (filename && strcmp(file->name, filename) != 0) continue;
-    if (watch_file_refresh(file, dir->path)) changed = true;
+  if (filename) {
+    watch_file_t *file = NULL;
+    HASH_FIND_STR(dir->files, filename, file);
+    changed = file && watch_file_refresh(file, dir->path);
+  } else {
+    for (watch_file_t *file = dir->files; file; file = file->hh.next)
+      if (watch_file_refresh(file, dir->path)) changed = true;
   }
 
   if (changed) uv_timer_start(&w->debounce, watch_on_debounce, WATCH_DEBOUNCE_MS, 0);
@@ -233,9 +245,11 @@ static void watch_on_settle(uv_timer_t *timer) {
   ant_watch_t *w = timer->data;
   bool changed = false;
 
-  for (watch_dir_t *dir = w->dirs; dir; dir = dir->next)
-  for (watch_file_t *file = dir->files; file; file = file->next)
-    if (watch_file_refresh(file, dir->path)) changed = true;
+  watch_file_t *file = w->unsettled;
+  w->unsettled = NULL;
+
+  for (; file; file = file->unsettled_next)
+    if (watch_file_refresh(file, file->dir->path)) changed = true;
 
   if (changed) uv_timer_start(&w->debounce, watch_on_debounce, WATCH_DEBOUNCE_MS, 0);
 }
@@ -249,8 +263,8 @@ static void watch_add_path(ant_watch_t *w, char *path, const watch_stat_t *seen)
   const char *dir_path = sep == path ? root : path;
   const char *name = sep + 1;
 
-  watch_dir_t *dir = w->dirs;
-  while (dir && strcmp(dir->path, dir_path) != 0) dir = dir->next;
+  watch_dir_t *dir = NULL;
+  HASH_FIND_STR(w->dirs, dir_path, dir);
 
   if (!dir) {
     dir = calloc(1, sizeof(*dir));
@@ -269,43 +283,51 @@ static void watch_add_path(ant_watch_t *w, char *path, const watch_stat_t *seen)
     }
 
     dir->event.data = dir;
-    dir->next = w->dirs;
-    w->dirs = dir;
+    HASH_ADD_KEYPTR(hh, w->dirs, dir->path, strlen(dir->path), dir);
   }
 
-  for (watch_file_t *file = dir->files; file; file = file->next)
-    if (strcmp(file->name, name) == 0) return;
+  watch_file_t *file = NULL;
+  HASH_FIND_STR(dir->files, name, file);
+  if (file) return;
 
-  watch_file_t *file = calloc(1, sizeof(*file));
+  file = calloc(1, sizeof(*file));
   if (!file || !(file->name = strdup(name))) {
     free(file);
     return;
   }
 
   file->stat = *seen;
-  file->next = dir->files;
-  dir->files = file;
+  file->dir = dir;
+  file->unsettled_next = w->unsettled;
+  w->unsettled = file;
+  
+  HASH_ADD_KEYPTR(hh, dir->files, file->name, strlen(file->name), file);
   uv_timer_start(&w->settle, watch_on_settle, WATCH_SETTLE_MS, 0);
 }
 
 static void watch_on_dir_closed(uv_handle_t *handle) {
   watch_dir_t *dir = handle->data;
-  for (watch_file_t *file = dir->files, *next; file; file = next) {
-    next = file->next;
+  watch_file_t *file, *next;
+  
+  HASH_ITER(hh, dir->files, file, next) {
+    HASH_DEL(dir->files, file);
     free(file->name);
     free(file);
   }
+  
   free(dir->path);
   free(dir);
 }
 
 static void watch_close_loop_handles(ant_watch_t *w) {
-  for (watch_dir_t *dir = w->dirs, *next; dir; dir = next) {
-    next = dir->next;
+  watch_dir_t *dir, *next;
+  
+  HASH_ITER(hh, w->dirs, dir, next) {
+    HASH_DEL(w->dirs, dir);
     uv_close((uv_handle_t *)&dir->event, watch_on_dir_closed);
   }
-  w->dirs = NULL;
-
+  
+  w->unsettled = NULL;
   uv_close((uv_handle_t *)&w->wake, NULL);
   uv_close((uv_handle_t *)&w->debounce, NULL);
   uv_close((uv_handle_t *)&w->settle, NULL);
@@ -586,3 +608,5 @@ ant_value_t ant_watch_exit(ant_t *js) {
   uv_stop(js->loop);
   return js_interrupt_raise(js);
 }
+
+#pragma clang attribute pop

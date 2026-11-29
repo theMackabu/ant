@@ -3,6 +3,8 @@
 #include "highlight.h"
 #include "highlight/emit.h"
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 int ant_highlight_stateful(
   const char *input, size_t input_len,
   char *out, size_t out_size,
@@ -83,3 +85,5 @@ int highlight_js_line_clipped(
   o.buf[o.pos] = '\0';
   return (int)o.pos;
 }
+
+#pragma clang attribute pop

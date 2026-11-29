@@ -14,6 +14,8 @@
 #include "cli/version.h"
 #include "sandbox/cli.h"
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 typedef int (*cmd_fn)(int argc, char **argv);
 
 typedef enum {
@@ -128,3 +130,5 @@ ant_route_t ant_cli_route(const ant_cli_t *cli, pkg_argv_t *pkg, int *exit_code)
   if (!pkg_script_argv(pkg, cli->argv[0], positional, argc, argv, tail.argc, tail.argv)) return ANT_ROUTE_NONE;
   return cli->watch || cli->hot ? refuse_watch(exit_code) : ANT_ROUTE_PKG;
 }
+
+#pragma clang attribute pop

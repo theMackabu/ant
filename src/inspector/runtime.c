@@ -17,6 +17,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 static uint32_t inspector_object_handle_id(ant_t *js, ant_value_t value) {
   if (!js || !is_object_type(value)) return 0;
 
@@ -718,3 +720,5 @@ void ant_inspector_console_api_called(ant_t *js, const char *level, ant_args_t) 
   inspector_notify_console(json);
   inspector_store_console_event(json);
 }
+
+#pragma clang attribute pop

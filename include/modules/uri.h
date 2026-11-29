@@ -2,7 +2,7 @@
 
 #include "types.h"
 
-__attribute__((cold)) 
+__attribute__((cold, minsize)) 
 void init_uri_module(ant_t *js);
 
 ant_value_t js_encodeURI(ant_params_t);

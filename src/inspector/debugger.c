@@ -8,6 +8,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 bool inspector_is_url_like(const char *path) {
   if (!path) return false;
   for (const char *p = path; *p; p++) {
@@ -274,3 +276,5 @@ void ant_inspector_register_script_file(const char *path, bool is_module) {
   ant_inspector_register_script_source(path, source, len, is_module);
   free(source);
 }
+
+#pragma clang attribute pop

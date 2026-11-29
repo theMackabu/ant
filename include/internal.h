@@ -484,6 +484,10 @@ ant_value_t js_builtin_eval(ant_t *js);
 void js_module_eval_ctx_push(ant_t *js, ant_module_t *ctx);
 void js_module_eval_ctx_pop(ant_t *js, ant_module_t *ctx);
 
+ant_value_t defhidden(ant_t *js, ant_value_t obj, const char *name, size_t len, ant_value_t value);
+ant_value_t defmethod(ant_t *js, ant_value_t obj, const char *name, size_t len, ant_value_t fn);
+ant_value_t defalias(ant_t *js, ant_value_t obj, const char *name, size_t len, ant_value_t fn);
+
 ant_value_t js_string_intrinsic_call(
   ant_t *js, ant_string_intrinsic_kind_t kind,
   ant_value_t this_val, ant_args_t
@@ -614,28 +618,10 @@ static inline bool lookup_string_prop_meta(ant_t *js, ant_value_t cur_obj, const
   return lookup_prop_meta(js, cur_obj, PROP_META_STRING, key, klen, 0, out);
 }
 
-static inline ant_value_t defmethod(ant_t *js, ant_value_t obj, const char *name, size_t len, ant_value_t fn) {
-  const char *interned = intern_string(js, name, len);
-  if (!interned) return js_mkerr(js, "oom");
-  return mkprop_interned(js, obj, interned, fn, ANT_PROP_ATTR_METHOD);
-}
-
 static inline ant_value_t defmethod_sym(ant_t *js, ant_value_t obj, ant_value_t sym, ant_value_t fn) {
   const char *desc = js_sym_desc(sym);
   fn = js_cfunc_expose_property(js, fn, JS_CFUNC_VALUE, desc, desc ? strlen(desc) : 0, true);
   return is_err(fn) ? fn : mkprop(js, obj, sym, fn, ANT_PROP_ATTR_METHOD);
-}
-
-static inline ant_value_t defhidden(ant_t *js, ant_value_t obj, const char *name, size_t len, ant_value_t value) {
-  const char *interned = intern_string(js, name, len);
-  if (!interned) return js_mkerr(js, "oom");
-  return mkprop_interned_exact(js, obj, interned, value, ANT_PROP_ATTR_WRITABLE | ANT_PROP_ATTR_CONFIGURABLE);
-}
-
-static inline ant_value_t defalias(ant_t *js, ant_value_t obj, const char *name, size_t len, ant_value_t fn) {
-  const char *interned = intern_string(js, name, len);
-  if (!interned) return js_mkerr(js, "oom");
-  return mkprop_interned_exact(js, obj, interned, fn, ANT_PROP_ATTR_WRITABLE | ANT_PROP_ATTR_CONFIGURABLE);
 }
 
 static inline ant_value_t defalias_of(ant_t *js, ant_value_t obj, const char *alias, const char *target) {

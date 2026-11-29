@@ -10,5 +10,5 @@ typedef enum {
   ZFMT_BROTLI,
 } zformat_t;
 
-__attribute__((cold)) 
+__attribute__((cold, minsize)) 
 void init_compression_stream_module(ant_t *js);

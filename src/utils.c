@@ -483,3 +483,8 @@ void *try_oom(size_t size) {
     exit(EXIT_FAILURE);
   } return p;
 }
+
+void Ant_AssertFailed(const char *error, const char *file, int line) {
+  fprintf(stderr, "FATAL: %s\n  %s:%d\n", error, file, line);
+  abort();
+}

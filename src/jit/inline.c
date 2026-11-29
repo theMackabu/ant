@@ -1,7 +1,7 @@
 #include "jit_internal.h"
 #include "silver/feedback.h"
 
-#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
 
 static bool jit_inline_receiver_is_this(const sv_func_t *f, int off) {
   uint8_t marks[JIT_INLINE_MAX_BYTECODE + 1];

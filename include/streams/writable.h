@@ -35,7 +35,7 @@ typedef struct {
 static constexpr uint32_t WS_STREAM_NATIVE_TAG = Ant_NativeTag("WSTR");
 static constexpr uint32_t WS_CONTROLLER_NATIVE_TAG = Ant_NativeTag("WSCT");
 
-__attribute__((cold)) 
+__attribute__((cold, minsize)) 
 void init_writable_stream_module(ant_t *js);
 
 bool ws_is_stream(ant_value_t obj);

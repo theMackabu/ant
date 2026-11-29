@@ -21,6 +21,8 @@
 #include "cli/preload.h"
 #include "cli/version.h"
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 typedef enum {
   OPT_KIND_STR,
   OPT_KIND_STRS,
@@ -416,3 +418,5 @@ void ant_cli_free(ant_cli_t *cli) {
   free(cli->env_options);
   *cli = (ant_cli_t){ 0 };
 }
+
+#pragma clang attribute pop

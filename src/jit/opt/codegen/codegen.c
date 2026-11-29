@@ -28,7 +28,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
 
 static constexpr uint64_t OPT_OBJECT_TAG = (NANBOX_PREFIX >> NANBOX_TYPE_SHIFT) | (uint64_t)kTypeObject;
 static constexpr uint64_t OPT_NULL_TAG = (NANBOX_PREFIX >> NANBOX_TYPE_SHIFT) | (uint64_t)kTypeNull;

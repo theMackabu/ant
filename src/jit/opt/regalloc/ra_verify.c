@@ -3,7 +3,7 @@
 
 #include <stdio.h>
 
-#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
 
 typedef enum : uint8_t {
   RA_HOLDS_NOTHING,

@@ -6,6 +6,8 @@
 #include <sys/select.h>
 #endif
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 volatile sig_atomic_t ctrl_c_pressed = 0;
 
 #ifndef _WIN32
@@ -279,3 +281,5 @@ key_event_t repl_read_key(void) {
   return (key_event_t){ KEY_NONE, 0 };
 }
 #endif
+
+#pragma clang attribute pop

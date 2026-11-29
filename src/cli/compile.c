@@ -33,6 +33,8 @@
 #define getpid _getpid
 #endif
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 typedef struct {
   char download_url[2048];
   uint64_t size;
@@ -529,3 +531,5 @@ cleanup:
   
   return rc;
 }
+
+#pragma clang attribute pop

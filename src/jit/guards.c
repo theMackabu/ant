@@ -1,5 +1,5 @@
 #include "jit_internal.h"
-#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
 
 static uint8_t jit_bailout_slot_type(jit_vstack_t *vs, int idx,
                                      int left_idx, uint8_t left_type,

@@ -1,6 +1,6 @@
 #include "private/scope.h"
 
-#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
 
 void sv_disasm(ant_t *js, sv_func_t *func, const char *label) {
   const char *fname = func->debug->name ? func->debug->name : "";

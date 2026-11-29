@@ -1,7 +1,7 @@
 #include "compile.h"
 #include "../silver/ops/globals.h"
 
-#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
 
 void jit_setup_prototypes(jit_compile_t *c, MIR_type_t ret_type) {
   c->self_proto = MIR_new_proto(c->ctx, "jit_proto",

@@ -16,6 +16,8 @@
 #include "modules/process.h"
 #include "cli/preload.h"
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 char **ant_options_split(const char *src, int *count) {
   *count = 0;
   if (!src || !*src) return NULL;
@@ -98,3 +100,5 @@ int ant_preload_run(ant_t *js, const char *const *files, int count) {
     if (preload_one(js, files[i]) != EXIT_SUCCESS) return EXIT_FAILURE;
   return EXIT_SUCCESS;
 }
+
+#pragma clang attribute pop

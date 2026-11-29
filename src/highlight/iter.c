@@ -6,6 +6,8 @@
 #include "highlight/regex.h"
 #include "silver/lexer.h"
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 typedef struct { 
   const char *op;
   int len;
@@ -664,3 +666,5 @@ bool hl_iter_next(hl_iter *it, hl_span *out) {
   it->pos = i + 1;
   return true;
 }
+
+#pragma clang attribute pop

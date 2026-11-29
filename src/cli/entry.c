@@ -24,6 +24,8 @@
 #include "modules/process.h"
 #include "cli/entry.h"
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 ant_argv_t ant_entry_process_argv(const char *argv0, const char *first, bool resolve, ant_argv_t tail) {
   int lead = first ? 2 : 1;
   int total = lead + tail.argc;
@@ -261,3 +263,5 @@ int ant_entry_files_hot(ant_t *js, ant_watch_t *watch, const char **files, int c
 
   return ant_watch_shutdown_code(watch);
 }
+
+#pragma clang attribute pop

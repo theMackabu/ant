@@ -12,6 +12,8 @@
 #include "http/websocket.h"
 #include "modules/crypto.h"
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 static void inspector_process_ws(inspector_client_t *client) {
   ant_conn_t *conn = client->conn;
   
@@ -305,3 +307,5 @@ void ant_inspector_wait_for_session(void) {
   
   if (g_inspector.started) ant_listener_unref(&g_inspector.listener);
 }
+
+#pragma clang attribute pop

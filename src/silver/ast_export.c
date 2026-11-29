@@ -11,7 +11,7 @@
 #include "silver/ast.h"
 #include "tokens.h"
 
-#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
 
 typedef enum {
   SYNTAX_ROLE_EXPRESSION,

@@ -3,6 +3,8 @@
 #include "readline_internal.h"
 #include "unicode.h"
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 static crprintf_compiled *hl_prog = NULL;
 static highlight_state hl_line_state = HL_STATE_INIT;
 static int repl_last_cursor_row = 0;
@@ -356,3 +358,5 @@ void move_cursor_only(const char *line, int pos, const char *prompt) {
   repl_last_cursor_row = y_cursor;
   fflush(stdout);
 }
+
+#pragma clang attribute pop

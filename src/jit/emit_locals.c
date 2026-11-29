@@ -1,7 +1,7 @@
 #include "compile.h"
 #include "silver/feedback.h"
 
-#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
 
 static void jit_reload_captured_local(jit_compile_t *c, uint8_t idx) {
   if (!c->has_captures || !c->captured_locals || !c->captured_locals[idx]) return;

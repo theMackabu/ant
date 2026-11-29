@@ -1,6 +1,6 @@
 #include "compile.h"
 
-#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
 
 void jit_emit_stack(jit_compile_t *c) {
   const sv_asm_t *a = &c->as;

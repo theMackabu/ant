@@ -34,6 +34,8 @@
 #define ANT_VERSION_CHECK_CACHE_FILE "version-check.json"
 #define ANT_VERSION_CHECK_INTERVAL_SECONDS (72u * 60u * 60u)
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 typedef struct {
   char target[64];
   char version[96];
@@ -687,3 +689,5 @@ int ant_version_print(void) {
   printf("built for %s\n", ANT_TARGET_TRIPLE);
   return EXIT_SUCCESS;
 }
+
+#pragma clang attribute pop

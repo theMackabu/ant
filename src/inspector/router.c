@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 typedef void (*inspector_route_fn)(
   inspector_client_t *client,
   int id, yyjson_val *params
@@ -154,3 +156,5 @@ void inspector_handle_message(inspector_client_t *client, const char *payload, s
   if (id != 0) inspector_send_empty_result(client, id);
   yyjson_doc_free(doc);
 }
+
+#pragma clang attribute pop

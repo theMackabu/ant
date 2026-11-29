@@ -27,6 +27,8 @@
 #define ANT_CRASH_EXE_PATH_MAX   1024
 #define ANT_CRASH_PAYLOAD_MAX    32768
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 static char crash_argv[ANT_CRASH_ARGV_MAX] = "";
 static char crash_exe_path[ANT_CRASH_EXE_PATH_MAX] = "";
 
@@ -1143,3 +1145,5 @@ void ant_crash_init(int argc, char **argv) {
 }
 
 #endif
+
+#pragma clang attribute pop

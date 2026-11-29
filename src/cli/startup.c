@@ -18,6 +18,8 @@
 #include "output.h"
 #endif
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 typedef struct {
   const char *key;
   const char *val;
@@ -111,3 +113,5 @@ void ant_cli_process_init(int argc, char **argv, bool crash_report) {
   crprintf_set_color(io_should_color_fd(STDERR_FILENO));
   parse_ant_debug_flags();
 }
+
+#pragma clang attribute pop

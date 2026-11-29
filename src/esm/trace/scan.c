@@ -5,6 +5,8 @@
 #include "tokens.h"
 #include "trace_internal.h"
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 static void scan_node(trace_ctx_t *ctx, const sv_ast_t *node);
 
 static bool scan_bytes_contain(const char *value, uint32_t len, const char *needle) {
@@ -488,3 +490,5 @@ bool trace_scan_module(trace_ctx_t *ctx, const sv_ast_t *program, bool cjs_wrapp
 
   return !ctx->oom;
 }
+
+#pragma clang attribute pop

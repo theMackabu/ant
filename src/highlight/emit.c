@@ -3,6 +3,8 @@
 #include "theme.h"
 #include "highlight/emit.h"
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 static inline void ob_putc(hl_outbuf *o, char c) {
   if (o->pos + 1 < o->size) o->buf[o->pos++] = c;
   else o->overflow = true;
@@ -184,3 +186,5 @@ void hl_outbuf_emit_span(hl_outbuf *o, hl_token_class cls, const char *s, size_t
 
   ob_write_with_class(o, cls, s, n);
 }
+
+#pragma clang attribute pop

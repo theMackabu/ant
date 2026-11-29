@@ -1,6 +1,6 @@
 #include "compile.h"
 
-#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
 
 void jit_emit_strings(jit_compile_t *c) {
   switch (c->op) {

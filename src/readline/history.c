@@ -2,6 +2,8 @@
 #include "utils.h"
 #include "readline_internal.h" // IWYU pragma: keep
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 static const unsigned char HISTORY_FILE_MAGIC[] = {
   0x61, 0x6E, 0x74, 0x72, 0x65, 0x70, 0x6C, 0x73,
   0x63, 0x68, 0x65, 0x6D, 0x61, 0x32, 0x0A, 0x00
@@ -166,3 +168,5 @@ void ant_history_save(const ant_history_t *hist) {
 
   fclose(fp);
 }
+
+#pragma clang attribute pop

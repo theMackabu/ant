@@ -5,6 +5,8 @@
 #include "inspector.h"
 #include "internal.h"
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 static bool repl_preview_ident_char(char c, bool first) {
   unsigned char uc = (unsigned char)c;
   return c == '_' || c == '$' || isalpha(uc) || (!first && isdigit(uc));
@@ -379,3 +381,5 @@ bool repl_preview_compute(
 
   return suffix_out[0] != '\0' || preview_out[0] != '\0';
 }
+
+#pragma clang attribute pop

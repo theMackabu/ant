@@ -40,7 +40,7 @@ typedef struct {
   uint64_t version;
 } des_t;
 
-__attribute__((cold)) 
+__attribute__((cold, minsize)) 
 ant_value_t v8_library(ant_t *js);
 
 ant_value_t des_value(des_t *d);

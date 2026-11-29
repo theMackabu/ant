@@ -10,6 +10,6 @@ typedef enum {
   ANT_PRIMORDIAL_COUNT
 } ant_primordial_id_t;
 
-__attribute__((cold)) 
+__attribute__((cold, minsize)) 
 ant_value_t primordial_library(ant_t *js);
 ant_value_t ant_capture_primordials(ant_t *js);

@@ -3,7 +3,7 @@
 #include "types.h"
 #include <stdbool.h>
 
-__attribute__((cold)) 
+__attribute__((cold, minsize)) 
 void init_transform_stream_module(ant_t *js);
 
 bool ts_is_stream(ant_value_t obj);

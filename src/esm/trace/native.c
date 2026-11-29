@@ -10,6 +10,8 @@
 #include "../loader_internal.h"
 #include "trace_internal.h"
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 static bool trace_file_exists(const char *path) {
   uv_fs_t req;
   int rc = uv_fs_stat(NULL, &req, path, NULL);
@@ -230,3 +232,5 @@ void trace_native_free(trace_ctx_t *ctx) {
   ctx->materialize_roots = NULL;
   ctx->materialize_root_count = ctx->materialize_root_cap = 0;
 }
+
+#pragma clang attribute pop

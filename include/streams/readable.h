@@ -40,7 +40,7 @@ typedef struct {
 static constexpr uint32_t RS_STREAM_NATIVE_TAG = Ant_NativeTag("RSTR");
 static constexpr uint32_t RS_CONTROLLER_NATIVE_TAG = Ant_NativeTag("RSCT");
 
-__attribute__((cold)) 
+__attribute__((cold, minsize)) 
 void init_readable_stream_module(ant_t *js);
 
 bool rs_is_stream(ant_value_t obj);

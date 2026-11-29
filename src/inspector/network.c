@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 static void inspector_network_entry_free(inspector_network_entry_t *entry) {
   if (!entry) return;
   free(entry->request_body);
@@ -440,3 +442,5 @@ void ant_inspector_websocket_closed(uint64_t request_id) {
   inspector_add_timestamp(d.doc, params);
   inspector_network_emit(&d, "Network.webSocketClosed", params);
 }
+
+#pragma clang attribute pop

@@ -1,7 +1,7 @@
 #include "compile.h"
 #include "silver/feedback.h"
 
-#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
 
 static void jit_emit_forward_arguments_call(jit_compile_t *c, bool is_tail) {
   (void)vstack_pop(&c->vs);

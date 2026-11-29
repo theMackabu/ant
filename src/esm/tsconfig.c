@@ -15,6 +15,8 @@
 
 #define TSCONFIG_MAX_EXTENDS_DEPTH 32
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 typedef struct esm_tsconfig_entry {
   char *path;
   yyjson_doc *doc;
@@ -459,3 +461,5 @@ void esm_tsconfig_cache_cleanup(ant_esm_state_t *st) {
     free(current);
   }
 }
+
+#pragma clang attribute pop

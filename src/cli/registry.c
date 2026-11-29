@@ -35,6 +35,8 @@
 #define ANT_LAND_REGISTRY_URL "https://npm.ants.land"
 #define NPM_REGISTRY_URL "https://registry.npmjs.org"
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 typedef struct {
   uint8_t *data;
   size_t len;
@@ -1227,3 +1229,5 @@ int pkg_cmd_publish(int argc, char **argv) {
   publish_payload_free(&payload);
   return EXIT_SUCCESS;
 }
+
+#pragma clang attribute pop

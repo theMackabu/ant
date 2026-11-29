@@ -3,7 +3,7 @@
 #include <inttypes.h>
 #include <stdio.h>
 
-#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
 
 void ir_slot_name(const ir_frame_layout_t *layout, uint32_t slot, char *buffer, size_t size) {
   if (slot == OPT_CALLEE_SLOT) snprintf(buffer, size, "callee");

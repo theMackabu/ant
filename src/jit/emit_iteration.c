@@ -1,7 +1,7 @@
 #include "compile.h"
 #include "../silver/ops/iteration.h"
 
-#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
 
 static void jit_emit_dense_array_next(jit_compile_t *c, MIR_label_t done) {
   int hint = sv_get_u8(c->ip + 1);

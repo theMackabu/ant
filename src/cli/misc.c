@@ -5,6 +5,8 @@
 #include <argtable3.h>
 #include <crprintf.h>
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 void print_flag(FILE *fp, flag_help_t f) {
   const char *s = f.s, *l = f.l, *d = f.d, *g = f.g;
   int opt = f.opt;
@@ -47,3 +49,5 @@ void print_errors(FILE *fp, struct arg_end *end) {
     default: { if (error > 0) crfprintf(fp, msg.opt_invalid, error); break; }
   }} fputc('\n', fp);
 }
+
+#pragma clang attribute pop

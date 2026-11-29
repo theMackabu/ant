@@ -339,3 +339,24 @@ sv_ast_t *sv_parse_function_parts(ant_t *js, const sv_function_parts_t *parts) {
   finish_func(fn);
   return fn;
 }
+
+void sv_parse_unexpected_token(sv_parser_t *p) {
+  size_t tok_len = 0;
+
+  if (p->lx.st.toff < p->lx.clen && p->lx.st.tlen > 0) {
+    ant_offset_t rem = p->lx.clen - p->lx.st.toff;
+    tok_len = (size_t)p->lx.st.tlen;
+    if ((ant_offset_t)tok_len > rem) tok_len = (size_t)rem;
+  }
+
+  if (tok_len == 0) {
+    SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "Unexpected token 'EOF'");
+    return;
+  }
+
+  SV_MKERR_TYPED(
+    p->js, JS_ERR_SYNTAX,
+    "Unexpected token '%.*s'",
+    (int)tok_len, &p->lx.code[p->lx.st.toff]
+  );
+}

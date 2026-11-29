@@ -1,7 +1,7 @@
 #include "compile.h"
 #include "silver/feedback.h"
 
-#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
 
 void mir_emit_mod_numbers(
     const sv_asm_t *a, int *reg_site, MIR_item_t fmod_proto, MIR_item_t imp_fmod,

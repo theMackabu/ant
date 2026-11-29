@@ -6,6 +6,8 @@
 #include "tokens.h"
 #include "trace_internal.h"
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 typedef struct {
   const char *specifier;
   trace_module_id_t id;
@@ -498,3 +500,5 @@ void trace_bind_pattern(trace_ctx_t *ctx, trace_scope_t *scope, const sv_ast_t *
     return;
   }
 }
+
+#pragma clang attribute pop

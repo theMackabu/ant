@@ -1,7 +1,7 @@
 #include "jit_internal.h"
 #include "protectors.h"
 
-#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
 
 void mir_emit_call_stable_builtin(
     MIR_context_t ctx, MIR_item_t fn, ant_t *js,

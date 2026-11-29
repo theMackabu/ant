@@ -22,10 +22,7 @@ static constexpr double ANT_NAN = (double)NAN;
 static constexpr double ANT_INFINITY = (double)INFINITY;
 static constexpr double ANT_NEG_INFINITY = -(double)INFINITY;
 
-[[noreturn]] static inline __attribute__((cold, noinline))
-void Ant_AssertFailed(const char *msg, const char *file, int line) {
-  fprintf(stderr, "FATAL: %s\n  %s:%d\n", msg, file, line);
-  abort();
-}
+[[noreturn]] __attribute__((cold, noinline))
+void Ant_AssertFailed(const char *error, const char *file, int line);
 
 #define Ant_Assert(cond, msg) ((cond) ? (void)0 : Ant_AssertFailed(msg, __FILE__, __LINE__))

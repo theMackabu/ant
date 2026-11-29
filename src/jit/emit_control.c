@@ -1,6 +1,6 @@
 #include "compile.h"
 
-#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
 
 static void jit_emit_promote_check(jit_compile_t *c, MIR_label_t loop, int64_t every) {
   MIR_reg_t r_due = c->r_tmp2;

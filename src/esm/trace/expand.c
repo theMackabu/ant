@@ -6,6 +6,8 @@
 
 #include "trace_internal.h"
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 static constexpr uint32_t TRACE_EXPAND_MAX_MATCHES = 256;
 static constexpr int TRACE_EXPAND_MAX_DEPTH = 8;
 
@@ -124,3 +126,5 @@ int trace_expand_pattern(trace_ctx_t *ctx, const char *pattern, trace_expand_fn 
 
   return (int)x.matches;
 }
+
+#pragma clang attribute pop

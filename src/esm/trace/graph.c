@@ -19,6 +19,8 @@
 
 #include "trace_internal.h"
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 bool trace_grow(void **items, uint32_t count, uint32_t *cap, size_t item_size) {
   if (count < *cap) return true;
   uint32_t next = *cap ? *cap * 2 : 16;
@@ -583,3 +585,5 @@ void ant_esm_trace_free(ant_trace_result_t *result) {
 
   memset(result, 0, sizeof(*result));
 }
+
+#pragma clang attribute pop

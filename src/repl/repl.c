@@ -13,12 +13,15 @@
 #include "reactor.h"
 #include "internal.h"
 #include "descriptors.h"
-#include "silver/call.h"
+#include "silver/vm.h"
+#include "silver/engine.h"
 #include "modules/io.h"
 #include "highlight.h"
 #include "highlight/regex.h"
 #include "inspector.h"
 #include "esm/commonjs.h"
+
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
 
 typedef enum {
   CMD_OK,
@@ -808,3 +811,5 @@ void ant_repl_run(ant_t *js, const char *startup_code) {
   ant_history_save(&history);
   ant_history_free(&history);
 }
+
+#pragma clang attribute pop

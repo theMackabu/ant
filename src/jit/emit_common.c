@@ -1,7 +1,7 @@
 #include "handles.h"
 #include "compile.h"
 
-#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
 
 void jit_emit_exit_ret(jit_compile_t *c, MIR_op_t ret_op) {
   mir_emit_exit_ret(c->ctx, c->jit_func,

@@ -20,6 +20,8 @@
 #include "net/listen_policy.h"
 #include "sandbox/transport.h"
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 static bool enter_cwd(const ant_sandbox_request_t *request) {
   if (!request->cwd || chdir(request->cwd) == 0) return true;
   fprintf(stderr, "sandbox daemon: failed to chdir to %s: %s\n", request->cwd, strerror(errno));
@@ -110,3 +112,5 @@ int ant_cli_daemon_run(ant_t *js, ant_sandbox_request_t *request, const char *ar
     if (!ant_sandbox_read_request_transport(request)) return EXIT_FAILURE;
   }
 }
+
+#pragma clang attribute pop

@@ -26,6 +26,8 @@
 #define ANT_RELEASE_MIRROR_URL "https://github.com/theMackabu/ant/releases/latest/download/latest.json"
 #define DOWNLOAD_MAX_REDIRECTS 5
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 typedef struct {
   FILE *terminal;
   char (*lines)[PROGRESS_MSG_SIZE];
@@ -696,3 +698,5 @@ void ant_cache_prune_revisions(const char *kind, const char *keep_dirname) {
 
   closedir(dir);
 }
+
+#pragma clang attribute pop

@@ -4,8 +4,8 @@
 #include "tokens.h"
 #include "silver/ast.h"
 #include "silver/lexer.h"
-#include "silver/call.h"
-#include "silver/directives.h"
+#include "silver/call.h"       // IWYU pragma: export
+#include "silver/directives.h" // IWYU pragma: export
 
 typedef struct {
   ant_t *js;
@@ -131,6 +131,7 @@ bool sv_binding_pattern_ok(sv_parser_t *p, const sv_ast_t *node, bool top);
 bool sv_assign_target_ok(sv_parser_t *p, const sv_ast_t *node, sv_target_kind_t kind);
 bool sv_reject_binding_pattern(sv_parser_t *p, const sv_ast_t *node);
 bool sv_reject_assign_target_slow(sv_parser_t *p, const sv_ast_t *node, sv_target_kind_t kind);
+
 sv_ast_t *parse_class(sv_parser_t *p);
 sv_ast_t *parse_block(sv_parser_t *p, bool directive_ctx);
 sv_ast_t *parse_var_decl(sv_parser_t *p, sv_var_kind_t kind, bool allow_uninit_const);
@@ -142,6 +143,7 @@ sv_ast_t *parse_expr(sv_parser_t *p);
 sv_ast_t *parse_paren_list(sv_parser_t *p, bool trailing_comma);
 sv_ast_t *parse_paren_expr(sv_parser_t *p);
 
+void sv_parse_unexpected_token(sv_parser_t *p);
 void parse_formal_params(sv_parser_t *p, sv_ast_t *fn, uint8_t close);
 void push_arrow_params_from_expr(sv_parser_t *p, sv_ast_t *fn, sv_ast_t *expr);
 void sv_parse_stmt_list(sv_parser_t *p, sv_ast_list_t *out, bool stop_at_rbrace, bool directive_ctx, bool module_items);
@@ -371,27 +373,6 @@ static inline sv_ast_t *mk_private_ident_from_tok(sv_parser_t *p) {
   n->src_end = (uint32_t)(p->lx.st.toff + p->lx.st.tlen);
   
   return n;
-}
-
-static inline void sv_parse_unexpected_token(sv_parser_t *p) {
-  size_t tok_len = 0;
-
-  if (p->lx.st.toff < p->lx.clen && p->lx.st.tlen > 0) {
-    ant_offset_t rem = p->lx.clen - p->lx.st.toff;
-    tok_len = (size_t)p->lx.st.tlen;
-    if ((ant_offset_t)tok_len > rem) tok_len = (size_t)rem;
-  }
-
-  if (tok_len == 0) {
-    SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "Unexpected token 'EOF'");
-    return;
-  }
-
-  SV_MKERR_TYPED(
-    p->js, JS_ERR_SYNTAX,
-    "Unexpected token '%.*s'",
-    (int)tok_len, &p->lx.code[p->lx.st.toff]
-  );
 }
 
 static inline void expect(sv_parser_t *p, uint8_t tok) {

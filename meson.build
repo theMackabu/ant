@@ -189,6 +189,7 @@ if host_machine.system() == 'darwin'
   ant_link_args += [
     '-Wl,-exported_symbols_list,' + ant_exports.full_path(),
     '-Wl,-dead_strip',
+    '-Wl,-no_function_starts',
   ]
   ant_link_depends += [ant_exports]
 endif

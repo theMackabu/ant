@@ -3,7 +3,7 @@
 #include "protectors.h"
 #include "../silver/ops/globals.h"
 
-#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
 
 static MIR_reg_t mir_new_ic_reg(
     MIR_context_t ctx, MIR_item_t fn, const char *prefix, const char *suffix,

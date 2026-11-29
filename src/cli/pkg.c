@@ -14,6 +14,8 @@
 #include "esm/loader.h"
 #include "modules/io.h"
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 static bool pkg_verbose = false;
 static bool pkg_force = false;
 
@@ -130,3 +132,5 @@ int pkg_run(ant_t *js) {
   fprintf(stderr, "%s\n", js_str(js, ns));
   return EXIT_FAILURE;
 }
+
+#pragma clang attribute pop

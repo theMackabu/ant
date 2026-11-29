@@ -5,6 +5,8 @@
 #include <string.h>
 #include <time.h>
 
+_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+
 inspector_state_t g_inspector = {0};
 
 const size_t k_inspector_network_body_limit = 10 * 1024 * 1024;
@@ -167,3 +169,5 @@ char *inspector_concat(const char *prefix, const char *suffix) {
   memcpy(out + prefix_len, suffix, suffix_len + 1);
   return out;
 }
+
+#pragma clang attribute pop

@@ -2,8 +2,8 @@
 
 #include "silver/engine.h"
 
-__attribute__((cold)) ant_value_t assert_library(ant_t *js);
-__attribute__((cold)) ant_value_t assert_strict_library(ant_t *js);
+__attribute__((cold, minsize)) ant_value_t assert_library(ant_t *js);
+__attribute__((cold, minsize)) ant_value_t assert_strict_library(ant_t *js);
 
 static inline bool promise_was_rejected(ant_value_t result) {
   if (vtype(result) != kTypePromise) return false;

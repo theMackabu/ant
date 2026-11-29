@@ -13,9 +13,9 @@ typedef struct sym_registry_entry {
 bool js_is_symbol_description_getter(ant_value_t getter);
 void js_define_species_getter(ant_t *js, ant_value_t ctor);
 
-__attribute__((cold)) void init_symbol_module(ant_t *js);
-__attribute__((cold)) void init_symbol_ctor(ant_t *js);
-__attribute__((cold)) void init_well_known_symbols(ant_t *js);
+__attribute__((cold, minsize)) void init_symbol_module(ant_t *js);
+__attribute__((cold, minsize)) void init_symbol_ctor(ant_t *js);
+__attribute__((cold, minsize)) void init_well_known_symbols(ant_t *js);
 
 ant_value_t js_return_this(ant_params_t);
 ant_value_t js_symbol_description_value(ant_t *js, ant_value_t symbol);
