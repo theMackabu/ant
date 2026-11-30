@@ -91,6 +91,8 @@ void worker_release(ant_worker_t *w) {
 
   for (int i = 0; i < w->argc; i++) free(w->argv[i]);
   free(w->argv);
+  for (int i = 0; i < w->exec_argc; i++) free(w->exec_argv[i]);
+  free(w->exec_argv);
   for (char **e = w->env; e && *e; e++) free(*e);
 
   free(w->env);
@@ -311,6 +313,8 @@ static void worker_child_detach(ant_worker_t *w) {
 static void worker_child_boot(ant_t *js, ant_worker_t *w) {
   ant_output_set_thread_writer(worker_stdio_writer, w);
   ant_runtime_init(js, w->argc, w->argv, NULL);
+  js->runtime.exec_argc = w->exec_argc;
+  js->runtime.exec_argv = w->exec_argv;
 
   if (!w->share_env) process_set_private_env(js, w->env);
   ant_bootstrap_modules(js);
@@ -704,9 +708,36 @@ static ant_value_t worker_option(ant_t *js, ant_value_t options, const char *nam
   return is_object_type(options) ? js_get(js, options, name) : Ant_Value_Undefined;
 }
 
+static ant_value_t worker_build_exec_argv(ant_t *js, ant_worker_t *w, ant_value_t exec_argv_opt) {
+  if (is_err(exec_argv_opt)) return exec_argv_opt;
+  bool inherit = vtype(exec_argv_opt) != kTypeArray;
+  int count = inherit ? js->runtime.exec_argc : (int)js_arr_len(js, exec_argv_opt);
+
+  w->exec_argv = calloc((size_t)count + 1, sizeof(char *));
+  if (!w->exec_argv) return Ant_Error_CreateOutOfMemory(js);
+
+  for (int i = 0; i < count; i++) {
+    char *copy;
+    if (inherit) copy = strdup(js->runtime.exec_argv[i]);
+    else {
+      ant_value_t s = js_tostring_val(js, js_arr_get(js, exec_argv_opt, (ant_offset_t)i));
+      if (is_err(s)) return s;
+      size_t len = 0;
+      const char *str = js_getstr(js, s, &len);
+      copy = strndup(str, len);
+    }
+    
+    if (!copy) return Ant_Error_CreateOutOfMemory(js);
+    w->exec_argv[w->exec_argc++] = copy;
+  }
+
+  return Ant_Value_Undefined;
+}
+
 ant_value_t worker_read_options(ant_t *js, ant_worker_t *w, ant_value_t options) {
   ant_value_t r = worker_read_limits(js, w, worker_option(js, options, "resourceLimits"));
   if (!is_err(r)) r = worker_build_argv(js, w, worker_option(js, options, "argv"));
+  if (!is_err(r)) r = worker_build_exec_argv(js, w, worker_option(js, options, "execArgv"));
   if (is_err(r)) return r;
 
   ant_value_t env = worker_option(js, options, "env");

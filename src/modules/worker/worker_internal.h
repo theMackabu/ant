@@ -110,6 +110,8 @@ struct ant_worker {
   bool is_eval;
   int argc;
   char **argv;
+  int exec_argc;
+  char **exec_argv;
   char *name;
   char **env;
   bool share_env;

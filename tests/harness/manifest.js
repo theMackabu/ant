@@ -790,6 +790,7 @@ export function targets() {
     'test_with_direct_eval.cjs',
     'test_with_prototype_lookup.cjs',
     'test_with_scopes.cjs',
+    'test_worker_exec_argv.cjs',
     'test_worker_performance.cjs',
     'test_worker_post_message_to_thread.cjs',
     'test_worker_stdin.cjs',
