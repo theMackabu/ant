@@ -2,8 +2,6 @@
 #include "utf8.h"
 #include "readline_internal.h"
 
-_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
-
 typedef struct {
   ant_readline_preview_fn fn;
   void *ctx;
@@ -350,5 +348,3 @@ ant_readline_result_t ant_readline(
 ) {
   return ant_readline_with_preview(hist, prompt, line_state, NULL, NULL, out_line);
 }
-
-#pragma clang attribute pop

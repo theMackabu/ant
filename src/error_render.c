@@ -26,8 +26,6 @@
 #include <sys/ioctl.h>
 #endif
 
-_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
-
 bool errbuf_init(errbuf_t *eb, size_t size) {
   eb->buf = malloc(size);
   eb->size = eb->buf ? size : 0;
@@ -561,5 +559,3 @@ void error_render_site_prefix(errbuf_t *eb, size_t *n, const char *file, const j
 
   *n = errbuf_appendf(eb, *n, "\n");
 }
-
-#pragma clang attribute pop
