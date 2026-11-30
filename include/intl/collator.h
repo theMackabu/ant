@@ -1,0 +1,13 @@
+#ifdef INTL_CO_USAGE
+INTL_CO_USAGE("sort")
+INTL_CO_USAGE("search")
+#undef INTL_CO_USAGE
+#endif
+
+#ifdef INTL_CO_SENSITIVITY
+INTL_CO_SENSITIVITY("base")
+INTL_CO_SENSITIVITY("accent")
+INTL_CO_SENSITIVITY("case")
+INTL_CO_SENSITIVITY("variant")
+#undef INTL_CO_SENSITIVITY
+#endif

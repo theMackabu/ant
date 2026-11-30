@@ -10,6 +10,7 @@
 #include "errors.h"
 #include "gc/roots.h"
 #include "numbers.h"
+#include "modules/intl.h"
 
 static constexpr size_t BIGINT_LIMB_SIZE = 32;
 static constexpr size_t BIGINT_DOUBLE_PRECISION = DBL_MANT_DIG;
@@ -1836,6 +1837,11 @@ static ant_value_t builtin_bigint_toString(ant_params_t) {
 static ant_value_t builtin_bigint_toLocaleString(ant_params_t) {
   ant_value_t val = bigint_this_value(js, call_this, "toLocaleString");
   if (is_err(val)) return val;
+#ifdef ANT_HAVE_INTL
+  ant_value_t locales = nargs > 0 ? args[0] : Ant_Value_Undefined;
+  ant_value_t options = nargs > 1 ? args[1] : Ant_Value_Undefined;
+  if (!Ant_Intl_NumberFormatIsDefault(js, locales, options)) return Ant_Intl_NumberToLocaleString(js, val, locales, options);
+#endif
   return bigint_to_radix_string(js, val, 10, true);
 }
 

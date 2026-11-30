@@ -150,9 +150,14 @@ struct ant_process_state {
 
 static void private_env_free(env_entry_t **table);
 static atomic_uint_fast64_t process_cwd_epoch;
+static _Atomic uint32_t process_env_changes;
 
 uint64_t process_cwd_epoch_get(void) {
   return atomic_load_explicit(&process_cwd_epoch, memory_order_acquire);
+}
+
+uint32_t process_env_generation(void) {
+  return atomic_load_explicit(&process_env_changes, memory_order_relaxed);
 }
 
 static ant_process_state_t *process_state(ant_t *js) {
@@ -1804,6 +1809,8 @@ static ant_value_t env_set(ant_t *js, ant_value_t target, const char *key, size_
   const char *current = getenv(key_str);
   bool changed = !current || strlen(current) != val_len || memcmp(current, val_str, val_len) != 0;
   bool stored = !changed || setenv(key_str, val_str, 1) == 0;
+  
+  if (changed) atomic_fetch_add_explicit(&process_env_changes, 1, memory_order_relaxed);
   ant_mutex_unlock(&env_lock);
   
   cstr_free(&buf);
@@ -1832,6 +1839,8 @@ static ant_value_t env_del(ant_t *js, ant_value_t target, const char *key, size_
   
   ant_mutex_lock(&env_lock);
   unsetenv(key_str);
+  atomic_fetch_add_explicit(&process_env_changes, 1, memory_order_relaxed);
+  
   ant_mutex_unlock(&env_lock);
   cstr_free(&buf);
   

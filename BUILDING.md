@@ -127,6 +127,8 @@ so everything shares a single size-optimized standard library. It carries:
 
 - the Temporal API (`temporal_capi` 0.2.6 and `temporal_rs` 0.2.6)
 - the legacy `TextDecoder` encodings (`encoding_c` and `encoding_rs`)
+- `Intl`, on ICU4X 2.2 components with compressed English locale data
+  (`src/rust/src/intl`)
 - the sandbox device models in `src/rust/src/sandbox`: virtio devices, PCI
   routing, NAT and the 9p server
 
@@ -160,8 +162,23 @@ UTF-8, UTF-16, windows-1252, and ISO-8859-2 only. To build without the Rust
 dependencies, configure Meson with:
 
 ```bash
-meson setup build -Dtemporal=disabled -Dencoding_rs=disabled
+meson setup build -Dtemporal=disabled -Dencoding_rs=disabled -Dintl=disabled
 ```
+
+Without `intl` there is no `Intl` global, and the `toLocale*` methods fall back
+to locale-independent output. With `intl` but without `temporal`,
+`Intl.DateTimeFormat` only knows UTC and fixed-offset time zones.
+
+With `intl` enabled, the Rust build script generates English ICU4X blobs
+for the markers in `src/rust/src/intl/markers.rs` and compresses them with
+Brotli in Cargo's build output directory. Ant decompresses each group on
+first use and shares the decoded records across isolates.
+
+The first build downloads and verifies the three upstream archives pinned
+in `src/rust/intl/sources.json` and caches them under `.cache/intl-sources/`.
+For an offline build, set `ANT_INTL_SOURCE_DIR` to a directory containing
+`cldr.zip`, `icuexport.zip` and `tzdb.tar.gz` with the listed checksums.
+The Nix package supplies these files as fixed inputs.
 
 On Linux and Apple Silicon macOS the Rust toolchain is still used for the
 sandbox code; other targets then build without Rust at all.
@@ -532,6 +549,7 @@ Configure options are set via `meson setup` or `meson configure`:
 | `static_link`       | boolean | `false`    | Statically link the final binary                         |
 | `ssl`               | combo   | `bundled`  | `bundled` BoringSSL or `system` OpenSSL 3+ (pkg-config)  |
 | `temporal`          | feature | `enabled`  | Build the Temporal API using the hermetic Rust toolchain |
+| `intl`              | feature | `enabled`  | Build `Intl` on ICU4X with English locale data           |
 | `pgo`               | feature | `auto`     | Use matching `meson/pgo/profiles/*.profdata` profiles    |
 | `pgo_profile`       | string  | (empty)    | Override the merged LLVM profile path                  |
 | `runtime_binary`    | feature | `auto`     | Tooling-free `ant-runtime` used by `ant compile`         |

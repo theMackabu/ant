@@ -1,4 +1,10 @@
+#[cfg(feature = "intl")]
+#[path = "intl/generate.rs"]
+mod intl_data;
+
 fn main() {
+  #[cfg(feature = "intl")]
+  intl_data::generate().expect("generate English ICU4X data");
   println!("cargo:rerun-if-changed=src/sandbox");
   println!("cargo:rerun-if-changed=cbindgen.toml");
   println!("cargo:rerun-if-env-changed=ANT_SANDBOX_HEADER");

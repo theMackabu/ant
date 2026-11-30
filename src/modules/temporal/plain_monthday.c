@@ -1,4 +1,3 @@
-#include "modules/temporal.h"
 #include "cfunc.h"
 
 #ifdef ANT_HAVE_TEMPORAL
@@ -172,7 +171,7 @@ void temporal_init_plain_monthday(ant_t *js, ant_value_t temporal) {
   TEMPORAL_GETTER(js, proto, "monthCode", temporal_plain_monthday_get_month_code);
   TEMPORAL_METHOD(js, proto, "equals", temporal_plain_monthday_equals, 1);
   TEMPORAL_METHOD(js, proto, "toJSON", temporal_plain_monthday_to_string_default, 0);
-  TEMPORAL_METHOD(js, proto, "toLocaleString", temporal_plain_monthday_to_string_default, 0);
+  temporal_define_to_locale_string(js, proto, TEMPORAL_PLAIN_MONTHDAY_TAG, temporal_plain_monthday_to_string_default);
   TEMPORAL_METHOD(js, proto, "toPlainDate", temporal_plain_monthday_to_plain_date, 1);
   TEMPORAL_METHOD(js, proto, "toString", temporal_plain_monthday_to_string, 0);
   TEMPORAL_METHOD(js, proto, "valueOf", temporal_plain_monthday_value_of, 0);

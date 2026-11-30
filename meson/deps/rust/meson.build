@@ -4,17 +4,19 @@ rust_sandbox_include = []
 
 temporal_opt = get_option('temporal')
 encoding_rs_opt = get_option('encoding_rs')
+intl_opt = get_option('intl')
 
 rust_want_temporal = temporal_opt.allowed()
 rust_want_encoding = encoding_rs_opt.allowed()
+rust_want_intl = intl_opt.allowed()
 
 rust_want_sandbox = sandbox_supported and (darwin_hvf_supported or host_machine.system() == 'linux')
 rust_want_sandbox_wire = sandbox_supported
 
-if rust_want_temporal or rust_want_encoding or rust_want_sandbox or rust_want_sandbox_wire
+if rust_want_temporal or rust_want_encoding or rust_want_intl or rust_want_sandbox or rust_want_sandbox_wire
   temporal_capi_project = subproject(
     'temporal_capi',
-    required: temporal_opt.enabled() or encoding_rs_opt.enabled() or rust_want_sandbox,
+    required: temporal_opt.enabled() or encoding_rs_opt.enabled() or intl_opt.enabled() or rust_want_sandbox,
   )
   if temporal_capi_project.found()
     temporal_capi_source = temporal_capi_project.get_variable('temporal_capi_source_dir')
@@ -93,6 +95,9 @@ if rust_want_temporal or rust_want_encoding or rust_want_sandbox or rust_want_sa
     if rust_want_encoding
       rust_features += 'encoding'
     endif
+    if rust_want_intl
+      rust_features += 'intl'
+    endif
     if rust_want_sandbox
       rust_features += 'sandbox'
     elif rust_want_sandbox_wire
@@ -136,6 +141,9 @@ if rust_want_temporal or rust_want_encoding or rust_want_sandbox or rust_want_sa
     endif
     if rust_want_encoding
       ant_deps += [declare_dependency(compile_args: ['-DANT_HAVE_ENCODING_RS=1'])]
+    endif
+    if rust_want_intl
+      ant_deps += [declare_dependency(compile_args: ['-DANT_HAVE_INTL=1'])]
     endif
     rust_link_deps += [declare_dependency(link_with: rust_lib[0])]
     if rust_want_sandbox

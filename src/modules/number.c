@@ -469,15 +469,16 @@ ant_value_t builtin_number_toLocaleString(ant_params_t) {
   if (vtype(num) != kTypeNumber) return js_mkerr(js, "toLocaleString called on non-number");
 
   ant_number_locale_t format = ANT_NUMBER_LOCALE_DEFAULT;
-  if (nargs > 0 && vtype(args[0]) != kTypeUndefined) {
-    ant_value_t locale = Ant_Intl_ResolveLocale(js, args[0]);
-    if (is_err(locale)) return locale;
-  }
-  
+#ifdef ANT_HAVE_INTL
+  ant_value_t locales = nargs > 0 ? args[0] : Ant_Value_Undefined;
+  ant_value_t options = nargs > 1 ? args[1] : Ant_Value_Undefined;
+  if (!Ant_Intl_NumberFormatIsDefault(js, locales, options)) return Ant_Intl_NumberToLocaleString(js, num, locales, options);
+#else
   if (nargs > 1) {
     ant_value_t status = Ant_Number_ReadLocaleOptions(js, args[1], &format);
     if (is_err(status)) return status;
   }
+#endif
 
   char buf[ANT_NUMBER_LOCALE_CHARS];
   size_t len = Ant_Number_FormatLocale(Ant_Value_AsNumberUnchecked(num), &format, buf, sizeof(buf));

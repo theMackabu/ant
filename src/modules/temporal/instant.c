@@ -1,4 +1,3 @@
-#include "modules/temporal.h"
 #include "cfunc.h"
 
 #ifdef ANT_HAVE_TEMPORAL
@@ -276,7 +275,7 @@ void temporal_init_instant(ant_t *js, ant_value_t temporal) {
   TEMPORAL_METHOD(js, proto, "subtract", temporal_instant_subtract, 1);
   TEMPORAL_METHOD(js, proto, "toString", temporal_instant_to_string, 0);
   TEMPORAL_METHOD(js, proto, "toJSON", temporal_instant_to_string_default, 0);
-  TEMPORAL_METHOD(js, proto, "toLocaleString", temporal_instant_to_string_default, 0);
+  temporal_define_to_locale_string(js, proto, TEMPORAL_INSTANT_TAG, temporal_instant_to_string_default);
   TEMPORAL_METHOD(js, proto, "toZonedDateTimeISO", temporal_instant_to_zdt_iso, 1);
   TEMPORAL_METHOD(js, proto, "until", temporal_instant_until, 1);
   TEMPORAL_METHOD(js, proto, "valueOf", temporal_instant_value_of, 0);

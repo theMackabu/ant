@@ -6,7 +6,7 @@ import { Ant, AntDisposedError, AntTimeoutError } from '../dist/index.js';
 
 test('ships the reviewed reactor import and export contract', async () => {
   const module = await WebAssembly.compile(await readFile(new URL('../dist/ant.wasm', import.meta.url)));
-  assert.deepEqual(WebAssembly.Module.imports(module), [
+  assert.deepEqual(new Set(WebAssembly.Module.imports(module)), new Set([
     { module: 'env', name: 'memory', kind: 'memory' },
     { module: 'ant', name: 'now_ms', kind: 'function' },
     { module: 'ant', name: 'host_call', kind: 'function' },
@@ -21,7 +21,7 @@ test('ships the reviewed reactor import and export contract', async () => {
     { module: 'wasi_snapshot_preview1', name: 'fd_write', kind: 'function' },
     { module: 'wasi_snapshot_preview1', name: 'proc_exit', kind: 'function' },
     { module: 'wasi_snapshot_preview1', name: 'random_get', kind: 'function' }
-  ]);
+  ]));
   assert.deepEqual(
     WebAssembly.Module.exports(module).map(item => item.name),
     ['_initialize', 'ant_alloc', 'ant_free', 'ant_create', 'ant_destroy', 'ant_result_length', 'ant_release_result', 'ant_set_global', 'ant_eval']

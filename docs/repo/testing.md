@@ -40,6 +40,16 @@ This guide keeps validation proportional to the change while still protecting ru
   opt-tier assertions in `tests/test_opt_*` run on arm64 and x86-64 macOS and
   Linux.
 
+### Intl changes in `src/modules/intl/` or `src/rust/src/intl/`
+
+- Behaviour is covered by `tests/test_intl*.cjs`; run the ones that match the
+  constructor you changed, or all of them for shared code in
+  `src/modules/intl/intl.c`.
+- `maid test_intl_rust` runs the Rust differential tests in
+  `src/rust/src/intl/tests.rs`. They compare the hand-written fast paths (the
+  ASCII collation ranks used by `src/modules/intl/collator.c` and the numeric
+  date writer) against ICU4X on random inputs; run them after touching either.
+
 ### Sandbox changes in `src/sandbox/` or `src/rust/src/sandbox/`
 
 - Device and protocol logic has Rust unit tests in

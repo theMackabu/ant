@@ -19,6 +19,7 @@ assert.throws(() => Intl.getCanonicalLocales({ get length() { throw new RangeErr
 assert.throws(() => Intl.getCanonicalLocales({ length: 1, get 0() { throw new RangeError('item'); } }), RangeError);
 assert.throws(() => Intl.getCanonicalLocales({ length: { valueOf() { throw new SyntaxError('vo'); } } }), SyntaxError);
 assert.throws(() => Intl.getCanonicalLocales({ length: 1n }), TypeError);
-assert.strictEqual(new Intl.NumberFormat('iw').resolvedOptions().locale, 'he');
+assert.strictEqual(new Intl.NumberFormat('EN-gb').resolvedOptions().locale, 'en-GB');
+assert.strictEqual(Intl.getCanonicalLocales('iw')[0], 'he');
 
 console.log('Intl canonicalize OK');

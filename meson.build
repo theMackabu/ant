@@ -102,7 +102,15 @@ if is_wasi
   subdir_done()
 endif
 
-lib_sources = files(source_groups['engine'])
+lib_sources = []
+intl_sources = []
+foreach source : source_groups['engine']
+  if source.replace('\\', '/').startswith('src/modules/intl/')
+    intl_sources += files(source)
+  else
+    lib_sources += files(source)
+  endif
+endforeach
 
 section_gc_c_args = host_machine.system() != 'darwin' ? ['-ffunction-sections', '-fdata-sections'] : []
 
@@ -131,6 +139,15 @@ if sandbox_supported
   ant_deps += [declare_dependency(compile_args: ['-DANT_HAVE_SANDBOX=1'])]
 endif
 
+libintl = static_library(
+  'ant-intl',
+  intl_sources,
+  include_directories: [include],
+  dependencies: ant_deps,
+  c_args: section_gc_c_args,
+  override_options: get_option('buildtype') == 'release' ? ['optimization=s'] : [],
+)
+
 libant = static_library(
   'ant',
   lib_sources + [
@@ -145,7 +162,7 @@ libant = static_library(
   install: true,
   include_directories: [include, sandbox_backend_include] + rust_sandbox_include,
   c_args: section_gc_c_args,
-  link_whole: sandbox_link_whole,
+  link_whole: sandbox_link_whole + [libintl],
   dependencies: ant_deps
 )
 

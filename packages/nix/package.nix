@@ -16,6 +16,8 @@
 , rustToolchain
 , runCommand
 , writeText
+, fetchurl
+, linkFarm
 , darwin ? null
 , libiconv
 , callPackage
@@ -62,8 +64,12 @@ let
     src = ../..;
     inherit cargoRoot;
     name = "ant-rust-cargo-deps";
-    hash = "sha256-ygB8sTL7R6yDH+RE7ITDbn4N75oGb9vgTOLaqPVLpuU=";
+    hash = "sha256-8ryp3LhKO+ZGQCBo0nxGzB3TNE70X0JCR9788wweVg0=";
   };
+  intlSources = linkFarm "ant-intl-sources" (lib.mapAttrsToList (name: source: {
+    inherit name;
+    path = fetchurl { inherit (source) url sha256; };
+  }) (lib.importJSON ../../src/rust/intl/sources.json));
   rustStdCargoDeps = rustPlatform.fetchCargoVendor {
     src = rustToolchain;
     cargoRoot = "lib/rustlib/src/rust/library";
@@ -153,6 +159,7 @@ antStdenv.mkDerivation (finalAttrs: {
   ] ++ pgoFlags;
 
   env = {
+    ANT_INTL_SOURCE_DIR = intlSources;
     ANT_RUST_CARGO = lib.getExe' rustToolchain "cargo";
     RUSTC = lib.getExe' rustToolchain "rustc";
     "CARGO_TARGET_${cargoEnvTarget}_LINKER" = "${antStdenv.cc}/bin/clang";

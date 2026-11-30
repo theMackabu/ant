@@ -7,10 +7,10 @@ Built to carry more than it weighs without compromising performance.
 
 ```bash
 $ ls -lh ant
--rwxr-xr-x⠀9.9M⠀ant*
+-rwxr-xr-x⠀10.32M⠀ant*
 
 # built with -Os
--rwxr-xr-x⠀5.8M⠀ant*
+-rwxr-xr-x⠀6.1M⠀ant*
 ```
 
 ## Table of contents
@@ -29,7 +29,7 @@ $ ls -lh ant
 
 |                     | Ant        | Node    | Bun    | Deno   |
 | ------------------- | ---------- | ------- | ------ | ------ |
-| Binary size         | **9.9 MB**  | ~140 MB | ~61 MB | ~77 MB |
+| Binary size         | **~10 MB** | ~140 MB | ~61 MB | ~77 MB |
 | Cold start          | **~4 ms**  | ~30 ms  | ~10 ms | ~18 ms |
 | Engine              | Ant Silver | V8      | JSC    | V8     |
 | JIT                 | ✓          | ✓       | ✓      | ✓      |
@@ -51,9 +51,9 @@ Ant targets the [WinterTC Minimum Common API](https://min-common-api.proposal.wi
 
 | Suite        | Pass rate | Notes                                     |
 | ------------ | --------- | ----------------------------------------- |
-| compat-table | **100%**  | 1511/1511 (ES1–ES5, ES6, ES2016+, ESNext) |
+| compat-table | **100%**  | 1509/1509 (ES1–ES5, ES6, ES2016+, ESNext) |
 | Temporal     | **100%**  | 4603/4603 at revision 2026-08-10          |
-| test262      | ~75%      | 40243/53578 run on 2026-10-21             |
+| test262      | ~91%      | 48874/53578 run on 2026-11-30             |
 
 ## Benchmarks
 

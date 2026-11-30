@@ -95,6 +95,13 @@ focused [runtime invariants](docs/repo/runtime-invariants.md) reference.
   replaces with `packages/wasm/src/host_stub.c`. The microtask queue lives in
   `src/modules/microtasks.c` and is shared by native and wasm builds; timers
   and immediates stay in `src/modules/timer.c`.
+- `Intl` is split in two. `src/modules/intl/` is the JS-facing glue: option
+  reading, brand checks, internal slots and `resolvedOptions`. Formatting,
+  collation, segmentation and locale canonicalization run in Rust on ICU4X
+  (`src/rust/src/intl`), behind the scalar-and-handle functions declared in
+  `include/modules/intl_icu.h`. The build generates compressed English data
+  by feature. The Rust provider inflates each group and caches typed records
+  on demand. Non-English locales resolve to the default.
 - `src/builtins/` holds the JavaScript bootstrap, bundled shims, and
   Node-compatible modules. `ant:shell` is `src/builtins/ant/shell.mjs` plus
   the parser, compiler, runtime, and built-ins in

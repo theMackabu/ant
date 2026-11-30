@@ -2824,10 +2824,16 @@ static ant_value_t array_to_locale_string_body(ant_params_t) {
 
   char static_buf[1024];
   string_builder_t sb;
+  
   string_builder_init(&sb, static_buf, sizeof(static_buf));
-
   ant_object_t *numeric_fast_arr = input_is_array ? array_obj_ptr(arr) : NULL;
-  bool default_format = (nargs < 1 || vtype(args[0]) == kTypeUndefined) && (nargs < 2 || vtype(args[1]) == kTypeUndefined);
+  
+  ant_value_t locale_args[2] = {
+    nargs > 0 ? args[0] : Ant_Value_Undefined,
+    nargs > 1 ? args[1] : Ant_Value_Undefined,
+  };
+  
+  bool default_format = vtype(locale_args[0]) == kTypeUndefined && vtype(locale_args[1]) == kTypeUndefined;
 
   bool all_fast_numbers = default_format && numeric_fast_arr && numeric_fast_arr->flags.fast_array &&
     !numeric_fast_arr->flags.may_have_holes && numeric_fast_arr->u.array.data &&
@@ -2955,7 +2961,7 @@ static ant_value_t array_to_locale_string_body(ant_params_t) {
       continue;
     }
 
-    ant_value_t localized = sv_call_value(js, method, elem, args, nargs);
+    ant_value_t localized = sv_call_value(js, method, elem, locale_args, 2);
 
     GC_ROOT_PIN(js, localized);
     if (is_err(localized)) {

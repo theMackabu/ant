@@ -14,6 +14,7 @@ const { values: args } = parseArgs({
     out: { type: 'string' },
     features: { type: 'string', default: '' },
     'header-out': { type: 'string', default: '' },
+    test: { type: 'string' },
   },
 });
 
@@ -22,7 +23,8 @@ function fail(message) {
   process.exit(1);
 }
 
-for (const name of ['crate', 'temporal-capi', 'cache', 'target', 'out']) {
+const testing = args.test !== undefined;
+for (const name of testing ? ['crate', 'temporal-capi', 'cache'] : ['crate', 'temporal-capi', 'cache', 'target', 'out']) {
   if (!args[name]) fail(`--${name} is required`);
 }
 
@@ -57,11 +59,11 @@ const cargoHome = path.join(cache, 'cargo');
 const exe = rustupHost.includes('windows') ? '.exe' : '';
 const providedCargo = process.env.ANT_RUST_CARGO;
 const cargo = providedCargo || path.join(cargoHome, 'bin', 'cargo' + exe);
-const targetDir = path.join(cache, 'target');
+const targetDir = path.join(cache, testing ? 'target-test' : 'target');
 
 const env = { ...process.env };
 env.CARGO_TARGET_DIR = targetDir;
-env.RUSTFLAGS = '-Zunstable-options -Cpanic=immediate-abort';
+if (!testing) env.RUSTFLAGS = '-Zunstable-options -Cpanic=immediate-abort';
 
 if (providedCargo) {
   try {
@@ -88,9 +90,20 @@ if (!providedCargo && !fs.existsSync(cargo)) {
   run(rustupInit, ['-y', '--quiet', '--no-modify-path', '--profile', 'minimal', '--default-toolchain', 'none'], { env });
 }
 
+const patch = ['--config', 'patch.crates-io.temporal_capi.path=' + JSON.stringify(path.resolve(args['temporal-capi']))];
+
+if (testing) {
+  const test = [...patch, 'test', '--locked'];
+  if (providedCargo) test.push('--offline');
+  if (args.features) test.push('--features', args.features);
+  if (args.test) test.push(args.test);
+  run(cargo, test, { cwd: args.crate, env });
+  process.exit(0);
+}
+
 const build = [
   '--quiet',
-  '--config', 'patch.crates-io.temporal_capi.path=' + JSON.stringify(path.resolve(args['temporal-capi'])),
+  ...patch,
   'build', '--release', '--target', args.target,
   '--locked',
   '-Zbuild-std=std,panic_abort', '-Zbuild-std-features=optimize_for_size',

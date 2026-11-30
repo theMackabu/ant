@@ -1,0 +1,14 @@
+{
+  "cldr.zip": {
+    "url": "https://github.com/unicode-org/cldr-json/releases/download/48.2.0/cldr-48.2.0-json-full.zip",
+    "sha256": "084d98b3f01454e7a2af9dbf5fb4adc7205f42a0808a9fd3ecf74ecfb116339a"
+  },
+  "icuexport.zip": {
+    "url": "https://github.com/unicode-org/icu/releases/download/release-78.1rc/icu4x-icuexportdata-78.1rc.zip",
+    "sha256": "486751335ea00fb12cb3b4d52ddefd3df9b61ff81e1546ba506d3c41cec45a54"
+  },
+  "tzdb.tar.gz": {
+    "url": "https://www.iana.org/time-zones/repository/releases/tzdata2026a.tar.gz",
+    "sha256": "77b541725937bb53bd92bd484c0b43bec8545e2d3431ee01f04ef8f2203ba2b7"
+  }
+}

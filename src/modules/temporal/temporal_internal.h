@@ -299,3 +299,5 @@ void temporal_init_now(ant_t *js, ant_value_t temporal);
 #define TEMPORAL_GETTER(js, obj, name, fn)                                               \
   js_set_getter_desc((js), (obj), (name), sizeof(name) - 1,                              \
   temporal_make_function((js), (fn), "get " name, sizeof("get " name) - 1, 0), JS_DESC_C)
+
+void temporal_define_to_locale_string(ant_t *js, ant_value_t proto, uint32_t tag, ant_cfunc_t to_string);

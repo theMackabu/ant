@@ -19,8 +19,10 @@
 #include "ascii.h"
 #include "internal.h"
 #include "errors.h"
-#include "silver/call.h"
+#include "silver/vm.h"
 #include "modules/date.h"
+#include "modules/process.h"
+#include "modules/intl.h"
 
 static const int month_days[] = {
   31, 28, 31, 30, 31, 30,
@@ -963,18 +965,49 @@ static ant_value_t builtin_Date_toTimeString(ant_params_t) {
   return get_date_string(js, call_this, kSpec);
 }
 
+int Ant_Date_LocalOffsetSeconds(int64_t time_ms) {
+  return -get_timezone_offset(time_ms) * 60;
+}
+
 static ant_value_t builtin_Date_toLocaleString(ant_params_t) {
   static const date_string_spec_t kSpec = {DATE_STRING_FMT_LOCALE, DATE_STRING_PART_ALL};
+#ifdef ANT_HAVE_INTL
+  double time;
+  ant_value_t err;
+  if (!date_this_time_value(js, call_this, &time, &err)) return err;
+  if (time == time) return Ant_Intl_DateToLocaleString(
+    js, time, nargs > 0 ? args[0] : Ant_Value_Undefined, 
+    nargs > 1 ? args[1] : Ant_Value_Undefined, 0
+  );
+#endif
   return get_date_string(js, call_this, kSpec);
 }
 
 static ant_value_t builtin_Date_toLocaleDateString(ant_params_t) {
   static const date_string_spec_t kSpec = {DATE_STRING_FMT_LOCALE, DATE_STRING_PART_DATE};
+#ifdef ANT_HAVE_INTL
+  double time;
+  ant_value_t err;
+  if (!date_this_time_value(js, call_this, &time, &err)) return err;
+  if (time == time) return Ant_Intl_DateToLocaleString(
+    js, time, nargs > 0 ? args[0] : Ant_Value_Undefined, 
+    nargs > 1 ? args[1] : Ant_Value_Undefined, 1
+  );
+#endif
   return get_date_string(js, call_this, kSpec);
 }
 
 static ant_value_t builtin_Date_toLocaleTimeString(ant_params_t) {
   static const date_string_spec_t kSpec = {DATE_STRING_FMT_LOCALE, DATE_STRING_PART_TIME};
+#ifdef ANT_HAVE_INTL
+  double time;
+  ant_value_t err;
+  if (!date_this_time_value(js, call_this, &time, &err)) return err;
+  if (time == time) return Ant_Intl_DateToLocaleString(
+    js, time, nargs > 0 ? args[0] : Ant_Value_Undefined, 
+    nargs > 1 ? args[1] : Ant_Value_Undefined, 2
+  );
+#endif
   return get_date_string(js, call_this, kSpec);
 }
 

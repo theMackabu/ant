@@ -19,6 +19,7 @@ void esm_export_star_finish(ant_t *js) {}
 void esm_predeclare_exports(ant_t *js, sv_ast_t *program, ant_value_t ns) {}
 void emit_process_event(ant_t *js, const char *event_type, ant_value_t *args, int nargs) {}
 void process_exit_with(ant_t *js, int status) { exit(status); }
+uint32_t process_env_generation(void) { return 0; }
 
 bool process_has_event_listeners(ant_t *js, const char *event_type) { return false; }
 bool process_report_uncaught_exception(ant_t *js) { return false; }
