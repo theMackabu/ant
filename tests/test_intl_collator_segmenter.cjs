@@ -56,4 +56,30 @@ assert.deepStrictEqual(new Intl.Segmenter('en', { granularity: 'word' }).resolve
 assert.throws(() => Intl.Segmenter('en'), TypeError);
 assert.throws(() => new Intl.Segmenter('en', { granularity: 'line' }), RangeError);
 
+const lazyWords = new Intl.Segmenter('en', { granularity: 'word' });
+const wordsOf = text => [...lazyWords.segment(text)].map(part => [part.segment, part.index, part.isWordLike]);
+assert.deepStrictEqual(wordsOf('e\u0301 x'), [['e\u0301', 0, true], [' ', 2, false], ['x', 3, true]]);
+assert.deepStrictEqual(wordsOf('a_b _ 3.5'), [['a_b', 0, true], [' ', 3, false], ['_', 4, false], [' ', 5, false], ['3.5', 6, true]]);
+assert.deepStrictEqual(wordsOf('x\ud800y'), [['x', 0, true], ['\ud800', 1, false], ['y', 2, true]]);
+assert.deepStrictEqual(wordsOf('\u{1f469}\u200d\u{1f469} hi'), [['\u{1f469}\u200d\u{1f469}', 0, false], [' ', 5, false], ['hi', 6, true]]);
+assert.deepStrictEqual(wordsOf(''), []);
+
+const revisited = lazyWords.segment('hello brave new world');
+const at = index => { const found = revisited.containing(index); return found && [found.segment, found.index]; };
+assert.deepStrictEqual([0, 5, 6, 20, 12, 3, 16].map(at), [['hello', 0], [' ', 5], ['brave', 6], ['world', 16], ['new', 12], ['hello', 0], ['world', 16]]);
+assert.deepStrictEqual([21, -1, 100, Infinity].map(at), [undefined, undefined, undefined, undefined]);
+assert.deepStrictEqual(at(NaN), ['hello', 0]);
+
+const first = revisited[Symbol.iterator](), second = revisited[Symbol.iterator]();
+assert.strictEqual(first.next().value.segment, 'hello');
+assert.strictEqual(first.next().value.segment, ' ');
+assert.strictEqual(second.next().value.segment, 'hello');
+assert.strictEqual(at(16)[0], 'world');
+assert.strictEqual(first.next().value.segment, 'brave');
+
+const lazySentences = [...new Intl.Segmenter('en', { granularity: 'sentence' }).segment('Hi there. How are you? Fine!')];
+assert.deepStrictEqual(lazySentences.map(part => [part.segment, part.index]), [['Hi there. ', 0], ['How are you? ', 10], ['Fine!', 23]]);
+const lazyClusters = [...new Intl.Segmenter('en').segment('a\u{1f469}\u200d\u{1f469}e\u0301\ud800')];
+assert.deepStrictEqual(lazyClusters.map(part => [part.segment.length, part.index]), [[1, 0], [5, 1], [2, 6], [1, 8]]);
+
 console.log('PASS Intl.Collator and Intl.Segmenter');

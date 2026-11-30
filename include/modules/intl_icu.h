@@ -56,7 +56,17 @@ ant_intl_out_t *ant_intl_case_map(const char *tag, size_t len, bool upper, const
 ant_intl_out_t *ant_intl_time_zones(void);
 ant_intl_out_t *ant_intl_region_time_zones(const char *region, size_t region_len);
 ant_intl_out_t *ant_intl_time_zone_normalize(const char *id, size_t len, bool canonical);
-ant_intl_out_t *ant_intl_segment(uint8_t granularity, const char *text, size_t len);
+
+enum {
+  ANT_INTL_SEGMENT_START = 0,
+  ANT_INTL_SEGMENT_END,
+  ANT_INTL_SEGMENT_UNITS_BEFORE,
+  ANT_INTL_SEGMENT_UNITS,
+  ANT_INTL_SEGMENT_WORD_LIKE,
+  ANT_INTL_SEGMENT_FIELDS,
+};
+
+bool ant_intl_segment_seek(uint8_t granularity, const char *text, size_t len, uint64_t target, uint64_t *found);
 ant_intl_out_t *ant_intl_list_format(const char *locale, size_t locale_len, uint8_t type, uint8_t style, const char *const *items, const size_t *lens, size_t count);
 
 ant_intl_out_t *ant_intl_datetime_format(
