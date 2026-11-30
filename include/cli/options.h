@@ -9,6 +9,7 @@ typedef struct ant_cli_args ant_cli_args_t;
 typedef struct {
   int argc;
   char **argv;
+  int lead;
 } ant_argv_t;
 
 typedef struct {
@@ -16,7 +17,9 @@ typedef struct {
   char **argv;
   int original_argc;
   char **original_argv;
+  
   ant_argv_t script_tail;
+  ant_argv_t exec_args;
 
   ant_inspector_options_t inspector;
   bool sandbox_daemon;

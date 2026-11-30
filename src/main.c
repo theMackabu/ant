@@ -129,7 +129,7 @@ static bool plan_run(const ant_cli_t *cli, run_plan_t *plan, int *exit_code) {
     if (!ant_cli_daemon_prepare(&plan->sandbox)) return false;
     bool run = plan->sandbox.mode == ANT_SANDBOX_REQUEST_RUN;
     plan->module_file = run ? plan->sandbox.entry : NULL;
-    if (run) plan->script_tail = (ant_argv_t){ plan->sandbox.argc, plan->sandbox.argv };
+    if (run) plan->script_tail = (ant_argv_t){ .argc = plan->sandbox.argc, .argv = plan->sandbox.argv };
   }
 #endif
 
@@ -140,12 +140,15 @@ static ant_argv_t process_argv(const ant_cli_t *cli, const run_plan_t *plan) {
   const char *argv0 = cli->argv[0];
   switch (plan->mode) {
   case RUN_PKG:
-    return (ant_argv_t){ plan->pkg.argc, plan->pkg.argv };
+    return (ant_argv_t){ plan->pkg.argc, plan->pkg.argv, 2 };
   case RUN_EVAL:
-  case RUN_STDIN:
-    return ant_entry_process_argv(argv0, cli->file_count > 0 ? cli->files[0] : NULL, false, plan->script_tail);
+  case RUN_STDIN: {
+    ant_argv_t out = ant_entry_process_argv(argv0, cli->file_count > 0 ? cli->files[0] : NULL, false, plan->script_tail);
+    if (plan->mode == RUN_EVAL) out.lead = 1;
+    return out;
+  }
   case RUN_REPL:
-    return ant_entry_process_argv(argv0, NULL, false, (ant_argv_t){ 0, NULL });
+    return ant_entry_process_argv(argv0, NULL, false, (ant_argv_t){ .argc = 0 });
   case RUN_FILES:
   case RUN_SANDBOX:
     break;
@@ -232,6 +235,11 @@ static int run_runtime(const ant_cli_t *cli, run_plan_t *plan, bool crash_report
   ant_runtime_init(js, proc.argc, proc.argv, cli->localstorage_file);
 
   if (cli->web_compat) js->runtime.flags |= ANT_RUNTIME_WEB_COMPAT;
+  js->runtime.argv_lead = proc.lead;
+  if (plan->mode != RUN_SANDBOX) {
+    js->runtime.exec_argc = cli->exec_args.argc;
+    js->runtime.exec_argv = cli->exec_args.argv;
+  }
   if (cli->location) js->runtime.location = cli->location;
 #ifdef ANT_HAVE_SANDBOX
   if (plan->mode == RUN_SANDBOX) ant_cli_daemon_terminal(js, &plan->sandbox);

@@ -38,7 +38,7 @@ ant_argv_t ant_entry_process_argv(const char *argv0, const char *first, bool res
   for (int i = 0; i < tail.argc; i++) out[lead + i] = tail.argv[i];
   out[total] = NULL;
 
-  return (ant_argv_t){ total, out };
+  return (ant_argv_t){ total, out, lead };
 }
 
 static ant_value_t set_commonjs_globals(ant_t *js, const char *tag) {

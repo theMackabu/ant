@@ -288,7 +288,7 @@ static ant_argv_t split_script_args(int *argc, char **argv) {
   for (int i = 1; i < *argc; i++) {
     if (strcmp(argv[i], "--") == 0) {
       int script = has_code || i + 1 >= *argc ? 0 : 1;
-      ant_argv_t tail = { *argc - i - 1 - script, argv + i + 1 + script };
+      ant_argv_t tail = { .argc = *argc - i - 1 - script, .argv = argv + i + 1 + script };
       *argc = script ? i + 2 : i;
       return tail;
     }
@@ -299,12 +299,25 @@ static ant_argv_t split_script_args(int *argc, char **argv) {
       continue;
     }
 
-    ant_argv_t tail = { *argc - i - 1, argv + i + 1 };
+    ant_argv_t tail = { .argc = *argc - i - 1, .argv = argv + i + 1 };
     *argc = i + 1;
     return tail;
   }
 
-  return (ant_argv_t){ 0, NULL };
+  return (ant_argv_t){ .argc = 0 };
+}
+
+static ant_argv_t split_exec_args(int argc, char **argv) {
+  int end = 1;
+
+  while (end < argc && !is_positional(argv[end]) && strcmp(argv[end], "--") != 0) {
+    const char *arg = argv[end++];
+    if (end >= argc) break;
+    if (is_valued_flag(arg)) end++;
+    else if (is_print_flag(arg) && is_positional(argv[end]) && strcmp(argv[end], "-") != 0) end++;
+  }
+
+  return (ant_argv_t){ .argc = end - 1, .argv = argv + 1 };
 }
 
 static void print_help(ant_cli_args_t *args) {
@@ -391,10 +404,13 @@ bool ant_cli_parse(ant_cli_t *cli, int argc, char **argv, const char *env_option
     .original_argv = argv,
     .inspector = { .host = "127.0.0.1", .port = 9229 },
   };
+  
   *exit_code = EXIT_FAILURE;
-
   cli->antx_argv = pkg_antx_argv(&argc, argv);
+  
   if (cli->antx_argv) argv = cli->antx_argv;
+  cli->exec_args = split_exec_args(argc, argv);
+  
   argv = prepend_env_options(cli, &argc, argv, env_options);
   if (!filter_global_flags(cli, argc, argv)) return false;
 

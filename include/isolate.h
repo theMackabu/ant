@@ -662,9 +662,12 @@ struct ant_isolate_t {
 
   struct {
     char **argv;
+    char **exec_argv;
     const char *ls_fp;
     const char *location;
     int argc;
+    int argv_lead;
+    int exec_argc;
     int pid;
     uint32_t flags;
   } runtime;

@@ -2441,8 +2441,14 @@ void init_process_module(ant_t *js) {
   );
 
   js_set(js, process_obj, "argv", argv_arr);
-  js_set(js, process_obj, "execArgv", Ant_Array_Create(js));
+  ant_value_t exec_argv_arr = Ant_Array_Create(js);
   
+  for (int i = 0; i < js->runtime.exec_argc; i++) js_arr_push(
+    js, exec_argv_arr,
+    js_mkstr_wtf8_lossy(js, js->runtime.exec_argv[i], strlen(js->runtime.exec_argv[i]))
+  );
+
+  js_set(js, process_obj, "execArgv", exec_argv_arr);
   js_set(js, process_obj, "argv0", js->runtime.argc > 0 
     ? js_mkstr_wtf8_lossy(js, js->runtime.argv[0], strlen(js->runtime.argv[0])) 
     : js_mkstr(js, "ant", 3)
