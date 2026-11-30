@@ -206,6 +206,11 @@ static ant_value_t regexp_escape_source(ant_t *js, ant_value_t pattern) {
   return escaped;
 }
 
+static ant_value_t regexp_text(ant_t *js, ant_value_t value) {
+  if (vtype(value) == kTypeUndefined) return js_mkstr(js, "", 0);
+  return vtype(value) == kTypeString ? value : js_tostring_val(js, value);
+}
+
 ant_value_t builtin_RegExp(ant_params_t) {
   bool pattern_is_regexp = false;
   if (nargs > 0) {
@@ -238,44 +243,25 @@ ant_value_t builtin_RegExp(ant_params_t) {
     js_set_slot(regexp_obj, SLOT_CTOR, call_new_target);
   }
 
-  ant_value_t pattern = js_mkstr(js, "", 0);
-  ant_value_t flags = js_mkstr(js, "", 0);
-  if (nargs > 0) {
-    if (regexp_has_internal_slots(js, args[0])) {
-      ant_value_t original = js_get_slot(args[0], SLOT_DATA);
-      if (vtype(original) == kTypeString) pattern = original;
-      if (nargs >= 2 && vtype(args[1]) != kTypeUndefined) flags = js_tostring_val(js, args[1]);
-      else {
-        ant_value_t original_flags = regexp_flags_value(js, args[0]);
-        if (vtype(original_flags) == kTypeString) flags = original_flags;
-      }
-      if (is_err(flags)) return flags;
-    } else if (pattern_is_regexp) {
-      ant_value_t src = js_getprop_fallback(js, args[0], "source");
-      if (is_err(src)) return src;
-      pattern = js_tostring_val(js, src);
-      if (is_err(pattern)) return pattern;
-      if (nargs >= 2 && vtype(args[1]) != kTypeUndefined) {
-        flags = js_tostring_val(js, args[1]);
-      } else {
-        ant_value_t fl = js_getprop_fallback(js, args[0], "flags");
-        if (is_err(fl)) return fl;
-        flags = js_tostring_val(js, fl);
-      }
-      if (is_err(flags)) return flags;
-    } else {
-      if (vtype(args[0]) == kTypeString) pattern = args[0];
-      else if (vtype(args[0]) != kTypeUndefined) {
-        ant_value_t s = js_tostring_val(js, args[0]);
-        if (is_err(s)) return s;
-        pattern = s;
-      }
-      if (nargs > 1 && vtype(args[1]) != kTypeUndefined) {
-        flags = vtype(args[1]) == kTypeString ? args[1] : js_tostring_val(js, args[1]);
-        if (is_err(flags)) return flags;
-      }
-    }
+  ant_value_t source = nargs > 0 ? args[0] : Ant_Value_Undefined;
+  ant_value_t requested_flags = nargs > 1 ? args[1] : Ant_Value_Undefined;
+  bool inherit_flags = vtype(requested_flags) == kTypeUndefined;
+
+  if (nargs > 0 && regexp_has_internal_slots(js, args[0])) {
+    source = js_get_slot(args[0], SLOT_DATA);
+    if (inherit_flags) requested_flags = regexp_flags_value(js, args[0]);
+  } else if (pattern_is_regexp) {
+    source = js_getprop_fallback(js, args[0], "source");
+    if (is_err(source)) return source;
+    if (inherit_flags) requested_flags = js_getprop_fallback(js, args[0], "flags");
   }
+  if (is_err(requested_flags)) return requested_flags;
+
+  ant_value_t pattern = regexp_text(js, source);
+  if (is_err(pattern)) return pattern;
+  
+  ant_value_t flags = regexp_text(js, requested_flags);
+  if (is_err(flags)) return flags;
 
   ant_value_t flags_error = regexp_check_flags(js, flags);
   if (is_err(flags_error)) return flags_error;
