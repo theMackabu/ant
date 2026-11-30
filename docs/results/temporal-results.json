@@ -8,6 +8,11 @@
     "revision": "3655e7464de3d52643ecddd4b5f9f4f3e7f62398",
     "revision_date": "2026-08-10"
   },
+  "runner": {
+    "repository": "https://github.com/ivankra/javascript-zoo.git",
+    "revision": "a17d4e0aabe52719fab1074f4b566d16d08a563c",
+    "revision_date": "2026-05-27"
+  },
   "summary": {
     "all": {"passed": 4603, "pass_percent": 100.0},
     "esnext": {"passed": 4603, "pass_percent": 100.0},
@@ -312,9 +317,9 @@
     "assert.js": "PASS",
     "async": "PASS",
     "eval": "PASS",
-    "global-scope": "ReferenceError: 'print' is not defined",
+    "global-scope": "PASS",
     "globalThis": "PASS",
-    "indirect-eval": "ReferenceError: 'print' is not defined",
+    "indirect-eval": "PASS",
     "module-export": "PASS",
     "module-import": "PASS",
     "negative": "PASS",
@@ -324,34 +329,34 @@
     "strict": "PASS"
   },
   "rusage": {
-    "started_at": "2026-09-21 17:33:31 UTC",
-    "duration_sec": 8.366,
-    "total_user_sec": 32.963,
-    "total_sys_sec": 21.778,
-    "peak_rss_mb": 19120.0,
+    "started_at": "2026-11-30 21:50:37 UTC",
+    "duration_sec": 6.267,
+    "total_user_sec": 27.168,
+    "total_sys_sec": 23.215,
+    "peak_rss_mb": 12448.0,
     "run_duration_sec": {
-      "test/built-ins/Temporal/PlainMonthDay/from/options-invalid.strict.js": 0.113,
-      "test/built-ins/Temporal/PlainMonthDay/prototype/equals/argument-string-multiple-calendar.sloppy.js": 0.104,
-      "test/built-ins/Temporal/Duration/prototype/round/relativeto-propertybag-timezone-string-leap-second.sloppy.js": 0.088,
-      "test/built-ins/Temporal/Instant/prototype/since/float64-representable-integer.sloppy.js": 0.075,
-      "test/built-ins/Temporal/PlainMonthDay/prototype/with/options-read-before-algorithmic-validation.sloppy.js": 0.073,
-      "test/built-ins/Temporal/PlainDateTime/prototype/add/options-undefined.sloppy.js": 0.066,
-      "test/built-ins/Temporal/Instant/prototype/toString/timezone-string.strict.js": 0.066,
-      "test/built-ins/Temporal/PlainYearMonth/prototype/until/branding.sloppy.js": 0.065,
-      "test/built-ins/Temporal/PlainDateTime/prototype/until/roundingmode-half-boundary.strict.js": 0.065,
-      "test/built-ins/Temporal/PlainMonthDay/prototype/toString/order-of-operations.strict.js": 0.062
+      "test/built-ins/Temporal/Duration/prototype/total/options-wrong-type.sloppy.js": 0.093,
+      "test/built-ins/Temporal/Duration/prototype/round/roundingmode-undefined.sloppy.js": 0.09,
+      "test/built-ins/Temporal/Duration/from/string-with-skipped-units.strict.js": 0.087,
+      "test/built-ins/Temporal/Duration/prototype/round/relativeto-string-wrong-offset.strict.js": 0.081,
+      "test/built-ins/Temporal/Duration/prototype/toString/roundingmode-ceil.sloppy.js": 0.074,
+      "test/built-ins/Temporal/Instant/prototype/equals/argument-string-too-many-decimals.sloppy.js": 0.072,
+      "test/built-ins/Temporal/Instant/prototype/round/rounding-increments.strict.js": 0.071,
+      "test/built-ins/Temporal/PlainMonthDay/prototype/toJSON/basic.sloppy.js": 0.066,
+      "test/built-ins/Temporal/Instant/prototype/toZonedDateTimeISO/name.strict.js": 0.064,
+      "test/built-ins/Temporal/Instant/prototype/add/subclassing-ignored.strict.js": 0.061
     },
     "run_rss_mb": {
-      "test/built-ins/Temporal/ZonedDateTime/prototype/since/roundingmode-half-boundary.sloppy.js": 19120.0,
-      "test/built-ins/Temporal/ZonedDateTime/prototype/since/roundingmode-half-boundary.strict.js": 19120.0,
-      "test/built-ins/Temporal/ZonedDateTime/prototype/subtract/casts-argument.sloppy.js": 19120.0,
-      "test/built-ins/Temporal/ZonedDateTime/prototype/subtract/casts-argument.strict.js": 19120.0,
-      "test/built-ins/Temporal/ZonedDateTime/prototype/subtract/order-of-operations.sloppy.js": 19120.0,
-      "test/built-ins/Temporal/ZonedDateTime/prototype/subtract/order-of-operations.strict.js": 19120.0,
-      "test/built-ins/Temporal/ZonedDateTime/prototype/timeZoneId/basic.sloppy.js": 19120.0,
-      "test/built-ins/Temporal/ZonedDateTime/prototype/timeZoneId/basic.strict.js": 19120.0,
-      "test/built-ins/Temporal/ZonedDateTime/prototype/toJSON/balance-negative-time-units.sloppy.js": 19120.0,
-      "test/built-ins/Temporal/ZonedDateTime/prototype/toJSON/balance-negative-time-units.strict.js": 19120.0
+      "test/built-ins/Temporal/ZonedDateTime/prototype/since/same-epoch-nanoseconds.sloppy.js": 12448.0,
+      "test/built-ins/Temporal/ZonedDateTime/prototype/since/same-epoch-nanoseconds.strict.js": 12448.0,
+      "test/built-ins/Temporal/ZonedDateTime/prototype/subtract/argument-mixed-sign.sloppy.js": 12448.0,
+      "test/built-ins/Temporal/ZonedDateTime/prototype/subtract/argument-mixed-sign.strict.js": 12448.0,
+      "test/built-ins/Temporal/ZonedDateTime/prototype/subtract/name.sloppy.js": 12448.0,
+      "test/built-ins/Temporal/ZonedDateTime/prototype/subtract/name.strict.js": 12448.0,
+      "test/built-ins/Temporal/ZonedDateTime/prototype/subtract/subtract-large-subseconds.sloppy.js": 12448.0,
+      "test/built-ins/Temporal/ZonedDateTime/prototype/subtract/subtract-large-subseconds.strict.js": 12448.0,
+      "test/built-ins/Temporal/ZonedDateTime/prototype/toJSON/balance-negative-time-units.sloppy.js": 12448.0,
+      "test/built-ins/Temporal/ZonedDateTime/prototype/toJSON/balance-negative-time-units.strict.js": 12448.0
     }
   },
   "tests": {
