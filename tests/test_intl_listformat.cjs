@@ -32,4 +32,10 @@ assert.throws(() => new Intl.ListFormat('en', { type: 'bogus' }), RangeError);
 assert.throws(() => new Intl.ListFormat('en', null), TypeError);
 assert.throws(() => Intl.ListFormat.prototype.format.call({}, []), TypeError);
 
+const withEmpty = new Intl.ListFormat('en').formatToParts(['', 'B']);
+assert.strictEqual(withEmpty.map(part => part.value).join(''), new Intl.ListFormat('en').format(['', 'B']));
+assert.deepStrictEqual(withEmpty.filter(part => part.type === 'element').map(part => part.value), ['B']);
+assert.strictEqual(new Intl.ListFormat('en-GB').format(['A', 'B', 'C']), 'A, B and C');
+assert.strictEqual(new Intl.ListFormat('en-US').format(['A', 'B', 'C']), 'A, B, and C');
+
 console.log('PASS Intl.ListFormat');

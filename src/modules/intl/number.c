@@ -1,5 +1,6 @@
 #ifdef ANT_HAVE_INTL
 #include "intl_internal.h"
+#include "numbers.h"
 
 #include <math.h>
 
@@ -450,9 +451,9 @@ static ant_value_t nf_text(ant_t *js, ant_value_t value) {
   if (type == kTypeString) {
     size_t len = 0;
     const char *text = js_getstr(js, prim, &len);
-    size_t start = 0, end = len;
-    while (start < end && (unsigned char)text[start] <= ' ') start++;
-    while (end > start && (unsigned char)text[end - 1] <= ' ') end--;
+    size_t start = 0, end = len, trimmed;
+    while (start < end && (trimmed = ant_js_trim_prefix_len(text + start, end - start))) start += trimmed;
+    while (end > start && (trimmed = ant_js_trim_suffix_len(text + start, end - start))) end -= trimmed;
 
     bool decimal = end > start, digits = false;
     size_t i = start;
@@ -467,6 +468,12 @@ static ant_value_t nf_text(ant_t *js, ant_value_t value) {
       if (is_err(number)) return number;
       double parsed = Ant_Value_AsNumberUnchecked(number);
       if (parsed == parsed && isfinite(parsed)) return js_mkstr(js, text + start, end - start);
+    }
+
+    char radix = end - start > 2 && text[start] == '0' ? (char)(text[start + 1] | 0x20) : 0;
+    if (radix == 'x' || radix == 'o' || radix == 'b') {
+      ant_value_t exact = bigint_from_string_literal(js, prim);
+      if (vtype(exact) == kTypeBigInt) return js_tostring_val(js, exact);
     }
   }
 

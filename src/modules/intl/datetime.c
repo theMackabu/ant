@@ -9,9 +9,9 @@
 
 #ifdef ANT_HAVE_TEMPORAL
 #include "../temporal/temporal_internal.h"
+#endif
 
 _Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
-#endif
 
 enum { DT_ANY = 0, DT_DATE, DT_TIME, DT_YEAR_MONTH, DT_MONTH_DAY };
 enum { DT_HOT_LOCALE = 0, DT_HOT_ZONE, DT_HOT_BITS, DT_HOT_EXPLICIT, DT_HOT_MODE };
@@ -144,7 +144,9 @@ static ant_value_t dt_resolve_zone(ant_t *js, ant_value_t options, ant_value_t s
   }
   if (vtype(zone) == kTypeUndefined) {
     js_set(js, state, "zone", dt_system_zone(js));
+#ifndef ANT_HAVE_TEMPORAL
     js_set(js, state, "system", Ant_Value_True);
+#endif
     return Ant_Value_Undefined;
   }
 
@@ -165,7 +167,12 @@ static ant_value_t dt_resolve_zone(ant_t *js, ant_value_t options, ant_value_t s
 
   ant_intl_out_t *out = ant_intl_time_zone_normalize(text, len, false);
   if (!out) return js_mkerr_typed(js, JS_ERR_RANGE, "Invalid time zone specified: %.*s", (int)len, text);
-  js_set(js, state, "zone", intl_out_take(js, out));
+  ant_value_t normalized = intl_out_take(js, out);
+#ifndef ANT_HAVE_TEMPORAL
+  if (!intl_str_is(js, normalized, "UTC"))
+    return js_mkerr_typed(js, JS_ERR_RANGE, "Time zone %.*s needs a build with Temporal", (int)len, text);
+#endif
+  js_set(js, state, "zone", normalized);
   return Ant_Value_Undefined;
 }
 
@@ -367,14 +374,70 @@ static ant_value_t dt_init(ant_t *js, ant_value_t obj, ant_value_t locales, ant_
   js_arr_push(js, hot, Ant_Value_FromNumber((double)dt_pack(&requested)));
   int mode = DT_ZONE_NAMED;
   if (vtype(offset) == kTypeNumber) mode = DT_ZONE_FIXED;
-  else if (intl_str_is(js, js_get(js, state, "zone"), "UTC")) mode = DT_ZONE_UTC;
   else if (js_get(js, state, "system") == Ant_Value_True) mode = DT_ZONE_SYSTEM;
+  else if (intl_str_is(js, js_get(js, state, "zone"), "UTC")) mode = DT_ZONE_UTC;
   double fixed = vtype(offset) == kTypeNumber ? Ant_Value_AsNumberUnchecked(offset) : 0;
   js_arr_push(js, hot, Ant_Value_FromNumber(mode + (fixed + 1440) * 4));
   intl_state_set_int(js, state, "cycle", cycle);
   GC_ROOT_RESTORE(js, mark);
   return obj;
 }
+
+#ifdef ANT_HAVE_TEMPORAL
+static bool dt_transition_ms(ant_t *js, int64_t from_ms, TimeZone zone, TransitionDirection direction, double *out) {
+  temporal_rs_ZonedDateTime_from_epoch_milliseconds_with_provider_result at =
+    temporal_rs_ZonedDateTime_from_epoch_milliseconds_with_provider(from_ms, zone, temporal_provider(js));
+  if (!at.is_ok) return false;
+
+  temporal_rs_ZonedDateTime_get_time_zone_transition_with_provider_result found =
+    temporal_rs_ZonedDateTime_get_time_zone_transition_with_provider(at.ok, direction, temporal_provider(js));
+  temporal_rs_ZonedDateTime_destroy(at.ok);
+  if (!found.is_ok) return false;
+
+  *out = direction == TransitionDirection_Next ? INFINITY : -INFINITY;
+  if (found.ok) {
+    *out = (double)temporal_rs_ZonedDateTime_epoch_milliseconds(found.ok);
+    temporal_rs_ZonedDateTime_destroy(found.ok);
+  }
+  return true;
+}
+
+static int32_t dt_named_offset_seconds(ant_t *js, const char *name, size_t len, double ms) {
+  static _Thread_local struct {
+    char name[64];
+    size_t len;
+    double since, until;
+    int32_t offset;
+  } span;
+
+  if (span.len == len && ms >= span.since && ms < span.until && memcmp(span.name, name, len) == 0) return span.offset;
+
+  temporal_rs_TimeZone_try_from_identifier_str_with_provider_result zone =
+    temporal_rs_TimeZone_try_from_identifier_str_with_provider((DiplomatStringView){ name, len }, temporal_provider(js));
+  if (!zone.is_ok) return 0;
+
+  temporal_rs_ZonedDateTime_from_epoch_milliseconds_with_provider_result zoned =
+    temporal_rs_ZonedDateTime_from_epoch_milliseconds_with_provider((int64_t)ms, zone.ok, temporal_provider(js));
+  if (!zoned.is_ok) return 0;
+
+  int32_t offset = (int32_t)(temporal_rs_ZonedDateTime_offset_nanoseconds(zoned.ok) / 1000000000);
+  temporal_rs_ZonedDateTime_destroy(zoned.ok);
+
+  double since, until;
+  bool bounded = len > 0 && len < sizeof(span.name) &&
+    dt_transition_ms(js, (int64_t)ms + 1, zone.ok, TransitionDirection_Previous, &since) &&
+    dt_transition_ms(js, (int64_t)ms, zone.ok, TransitionDirection_Next, &until);
+  span.len = 0;
+  if (bounded && since <= ms && ms < until) {
+    memcpy(span.name, name, len);
+    span.len = len;
+    span.since = since;
+    span.until = until;
+    span.offset = offset;
+  }
+  return offset;
+}
+#endif
 
 static int32_t dt_zone_offset_seconds(ant_t *js, ant_value_t hot, double ms) {
   int packed = (int)Ant_Value_AsNumberUnchecked(js_arr_get(js, hot, DT_HOT_MODE));
@@ -385,21 +448,9 @@ static int32_t dt_zone_offset_seconds(ant_t *js, ant_value_t hot, double ms) {
 
 #ifdef ANT_HAVE_TEMPORAL
   size_t len = 0;
-  const char *zone_text = js_getstr(js, js_arr_get(js, hot, DT_HOT_ZONE), &len);
-  temporal_rs_TimeZone_try_from_identifier_str_with_provider_result zone =
-    temporal_rs_TimeZone_try_from_identifier_str_with_provider((DiplomatStringView){ zone_text, len }, temporal_provider(js));
-  if (!zone.is_ok) return 0;
-
-  temporal_rs_ZonedDateTime_from_epoch_milliseconds_with_provider_result zoned =
-    temporal_rs_ZonedDateTime_from_epoch_milliseconds_with_provider((int64_t)ms, zone.ok, temporal_provider(js));
-  if (!zoned.is_ok) return 0;
-
-  int64_t nanoseconds = temporal_rs_ZonedDateTime_offset_nanoseconds(zoned.ok);
-  temporal_rs_ZonedDateTime_destroy(zoned.ok);
-  return (int32_t)(nanoseconds / 1000000000);
+  const char *name = js_getstr(js, js_arr_get(js, hot, DT_HOT_ZONE), &len);
+  return dt_named_offset_seconds(js, name, len, ms);
 #else
-  (void)js;
-  (void)ms;
   return 0;
 #endif
 }

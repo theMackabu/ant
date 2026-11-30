@@ -64,7 +64,7 @@ ant_value_t intl_string_list(ant_t *js, ant_value_t list) {
   return is_err(result) ? result : items;
 }
 
-ant_value_t intl_list_format(ant_t *js, int type, int style, ant_value_t items, bool parts) {
+ant_value_t intl_list_format(ant_t *js, ant_value_t locale, int type, int style, ant_value_t items, bool parts) {
   GC_ROOT_SAVE(mark, js);
   GC_ROOT_PIN(js, items);
   size_t count = (size_t)js_arr_len(js, items);
@@ -78,10 +78,12 @@ ant_value_t intl_list_format(ant_t *js, int type, int style, ant_value_t items, 
   }
   for (size_t i = 0; i < count; i++) ptrs[i] = js_getstr(js, js_arr_get(js, items, (ant_offset_t)i), &lens[i]);
 
-  ant_intl_out_t *out = ant_intl_list_format((uint8_t)type, (uint8_t)style, ptrs, lens, count);
+  size_t locale_len = 0;
+  const char *locale_text = js_getstr(js, locale, &locale_len);
+  ant_intl_out_t *out = ant_intl_list_format(locale_text, locale_len, (uint8_t)type, (uint8_t)style, ptrs, lens, count);
   free(ptrs);
-  free(lens);
   if (!out) {
+    free(lens);
     GC_ROOT_RESTORE(js, mark);
     return js_mkerr(js, "list formatting failed");
   }
@@ -98,11 +100,13 @@ ant_value_t intl_list_format(ant_t *js, int type, int style, ant_value_t items, 
       uint32_t start, end;
       uint8_t source;
       bool is_element = ant_intl_out_part(out, i, &start, &end, &source) == ANT_INTL_PART_ELEMENT;
+      while (is_element && element < count && lens[element] == 0) element++;
       ant_value_t value = is_element ? js_arr_get(js, items, (ant_offset_t)element++) : js_mkstr(js, text + start, end - start);
       js_arr_push(js, result, intl_make_part(js, is_element ? "element" : "literal", value));
     }
   }
 
+  free(lens);
   ant_intl_out_free(out);
   GC_ROOT_RESTORE(js, mark);
   return result;
@@ -114,7 +118,7 @@ static ant_value_t listformat_run(ant_t *js, ant_value_t self, ant_value_t list,
 
   ant_value_t items = intl_string_list(js, list);
   if (is_err(items)) return items;
-  return intl_list_format(js, intl_state_int(js, state, "type"), intl_state_int(js, state, "style"), items, parts);
+  return intl_list_format(js, js_get(js, state, "locale"), intl_state_int(js, state, "type"), intl_state_int(js, state, "style"), items, parts);
 }
 
 static ant_value_t listformat_format(ant_params_t) {

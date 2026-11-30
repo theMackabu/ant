@@ -77,6 +77,24 @@ impl DtOpts {
     DtOpts { date_style: Style::from_code(bits.take(3)), time_style: Style::from_code(bits.take(3)), ..opts }
   }
 
+  pub fn numeric_date(with_year: bool) -> DtOpts {
+    DtOpts {
+      weekday: Text::None,
+      era: Text::None,
+      year: if with_year { Numeric::Numeric } else { Numeric::None },
+      month: Month::Numeric,
+      day: Numeric::Numeric,
+      day_period: Text::None,
+      hour: Numeric::None,
+      minute: Numeric::None,
+      second: Numeric::None,
+      fraction: 0,
+      zone: ZoneName::None,
+      date_style: Style::None,
+      time_style: Style::None,
+    }
+  }
+
   pub fn styled(&self) -> bool {
     self.date_style != Style::None || self.time_style != Style::None
   }
@@ -101,8 +119,8 @@ impl Fields {
     Fields::from(*(raw as *const [i32; Fields::COUNT]))
   }
 
-  pub fn time(&self) -> (u8, u8, u8, u16) {
-    (self.hour, self.minute, self.second, self.millisecond)
+  pub fn date(&self) -> (i32, u8, u8) {
+    (self.year, self.month, self.day)
   }
 
   fn rata_die(&self) -> i64 {

@@ -265,7 +265,15 @@ static ant_value_t locale_get_hour_cycles(ant_params_t) {
 static ant_value_t locale_get_time_zones(ant_params_t) {
   ant_value_t region = locale_field(js, call_this, ANT_INTL_LOCALE_REGION, "Intl.Locale.prototype.getTimeZones");
   if (is_err(region) || vtype(region) != kTypeString) return region;
-  return Ant_Array_Create(js);
+
+  size_t len = 0;
+  const char *text = js_getstr(js, region, &len);
+  GC_ROOT_SAVE(mark, js);
+  ant_value_t zones = Ant_Array_Create(js);
+  GC_ROOT_PIN(js, zones);
+  intl_push_lines(js, zones, ant_intl_region_time_zones(text, len));
+  GC_ROOT_RESTORE(js, mark);
+  return zones;
 }
 
 static ant_value_t locale_get_text_info(ant_params_t) {

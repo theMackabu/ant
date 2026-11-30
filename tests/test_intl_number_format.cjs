@@ -87,4 +87,12 @@ assert.throws(() => new Intl.NumberFormat('en', { maximumFractionDigits: 101 }),
 assert.throws(() => new Intl.NumberFormat('en').formatRange(1, NaN), RangeError);
 assert.throws(() => new Intl.NumberFormat('en').formatRange(1), TypeError);
 
+const ungrouped = new Intl.NumberFormat('en', { useGrouping: false });
+assert.strictEqual(ungrouped.format('0x20000000000001'), '9007199254740993');
+assert.strictEqual(ungrouped.format('\u00a09007199254740993\u00a0'), '9007199254740993');
+assert.strictEqual(ungrouped.format('0b11'), '3');
+assert.strictEqual(ungrouped.format('0o17'), '15');
+assert.strictEqual(ungrouped.format('-0x10'), 'NaN');
+assert.strictEqual(ungrouped.format(''), '0');
+
 console.log('PASS Intl.NumberFormat');

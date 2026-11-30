@@ -5,9 +5,9 @@
 
 #ifdef ANT_HAVE_TEMPORAL
 #include "../temporal/temporal_internal.h"
+#endif
 
 _Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
-#endif
 
 enum {
 #define INTL_DU_UNIT_STYLE(id, name) DU_##id,

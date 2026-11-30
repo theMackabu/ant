@@ -430,7 +430,7 @@ static void intl_push_list(ant_t *js, ant_value_t list, const char *items) {
   for (const char *item = items; *item; item += strlen(item) + 1) js_arr_push(js, list, intl_str(js, item));
 }
 
-static void intl_push_lines(ant_t *js, ant_value_t list, ant_intl_out_t *out) {
+void intl_push_lines(ant_t *js, ant_value_t list, ant_intl_out_t *out) {
   if (!out) return;
   size_t len = 0;
   const char *text = ant_intl_out_text(out, &len);

@@ -966,28 +966,7 @@ static ant_value_t builtin_Date_toTimeString(ant_params_t) {
 }
 
 int Ant_Date_LocalOffsetSeconds(int64_t time_ms) {
-  static const int64_t kSpan = 19 * 86400000LL;
-  static _Thread_local struct {
-    int64_t lo, hi;
-    int offset;
-    uint32_t generation;
-    bool valid;
-  } cache;
-
-  uint32_t generation = process_env_generation();
-  bool live = cache.valid && cache.generation == generation;
-  if (live && time_ms >= cache.lo && time_ms <= cache.hi) return cache.offset;
-
-  int offset = -get_timezone_offset(time_ms) * 60;
-  if (live && offset == cache.offset && time_ms > cache.hi && time_ms - cache.hi <= kSpan) cache.hi = time_ms;
-  else if (live && offset == cache.offset && time_ms < cache.lo && cache.lo - time_ms <= kSpan) cache.lo = time_ms;
-  else {
-    cache.lo = cache.hi = time_ms;
-    cache.offset = offset;
-    cache.generation = generation;
-    cache.valid = true;
-  }
-  return offset;
+  return -get_timezone_offset(time_ms) * 60;
 }
 
 static ant_value_t builtin_Date_toLocaleString(ant_params_t) {

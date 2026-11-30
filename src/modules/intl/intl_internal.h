@@ -61,7 +61,8 @@ ant_value_t intl_make_part(ant_t *js, const char *type, ant_value_t value);
 const char *intl_part_name(uint8_t kind);
 
 ant_value_t intl_string_list(ant_t *js, ant_value_t list);
-ant_value_t intl_list_format(ant_t *js, int type, int style, ant_value_t items, bool parts);
+void intl_push_lines(ant_t *js, ant_value_t list, ant_intl_out_t *out);
+ant_value_t intl_list_format(ant_t *js, ant_value_t locale, int type, int style, ant_value_t items, bool parts);
 
 ant_value_t intl_resolve_numbering(ant_t *js, ant_value_t options, intl_resolved_t *resolved, ant_value_t *data_locale, ant_value_t *numbering);
 ant_value_t intl_out_parts(ant_t *js, ant_intl_out_t *out, bool with_source, ant_value_t unit);

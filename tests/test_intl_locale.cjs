@@ -52,4 +52,8 @@ assert.strictEqual('i'.toLocaleUpperCase('tr'), 'İ');
 assert.strictEqual('I'.toLocaleLowerCase('en'), 'i');
 assert.throws(() => 'a'.toLocaleUpperCase('en_US'), RangeError);
 
+assert.deepStrictEqual(new Intl.Locale('en-GB').getTimeZones(), ['Europe/London']);
+assert.deepStrictEqual(new Intl.Locale('en-NZ').getTimeZones(), ['Pacific/Auckland', 'Pacific/Chatham']);
+assert.strictEqual(new Intl.Locale('en').getTimeZones(), undefined);
+
 console.log('PASS Intl.Locale');

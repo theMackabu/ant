@@ -1,5 +1,5 @@
-use super::options::Fields;
-use super::pattern::{Pattern, Tok, MONTH, TIME, WEEKDAY, YEAR};
+use super::options::{DtOpts, Fields, Zoned};
+use super::pattern::{select, Pattern, Tok, DATE, HOUR, MONTH, TIME, WEEKDAY, YEAR};
 use super::quirks::RANGE_SEPARATOR;
 use super::Formatter;
 use crate::intl::out::*;
@@ -13,17 +13,53 @@ enum Differs {
   Year,
 }
 
+fn shown_time_differs(a: &Fields, b: &Fields, pattern: &Pattern) -> bool {
+  let halves = (a.hour < 12) != (b.hour < 12) && pattern.has("abB");
+  let hours = a.hour != b.hour && pattern.has(HOUR);
+  let minutes = a.minute != b.minute && pattern.has("m");
+  let seconds = a.second != b.second && pattern.has("s");
+  let fractions = a.millisecond != b.millisecond && pattern.has("S");
+  halves || hours || minutes || seconds || fractions
+}
+
 fn largest_difference(a: &Fields, b: &Fields, pattern: &Pattern) -> Differs {
   if a.year != b.year && pattern.has("yYuG") {
     Differs::Year
   } else if a.month != b.month && pattern.has(MONTH) {
     Differs::Month
-  } else if (a.year, a.month, a.day) != (b.year, b.month, b.day) && pattern.has("dEec") {
+  } else if a.date() != b.date() && pattern.has("dEec") {
     Differs::Day
-  } else if a.time() != b.time() && pattern.has(TIME) {
+  } else if shown_time_differs(a, b, pattern) {
     Differs::Time
   } else {
     Differs::Nothing
+  }
+}
+
+fn is_numeric_date(pattern: &Pattern) -> bool {
+  pattern.has("d") && pattern.0.iter().all(|tok| matches!(tok, Tok::Lit(_) | Tok::Field('y' | 'd', _) | Tok::Field('M', 1..=2)))
+}
+
+fn widened(formatter: &Formatter, pattern: &Pattern, a: &Fields, b: &Fields, sample: &Zoned) -> Option<Pattern> {
+  if a.date() == b.date() || pattern.is_empty() {
+    return None;
+  }
+  let numeric_date = |with_year: bool| select(&formatter.locale, &DtOpts::numeric_date(with_year), sample);
+  if !pattern.has(DATE) {
+    let mut joined = numeric_date(true)?;
+    joined.0.push(Tok::Lit(", ".into()));
+    joined.0.extend(pattern.0.iter().cloned());
+    return Some(joined);
+  }
+  if !is_numeric_date(pattern) {
+    return None;
+  }
+  if a.year != b.year && !pattern.has(YEAR) {
+    numeric_date(true)
+  } else if a.month != b.month && !pattern.has(MONTH) {
+    numeric_date(false)
+  } else {
+    None
   }
 }
 
@@ -92,17 +128,15 @@ impl Split {
 
 pub(super) fn format_range(formatter: &mut Formatter, a: Fields, b: Fields) -> Option<Out> {
   let (x, y) = (a.zoned(formatter.zone)?, b.zoned(formatter.zone)?);
-  let pattern = formatter.prepare(&x)?.pattern.clone();
-  let mut first = Out::default();
-  let mut second = Out::default();
-  formatter.write(&mut first, &pattern.0, &x, SOURCE_SHARED)?;
-  formatter.write(&mut second, &pattern.0, &y, SOURCE_SHARED)?;
+  let requested = formatter.prepare(&x)?.pattern.clone();
+  let pattern = widened(formatter, &requested, &a, &b, &x).unwrap_or(requested);
   let differs = largest_difference(&a, &b, &pattern);
-  if first.text == second.text || differs == Differs::Nothing {
-    return Some(first);
+  let mut out = Out::default();
+  if differs == Differs::Nothing {
+    formatter.write(&mut out, &pattern.0, &x, SOURCE_SHARED)?;
+    return Some(out);
   }
   let split = Split::of(&pattern, differs, &a, &b);
-  let mut out = Out::default();
   formatter.write(&mut out, &split.head, &x, SOURCE_SHARED)?;
   formatter.write(&mut out, &split.left, &x, SOURCE_START)?;
   out.push_source(PART_LITERAL, SOURCE_SHARED, RANGE_SEPARATOR);

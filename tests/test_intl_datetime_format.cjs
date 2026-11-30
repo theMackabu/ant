@@ -85,6 +85,31 @@ process.env.TZ = 'Asia/Tokyo';
 assert.strictEqual(local(2026, 2, 8, 7, 0, 0), '3/8/2026, 4:00:00 PM');
 assert.strictEqual(new Date(Date.UTC(2026, 6, 4, 16)).toLocaleDateString(), '7/5/2026');
 assert.strictEqual(new Intl.DateTimeFormat().resolvedOptions().timeZone, 'Asia/Tokyo');
+
+process.env.TZ = 'America/New_York';
+const pinned = new Intl.DateTimeFormat('en-US', { hour: 'numeric', timeZoneName: 'short' });
+const winterNoon = Date.UTC(2026, 0, 15, 12);
+assert.strictEqual(pinned.format(winterNoon), '7 AM EST');
+process.env.TZ = 'Asia/Tokyo';
+assert.strictEqual(pinned.format(winterNoon), '7 AM EST');
+assert.strictEqual(pinned.resolvedOptions().timeZone, 'America/New_York');
+
+process.env.TZ = 'America/Boa_Vista';
+const octoberNoon = day => new Date(Date.UTC(2000, 9, day, 12)).toLocaleTimeString('en-US');
+assert.deepStrictEqual([octoberNoon(4), octoberNoon(16), octoberNoon(10)], ['8:00:00 AM', '8:00:00 AM', '9:00:00 AM']);
+
+const DAY = 86400000, HOUR = 3600000;
+const widened = (options, start, end, locale = 'en-US') => new Intl.DateTimeFormat(locale, { timeZone: 'UTC', ...options }).formatRange(start, end);
+assert.strictEqual(widened({ hour: 'numeric', minute: 'numeric' }, 0, DAY), '1/1/1970, 12:00 AM\u2009–\u20091/2/1970, 12:00 AM');
+assert.strictEqual(widened({ hour: 'numeric', minute: 'numeric' }, 0, DAY + HOUR), '1/1/1970, 12:00 AM\u2009–\u20091/2/1970, 1:00 AM');
+assert.strictEqual(widened({ hour: 'numeric', minute: 'numeric' }, 0, DAY, 'en-GB'), '01/01/1970, 00:00\u2009–\u200902/01/1970, 00:00');
+assert.strictEqual(widened({ hour: 'numeric', minute: 'numeric' }, 0, HOUR), '12:00\u2009–\u20091:00 AM');
+assert.strictEqual(widened({ hour: 'numeric', minute: 'numeric' }, 0, 1000), '12:00 AM');
+assert.strictEqual(widened({ day: 'numeric' }, 0, 40 * DAY), '1/1\u2009–\u20092/10');
+assert.strictEqual(widened({ day: 'numeric' }, 0, 400 * DAY), '1/1/1970\u2009–\u20092/5/1971');
+assert.strictEqual(widened({ month: 'numeric', day: 'numeric' }, 0, 400 * DAY), '1/1/1970\u2009–\u20092/5/1971');
+assert.strictEqual(widened({ weekday: 'long' }, 0, 7 * DAY), 'Thursday\u2009–\u2009Thursday');
+assert.strictEqual(widened({ month: 'long' }, 0, 400 * DAY), 'January\u2009–\u2009February');
 delete process.env.TZ;
 
 console.log('PASS Intl.DateTimeFormat');
