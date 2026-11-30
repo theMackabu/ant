@@ -1,0 +1,42 @@
+#ifdef INTL_PART
+INTL_PART(LITERAL, "literal")
+INTL_PART(ELEMENT, "element")
+INTL_PART(INTEGER, "integer")
+INTL_PART(GROUP, "group")
+INTL_PART(DECIMAL, "decimal")
+INTL_PART(FRACTION, "fraction")
+INTL_PART(PLUS_SIGN, "plusSign")
+INTL_PART(MINUS_SIGN, "minusSign")
+INTL_PART(PERCENT_SIGN, "percentSign")
+INTL_PART(CURRENCY, "currency")
+INTL_PART(UNIT, "unit")
+INTL_PART(COMPACT, "compact")
+INTL_PART(EXPONENT_SEPARATOR, "exponentSeparator")
+INTL_PART(EXPONENT_MINUS_SIGN, "exponentMinusSign")
+INTL_PART(EXPONENT_INTEGER, "exponentInteger")
+INTL_PART(NAN, "nan")
+INTL_PART(INFINITY, "infinity")
+INTL_PART(APPROXIMATELY_SIGN, "approximatelySign")
+INTL_PART(ERA, "era")
+INTL_PART(YEAR, "year")
+INTL_PART(RELATED_YEAR, "relatedYear")
+INTL_PART(YEAR_NAME, "yearName")
+INTL_PART(MONTH, "month")
+INTL_PART(DAY, "day")
+INTL_PART(WEEKDAY, "weekday")
+INTL_PART(DAY_PERIOD, "dayPeriod")
+INTL_PART(HOUR, "hour")
+INTL_PART(MINUTE, "minute")
+INTL_PART(SECOND, "second")
+INTL_PART(FRACTIONAL_SECOND, "fractionalSecond")
+INTL_PART(TIME_ZONE_NAME, "timeZoneName")
+#undef INTL_PART
+#endif
+
+#ifdef INTL_PART_SOURCE
+INTL_PART_SOURCE(NONE, "shared")
+INTL_PART_SOURCE(SHARED, "shared")
+INTL_PART_SOURCE(START, "startRange")
+INTL_PART_SOURCE(END, "endRange")
+#undef INTL_PART_SOURCE
+#endif

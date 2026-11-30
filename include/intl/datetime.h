@@ -1,0 +1,45 @@
+#ifdef INTL_DT_TEXT_WIDTH
+INTL_DT_TEXT_WIDTH("narrow")
+INTL_DT_TEXT_WIDTH("short")
+INTL_DT_TEXT_WIDTH("long")
+#undef INTL_DT_TEXT_WIDTH
+#endif
+
+#ifdef INTL_DT_NUMERIC_WIDTH
+INTL_DT_NUMERIC_WIDTH("numeric")
+INTL_DT_NUMERIC_WIDTH("2-digit")
+#undef INTL_DT_NUMERIC_WIDTH
+#endif
+
+#ifdef INTL_DT_MONTH_WIDTH
+INTL_DT_MONTH_WIDTH("numeric")
+INTL_DT_MONTH_WIDTH("2-digit")
+INTL_DT_MONTH_WIDTH("narrow")
+INTL_DT_MONTH_WIDTH("short")
+INTL_DT_MONTH_WIDTH("long")
+#undef INTL_DT_MONTH_WIDTH
+#endif
+
+#ifdef INTL_DT_ZONE_NAME
+INTL_DT_ZONE_NAME("short")
+INTL_DT_ZONE_NAME("long")
+INTL_DT_ZONE_NAME("shortOffset")
+INTL_DT_ZONE_NAME("longOffset")
+INTL_DT_ZONE_NAME("shortGeneric")
+INTL_DT_ZONE_NAME("longGeneric")
+#undef INTL_DT_ZONE_NAME
+#endif
+
+#ifdef INTL_DT_STYLE
+INTL_DT_STYLE("full")
+INTL_DT_STYLE("long")
+INTL_DT_STYLE("medium")
+INTL_DT_STYLE("short")
+#undef INTL_DT_STYLE
+#endif
+
+#ifdef INTL_DT_MATCHER
+INTL_DT_MATCHER("basic")
+INTL_DT_MATCHER("best fit")
+#undef INTL_DT_MATCHER
+#endif

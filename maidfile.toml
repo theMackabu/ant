@@ -28,6 +28,9 @@ script = "ant .github/agents/check_repo_structure.js"
 [tasks.validate_changes]
 script = "ant .github/agents/route_validation.js"
 
+[tasks.test_intl_rust]
+script = "node meson/rust.mjs --crate src/rust --temporal-capi vendor/temporal_capi-0.2.6 --cache .cache/rust --features intl --test intl::"
+
 [tasks.setup]
 script = ['meson subprojects download', 'meson setup build --wipe']
 

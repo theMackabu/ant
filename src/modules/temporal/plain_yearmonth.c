@@ -1,8 +1,7 @@
-#include "modules/temporal.h"
 #include "cfunc.h"
 
 #ifdef ANT_HAVE_TEMPORAL
-#  include "temporal_internal.h"
+#include "temporal_internal.h"
 
 static bool temporal_plain_yearmonth_from_value(ant_t *js, ant_value_t value, PlainYearMonth **out, ant_value_t *err) {
   PlainYearMonth *yearmonth = js_get_native(value, TEMPORAL_PLAIN_YEARMONTH_TAG);
@@ -340,7 +339,7 @@ void temporal_init_plain_yearmonth(ant_t *js, ant_value_t temporal) {
   TEMPORAL_METHOD(js, proto, "since", temporal_plain_yearmonth_since, 1);
   TEMPORAL_METHOD(js, proto, "subtract", temporal_plain_yearmonth_subtract, 1);
   TEMPORAL_METHOD(js, proto, "toJSON", temporal_plain_yearmonth_to_string_default, 0);
-  TEMPORAL_METHOD(js, proto, "toLocaleString", temporal_plain_yearmonth_to_string_default, 0);
+  temporal_define_to_locale_string(js, proto, TEMPORAL_PLAIN_YEARMONTH_TAG, temporal_plain_yearmonth_to_string_default);
   TEMPORAL_METHOD(js, proto, "toPlainDate", temporal_plain_yearmonth_to_plain_date, 1);
   TEMPORAL_METHOD(js, proto, "toString", temporal_plain_yearmonth_to_string, 0);
   TEMPORAL_METHOD(js, proto, "until", temporal_plain_yearmonth_until, 1);

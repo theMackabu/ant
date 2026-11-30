@@ -19,6 +19,7 @@
 #include "modules/symbol.h"
 #include "modules/function.h"
 #include "modules/string.h"
+#include "modules/intl.h"
 
 static ant_value_t to_string_val(ant_t *js, ant_value_t val) {
   uint8_t t = vtype(val);
@@ -1359,8 +1360,21 @@ static ant_value_t builtin_string_toLowerCase(ant_params_t) {
   return string_case_map_this(js, call_this, "toLowerCase", false);
 }
 
+static ant_value_t string_locale_case_map(ant_t *js, ant_value_t call_this, ant_args_t, const char *name, bool upper) {
+  ant_value_t str = Ant_String_CoerceThis(js, call_this, name);
+  if (vtype(str) != kTypeString) return str;
+#ifdef ANT_HAVE_INTL
+  if (nargs > 0 && vtype(args[0]) != kTypeUndefined) {
+    bool handled = false;
+    ant_value_t mapped = Ant_Intl_CaseMap(js, str, args[0], upper, &handled);
+    if (is_err(mapped) || handled) return mapped;
+  }
+#endif
+  return string_case_map(js, str, upper);
+}
+
 static ant_value_t builtin_string_toLocaleLowerCase(ant_params_t) {
-  return string_case_map_this(js, call_this, "toLocaleLowerCase", false);
+  return string_locale_case_map(js, call_this, args, nargs, "toLocaleLowerCase", false);
 }
 
 static ant_value_t builtin_string_toUpperCase(ant_params_t) {
@@ -1368,7 +1382,7 @@ static ant_value_t builtin_string_toUpperCase(ant_params_t) {
 }
 
 static ant_value_t builtin_string_toLocaleUpperCase(ant_params_t) {
-  return string_case_map_this(js, call_this, "toLocaleUpperCase", true);
+  return string_locale_case_map(js, call_this, args, nargs, "toLocaleUpperCase", true);
 }
 
 static inline size_t string_trim_prefix_len(const char *p, size_t len) {
@@ -1602,6 +1616,18 @@ static ant_value_t builtin_string_at(ant_params_t) {
 static ant_value_t builtin_string_localeCompare(ant_params_t) {
   ant_value_t str = Ant_String_CoerceThis(js, call_this, "localeCompare");
   if (is_err(str)) return str;
+#ifdef ANT_HAVE_INTL
+  ant_value_t other = nargs > 0 ? args[0] : Ant_Value_Undefined;
+  if (vtype(other) != kTypeString) {
+    other = coerce_to_str(js, other);
+    if (is_err(other)) return other;
+  }
+  return Ant_Intl_Compare(
+    js, str, other, nargs > 1 ? 
+    args[1] : Ant_Value_Undefined, 
+    nargs > 2 ? args[2] : Ant_Value_Undefined
+  );
+#else
   if (nargs < 1) return Ant_Value_FromNumber(0);
   
   ant_value_t that = args[0];
@@ -1618,8 +1644,9 @@ static ant_value_t builtin_string_localeCompare(ant_params_t) {
   int result = strcoll(str_ptr, that_ptr);
   if (result < 0) return Ant_Value_FromNumber(-1.0);
   if (result > 0) return Ant_Value_FromNumber(1.0);
-  
+
   return Ant_Value_FromNumber(0);
+#endif
 }
 
 static __attribute__((noinline)) ant_value_t string_last_index_of_strings(

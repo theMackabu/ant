@@ -6,3 +6,6 @@ pub use encoding_c as _encoding;
 
 #[cfg(feature = "sandbox-wire")]
 pub mod sandbox;
+
+#[cfg(feature = "intl")]
+pub mod intl;

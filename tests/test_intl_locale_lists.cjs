@@ -1,6 +1,7 @@
 // Intl.getCanonicalLocales and supportedLocalesOf canonicalize locale lists,
 // constructors canonicalize their locale, and util.isArray exists.
-// Output must match what Node prints.
+// Ant ships English locale data only, so other locales are not supported
+// and resolve to the default; the rest matches what Node prints.
 const assert = require('node:assert');
 const { spawnSync } = require('node:child_process');
 
@@ -33,5 +34,5 @@ const env = { ...process.env, NO_COLOR: '1' };
 delete env.FORCE_COLOR;
 const child = spawnSync(process.execPath, ['-e', body], { encoding: 'utf8', timeout: 60000, env });
 assert.strictEqual(child.status, 0, child.stderr);
-assert.strictEqual(child.stdout, "undef []\nstr [\"en-US\"]\nscript [\"zh-Hant-TW\"]\nlist [\"en-US\",\"fr\",\"de-DE\"]\nargs [\"en-US\",\"fr\"]\nbad throws RangeError Invalid language tag: en_US\nbadtype throws TypeError Language ID should be string or object.\nnull throws TypeError Cannot convert undefined or null to object\nempty []\nvariant [\"de-DE-1996\"]\nregion3 [\"es-419\"]\nsloc [\"en-US\",\"fr\"]\nsloc2 [\"en-US\"]\nsloc3 []\nsloc4 [\"de\"]\nlen [1,1]\nNumberFormat [\"en-US\",\"zh-Hant-TW\"]\nNumberFormat bad throws RangeError Invalid language tag: en_US\nDateTimeFormat [\"en-US\",\"zh-Hant-TW\"]\nDateTimeFormat bad throws RangeError Invalid language tag: en_US\nCollator [\"en-US\",\"zh-Hant-TW\"]\nCollator bad throws RangeError Invalid language tag: en_US\nSegmenter [\"en-US\",\"zh-Hant-TW\"]\nSegmenter bad throws RangeError Invalid language tag: en_US\nutil.isArray [true,false,false,true]\n");
-console.log('PASS Intl locale lists match Node');
+assert.strictEqual(child.stdout, "undef []\nstr [\"en-US\"]\nscript [\"zh-Hant-TW\"]\nlist [\"en-US\",\"fr\",\"de-DE\"]\nargs [\"en-US\",\"fr\"]\nbad throws RangeError Invalid language tag: en_US\nbadtype throws TypeError Language ID should be string or object.\nnull throws TypeError Cannot convert undefined or null to object\nempty []\nvariant [\"de-DE-1996\"]\nregion3 [\"es-419\"]\nsloc [\"en-US\"]\nsloc2 [\"en-US\"]\nsloc3 []\nsloc4 []\nlen [1,1]\nNumberFormat [\"en-US\",\"en-US\"]\nNumberFormat bad throws RangeError Invalid language tag: en_US\nDateTimeFormat [\"en-US\",\"en-US\"]\nDateTimeFormat bad throws RangeError Invalid language tag: en_US\nCollator [\"en-US\",\"en-US\"]\nCollator bad throws RangeError Invalid language tag: en_US\nSegmenter [\"en-US\",\"en-US\"]\nSegmenter bad throws RangeError Invalid language tag: en_US\nutil.isArray [true,false,false,true]\n");
+console.log('PASS Intl locale lists');

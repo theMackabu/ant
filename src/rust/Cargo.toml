@@ -11,8 +11,36 @@ crate-type = ["staticlib"]
 temporal_capi = { version = "=0.2.6", optional = true }
 encoding_c = { version = "=0.9.8", optional = true }
 libc = { version = "0.2", optional = true }
+icu_calendar = { version = "~2.2", default-features = false, features = ["serde", "unstable"], optional = true }
+icu_casemap = { version = "~2.2", default-features = false, features = ["serde"], optional = true }
+icu_collator = { version = "~2.2", default-features = false, features = ["serde", "unstable"], optional = true }
+icu_datetime = { version = "~2.2", default-features = false, features = ["serde", "unstable"], optional = true }
+icu_decimal = { version = "~2.2", default-features = false, features = ["serde", "unstable"], optional = true }
+icu_experimental = { version = "=0.5.0", default-features = false, features = ["serde"], optional = true }
+icu_list = { version = "~2.2", default-features = false, features = ["serde"], optional = true }
+icu_locale = { version = "~2.2", default-features = false, features = ["serde", "compiled_data"], optional = true }
+icu_locale_core = { version = "~2.2", default-features = false, optional = true }
+icu_normalizer = { version = "~2.2", default-features = false, features = ["serde"], optional = true }
+icu_plurals = { version = "~2.2", default-features = false, features = ["serde", "unstable"], optional = true }
+icu_provider = { version = "~2.2", default-features = false, features = ["sync"], optional = true }
+icu_provider_blob = { version = "=2.2.0", default-features = false, features = ["alloc"], optional = true }
+icu_segmenter = { version = "~2.2", default-features = false, features = ["serde"], optional = true }
+icu_time = { version = "~2.2", default-features = false, features = ["serde", "unstable"], optional = true }
+calendrical_calculations = { version = "0.2", default-features = false, optional = true }
+fixed_decimal = { version = "0.7", default-features = false, optional = true }
+writeable = { version = "0.6", default-features = false, optional = true }
+tinystr = { version = "0.8", default-features = false, optional = true }
+
+[dev-dependencies]
+brotli-decompressor = "5"
 
 [build-dependencies]
+brotli = { version = "8", optional = true }
+icu = { version = "~2.2", default-features = false, features = ["unstable"], optional = true }
+icu_provider_export = { version = "=2.2.0", default-features = false, features = ["blob_exporter"], optional = true }
+icu_provider_source = { version = "=2.2.0", default-features = false, features = ["unstable", "use_wasm"], optional = true }
+flate2 = { version = "1", optional = true }
+tar = { version = "0.4", optional = true }
 cbindgen = { version = "0.29", default-features = false, optional = true }
 
 [features]
@@ -22,6 +50,14 @@ fs-tzdb = ["temporal", "temporal_capi/fs_tzdb"]
 # unix builds resolve zones at runtime via FsTzdbProvider instead
 tzdb-embedded = ["temporal", "temporal_capi/compiled_data"]
 encoding = ["dep:encoding_c"]
+intl = [
+  "dep:icu_calendar", "dep:icu_casemap", "dep:icu_collator", "dep:icu_datetime",
+  "dep:icu_decimal", "dep:icu_experimental", "dep:icu_list", "dep:icu_locale",
+  "dep:icu_locale_core", "dep:icu_normalizer", "dep:icu_plurals", "dep:icu_provider",
+  "dep:icu_provider_blob", "dep:icu_segmenter", "dep:icu_time", "dep:calendrical_calculations",
+  "dep:fixed_decimal", "dep:writeable", "dep:tinystr",
+  "dep:brotli", "dep:icu", "dep:icu_provider_export", "dep:icu_provider_source", "dep:flate2", "dep:tar",
+]
 sandbox-wire = []
 sandbox = ["sandbox-wire", "dep:libc", "dep:cbindgen"]
 
@@ -31,3 +67,9 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+[profile.release.build-override]
+opt-level = 2
+
+[profile.dev.build-override]
+opt-level = 2
