@@ -21,6 +21,13 @@
 #include "modules/string.h"
 #include "modules/intl.h"
 
+static inline __attribute__((always_inline)) ant_value_t string_argument(ant_t *js, ant_value_t value) {
+  uint8_t type = vtype(value);
+  if (type == kTypeString) return value;
+  if (type == kTypeNumber || type == kTypeUndefined || type == kTypeBool || type == kTypeNull) return js_tostring_val(js, value);
+  return coerce_to_str_hint(js, value, 1);
+}
+
 static ant_value_t to_string_val(ant_t *js, ant_value_t val) {
   uint8_t t = vtype(val);
   if (t == kTypeString) return val;
@@ -28,7 +35,7 @@ static ant_value_t to_string_val(ant_t *js, ant_value_t val) {
     ant_value_t prim = js_get_slot(val, SLOT_PRIMITIVE);
     if (vtype(prim) == kTypeString) return prim;
   }
-  return coerce_to_str_hint(js, val, 1);
+  return string_argument(js, val);
 }
 
 ant_value_t Ant_String_CoerceThis(ant_t *js, ant_value_t call_this, const char *name) {
@@ -251,11 +258,11 @@ static ant_value_t string_index_of_impl(ant_t *js, ant_value_t this_val, ant_arg
     goto done;
   }
 
-  ant_value_t str = coerce_to_str_hint(js, receiver, 1);
+  ant_value_t str = string_argument(js, receiver);
   GC_ROOT_PIN(js, str);
   if (is_err(str)) { result = str; goto done; }
 
-  ant_value_t search = coerce_to_str_hint(js, search_arg, 1);
+  ant_value_t search = string_argument(js, search_arg);
   GC_ROOT_PIN(js, search);
   if (is_err(search)) { result = search; goto done; }
 
@@ -412,7 +419,7 @@ static ant_value_t string_substring_impl(ant_t *js, ant_value_t this_val, ant_ar
     goto done;
   }
 
-  ant_value_t str = coerce_to_str_hint(js, receiver, 1);
+  ant_value_t str = string_argument(js, receiver);
   GC_ROOT_PIN(js, str);
   if (is_err(str)) { result = str; goto done; }
 
@@ -616,7 +623,7 @@ static ant_value_t string_split_impl(ant_t *js, ant_value_t str, ant_args_t) {
       sep_arg = js_to_primitive(js, sep_arg, 1);
       if (is_err(sep_arg)) return sep_arg;
       
-      sep_arg = coerce_to_str_hint(js, sep_arg, 1);
+      sep_arg = string_argument(js, sep_arg);
       if (is_err(sep_arg)) return sep_arg;
       
       args[0] = sep_arg;
@@ -922,7 +929,7 @@ static ant_value_t builtin_string_includes(ant_params_t) {
   GC_ROOT_PIN(js, str);
   ant_value_t result;
 
-  search = coerce_to_str_hint(js, search, 1);
+  search = string_argument(js, search);
   GC_ROOT_PIN(js, search);
   if (is_err(search)) { result = search; goto done; }
 
@@ -971,7 +978,7 @@ static ant_value_t builtin_string_startsWith(ant_params_t) {
     if (is_err(maybe_err)) return maybe_err;
   }
   
-  search = coerce_to_str_hint(js, search, 1);
+  search = string_argument(js, search);
   if (is_err(search)) return search;
   
   ant_offset_t str_len, str_off = vstr(js, str, &str_len);
@@ -1011,7 +1018,7 @@ static ant_value_t builtin_string_endsWith(ant_params_t) {
     if (is_err(maybe_err)) return maybe_err;
   }
   
-  search = coerce_to_str_hint(js, search, 1);
+  search = string_argument(js, search);
   if (is_err(search)) return search;
   
   ant_offset_t str_len, str_off = vstr(js, str, &str_len);
@@ -1135,7 +1142,7 @@ static ant_value_t builtin_string_html(ant_native_params_t, ant_value_t call_thi
   size_t escaped_len = 0;
 
   if (attr) {
-    attr_val = nargs > 0 ? coerce_to_str_hint(js, args[0], 1) : js_mkstr(js, "undefined", 9);
+    attr_val = nargs > 0 ? string_argument(js, args[0]) : js_mkstr(js, "undefined", 9);
     if (is_err(attr_val)) return attr_val;
     ant_offset_t value_off = vstr(js, attr_val, &value_len);
     value_ptr = (const char *)(uintptr_t)value_off;
@@ -1499,7 +1506,7 @@ static ant_value_t string_pad_impl(ant_native_params_t, ant_value_t call_this, b
   if (max_length <= (double)str_units) goto done;
 
   ant_value_t pad_val = nargs >= 2 && vtype(args[1]) != kTypeUndefined
-    ? coerce_to_str_hint(js, args[1], 1) : js_mkstr(js, " ", 1);
+    ? string_argument(js, args[1]) : js_mkstr(js, " ", 1);
   if (is_err(pad_val)) { result = pad_val; goto done; }
   GC_ROOT_PIN(js, pad_val);
 
@@ -1619,7 +1626,7 @@ static ant_value_t builtin_string_localeCompare(ant_params_t) {
 #ifdef ANT_HAVE_INTL
   ant_value_t other = nargs > 0 ? args[0] : Ant_Value_Undefined;
   if (vtype(other) != kTypeString) {
-    other = coerce_to_str_hint(js, other, 1);
+    other = string_argument(js, other);
     if (is_err(other)) return other;
   }
   return Ant_Intl_Compare(
@@ -1632,7 +1639,7 @@ static ant_value_t builtin_string_localeCompare(ant_params_t) {
   
   ant_value_t that = args[0];
   if (vtype(that) != kTypeString) {
-    that = coerce_to_str_hint(js, that, 1);
+    that = string_argument(js, that);
     if (is_err(that)) return that;
   }
   
@@ -1679,7 +1686,7 @@ ant_value_t string_last_index_of_slow(ant_t *js, ant_value_t str, ant_args_t) {
   GC_ROOT_PIN(js, position_arg);
   ant_value_t result;
 
-  if (vtype(search) != kTypeString) search = coerce_to_str_hint(js, search, 1);
+  if (vtype(search) != kTypeString) search = string_argument(js, search);
   GC_ROOT_PIN(js, search);
   if (is_err(search)) { result = search; goto done; }
 
@@ -1767,7 +1774,7 @@ static ant_value_t builtin_string_concat(ant_params_t) {
   }
 
   for (int i = 0; i < nargs; i++) {
-    str_args[i] = coerce_to_str_hint(js, args[i], 1);
+    str_args[i] = string_argument(js, args[i]);
     GC_ROOT_PIN(js, str_args[i]);
     if (is_err(str_args[i])) {
       ant_value_t err = str_args[i];
@@ -1847,7 +1854,7 @@ static ant_value_t builtin_string_normalize(ant_params_t) {
   unicode_form_t form = UNICODE_NFC;
 
   if (nargs >= 1 && vtype(args[0]) != kTypeUndefined) {
-    ant_value_t form_val = coerce_to_str_hint(js, args[0], 1);
+    ant_value_t form_val = string_argument(js, args[0]);
     if (is_err(form_val)) return form_val;
     ant_offset_t flen, foff = vstr(js, form_val, &flen);
     const char *name = (const char *)(uintptr_t)(foff);

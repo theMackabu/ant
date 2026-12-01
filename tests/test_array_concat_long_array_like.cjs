@@ -82,4 +82,8 @@ class ArrayResult extends Array { static get [Symbol.species]() { return functio
 assert.throws(() => new ArrayResult().concat(spreadable({ 12345: 'x' })), RangeError);
 assert.strictEqual(Object.getOwnPropertyDescriptor(arrayResult, '12345').value, 'x');
 
+const tail = emptySpecies().concat({ length: 2 ** 33, 0: 'a', [Symbol.isConcatSpreadable]: true }, 'x', ['y', , 'z'], { length: 2, 1: 'w', [Symbol.isConcatSpreadable]: true });
+assert.deepStrictEqual([tail[0], tail[2 ** 33], tail[2 ** 33 + 1], tail[2 ** 33 + 2], tail[2 ** 33 + 3], tail[2 ** 33 + 5], tail.length], ['a', 'x', 'y', undefined, 'z', 'w', 2 ** 33 + 6]);
+assert.throws(() => [].concat({ length: 2 ** 33, [Symbol.isConcatSpreadable]: true }, 'x'), RangeError);
+
 console.log('PASS concat with very long array-likes');

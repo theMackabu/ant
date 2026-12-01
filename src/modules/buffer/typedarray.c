@@ -76,13 +76,11 @@ bool buffer_typedarray_data_read_index(ant_t *js, const TypedArrayData *ta_data,
   #define BUFFER_TA_READ_INT(load) *out = Ant_Value_FromNumber(load(element)); return true;
   #define BUFFER_TA_READ_FLOAT BUFFER_TA_READ_INT
   #define BUFFER_TA_READ_BIGINT(load) *out = load(js, element); return !is_err(*out);
-  #define BUFFER_TYPED_ARRAY(name, ctor, ctype, kind, load, store) \
-    case TYPED_ARRAY_##name: {                                     \
-      ctype element, *slot = (ctype *)data + index;                \
-      if (ta_data->buffer->is_shared)                              \
-        __atomic_load(slot, &element, __ATOMIC_RELAXED);           \
-      else element = *slot;                                        \
-      BUFFER_TA_READ_##kind(load)                                  \
+  #define BUFFER_TYPED_ARRAY(name, ctor, ctype, kind, load, store)      \
+    case TYPED_ARRAY_##name: {                                          \
+      ctype element;                                                    \
+      __atomic_load((ctype *)data + index, &element, __ATOMIC_RELAXED); \
+      BUFFER_TA_READ_##kind(load)                                       \
     }
   switch (ta_data->type) {
     #include "buffer/typed_arrays.h"
@@ -232,12 +230,11 @@ ant_value_t typedarray_write_value(ant_t *js, TypedArrayData *ta_data, size_t in
   #define BUFFER_TA_WRITE_INT(store) store(num)
   #define BUFFER_TA_WRITE_FLOAT BUFFER_TA_WRITE_INT
   #define BUFFER_TA_WRITE_BIGINT(store) store(bits)
-  #define BUFFER_TYPED_ARRAY(name, ctor, ctype, kind, load, store)                      \
-    case TYPED_ARRAY_##name: {                                                          \
-      ctype element = BUFFER_TA_WRITE_##kind(store), *slot = (ctype *)data + index;     \
-      if (ta_data->buffer->is_shared) __atomic_store(slot, &element, __ATOMIC_RELAXED); \
-      else *slot = element;                                                             \
-      break;                                                                            \
+  #define BUFFER_TYPED_ARRAY(name, ctor, ctype, kind, load, store)       \
+    case TYPED_ARRAY_##name: {                                           \
+      ctype element = BUFFER_TA_WRITE_##kind(store);                     \
+      __atomic_store((ctype *)data + index, &element, __ATOMIC_RELAXED); \
+      break;                                                             \
     }
 
   switch (ta_data->type) {

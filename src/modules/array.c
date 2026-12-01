@@ -1646,7 +1646,7 @@ static __attribute__((noinline, cold)) bool proxy_wraps_array(ant_t *js, ant_val
   return real_array_obj_ptr(target) != NULL;
 }
 
-static constexpr double ARRAY_MAX_SAFE_LENGTH = 9007199254740991.0;
+static constexpr ant_offset_t ARRAY_MAX_SAFE_INDEX_COUNT = 9007199254740991ULL;
 static constexpr size_t ARRAY_SAFE_INDEX_DIGITS = 16;
 
 static bool array_concat_index_key(ant_t *js, ant_value_t key, ant_offset_t limit, ant_offset_t *index) {
@@ -1779,6 +1779,41 @@ static __attribute__((noinline, cold)) ant_value_t array_concat_long(
   return Ant_Value_Undefined;
 }
 
+static __attribute__((noinline, cold)) ant_value_t array_concat_after_long(
+  ant_t *js, ant_value_t result, bool intrinsic, ant_value_t *args, int nargs, int next, ant_offset_t result_idx
+) {
+  for (int a = next; a < nargs; a++) {
+    ant_value_t arg = args[a];
+    bool spreadable = false;
+    
+    if (vtype(arg) == kTypeArray || vtype(arg) == kTypeObject) {
+      bool by_default = real_array_obj_ptr(arg) != NULL || (is_proxy(arg) && proxy_wraps_array(js, arg));
+      ant_value_t marker = js_get_sym(js, arg, js->sym.isConcatSpreadable_sym);
+      if (is_err(marker)) return marker;
+      spreadable = vtype(marker) == kTypeUndefined ? by_default : js_truthy(js, marker);
+    }
+
+    ant_offset_t arg_len = 1;
+    ant_value_t status = spreadable ? array_like_length_checked(js, arg, &arg_len) : Ant_Value_Undefined;
+    if (is_err(status)) return status;
+    if (result_idx + arg_len > ARRAY_MAX_SAFE_INDEX_COUNT) return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid array length");
+
+    if (!spreadable) status = array_result_set(js, result, intrinsic, result_idx, arg);
+    else if (arg_len > UINT32_MAX) status = array_concat_long(js, result, intrinsic, arg, result_idx, arg_len);
+    else for (ant_offset_t i = 0; i < arg_len && !is_err(status); i++) {
+      status = array_method_has_index(js, arg, i);
+      if (is_err(status) || !js_truthy(js, status)) continue;
+      status = array_method_get_index(js, arg, i);
+      if (!is_err(status)) status = array_result_set(js, result, intrinsic, result_idx + i, status);
+    }
+    if (is_err(status)) return status;
+    result_idx += arg_len;
+  }
+
+  ant_value_t set = array_set_length_throw(js, result, result_idx);
+  return is_err(set) ? set : result;
+}
+
 static ant_value_t builtin_array_concat(ant_params_t) {
   ant_value_t arr = array_method_receiver(js, call_this, "concat");
   if (is_err(arr)) return arr;
@@ -1811,12 +1846,11 @@ static ant_value_t builtin_array_concat(ant_params_t) {
       
       ant_object_t *src = array_dense_source(js, arg);
       if (src && (arg_len > src->u.array.len || arg_len > src->u.array.cap)) src = NULL;
-      if ((double)result_idx + (double)arg_len > ARRAY_MAX_SAFE_LENGTH) return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid array length");
       if (__builtin_expect(arg_len > UINT32_MAX, 0)) {
+        if (result_idx + arg_len > ARRAY_MAX_SAFE_INDEX_COUNT) return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid array length");
         ant_value_t copied = array_concat_long(js, result, intrinsic, arg, result_idx, arg_len);
         if (is_err(copied)) return copied;
-        result_idx += arg_len;
-        continue;
+        return array_concat_after_long(js, result, intrinsic, args, nargs, a + 1, result_idx + arg_len);
       }
       ant_offset_t rdoff = real_array_obj_ptr(result) && (intrinsic || array_result_extensible(result)) ? get_dense_buf(result) : 0;
       if (rdoff && !intrinsic && !Ant_Array_Unshare(js, dense_obj(rdoff))) return js_mkerr(js, "oom");
@@ -1844,7 +1878,6 @@ static ant_value_t builtin_array_concat(ant_params_t) {
         }
       }
     } else {
-      if ((double)result_idx >= ARRAY_MAX_SAFE_LENGTH) return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid array length");
       ant_value_t set = array_result_set(js, result, intrinsic, result_idx++, arg);
       if (is_err(set)) return set;
     }

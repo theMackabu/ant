@@ -345,6 +345,15 @@ typedef struct {
   uint8_t flags;
 } regexp_modifier_scope_t;
 
+static bool regexp_has_modifier_group(const char *src, size_t src_len) {
+  const char *end = src + src_len;
+  for (const char *at = src; (at = memchr(at, '?', (size_t)(end - at))); at++) {
+    if (at == src || at[-1] != '(' || at + 1 == end) continue;
+    if (at[1] == 'i' || at[1] == 'm' || at[1] == 's' || at[1] == '-') return true;
+  }
+  return false;
+}
+
 static uint8_t regexp_group_flags(const char *src, size_t src_len, size_t open, uint8_t flags) {
   if (open + 1 >= src_len || src[open + 1] != '?') return flags;
   uint8_t scoped = flags;
@@ -394,29 +403,32 @@ static void js_to_pcre2_pattern_append(
 
   regexp_modifier_scope_t *scopes = NULL;
   size_t scope_count = 0, scope_cap = 0, group_depth = 0;
+  bool scoped = regexp_has_modifier_group(src, src_len);
 
   for (size_t si = 0; si < src_len; si++) {
-    uint8_t entered = flags;
-    if (charclass_depth == 0 && src[si] == '(') {
-      group_depth++;
-      entered = regexp_group_flags(src, src_len, si, flags);
-      if (entered != flags && scope_count == scope_cap) {
-        size_t grown = scope_cap ? scope_cap * 2 : 8;
-        regexp_modifier_scope_t *moved = realloc(scopes, grown * sizeof(*scopes));
-        if (!moved) { builder->failed = true; break; }
-        scopes = moved;
-        scope_cap = grown;
+    if (__builtin_expect(scoped, 0) && (src[si] | 1) == ')' && charclass_depth == 0) {
+      uint8_t entered = flags;
+      if (src[si] == '(') {
+        group_depth++;
+        entered = regexp_group_flags(src, src_len, si, flags);
+        if (entered != flags && scope_count == scope_cap) {
+          size_t grown = scope_cap ? scope_cap * 2 : 8;
+          regexp_modifier_scope_t *moved = realloc(scopes, grown * sizeof(*scopes));
+          if (!moved) { builder->failed = true; break; }
+          scopes = moved;
+          scope_cap = grown;
+        }
+        if (entered != flags) scopes[scope_count++] = (regexp_modifier_scope_t){ group_depth, flags };
+      } else if (group_depth > 0) {
+        if (scope_count && scopes[scope_count - 1].depth == group_depth) entered = scopes[--scope_count].flags;
+        group_depth--;
       }
-      if (entered != flags) scopes[scope_count++] = (regexp_modifier_scope_t){ group_depth, flags };
-    } else if (charclass_depth == 0 && src[si] == ')' && group_depth > 0) {
-      if (scope_count && scopes[scope_count - 1].depth == group_depth) entered = scopes[--scope_count].flags;
-      group_depth--;
-    }
-    if (entered != flags) {
-      flags = entered;
-      unicode_ignore_case = (flags & REGEXP_FLAG_IGNORE_CASE) && unicode_mode;
-      legacy_ignore_case = (flags & REGEXP_FLAG_IGNORE_CASE) && !unicode_mode;
-      builder->legacy_caseless |= legacy_ignore_case;
+      if (entered != flags) {
+        flags = entered;
+        unicode_ignore_case = (flags & REGEXP_FLAG_IGNORE_CASE) && unicode_mode;
+        legacy_ignore_case = (flags & REGEXP_FLAG_IGNORE_CASE) && !unicode_mode;
+        builder->legacy_caseless |= legacy_ignore_case;
+      }
     }
 
     if (
@@ -838,7 +850,7 @@ static void js_to_pcre2_pattern_append(
 
 #undef OUTS
 #undef OUT
-  free(scopes);
+  if (scopes) free(scopes);
   if (names_ready) regexp_name_spans_free(&names);
   builder->length = output_length;
 }

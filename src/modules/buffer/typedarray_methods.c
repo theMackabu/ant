@@ -713,11 +713,57 @@ static void typedarray_sort_copy(const TypedArrayData *ta, uint8_t *snapshot, si
   }
 }
 
+static constexpr size_t TYPEDARRAY_SORT_SMALL = 32;
+
+static inline bool typedarray_number_after(double a, double b) {
+  if (a > b) return true;
+  if (a < b) return false;
+  return a == b ? signbit(b) && !signbit(a) : a != a && b == b;
+}
+
+#define BUFFER_TA_AFTER_INT(load, x, y) ((x) > (y))
+#define BUFFER_TA_AFTER_BIGINT BUFFER_TA_AFTER_INT
+#define BUFFER_TA_AFTER_FLOAT(load, x, y) typedarray_number_after(load(x), load(y))
+#define BUFFER_TYPED_ARRAY(name, ctor, ctype, kind, load, store)                                     \
+  static void typedarray_sort_small_##name(uint8_t *data, size_t count) {                            \
+    ctype *items = (ctype *)data;                                                                    \
+    for (size_t i = 1; i < count; i++) {                                                             \
+      ctype key = items[i];                                                                          \
+      size_t j = i;                                                                                  \
+      for (; j > 0 && BUFFER_TA_AFTER_##kind(load, items[j - 1], key); j--) items[j] = items[j - 1]; \
+      items[j] = key;                                                                                \
+    }                                                                                                \
+  }
+#include "buffer/typed_arrays.h"
+#undef BUFFER_TA_AFTER_INT
+#undef BUFFER_TA_AFTER_BIGINT
+#undef BUFFER_TA_AFTER_FLOAT
+
+static void typedarray_sort_small(TypedArrayData *ta, size_t count) {
+  uint8_t local[TYPEDARRAY_SORT_SMALL * sizeof(uint64_t)];
+  bool shared = ta->buffer->is_shared;
+  uint8_t *items = shared ? local : ta->buffer->data + ta->byte_offset;
+  if (shared) typedarray_sort_copy(ta, local, count, false);
+
+  switch (ta->type) {
+#define BUFFER_TYPED_ARRAY(name, ctor, ctype, kind, load, store) case TYPED_ARRAY_##name: typedarray_sort_small_##name(items, count); break;
+#include "buffer/typed_arrays.h"
+    default: break;
+  }
+  if (shared) typedarray_sort_copy(ta, local, count, true);
+}
+
 static ant_value_t typedarray_sort_default(ant_t *js, TypedArrayData *ta) {
   size_t count = ta->length, size = get_element_size(ta->type);
-  typedarray_order_t order = typedarray_order_for(ta->type);
+  if (count < 2) return Ant_Value_Undefined;
   
-  if (!order || count < 2) return Ant_Value_Undefined;
+  if (count <= TYPEDARRAY_SORT_SMALL) {
+    typedarray_sort_small(ta, count);
+    return Ant_Value_Undefined;
+  }
+
+  typedarray_order_t order = typedarray_order_for(ta->type);
+  if (!order) return Ant_Value_Undefined;
   if (count > SIZE_MAX / size / 2) return Ant_Error_CreateOutOfMemory(js);
   
   size_t bytes = count * size;
@@ -818,9 +864,15 @@ static ant_value_t js_typedarray_toSorted(ant_params_t) {
   free_array_buffer_data(js, new_buffer);
   if (is_err(result)) return result;
 
+  if (vtype(comparefn) == kTypeUndefined) {
+    ant_value_t sorted = typedarray_sort_default(js, buffer_get_typedarray_data(result));
+    return is_err(sorted) ? sorted : result;
+  }
+
   GC_ROOT_SAVE(mark, js);
   GC_ROOT_PIN(js, result);
-  ant_value_t status = typedarray_sort_elements(js, result, comparefn);
+  ant_value_t status = typedarray_sort_with(js, result, comparefn);
+  
   GC_ROOT_RESTORE(js, mark);
   return is_err(status) ? status : result;
 }
