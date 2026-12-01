@@ -508,11 +508,12 @@ static __attribute__((noinline)) js_eval_result_t js_eval_source_miss(
       break;
   }
 
+  bool async_entry = async_coro || (mode == SV_COMPILE_REPL && func->is_tla && vtype(value) == kTypePromise);
   sv_code_unit_unpin(func->unit);
   
   return (js_eval_result_t){
     .value = value, .async_coro = async_coro,
-    .kind = async_coro ? JS_EVAL_ASYNC_ENTRY : JS_EVAL_COMPLETE,
+    .kind = async_entry ? JS_EVAL_ASYNC_ENTRY : JS_EVAL_COMPLETE,
   };
 }
 

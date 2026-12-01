@@ -62,6 +62,7 @@ typedef struct {
   const char *name;
   uint32_t len;
   bool is_const;
+  bool abandoned;
   ant_value_t value;
 } ant_global_lexical_t;
 

@@ -15,6 +15,7 @@
 #include "descriptors.h"
 #include "silver/vm.h"
 #include "silver/engine.h"
+#include "silver/eval_env.h"
 #include "modules/io.h"
 #include "highlight.h"
 #include "highlight/regex.h"
@@ -344,6 +345,7 @@ static repl_eval_status_t repl_evaluate(
       coroutine_cancel(evaluation.async_coro);
       coroutine_release(evaluation.async_coro);
       ant_readline_clear_interrupt();
+      sv_global_lexicals_abandon(js);
       return REPL_EVAL_INTERRUPTED;
     }
     coroutine_release(evaluation.async_coro);
@@ -354,7 +356,9 @@ static repl_eval_status_t repl_evaluate(
     if (!Ant_Exception_Pending(js)) js_reactor_pump_repl_nowait(js);
   }
 
+  if (Ant_Exception_Pending(js)) sv_global_lexicals_abandon(js);
   if (result_out) *result_out = result;
+  
   return REPL_EVAL_COMPLETED;
 }
 

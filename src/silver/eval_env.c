@@ -47,6 +47,21 @@ bool sv_global_lexical_lookup(
   return true;
 }
 
+void sv_global_lexicals_abandon(ant_t *js) {
+  bool changed = false;
+
+  for (uint32_t i = 0; i < js->global_lexical_count; i++) {
+    ant_global_lexical_t *lex = &js->global_lexicals[i];
+    if (!is_empty_slot(lex->value)) continue;
+    lex->value = Ant_Value_Undefined;
+    lex->is_const = false;
+    lex->abandoned = true;
+    changed = true;
+  }
+
+  if (changed) ant_ic_epoch_bump(js);
+}
+
 void sv_eval_env_each_with(
   ant_t *js, ant_value_t env, const char *name, uint32_t len,
   bool declared_by_eval, sv_eval_with_marker_fn fn, void *ctx

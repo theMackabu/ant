@@ -83,6 +83,68 @@ static ant_value_t fetch_type_error(ant_t *js, const char *message) {
   return js_mkerr_typed(js, JS_ERR_TYPE, "%s", message ? message : "fetch failed");
 }
 
+static const char *fetch_network_syscall(int error_code) {
+  switch (error_code) {
+    case UV_ECONNREFUSED:
+    case UV_EHOSTUNREACH:
+    case UV_ENETUNREACH:
+    case UV_EADDRNOTAVAIL:
+    case UV_ETIMEDOUT: return "connect";
+    default: return NULL;
+  }
+}
+
+static ant_value_t fetch_network_error(fetch_request_t *req, int error_code, const char *error_message) {
+  ant_t *js = req->js;
+  if (error_code == 0 && !error_message) return Ant_Error_Create(js, JS_ERR_TYPE, "fetch failed");
+
+  request_data_t *request = request_get_data(req->request_obj);
+  const char *hostname = request && request->url.hostname && request->url.hostname[0] ? request->url.hostname : NULL;
+  const char *port = request && request->url.port && request->url.port[0] ? request->url.port : NULL;
+
+  char code_buf[64];
+  const char *code = NULL;
+  const char *syscall = NULL;
+  const char *detail = error_message ? error_message : "request failed";
+
+  if (error_code < 0) {
+    uv_err_name_r(error_code, code_buf, sizeof(code_buf));
+    bool resolver = strncmp(code_buf, "EAI_", 4) == 0;
+    bool known = code_buf[0] == 'E';
+    if (error_code == UV_EAI_NONAME || error_code == UV_EAI_NODATA) code = "ENOTFOUND";
+    else if (known) code = code_buf;
+    syscall = resolver ? "getaddrinfo" : fetch_network_syscall(error_code);
+    if (!error_message) detail = uv_strerror(error_code);
+  }
+
+  char message[1280];
+  if (code && syscall && hostname && port && strcmp(syscall, "connect") == 0)
+    snprintf(message, sizeof(message), "%s %s %s:%s", syscall, code, hostname, port);
+  else if (code && syscall && hostname) snprintf(message, sizeof(message), "%s %s %s", syscall, code, hostname);
+  else if (code) snprintf(message, sizeof(message), "%s: %s", code, detail);
+  else snprintf(message, sizeof(message), "%s", detail);
+
+  GC_ROOT_SAVE(root_mark, js);
+  ant_value_t cause_props = Ant_Object_CreateBare(js);
+  GC_ROOT_PIN(js, cause_props);
+
+  if (error_code < 0) js_set(js, cause_props, "errno", Ant_Value_FromNumber((double)error_code));
+  if (code) js_set(js, cause_props, "code", js_mkstr(js, code, strlen(code)));
+  if (syscall) js_set(js, cause_props, "syscall", js_mkstr(js, syscall, strlen(syscall)));
+  if (hostname) js_set(js, cause_props, "hostname", js_mkstr(js, hostname, strlen(hostname)));
+
+  ant_value_t cause = Ant_Error_CreateWithProps(js, JS_ERR_GENERIC, cause_props, message);
+  GC_ROOT_PIN(js, cause);
+
+  ant_value_t props = Ant_Object_CreateBare(js);
+  GC_ROOT_PIN(js, props);
+  js_set(js, props, "cause", cause);
+
+  ant_value_t error = Ant_Error_CreateWithProps(js, JS_ERR_TYPE, props, "fetch failed");
+  GC_ROOT_RESTORE(js, root_mark);
+  return error;
+}
+
 static bool fetch_is_redirect_status(int status) {
   return 
     status == 301 ||
@@ -558,13 +620,13 @@ static void fetch_http_on_body(ant_http_request_t *http_req, const uint8_t *chun
   }
 }
 
-static ant_value_t fetch_transport_reason(fetch_request_t *req, ant_http_result_t result, const char *error_message) {
+static ant_value_t fetch_transport_reason(fetch_request_t *req, ant_http_result_t result, int error_code, const char *error_message) {
   if (result == ANT_HTTP_RESULT_ABORTED && req->aborted) {
     ant_value_t signal = request_get_signal(req->js, req->request_obj);
     return abort_signal_get_reason(signal);
   }
 
-  return fetch_type_error(req->js, error_message ? error_message : "fetch failed");
+  return fetch_network_error(req, error_code, error_message);
 }
 
 static char *fetch_data_url_content_type(const char *url) {
@@ -740,7 +802,7 @@ static ant_value_t fetch_upload_on_read(ant_params_t) {
   rc = ant_http_request_write(req->http_req, chunk, chunk_len);
   if (rc != 0) {
     GC_ROOT_SAVE(root_mark, js);
-    ant_value_t reason = Ant_Error_Create(js, JS_ERR_TYPE, uv_strerror(rc));
+    ant_value_t reason = fetch_network_error(req, rc, NULL);
 
     GC_ROOT_PIN(js, reason);
     ant_http_request_cancel(req->http_req);
@@ -830,7 +892,7 @@ static void fetch_http_on_complete(
       "Fetch"
     );
     
-    reason = fetch_transport_reason(req, result, error_message);
+    reason = fetch_transport_reason(req, result, error_code, error_message);
     if (is_object_type(req->response_obj)) fetch_error_response_body(req, reason);
     else fetch_reject(req, reason);
     
@@ -931,7 +993,7 @@ void fetch_start_http(fetch_request_t *req) {
 
   if (rc != 0) {
     ant_inspector_network_fail(req->network_request_id, uv_strerror(rc), false, "Fetch");
-    fetch_reject(req, fetch_type_error(req->js, uv_strerror(rc)));
+    fetch_reject(req, fetch_network_error(req, rc, NULL));
     fetch_request_release(req);
     return;
   }

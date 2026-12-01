@@ -504,16 +504,19 @@ static inline ant_value_t sv_global_declare(ant_t *js, sv_func_t *func) {
   sv_func_metadata_t *metadata = sv_func_metadata(func);
   if (!metadata) return Ant_Value_Undefined;
 
+  uint32_t fresh = 0;
   for (uint32_t i = 0; i < metadata->global_lexical_count; i++) {
     sv_eval_decl_t *decl = &metadata->global_lexicals[i];
-    if (sv_global_has_restricted_prop(js, decl->str) || sv_global_lexical(js, decl->str))
+    ant_global_lexical_t *lex = sv_global_lexical(js, decl->str);
+    if (sv_global_has_restricted_prop(js, decl->str) || (lex && !lex->abandoned))
       return js_mkerr_typed(js, JS_ERR_SYNTAX, "Identifier '%.*s' has already been declared", (int)decl->len, decl->str);
+    fresh += !lex;
   }
 
   ant_value_t result = sv_eval_declare_vars(js, func, js->global, false);
   if (is_err(result) || metadata->global_lexical_count == 0) return result;
 
-  uint32_t count = js->global_lexical_count + metadata->global_lexical_count;
+  uint32_t count = js->global_lexical_count + fresh;
   if (count > js->global_lexical_cap) {
     uint32_t cap = js->global_lexical_cap ? js->global_lexical_cap : 16;
     while (cap < count) cap *= 2;
@@ -541,6 +544,14 @@ static inline ant_value_t sv_global_declare(ant_t *js, sv_func_t *func) {
   
   for (uint32_t i = 0; i < metadata->global_lexical_count; i++) {
     sv_eval_decl_t *decl = &metadata->global_lexicals[i];
+    ant_global_lexical_t *lex = sv_global_lexical(js, decl->str);
+    if (lex) {
+      *lex = (ant_global_lexical_t){
+        .name = lex->name, .len = lex->len,
+        .is_const = decl->is_const, .value = T_EMPTY,
+      };
+      continue;
+    }
     js->global_lexicals[js->global_lexical_count++] = (ant_global_lexical_t){
       .name = decl->str, .len = decl->len, 
       .is_const = decl->is_const, .value = T_EMPTY,
