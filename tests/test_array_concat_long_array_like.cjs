@@ -86,4 +86,15 @@ const tail = emptySpecies().concat({ length: 2 ** 33, 0: 'a', [Symbol.isConcatSp
 assert.deepStrictEqual([tail[0], tail[2 ** 33], tail[2 ** 33 + 1], tail[2 ** 33 + 2], tail[2 ** 33 + 3], tail[2 ** 33 + 5], tail.length], ['a', 'x', 'y', undefined, 'z', 'w', 2 ** 33 + 6]);
 assert.throws(() => [].concat({ length: 2 ** 33, [Symbol.isConcatSpreadable]: true }, 'x'), RangeError);
 
+const intercepted = [];
+Object.defineProperty(Array.prototype, 4294967296, { configurable: true, set(value) { intercepted.push(value); } });
+try {
+  const emptyLong = () => ({ length: 2 ** 32, [Symbol.isConcatSpreadable]: true });
+  assert.throws(() => [].concat(emptyLong(), 'x'), RangeError);
+  assert.throws(() => [].concat(emptyLong(), ['x']), RangeError);
+} finally {
+  delete Array.prototype[4294967296];
+}
+assert.deepStrictEqual(intercepted, []);
+
 console.log('PASS concat with very long array-likes');

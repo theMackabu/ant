@@ -739,8 +739,15 @@ static inline bool typedarray_number_after(double a, double b) {
 #undef BUFFER_TA_AFTER_BIGINT
 #undef BUFFER_TA_AFTER_FLOAT
 
+typedef union {
+#define BUFFER_TYPED_ARRAY(name, ctor, ctype, kind, load, store) ctype name[TYPEDARRAY_SORT_SMALL];
+#include "buffer/typed_arrays.h"
+} typedarray_sort_scratch_t;
+
 static void typedarray_sort_small(TypedArrayData *ta, size_t count) {
-  uint8_t local[TYPEDARRAY_SORT_SMALL * sizeof(uint64_t)];
+  typedarray_sort_scratch_t scratch;
+  uint8_t *local = (uint8_t *)&scratch;
+  
   bool shared = ta->buffer->is_shared;
   uint8_t *items = shared ? local : ta->buffer->data + ta->byte_offset;
   if (shared) typedarray_sort_copy(ta, local, count, false);

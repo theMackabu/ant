@@ -1795,17 +1795,17 @@ static __attribute__((noinline, cold)) ant_value_t array_concat_after_long(
 
     ant_offset_t arg_len = 1;
     ant_value_t status = spreadable ? array_like_length_checked(js, arg, &arg_len) : Ant_Value_Undefined;
+    
     if (is_err(status)) return status;
     if (result_idx + arg_len > ARRAY_MAX_SAFE_INDEX_COUNT) return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid array length");
 
-    if (!spreadable) status = array_result_set(js, result, intrinsic, result_idx, arg);
-    else if (arg_len > UINT32_MAX) status = array_concat_long(js, result, intrinsic, arg, result_idx, arg_len);
-    else for (ant_offset_t i = 0; i < arg_len && !is_err(status); i++) {
-      status = array_method_has_index(js, arg, i);
-      if (is_err(status) || !js_truthy(js, status)) continue;
-      status = array_method_get_index(js, arg, i);
-      if (!is_err(status)) status = array_result_set(js, result, intrinsic, result_idx + i, status);
-    }
+    if (!spreadable) 
+      status = js_create_data_property_or_throw(js, result, Ant_Value_FromNumber((double)result_idx), arg);
+    else if (arg_len > UINT32_MAX) 
+      status = array_concat_long(js, result, intrinsic, arg, result_idx, arg_len);
+    else for (ant_offset_t i = 0; i < arg_len && !is_err(status); i++)
+      status = array_concat_append_index(js, result, arg, result_idx, i);
+    
     if (is_err(status)) return status;
     result_idx += arg_len;
   }
