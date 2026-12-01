@@ -9,7 +9,8 @@
 #include "internal.h"
 #include "builder.h"
 #include "gc/roots.h"
-#include "silver/call.h"
+
+#include "silver/vm.h"
 #include "modules/bigint.h"
 #include "modules/buffer.h"
 #include "modules/iterator.h"
@@ -452,6 +453,7 @@ static ant_value_t js_typedarray_fill(ant_params_t) {
   TypedArrayData *ta_data = typedarray_live(call_this);
   if (!ta_data) return typedarray_this_error(js, call_this);
   
+  ssize_t len = (ssize_t)ta_data->length;
   ant_value_t value = typedarray_coerce_value(js, ta_data, nargs > 0 ? args[0] : Ant_Value_Undefined);
   if (is_err(value)) return value;
 
@@ -460,8 +462,6 @@ static ant_value_t js_typedarray_fill(ant_params_t) {
 
   ta_data = typedarray_live(call_this);
   if (!ta_data) return typedarray_this_error(js, call_this);
-  
-  ssize_t len = (ssize_t)ta_data->length;
   ssize_t start = 0, end = len;
   
   if (nargs > 1 && vtype(args[1]) == kTypeNumber) start = (ssize_t)Ant_Value_AsNumberUnchecked(args[1]);
@@ -469,6 +469,7 @@ static ant_value_t js_typedarray_fill(ant_params_t) {
   
   start = normalize_index(start, len);
   end = normalize_index(end, len);
+  if (end > (ssize_t)ta_data->length) end = (ssize_t)ta_data->length;
   if (end < start) end = start;
 
   if (is_bigint) {
@@ -636,56 +637,192 @@ static ant_value_t js_typedarray_toReversed(ant_params_t) {
   return out;
 }
 
-// TypedArray.prototype.toSorted(comparefn)
-static inline int typedarray_sort_compare(ant_t *js, ant_value_t comparefn, double a, double b) {
-  if (vtype(comparefn) != kTypeFunction) return (a > b) - (a < b);
-  ant_value_t cmp_args[2] = { Ant_Value_FromNumber(a), Ant_Value_FromNumber(b) };
-  return (int)Ant_Value_AsNumberUnchecked(sv_vm_call(js->vm, js, comparefn, Ant_Value_Undefined, cmp_args, 2, NULL, Ant_Value_Undefined));
+static int typedarray_number_order(double a, double b) {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  if (a != a || b != b) return (a != a) - (b != b);
+  return (int)!!signbit(b) - (int)!!signbit(a);
 }
 
+#define BUFFER_TA_ORDER_INT(ctype, load) return (x > y) - (x < y);
+#define BUFFER_TA_ORDER_BIGINT BUFFER_TA_ORDER_INT
+#define BUFFER_TA_ORDER_FLOAT(ctype, load) return typedarray_number_order(load(x), load(y));
+#define BUFFER_TYPED_ARRAY(name, ctor, ctype, kind, load, store)     \
+  static int typedarray_order_##name(const void *a, const void *b) { \
+    ctype x = *(const ctype *)a, y = *(const ctype *)b;              \
+    BUFFER_TA_ORDER_##kind(ctype, load)                              \
+  }
+#include "buffer/typed_arrays.h"
+#undef BUFFER_TA_ORDER_INT
+#undef BUFFER_TA_ORDER_BIGINT
+#undef BUFFER_TA_ORDER_FLOAT
+
+typedef int (*typedarray_order_t)(const void *, const void *);
+
+static typedarray_order_t typedarray_order_for(TypedArrayType type) {
+  switch (type) {
+#define BUFFER_TYPED_ARRAY(name, ctor, ctype, kind, load, store) case TYPED_ARRAY_##name: return typedarray_order_##name;
+#include "buffer/typed_arrays.h"
+    default: return NULL;
+  }
+}
+
+static uint8_t *typedarray_merge_sorted(uint8_t *from, uint8_t *into, size_t count, size_t size, typedarray_order_t order) {
+  for (size_t width = 1; width < count; width *= 2) {
+    for (size_t left = 0; left < count; left += width * 2) {
+      size_t mid = left + width < count ? left + width : count;
+      size_t right = mid + width < count ? mid + width : count;
+      size_t i = left, j = mid, k = left;
+      while (i < mid && j < right) {
+        size_t *taken = order(from + i * size, from + j * size) <= 0 ? &i : &j;
+        memcpy(into + k++ * size, from + (*taken)++ * size, size);
+      }
+      memcpy(into + k * size, from + i * size, (mid - i) * size);
+      memcpy(into + (k + mid - i) * size, from + j * size, (right - j) * size);
+    }
+    
+    uint8_t *swap = from;
+    from = into;
+    into = swap;
+  }
+  
+  return from;
+}
+
+static void typedarray_sort_copy(const TypedArrayData *ta, uint8_t *snapshot, size_t count, bool write_back) {
+  uint8_t *data = ta->buffer->data + ta->byte_offset;
+  if (!ta->buffer->is_shared) {
+    size_t bytes = count * get_element_size(ta->type);
+    if (write_back) memcpy(data, snapshot, bytes);
+    else memcpy(snapshot, data, bytes);
+    return;
+  }
+
+  #define BUFFER_TYPED_ARRAY(name, ctor, ctype, kind, load, store) \
+    case TYPED_ARRAY_##name: {                                     \
+      ctype *shared = (ctype *)data, *local = (ctype *)snapshot;   \
+      if (write_back) for (size_t i = 0; i < count; i++)           \
+        __atomic_store(shared + i, local + i, __ATOMIC_RELAXED);   \
+      else for (size_t i = 0; i < count; i++)                      \
+        __atomic_load(shared + i, local + i, __ATOMIC_RELAXED);    \
+      break;                                                       \
+    }
+  switch (ta->type) {
+    #include "buffer/typed_arrays.h"
+    default: break;
+  }
+}
+
+static ant_value_t typedarray_sort_default(ant_t *js, TypedArrayData *ta) {
+  size_t count = ta->length, size = get_element_size(ta->type);
+  typedarray_order_t order = typedarray_order_for(ta->type);
+  
+  if (!order || count < 2) return Ant_Value_Undefined;
+  if (count > SIZE_MAX / size / 2) return Ant_Error_CreateOutOfMemory(js);
+  
+  size_t bytes = count * size;
+  uint8_t *scratch = malloc(bytes * 2);
+  if (!scratch) return Ant_Error_CreateOutOfMemory(js);
+  
+  typedarray_sort_copy(ta, scratch, count, false);
+  uint8_t *sorted = typedarray_merge_sorted(scratch, scratch + bytes, count, size, order);
+  
+  typedarray_sort_copy(ta, sorted, count, true);
+  free(scratch);
+  
+  return Ant_Value_Undefined;
+}
+
+static ant_value_t typedarray_sort_order(ant_t *js, ant_value_t comparefn, ant_value_t a, ant_value_t b, int *order) {
+  ant_value_t pair[2] = { a, b };
+  ant_value_t result = sv_vm_call(js->vm, js, comparefn, Ant_Value_Undefined, pair, 2, NULL, Ant_Value_Undefined);
+  
+  if (is_err(result)) return result;
+  if (vtype(result) != kTypeNumber) result = js_to_numeric(js, result);
+  
+  if (is_err(result)) return result;
+  if (vtype(result) == kTypeBigInt) return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot convert a BigInt value to a number");
+  
+  double value = Ant_Value_AsNumberUnchecked(result);
+  *order = (value > 0) - (value < 0);
+  
+  return Ant_Value_Undefined;
+}
+
+static ant_value_t typedarray_sort_with(ant_t *js, ant_value_t array, ant_value_t comparefn) {
+  TypedArrayData *ta = typedarray_live(array);
+  size_t len = ta->length;
+  
+  if (len < 2) return Ant_Value_Undefined;
+  if (len > SIZE_MAX / sizeof(ant_value_t) / 2) return Ant_Error_CreateOutOfMemory(js);
+  gc_temp_root_scope_t roots;
+  gc_temp_root_scope_begin(js, &roots);
+
+  ant_value_t *from = gc_temp_root_slots(&roots, len * 2), *into = from ? from + len : NULL;
+  ant_value_t status = from ? Ant_Value_Undefined : js_mkerr(js, "oom");
+  for (size_t i = 0; i < len && !is_err(status); i++) {
+    if (!buffer_typedarray_data_read_index(js, ta, i, &from[i])) status = js_mkerr(js, "Failed to read from TypedArray");
+  }
+
+  for (size_t width = 1; width < len && !is_err(status); width *= 2) {
+    for (size_t left = 0; left < len && !is_err(status); left += width * 2) {
+      size_t mid = left + width < len ? left + width : len;
+      size_t right = mid + width < len ? mid + width : len;
+      size_t i = left, j = mid, k = left;
+      while (i < mid && j < right) {
+        int order = 0;
+        status = typedarray_sort_order(js, comparefn, from[i], from[j], &order);
+        if (is_err(status)) break;
+        into[k++] = order <= 0 ? from[i++] : from[j++];
+      }
+      while (i < mid) into[k++] = from[i++];
+      while (j < right) into[k++] = from[j++];
+    }
+    ant_value_t *swap = from;
+    from = into;
+    into = swap;
+  }
+
+  ta = typedarray_live(array);
+  for (size_t i = 0; ta && i < len && i < ta->length && !is_err(status); i++) {
+    ant_value_t written = typedarray_write_value(js, ta, i, from[i]);
+    if (is_err(written)) status = written;
+  }
+
+  gc_temp_root_scope_end(&roots);
+  return status;
+}
+
+static ant_value_t typedarray_sort_elements(ant_t *js, ant_value_t array, ant_value_t comparefn) {
+  if (vtype(comparefn) != kTypeUndefined) return typedarray_sort_with(js, array, comparefn);
+  return typedarray_sort_default(js, typedarray_live(array));
+}
+
+// TypedArray.prototype.toSorted(comparefn)
 static ant_value_t js_typedarray_toSorted(ant_params_t) {
   TypedArrayData *ta_data = typedarray_live(call_this);
   if (!ta_data) return typedarray_this_error(js, call_this);
-  
+
+  ant_value_t comparefn = nargs > 0 ? args[0] : Ant_Value_Undefined;
+  if (vtype(comparefn) != kTypeUndefined && !is_callable(comparefn))
+    return js_mkerr_typed(js, JS_ERR_TYPE, "TypedArray.prototype.toSorted comparefn must be callable");
+
   size_t length = ta_data->length;
   size_t element_size = get_element_size(ta_data->type);
   ArrayBufferData *new_buffer = create_array_buffer_data(js, length * element_size);
   if (!new_buffer) return js_mkerr(js, "Failed to allocate new buffer");
-  
-  memcpy(new_buffer->data, ta_data->buffer->data + ta_data->byte_offset, length * element_size);
+
+  if (length) typedarray_sort_copy(ta_data, new_buffer->data, length, false);
   ant_value_t result = create_typed_array_like(js, call_this, ta_data->type, new_buffer, 0, length);
-  
+
   free_array_buffer_data(js, new_buffer);
   if (is_err(result)) return result;
-  
-  TypedArrayData *result_ta = buffer_get_typedarray_data(result);
-  uint8_t *data = result_ta->buffer->data;
-  
-  ant_value_t comparefn = (nargs > 0 && vtype(args[0]) == kTypeFunction) ? args[0] : Ant_Value_Undefined;
-  
-  #define BUFFER_TA_SORT_INT(ctype, load) {                                                       \
-    ctype *items = (ctype *)data;                                                                 \
-    for (size_t i = 1; i < length; i++) for (size_t j = i; j > 0; j--) {                          \
-      if (typedarray_sort_compare(js, comparefn, load(items[j - 1]), load(items[j])) <= 0) break; \
-      ctype tmp = items[j - 1]; items[j - 1] = items[j]; items[j] = tmp;                          \
-    }                                                                                             \
-    break;                                                                                        \
-  }
-  
-  #define BUFFER_TA_SORT_FLOAT BUFFER_TA_SORT_INT
-  #define BUFFER_TA_SORT_BIGINT(ctype, load) break;
-  #define BUFFER_TYPED_ARRAY(name, ctor, ctype, kind, load, store) case TYPED_ARRAY_##name: BUFFER_TA_SORT_##kind(ctype, load)
 
-  switch (ta_data->type) {
-    #include "buffer/typed_arrays.h"
-    default: break;
-  }
-
-  #undef BUFFER_TA_SORT_INT
-  #undef BUFFER_TA_SORT_FLOAT
-  #undef BUFFER_TA_SORT_BIGINT
-
-  return result;
+  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_PIN(js, result);
+  ant_value_t status = typedarray_sort_elements(js, result, comparefn);
+  GC_ROOT_RESTORE(js, mark);
+  return is_err(status) ? status : result;
 }
 
 // TypedArray.prototype.with(index, value)
@@ -726,7 +863,8 @@ static ant_value_t js_typedarray_with(ant_params_t) {
   ? snprintf(buf + pos, cap - pos, "%d", (int)((ctype *)data)[i]) \
   : snprintf(buf + pos, cap - pos, "%u", (unsigned)((ctype *)data)[i]); break;
 
-#define BUFFER_TA_JOIN_FLOAT(ctype, load) written = snprintf(buf + pos, cap - pos, "%g", load(((ctype *)data)[i])); break;
+#define BUFFER_TA_JOIN_FLOAT(ctype, load) \
+  written = (int)js_number_to_chars(Ant_Value_FromNumber(load(((ctype *)data)[i])), buf + pos, cap - pos); break;
 
 #define BUFFER_TA_JOIN_BIGINT(ctype, load)                                            \
   written = (ctype)-1 < 0                                                             \
@@ -985,54 +1123,12 @@ static ant_value_t js_typedarray_sort(ant_params_t) {
   TypedArrayData *ta_data = typedarray_live(call_this);
   if (!ta_data) return typedarray_this_error(js, call_this);
 
-  bool has_compare = nargs > 0 && vtype(args[0]) != kTypeUndefined;
-  if (has_compare && !is_callable(args[0]))
+  ant_value_t comparefn = nargs > 0 ? args[0] : Ant_Value_Undefined;
+  if (vtype(comparefn) != kTypeUndefined && !is_callable(comparefn))
     return js_mkerr_typed(js, JS_ERR_TYPE, "TypedArray.prototype.sort comparefn must be callable");
 
-  size_t len = ta_data->length;
-  gc_temp_root_scope_t roots;
-  gc_temp_root_scope_begin(js, &roots);
-  
-  ant_value_t *values = gc_temp_root_slots(&roots, len);
-  if (!values) {
-    gc_temp_root_scope_end(&roots);
-    return js_mkerr(js, "oom");
-  }
-
-  for (size_t i = 0; i < len; i++) if (!buffer_typedarray_data_read_index(js, ta_data, i, &values[i])) {
-    gc_temp_root_scope_end(&roots);
-    return js_mkerr(js, "Failed to read from TypedArray");
-  }
-
-  for (size_t i = 1; i < len; i++) {
-    ant_value_t key = values[i];
-    size_t j = i;
-    while (j > 0) {
-      double cmp = 0.0;
-      if (has_compare) {
-        ant_value_t cmp_args[2] = { values[j - 1], key };
-        ant_value_t cmp_val = sv_vm_call(js->vm, js, args[0], Ant_Value_Undefined, cmp_args, 2, NULL, Ant_Value_Undefined);
-        if (is_err(cmp_val)) { gc_temp_root_scope_end(&roots); return cmp_val; }
-        cmp = js_to_number(js, cmp_val);
-      } else {
-        double left = js_to_number(js, values[j - 1]);
-        double right = js_to_number(js, key);
-        cmp = (left > right) - (left < right);
-      }
-      if (!(cmp > 0)) break;
-      values[j] = values[j - 1];
-      j--;
-    }
-    values[j] = key;
-  }
-
-  for (size_t i = 0; i < len; i++) {
-    ant_value_t write_result = typedarray_write_value(js, ta_data, i, values[i]);
-    if (is_err(write_result)) { gc_temp_root_scope_end(&roots); return write_result; }
-  }
-
-  gc_temp_root_scope_end(&roots);
-  return call_this;
+  ant_value_t status = typedarray_sort_elements(js, call_this, comparefn);
+  return is_err(status) ? status : call_this;
 }
 
 void typedarray_define_methods(ant_t *js, ant_value_t typedarray_proto) {

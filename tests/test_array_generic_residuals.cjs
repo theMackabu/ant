@@ -339,7 +339,7 @@ assert.deepStrictEqual(failed, []);
       const values = A.values.call(make(n)); values.next(); values.next();
       assert.deepStrictEqual(values.next(), { value: undefined, done: false });
     }
-    assert.strictEqual([].concat(spread(n)).length, 0, `concat ${n}`);
+    assert.throws(() => [].concat(spread(n)), RangeError, `concat ${n}`);
     assert.throws(() => Uint8Array.from(huge(2 ** 53 - 1)), RangeError);
   }
   assert.throws(() => [1].concat(spread(2 ** 53 - 1)), TypeError);

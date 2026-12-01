@@ -443,43 +443,121 @@ void annex_b_collect_funcs(ant_t *js, sv_ast_t *node, sv_ast_list_t *out) {
   } else if (node->type == N_LABEL) annex_b_collect_funcs(js, node->body, out);
 }
 
-static void annex_b_collect_block_var_funcs(ant_t *js, sv_ast_t *node, sv_ast_list_t *out) {
-  if (!node || node->type == N_FUNC || node->type == N_CLASS) return;
-  if (node->type == N_BLOCK) {
-    for (int i = 0; i < node->args.count; i++) {
-      sv_ast_t *stmt = node->args.items[i];
-      if (!stmt) continue;
-      if (stmt->type == N_FUNC && stmt->str && !(stmt->flags & (FN_ARROW | FN_PAREN))) {
-        sv_ast_list_push(js, out, stmt);
-        continue;
-      }
-      annex_b_collect_block_var_funcs(js, stmt, out);
-    }
-    return;
+typedef struct annex_b_scope {
+  sv_ast_t *node;
+  const struct annex_b_scope *outer;
+} annex_b_scope_t;
+
+static bool pattern_binds(const sv_ast_t *pat, const sv_ast_t *name) {
+  if (!pat) return false;
+  switch (pat->type) {
+    case N_IDENT:
+      return pat->len == name->len && memcmp(pat->str, name->str, name->len) == 0;
+    case N_ASSIGN_PAT: case N_ASSIGN:
+      return pattern_binds(pat->left, name);
+    case N_REST: case N_SPREAD: case N_PROPERTY:
+      return pattern_binds(pat->right, name);
+    case N_ARRAY: case N_ARRAY_PAT: case N_OBJECT: case N_OBJECT_PAT:
+      for (int i = 0; i < pat->args.count; i++)
+        if (pattern_binds(pat->args.items[i], name)) return true;
+      return false;
+    default:
+      return false;
   }
-  if (node->type == N_IF) {
-    annex_b_collect_block_var_funcs(js, node->left, out);
-    annex_b_collect_block_var_funcs(js, node->right, out);
-  } else if (node->type == N_LABEL) {
-    annex_b_collect_block_var_funcs(js, node->body, out);
-  } else if (node->type == N_WHILE || node->type == N_DO_WHILE || node->type == N_WITH) {
-    annex_b_collect_block_var_funcs(js, node->body, out);
-  } else if (node->type == N_FOR || node->type == N_FOR_IN || node->type == N_FOR_OF || node->type == N_FOR_AWAIT_OF) {
-    annex_b_collect_block_var_funcs(js, node->body, out);
-  } else if (node->type == N_SWITCH) {
-    for (int i = 0; i < node->args.count; i++) {
-      sv_ast_t *cas = node->args.items[i];
-      for (int j = 0; cas && j < cas->args.count; j++) {
-        sv_ast_t *stmt = cas->args.items[j];
-        if (stmt && stmt->type == N_FUNC && stmt->str && !(stmt->flags & (FN_ARROW | FN_PAREN)))
-          sv_ast_list_push(js, out, stmt);
-        else annex_b_collect_block_var_funcs(js, stmt, out);
-      }
+}
+
+static bool is_block_func_decl(const sv_ast_t *stmt) {
+  return stmt && stmt->type == N_FUNC && stmt->str && !(stmt->flags & (FN_ARROW | FN_PAREN));
+}
+
+static bool statement_declares_lexically(const sv_ast_t *stmt, const sv_ast_t *name) {
+  if (!stmt) return false;
+  if (stmt->type == N_VAR && stmt->var_kind != SV_VAR_VAR) {
+    for (int i = 0; i < stmt->args.count; i++) {
+      const sv_ast_t *decl = stmt->args.items[i];
+      if (decl && decl->type == N_VARDECL && pattern_binds(decl->left, name)) return true;
     }
-  } else if (node->type == N_TRY) {
-    annex_b_collect_block_var_funcs(js, node->body, out);
-    annex_b_collect_block_var_funcs(js, node->catch_body, out);
-    annex_b_collect_block_var_funcs(js, node->finally_body, out);
+    return false;
+  }
+  bool named = is_block_func_decl(stmt) || (stmt->type == N_CLASS && stmt->str && (stmt->flags & FN_CLASS_DECL));
+  return named && stmt->len == name->len && memcmp(stmt->str, name->str, name->len) == 0;
+}
+
+static bool scope_declares_lexically(const sv_ast_t *scope, const sv_ast_t *name) {
+  switch (scope->type) {
+    case N_BLOCK:
+      for (int i = 0; i < scope->args.count; i++)
+        if (statement_declares_lexically(scope->args.items[i], name)) return true;
+      return false;
+    case N_SWITCH:
+      for (int i = 0; i < scope->args.count; i++) {
+        const sv_ast_t *cas = scope->args.items[i];
+        for (int j = 0; cas && j < cas->args.count; j++)
+          if (statement_declares_lexically(cas->args.items[j], name)) return true;
+      }
+      return false;
+    case N_FOR:
+      return statement_declares_lexically(scope->init, name);
+    case N_FOR_IN: case N_FOR_OF: case N_FOR_AWAIT_OF:
+      return statement_declares_lexically(scope->left, name);
+    case N_TRY:
+      return scope->catch_param && scope->catch_param->type != N_IDENT && pattern_binds(scope->catch_param, name);
+    default:
+      return false;
+  }
+}
+
+static void annex_b_collect_block_func(sv_compiler_t *c, sv_ast_t *fn, sv_ast_list_t *out, const annex_b_scope_t *enclosing) {
+  bool blocked = fn->flags & (FN_ASYNC | FN_GENERATOR);
+  for (const annex_b_scope_t *scope = enclosing; scope && !blocked; scope = scope->outer)
+    blocked = scope_declares_lexically(scope->node, fn);
+  sv_ast_list_push(c->js, blocked ? &c->var_hoist_blocked : out, fn);
+}
+
+bool annex_b_var_hoist_blocked(sv_compiler_t *c, const sv_ast_t *fn) {
+  for (int i = 0; i < c->var_hoist_blocked.count; i++)
+    if (c->var_hoist_blocked.items[i] == fn) return true;
+  return false;
+}
+
+static void annex_b_collect_block_var_funcs(sv_compiler_t *c, sv_ast_t *node, sv_ast_list_t *out, const annex_b_scope_t *enclosing) {
+  if (!node || node->type == N_FUNC || node->type == N_CLASS) return;
+  annex_b_scope_t here = { node, enclosing };
+  switch (node->type) {
+    case N_BLOCK:
+      for (int i = 0; i < node->args.count; i++) {
+        sv_ast_t *stmt = node->args.items[i];
+        if (is_block_func_decl(stmt)) annex_b_collect_block_func(c, stmt, out, enclosing);
+        else annex_b_collect_block_var_funcs(c, stmt, out, &here);
+      }
+      break;
+    case N_SWITCH:
+      for (int i = 0; i < node->args.count; i++) {
+        sv_ast_t *cas = node->args.items[i];
+        for (int j = 0; cas && j < cas->args.count; j++) {
+          sv_ast_t *stmt = cas->args.items[j];
+          if (is_block_func_decl(stmt)) annex_b_collect_block_func(c, stmt, out, enclosing);
+          else annex_b_collect_block_var_funcs(c, stmt, out, &here);
+        }
+      }
+      break;
+    case N_IF:
+      annex_b_collect_block_var_funcs(c, node->left, out, enclosing);
+      annex_b_collect_block_var_funcs(c, node->right, out, enclosing);
+      break;
+    case N_LABEL: case N_WHILE: case N_DO_WHILE: case N_WITH:
+      annex_b_collect_block_var_funcs(c, node->body, out, enclosing);
+      break;
+    case N_FOR: case N_FOR_IN: case N_FOR_OF: case N_FOR_AWAIT_OF:
+      annex_b_collect_block_var_funcs(c, node->body, out, &here);
+      break;
+    case N_TRY:
+      annex_b_collect_block_var_funcs(c, node->body, out, enclosing);
+      annex_b_collect_block_var_funcs(c, node->catch_body, out, &here);
+      annex_b_collect_block_var_funcs(c, node->finally_body, out, enclosing);
+      break;
+    default:
+      break;
   }
 }
 
@@ -649,7 +727,7 @@ void hoist_lexical_decls(sv_compiler_t *c, sv_ast_list_t *stmts) {
     }
     if (!c->is_strict && c->scope_depth == 0) {
       sv_ast_list_t funcs = {0};
-      annex_b_collect_block_var_funcs(c->js, decl_node, &funcs);
+      annex_b_collect_block_var_funcs(c, decl_node, &funcs, NULL);
       for (int j = 0; j < funcs.count; j++) {
         sv_ast_t *fn = funcs.items[j];
         if (is_sloppy_eval(c)) add_eval_var(c, fn->str, fn->len, true);
@@ -719,14 +797,22 @@ void emit_closure(sv_compiler_t *c, int index) {
   if (child->needs_eval_env) emit_u32(c, scope);
 }
 
+int annex_b_var_local(sv_compiler_t *c, sv_ast_t *node) {
+  if (is_sloppy_eval(c)) return -1;
+  int local = resolve_local_at_depth(c, node->str, node->len, 0);
+  if (local < 0 || (c->locals[local].eval_flags & SV_EVAL_BIND_LEXICAL)) return -1;
+  if (local < c->param_bind_end && local != c->arguments_local) return -1;
+  return local;
+}
+
 void hoist_one_func(sv_compiler_t *c, sv_ast_t *node, bool annex_b_update_var) {
   sv_func_t *fn = compile_function_body(c, node, SV_COMPILE_SCRIPT);
   if (!fn) return;
   int idx = add_constant(c, mkref(kTypeFunctionInfo, fn));
   emit_closure(c, idx);
   emit_set_function_name(c, node->str, node->len);
-  int annex_var = annex_b_update_var && !is_sloppy_eval(c) ? resolve_local_at_depth(c, node->str, node->len, 0) : -1;
-  if (annex_var >= 0 && ((c->locals[annex_var].eval_flags & SV_EVAL_BIND_LEXICAL) || (annex_var < c->param_bind_end && annex_var != c->arguments_local))) annex_var = -1;
+  if (annex_b_var_hoist_blocked(c, node)) annex_b_update_var = false;
+  int annex_var = annex_b_update_var ? annex_b_var_local(c, node) : -1;
   bool eval_annex_var = annex_b_update_var && is_sloppy_eval(c) && find_eval_var(c, node->str, node->len) >= 0;
   if (annex_var >= 0 || eval_annex_var) emit_op(c, OP_DUP);
   if (is_sloppy_eval(c) && c->scope_depth == 0) {

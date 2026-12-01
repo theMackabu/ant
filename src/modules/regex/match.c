@@ -84,10 +84,12 @@ enum {
 };
 
 ant_value_t regexp_matchall_next(ant_params_t) {
+  ant_value_t state_val = is_object_type(call_this) ? js_get_slot(call_this, SLOT_MATCHALL_STATE) : Ant_Value_Undefined;
+  if (vtype(state_val) != kTypeNumber)
+    return js_mkerr_typed(js, JS_ERR_TYPE, "%%RegExpStringIteratorPrototype%%.next called on incompatible receiver");
   ant_value_t rx = js_get_slot(call_this, SLOT_MATCHALL_RX);
   ant_value_t str = js_get_slot(call_this, SLOT_MATCHALL_STR);
-  ant_value_t state_val = js_get_slot(call_this, SLOT_MATCHALL_STATE);
-  uint32_t state = vtype(state_val) == kTypeNumber ? (uint32_t)Ant_Value_AsNumberUnchecked(state_val) : MATCHALL_DONE;
+  uint32_t state = (uint32_t)Ant_Value_AsNumberUnchecked(state_val);
   
   if (state & MATCHALL_DONE)
     return js_iter_result(js, false, Ant_Value_Undefined);

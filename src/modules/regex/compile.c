@@ -372,14 +372,17 @@ unsupported:
 
 static pcre2_code *regexp_compile_code(
   const char *pattern, size_t pattern_len, uint8_t flags_mask,
-  bool plain_line_anchors, bool *line_anchors
+  bool plain_line_anchors, regexp_pattern_traits_t *traits
 ) {
   char pcre2_pattern_stack[4096];
+  regexp_pattern_traits_t found = {0};
+  
   js_cstr_t pcre2_pattern = regexp_translate_cstr(
     pattern, pattern_len, pcre2_pattern_stack, sizeof(pcre2_pattern_stack),
-    flags_mask, plain_line_anchors, line_anchors
+    flags_mask, plain_line_anchors, &found
   );
   if (!pcre2_pattern.ptr) return NULL;
+  if (traits) *traits = found;
 
   uint32_t options = PCRE2_UTF | PCRE2_MATCH_UNSET_BACKREF | PCRE2_DUPNAMES | PCRE2_DOLLAR_ENDONLY;
   if (flags_mask & REGEXP_FLAG_IGNORE_CASE) options |= PCRE2_CASELESS;
@@ -390,16 +393,17 @@ static pcre2_code *regexp_compile_code(
   int errcode;
   PCRE2_SIZE erroffset;
   pcre2_compile_context *compile_ctx = pcre2_compile_context_create(NULL);
-  if (compile_ctx) {
-    pcre2_set_newline(compile_ctx, PCRE2_NEWLINE_LF);
-    if ((flags_mask & REGEXP_FLAG_IGNORE_CASE) && !(flags_mask & (REGEXP_FLAG_UNICODE | REGEXP_FLAG_UNICODE_SET)))
-      pcre2_set_compile_extra_options(compile_ctx, PCRE2_EXTRA_CASELESS_RESTRICT);
+  if (!compile_ctx) {
+    if (pcre2_pattern.needs_free) free((void *)pcre2_pattern.ptr);
+    return NULL;
   }
+  pcre2_set_newline(compile_ctx, PCRE2_NEWLINE_LF);
+  if (found.legacy_caseless) pcre2_set_compile_extra_options(compile_ctx, PCRE2_EXTRA_CASELESS_RESTRICT);
   pcre2_code *re = pcre2_compile(
     (PCRE2_SPTR)pcre2_pattern.ptr, pcre2_pattern.len,
     options, &errcode, &erroffset, compile_ctx
   );
-  if (compile_ctx) pcre2_compile_context_free(compile_ctx);
+  pcre2_compile_context_free(compile_ctx);
   if (pcre2_pattern.needs_free) free((void *)pcre2_pattern.ptr);
   return re;
 }
@@ -454,8 +458,8 @@ static compiled_regex_cache_entry_t *compiled_regex_cache_get_or_compile(
     return NULL;
   }
 
-  bool line_anchors = false;
-  pcre2_code *re = regexp_compile_code(pattern, pattern_len, flags_mask, false, &line_anchors);
+  regexp_pattern_traits_t traits = {0};
+  pcre2_code *re = regexp_compile_code(pattern, pattern_len, flags_mask, false, &traits);
   if (re == NULL) return NULL;
 
   compiled_regex_cache_entry_t *entry = calloc(1, sizeof(compiled_regex_cache_entry_t));
@@ -485,13 +489,12 @@ static compiled_regex_cache_entry_t *compiled_regex_cache_get_or_compile(
   }
   
   entry->code = re;
-  entry->line_state = line_anchors ? REGEXP_LINE_PENDING : REGEXP_LINE_NONE;
+  entry->line_state = traits.line_anchors ? REGEXP_LINE_PENDING : REGEXP_LINE_NONE;
   
   pcre2_pattern_info(re, PCRE2_INFO_NAMECOUNT, &entry->namecount);
   if (entry->namecount) entry->group_names = regexp_collect_group_names(entry);
   
-  if ((flags_mask & REGEXP_FLAG_IGNORE_CASE) && !(flags_mask & (REGEXP_FLAG_UNICODE | REGEXP_FLAG_UNICODE_SET)))
-    pcre2_callout_enumerate(re, regexp_callout_found, &entry->legacy_backrefs);
+  if (traits.legacy_caseless) pcre2_callout_enumerate(re, regexp_callout_found, &entry->legacy_backrefs);
   
   entry->jit_pending = true;
   regexp_find_required_literal(entry);

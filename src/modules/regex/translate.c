@@ -47,6 +47,8 @@ typedef struct {
   size_t length;
   bool plain_line_anchors;
   bool line_anchors;
+  bool legacy_caseless;
+  bool failed;
 } regexp_pattern_builder_t;
 
 static const struct {
@@ -338,6 +340,30 @@ size_t regexp_name_span_decode(const char *src, const regexp_name_span_t *span, 
   return length;
 }
 
+typedef struct {
+  size_t depth;
+  uint8_t flags;
+} regexp_modifier_scope_t;
+
+static uint8_t regexp_group_flags(const char *src, size_t src_len, size_t open, uint8_t flags) {
+  if (open + 1 >= src_len || src[open + 1] != '?') return flags;
+  uint8_t scoped = flags;
+  bool removing = false;
+  for (size_t i = open + 2; i < src_len; i++) {
+    uint8_t bit;
+    switch (src[i]) {
+      case 'i': bit = REGEXP_FLAG_IGNORE_CASE; break;
+      case 'm': bit = REGEXP_FLAG_MULTILINE; break;
+      case 's': bit = REGEXP_FLAG_DOTALL; break;
+      case '-': removing = true; continue;
+      case ':': return scoped;
+      default: return flags;
+    }
+    scoped = removing ? (uint8_t)(scoped & ~bit) : (uint8_t)(scoped | bit);
+  }
+  return flags;
+}
+
 static void js_to_pcre2_pattern_append(
   const char *src,
   size_t src_len,
@@ -345,8 +371,10 @@ static void js_to_pcre2_pattern_append(
   bool v_flag,
   uint8_t flags
 ) {
-  bool unicode_ignore_case = (flags & REGEXP_FLAG_IGNORE_CASE) && (flags & (REGEXP_FLAG_UNICODE | REGEXP_FLAG_UNICODE_SET));
-  bool legacy_ignore_case = (flags & REGEXP_FLAG_IGNORE_CASE) && !(flags & (REGEXP_FLAG_UNICODE | REGEXP_FLAG_UNICODE_SET));
+  bool unicode_mode = flags & (REGEXP_FLAG_UNICODE | REGEXP_FLAG_UNICODE_SET);
+  bool unicode_ignore_case = (flags & REGEXP_FLAG_IGNORE_CASE) && unicode_mode;
+  bool legacy_ignore_case = (flags & REGEXP_FLAG_IGNORE_CASE) && !unicode_mode;
+  builder->legacy_caseless = legacy_ignore_case;
   size_t legacy_class_close = 0;
   int charclass_depth = 0;
   char *output = builder->data;
@@ -364,7 +392,33 @@ static void js_to_pcre2_pattern_append(
   for (const char *output_str = (str); *output_str; output_str++) OUT(*output_str); \
 } while (0)
 
+  regexp_modifier_scope_t *scopes = NULL;
+  size_t scope_count = 0, scope_cap = 0, group_depth = 0;
+
   for (size_t si = 0; si < src_len; si++) {
+    uint8_t entered = flags;
+    if (charclass_depth == 0 && src[si] == '(') {
+      group_depth++;
+      entered = regexp_group_flags(src, src_len, si, flags);
+      if (entered != flags && scope_count == scope_cap) {
+        size_t grown = scope_cap ? scope_cap * 2 : 8;
+        regexp_modifier_scope_t *moved = realloc(scopes, grown * sizeof(*scopes));
+        if (!moved) { builder->failed = true; break; }
+        scopes = moved;
+        scope_cap = grown;
+      }
+      if (entered != flags) scopes[scope_count++] = (regexp_modifier_scope_t){ group_depth, flags };
+    } else if (charclass_depth == 0 && src[si] == ')' && group_depth > 0) {
+      if (scope_count && scopes[scope_count - 1].depth == group_depth) entered = scopes[--scope_count].flags;
+      group_depth--;
+    }
+    if (entered != flags) {
+      flags = entered;
+      unicode_ignore_case = (flags & REGEXP_FLAG_IGNORE_CASE) && unicode_mode;
+      legacy_ignore_case = (flags & REGEXP_FLAG_IGNORE_CASE) && !unicode_mode;
+      builder->legacy_caseless |= legacy_ignore_case;
+    }
+
     if (
       charclass_depth == 0 && src[si] == '(' && si + 3 < src_len && src[si + 1] == '?' &&
       src[si + 2] == '<' && src[si + 3] != '=' && src[si + 3] != '!'
@@ -784,6 +838,7 @@ static void js_to_pcre2_pattern_append(
 
 #undef OUTS
 #undef OUT
+  free(scopes);
   if (names_ready) regexp_name_spans_free(&names);
   builder->length = output_length;
 }
@@ -791,7 +846,7 @@ static void js_to_pcre2_pattern_append(
 static size_t regexp_translate(
   const char *src, size_t src_len,
   char *dst, size_t dst_size,
-  uint8_t flags, bool plain_line_anchors, bool *line_anchors
+  uint8_t flags, bool plain_line_anchors, regexp_pattern_traits_t *traits
 ) {
   regexp_pattern_builder_t builder = {
     .data = dst,
@@ -799,31 +854,32 @@ static size_t regexp_translate(
     .plain_line_anchors = plain_line_anchors,
   };
   js_to_pcre2_pattern_append(src, src_len, &builder, (flags & REGEXP_FLAG_UNICODE_SET) != 0, flags);
+  if (builder.failed) return SIZE_MAX;
   if (dst_size) {
     size_t terminator = builder.length < dst_size
       ? builder.length
       : dst_size - 1;
     dst[terminator] = '\0';
   }
-  if (line_anchors) *line_anchors = builder.line_anchors;
+  if (traits) *traits = (regexp_pattern_traits_t){ builder.line_anchors, builder.legacy_caseless };
   return builder.length;
 }
 
 js_cstr_t regexp_translate_cstr(
   const char *src, size_t src_len,
   char *stack_buf, size_t stack_size,
-  uint8_t flags, bool plain_line_anchors, bool *line_anchors
+  uint8_t flags, bool plain_line_anchors, regexp_pattern_traits_t *traits
 ) {
   js_cstr_t result = {0};
   size_t required = regexp_translate(
-    src, src_len, stack_buf, stack_size, flags, plain_line_anchors, line_anchors
+    src, src_len, stack_buf, stack_size, flags, plain_line_anchors, traits
   );
+  if (required == SIZE_MAX) return result;
   if (required < stack_size) {
     result.ptr = stack_buf;
     result.len = required;
     return result;
   }
-  if (required == SIZE_MAX) return result;
 
   char *allocated = malloc(required + 1);
   if (!allocated) return result;

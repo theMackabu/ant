@@ -53,7 +53,7 @@ Ant targets the [WinterTC Minimum Common API](https://min-common-api.proposal.wi
 | ------------ | --------- | ----------------------------------------- |
 | compat-table | **100%**  | 1509/1509 (ES1–ES5, ES6, ES2016+, ESNext) |
 | Temporal     | **100%**  | 4603/4603 at revision 2026-08-10          |
-| test262      | ~91%      | 48874/53578 run on 2026-11-30             |
+| test262      | ~91.5%    | 49033/53578 run on 2026-11-30             |
 
 ## Benchmarks
 

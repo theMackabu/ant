@@ -1,3 +1,4 @@
+#include "numbers.h"
 #include "parser_internal.h"
 
 static void template_set_raw(sv_parser_t *p, sv_ast_t *s, const uint8_t *in, size_t start, size_t end) {
@@ -552,7 +553,12 @@ sv_ast_t *parse_primary(sv_parser_t *p) {
 
     ant_offset_t pattern_end = p->lx.st.pos++;
     ant_offset_t flags_start = p->lx.st.pos;
-    while (p->lx.st.pos < p->lx.clen && (is_ident_continue((unsigned char)p->lx.code[p->lx.st.pos]))) p->lx.st.pos++;
+    
+    while (p->lx.st.pos < p->lx.clen && is_ident_continue((unsigned char)p->lx.code[p->lx.st.pos])) {
+      const char *rest = &p->lx.code[p->lx.st.pos];
+      if ((unsigned char)*rest >= 0x80 && ant_js_trim_prefix_len(rest, p->lx.clen - p->lx.st.pos)) break;
+      p->lx.st.pos++;
+    }
     
     ant_offset_t flags_end = p->lx.st.pos;
     if (!regexp_flags_valid(&p->lx.code[flags_start], flags_end - flags_start)) {

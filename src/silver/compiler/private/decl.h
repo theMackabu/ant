@@ -28,6 +28,8 @@ void hoist_func_decls(sv_compiler_t *c, sv_ast_list_t *stmts);
 void hoist_lexical_decls(sv_compiler_t *c, sv_ast_list_t *stmts);
 void hoist_lexical_pattern(sv_compiler_t *c, sv_ast_t *pat, bool is_const);
 void hoist_one_func(sv_compiler_t *c, sv_ast_t *node, bool annex_b_update_var);
+int annex_b_var_local(sv_compiler_t *c, sv_ast_t *node);
+bool annex_b_var_hoist_blocked(sv_compiler_t *c, const sv_ast_t *fn);
 
 void compile_export_emit(sv_compiler_t *c, const char *name, uint32_t len);
 void compile_module_static_declaration_prologue(sv_compiler_t *c, sv_ast_list_t *list);

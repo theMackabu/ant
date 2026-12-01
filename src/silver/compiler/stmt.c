@@ -801,8 +801,8 @@ static void hoist_switch_func_decls(sv_compiler_t *c, sv_ast_t *node) {
 
 static void emit_switch_func_annex_b(sv_compiler_t *c, sv_ast_t *node) {
   if (c->is_strict || !node || node->type != N_FUNC || !node->str || (node->flags & (FN_ARROW | FN_PAREN))) return;
-  int annex_var = !is_sloppy_eval(c) ? resolve_local_at_depth(c, node->str, node->len, 0) : -1;
-  if (annex_var >= 0 && (c->locals[annex_var].eval_flags & SV_EVAL_BIND_LEXICAL)) annex_var = -1;
+  if (annex_b_var_hoist_blocked(c, node)) return;
+  int annex_var = annex_b_var_local(c, node);
   bool eval_annex_var = is_sloppy_eval(c) && find_eval_var(c, node->str, node->len) >= 0;
   if (annex_var < 0 && !eval_annex_var) return;
   emit_get_var(c, node->str, node->len);

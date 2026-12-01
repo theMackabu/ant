@@ -210,7 +210,7 @@ typedef struct {
 #define REGEXP_FLAG(id, name, ch) ant_value_t builtin_regexp_get_##name(ant_params_t);
 #include "modules/regex_flags.h"
 
-#define REGEXP_STATIC(id, name, alias) \
+#define REGEXP_STATIC(id, name, alias)              \
   ant_value_t regexp_static_get_##id(ant_params_t); \
   ant_value_t regexp_static_set_##id(ant_params_t);
 #include "modules/regex_statics.h"
@@ -220,12 +220,19 @@ __attribute__((noinline, cold)) void update_regexp_statics_eager(
   ant_t *js, ant_value_t subject,
   PCRE2_SIZE *ovector, uint32_t ovcount
 );
+
 int regexp_legacy_backref_callout(pcre2_callout_block *block, void *data);
 int regexp_callout_found(pcre2_callout_enumerate_block *block, void *data);
+
+typedef struct {
+  bool line_anchors;
+  bool legacy_caseless;
+} regexp_pattern_traits_t;
+
 js_cstr_t regexp_translate_cstr(
   const char *src, size_t src_len,
   char *stack_buf, size_t stack_size,
-  uint8_t flags, bool plain_line_anchors, bool *line_anchors
+  uint8_t flags, bool plain_line_anchors, regexp_pattern_traits_t *traits
 );
 typedef struct {
   size_t start, end;

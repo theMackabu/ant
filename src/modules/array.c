@@ -1646,6 +1646,139 @@ static __attribute__((noinline, cold)) bool proxy_wraps_array(ant_t *js, ant_val
   return real_array_obj_ptr(target) != NULL;
 }
 
+static constexpr double ARRAY_MAX_SAFE_LENGTH = 9007199254740991.0;
+static constexpr size_t ARRAY_SAFE_INDEX_DIGITS = 16;
+
+static bool array_concat_index_key(ant_t *js, ant_value_t key, ant_offset_t limit, ant_offset_t *index) {
+  if (vtype(key) != kTypeString) return false;
+  size_t len = 0;
+  const char *text = js_getstr(js, key, &len);
+  if (len == 0 || len > ARRAY_SAFE_INDEX_DIGITS || (len > 1 && text[0] == '0')) return false;
+
+  uint64_t parsed = 0;
+  for (size_t i = 0; i < len; i++) {
+    if (text[i] < '0' || text[i] > '9') return false;
+    parsed = parsed * 10 + (uint64_t)(text[i] - '0');
+  }
+  if (parsed >= limit) return false;
+  *index = parsed;
+  return true;
+}
+
+typedef struct {
+  ant_offset_t *items;
+  size_t count, cap;
+  bool ordinary, includes_destination;
+} array_index_set_t;
+
+static bool array_concat_is_ordinary(ant_value_t value) {
+  ant_object_t *ptr = is_object_type(value) && !is_proxy(value) ? js_obj_ptr(js_as_obj(value)) : NULL;
+  return ptr && !ptr->flags.is_exotic;
+}
+
+static int array_index_order(const void *a, const void *b) {
+  ant_offset_t x = *(const ant_offset_t *)a, y = *(const ant_offset_t *)b;
+  return (x > y) - (x < y);
+}
+
+static bool array_index_set_add(array_index_set_t *set, ant_offset_t index) {
+  if (set->count == set->cap) {
+    size_t grown = set->cap ? set->cap * 2 : 16;
+    ant_offset_t *moved = realloc(set->items, grown * sizeof(*moved));
+    if (!moved) return false;
+    set->items = moved;
+    set->cap = grown;
+  }
+  set->items[set->count++] = index;
+  return true;
+}
+
+static ant_value_t array_concat_present_indices(ant_t *js, ant_value_t source, ant_value_t result, ant_offset_t from, ant_offset_t limit, array_index_set_t *set) {
+  GC_ROOT_SAVE(mark, js);
+  ant_value_t status = Ant_Value_Undefined, keys = Ant_Value_Undefined;
+  GC_ROOT_PIN(js, keys);
+  *set = (array_index_set_t){ .ordinary = true };
+
+  for (ant_value_t holder = source; vtype(holder) != kTypeNull && !is_err(status); holder = js_get_proto(js, holder)) {
+    set->ordinary = array_concat_is_ordinary(holder);
+    if (!set->ordinary) break;
+    if (js_as_obj(holder) == js_as_obj(result)) set->includes_destination = true;
+
+    keys = js_own_property_keys(js, holder, false, false);
+    if (is_err(keys)) { status = keys; break; }
+
+    ant_offset_t count = js_arr_len(js, keys), index = 0;
+    for (ant_offset_t i = 0; i < count; i++) {
+      if (!array_concat_index_key(js, js_arr_get(js, keys, i), limit, &index) || index < from) continue;
+      if (!array_index_set_add(set, index)) { status = js_mkerr(js, "oom"); break; }
+    }
+  }
+
+  if (set->count) qsort(set->items, set->count, sizeof(*set->items), array_index_order);
+  GC_ROOT_RESTORE(js, mark);
+  return status;
+}
+
+static bool array_concat_index_runs_code(ant_t *js, ant_value_t source, ant_offset_t index) {
+  char key[24];
+  int len = snprintf(key, sizeof(key), "%llu", (unsigned long long)index);
+  for (ant_value_t holder = source; is_object_type(holder); holder = js_get_proto(js, holder)) {
+    ant_prop_loc_t loc = lkp(js, holder, key, (size_t)len);
+    if (!loc.obj) continue;
+    const ant_shape_prop_t *meta = prop_shape_meta(loc);
+    return meta && meta->has_getter;
+  }
+  return false;
+}
+
+static ant_value_t array_concat_append_index(ant_t *js, ant_value_t result, ant_value_t source, ant_offset_t base, ant_offset_t index) {
+  ant_value_t present = array_method_has_index(js, source, index);
+  if (is_err(present) || !js_truthy(js, present)) return present;
+  ant_value_t value = array_method_get_index(js, source, index);
+  if (is_err(value)) return value;
+  ant_value_t key = Ant_Value_FromNumber((double)(base + index));
+  ant_value_t status = js_create_data_property_or_throw(js, result, key, value);
+  return is_err(status) ? status : Ant_Value_True;
+}
+
+static __attribute__((noinline, cold)) ant_value_t array_concat_long(
+  ant_t *js, ant_value_t result, bool intrinsic, ant_value_t source, ant_offset_t base, ant_offset_t len
+) {
+  bool silent_writes = intrinsic || array_concat_is_ordinary(result);
+  ant_offset_t cursor = 0;
+  for (;;) {
+    array_index_set_t present;
+    ant_value_t status = array_concat_present_indices(js, source, result, cursor, len, &present);
+    bool rescan = false;
+
+    for (size_t i = 0; present.ordinary && i < present.count && !is_err(status) && !rescan; i++) {
+      ant_offset_t index = present.items[i];
+      if (i > 0 && index == present.items[i - 1]) continue;
+      bool writes_ahead = present.includes_destination && base > 0 && base < len - index;
+      rescan = writes_ahead || !silent_writes || array_concat_index_runs_code(js, source, index);
+      status = array_concat_append_index(js, result, source, base, index);
+      cursor = index + 1;
+    }
+    free(present.items);
+
+    if (is_err(status)) return status;
+    if (!present.ordinary) break;
+    if (!rescan) return Ant_Value_Undefined;
+    while (cursor < len) {
+      status = array_concat_append_index(js, result, source, base, cursor++);
+      if (is_err(status)) return status;
+      if (status == Ant_Value_False) break;
+    }
+    if (cursor == len) return Ant_Value_Undefined;
+  }
+
+  for (ant_offset_t index = cursor; index < len; index++) {
+    ant_value_t status = array_concat_append_index(js, result, source, base, index);
+    if (is_err(status)) return status;
+  }
+  return Ant_Value_Undefined;
+}
+
 static ant_value_t builtin_array_concat(ant_params_t) {
   ant_value_t arr = array_method_receiver(js, call_this, "concat");
   if (is_err(arr)) return arr;
@@ -1678,8 +1811,11 @@ static ant_value_t builtin_array_concat(ant_params_t) {
       
       ant_object_t *src = array_dense_source(js, arg);
       if (src && (arg_len > src->u.array.len || arg_len > src->u.array.cap)) src = NULL;
+      if ((double)result_idx + (double)arg_len > ARRAY_MAX_SAFE_LENGTH) return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid array length");
       if (__builtin_expect(arg_len > UINT32_MAX, 0)) {
-        if ((double)result_idx + (double)arg_len > 9007199254740991.0) return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid array length");
+        ant_value_t copied = array_concat_long(js, result, intrinsic, arg, result_idx, arg_len);
+        if (is_err(copied)) return copied;
+        result_idx += arg_len;
         continue;
       }
       ant_offset_t rdoff = real_array_obj_ptr(result) && (intrinsic || array_result_extensible(result)) ? get_dense_buf(result) : 0;
@@ -1708,18 +1844,19 @@ static ant_value_t builtin_array_concat(ant_params_t) {
         }
       }
     } else {
+      if ((double)result_idx >= ARRAY_MAX_SAFE_LENGTH) return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid array length");
       ant_value_t set = array_result_set(js, result, intrinsic, result_idx++, arg);
       if (is_err(set)) return set;
     }
   }
   
-  if (real_array_obj_ptr(result)) {
+  if (real_array_obj_ptr(result) && result_idx <= UINT32_MAX) {
     if (get_array_length(js, result) < result_idx) {
       array_mark_may_have_holes(result);
       array_len_set(js, result, result_idx);
     }
   } else {
-    ant_value_t set = js_setprop(js, result, js->length_str, Ant_Value_FromNumber((double)result_idx));
+    ant_value_t set = array_set_length_throw(js, result, result_idx);
     if (is_err(set)) return set;
   }
   

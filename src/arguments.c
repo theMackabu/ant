@@ -185,6 +185,15 @@ static ant_value_t builtin_arguments_callee_thrower(ant_params_t) {
   );
 }
 
+static ant_value_t arguments_throw_type_error(ant_t *js) {
+  if (vtype(js->builtins.throw_type_error) == kTypeFunction) return js->builtins.throw_type_error;
+  ant_value_t thrower = Ant_Function_CreateWithData(js, builtin_arguments_callee_thrower, "", 0, Ant_Value_Undefined);
+  if (is_err(thrower)) return thrower;
+  js->builtins.throw_type_error = thrower;
+  ant_value_t frozen = builtin_object_freeze(js, &thrower, 1, Ant_Value_Undefined, Ant_Value_Undefined, Ant_Value_Undefined);
+  return is_err(frozen) ? frozen : thrower;
+}
+
 static ant_value_t arguments_template(ant_t *js, bool is_strict, bool has_iterator) {
   ant_value_t *cached = is_strict
     ? (has_iterator ? &js->builtins.arguments_iter_template : &js->builtins.arguments_template)
@@ -203,8 +212,8 @@ static ant_value_t arguments_template(ant_t *js, bool is_strict, bool has_iterat
   js_set_descriptor(js, seed, "length", 6, JS_DESC_W | JS_DESC_C);
   
   if (is_strict) {
-    static const ant_cfunc_meta_t thrower_meta = { builtin_arguments_callee_thrower, "", 0, 0 };
-    ant_value_t thrower = js_mkfun_meta(&thrower_meta);
+    ant_value_t thrower = arguments_throw_type_error(js);
+    if (is_err(thrower)) return thrower;
     js_set_accessor_desc(js, seed, "callee", 6, thrower, thrower, 0);
   } else {
     setprop_cstr(js, seed, "callee", 6, Ant_Value_Undefined);

@@ -394,7 +394,7 @@ static bool dt_transition_ms(ant_t *js, int64_t from_ms, TimeZone zone, Transiti
   temporal_rs_ZonedDateTime_destroy(at.ok);
   if (!found.is_ok) return false;
 
-  *out = direction == TransitionDirection_Next ? INFINITY : -INFINITY;
+  *out = direction == TransitionDirection_Next ? HUGE_VAL : -HUGE_VAL;
   if (found.ok) {
     *out = (double)temporal_rs_ZonedDateTime_epoch_milliseconds(found.ok);
     temporal_rs_ZonedDateTime_destroy(found.ok);

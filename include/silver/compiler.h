@@ -372,6 +372,7 @@ typedef struct sv_compiler {
   bool eval_writes_names;
 
   sv_eval_decl_t *eval_vars;
+  sv_ast_list_t var_hoist_blocked;
   uint32_t *eval_var_index;
   uint32_t eval_var_count;
   uint32_t eval_var_cap;
