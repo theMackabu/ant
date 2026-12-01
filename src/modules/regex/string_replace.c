@@ -47,7 +47,7 @@ static inline ant_value_t emit_str_replacement(
     ant_value_t r = sv_vm_call(js->vm, js, replacement, Ant_Value_Undefined, cb_args, 3, NULL, Ant_Value_Undefined);
     
     if (vtype(r) == kTypeError) return r;
-    ant_value_t r_str = js_tostring_val(js, r);
+    ant_value_t r_str = js_template_to_string(js, r);
     
     if (is_err(r_str)) return r_str;
     ant_offset_t rlen, roff = vstr(js, r_str, &rlen);
@@ -114,43 +114,39 @@ static ant_value_t string_replace_impl(ant_native_params_t, ant_value_t call_thi
     regexp_fast_get_pristine(js, args[0], &direct) && (!replace_all || (direct.flags & REGEXP_FLAG_GLOBAL))
   ) return regexp_replace_fast_string(js, &direct, call_this, args[1]);
 
-  ant_value_t str = Ant_String_CoerceThis(js, call_this, replace_all ? "replaceAll" : "replace");
-  
-  if (is_err(str)) return str;
-  if (nargs < 1) return str;
+  const char *method_name = replace_all ? "replaceAll" : "replace";
+  uint8_t this_type = vtype(call_this);
+  if (this_type == kTypeUndefined || this_type == kTypeNull)
+    return Ant_String_CoerceThis(js, call_this, method_name);
 
-  if (is_object_type(args[0])) {
+  ant_value_t search = nargs > 0 ? args[0] : Ant_Value_Undefined;
+  ant_value_t replacement = nargs > 1 ? args[1] : Ant_Value_Undefined;
+
+  if (is_object_type(search)) {
     regexp_fast_t fast;
-    if (regexp_fast_get(js, args[0], REGEXP_FAST_PRISTINE, &fast)) {
+    if (this_type == kTypeString && regexp_fast_get(js, search, REGEXP_FAST_PRISTINE, &fast)) {
       if (replace_all && !(fast.flags & REGEXP_FLAG_GLOBAL))
         return js_mkerr_typed(js, JS_ERR_TYPE, "String.prototype.replaceAll called with a non-global RegExp");
-      return regexp_symbol_replace_impl(js, args[0], str, nargs > 1 ? args[1] : Ant_Value_Undefined, &fast);
+      return regexp_symbol_replace_impl(js, search, call_this, replacement, &fast);
     }
     if (replace_all) {
-      ant_value_t global_val = regexp_read_flag(js, args[0], REGEXP_FLAG_INDEX_GLOBAL);
-      if (!js_truthy(js, global_val)) return js_mkerr_typed(js, JS_ERR_TYPE, "String.prototype.replaceAll called with a non-global RegExp");
+      ant_value_t global_status = regexp_require_global(js, search, "replaceAll");
+      if (is_err(global_status)) return global_status;
     }
     
     bool called = false;
-    ant_value_t replacement_arg = nargs > 1 ? args[1] : Ant_Value_Undefined;
-    ant_value_t call_args[2] = { str, replacement_arg };
+    ant_value_t call_args[2] = { call_this, replacement };
     
-    ant_value_t result = maybe_call_symbol_method(js, args[0], js->sym.replace_sym, args[0], call_args, 2, &called);
+    ant_value_t result = maybe_call_symbol_method(js, search, js->sym.replace_sym, search, call_args, 2, &called);
     if (is_err(result)) return result;
     if (called) return result;
-    
-    ant_value_t coerced_search = js_to_primitive(js, args[0], 1);
-    if (is_err(coerced_search)) return coerced_search;
-    
-    coerced_search = js_tostring_val(js, coerced_search);
-    if (is_err(coerced_search)) return coerced_search;
-    
-    args[0] = coerced_search;
   }
-  
-  ant_value_t search = js_tostring_val(js, args[0]);
+
+  ant_value_t str = Ant_String_CoerceThis(js, call_this, method_name);
+  if (is_err(str)) return str;
+
+  search = js_template_to_string(js, search);
   if (is_err(search)) return search;
-  ant_value_t replacement = nargs > 1 ? args[1] : Ant_Value_Undefined;
 
   bool is_func = is_callable(replacement);
   ant_offset_t repl_len = 0;
@@ -158,7 +154,7 @@ static ant_value_t string_replace_impl(ant_native_params_t, ant_value_t call_thi
   bool repl_template_needed = false;
   
   if (!is_func) {
-    replacement = js_tostring_val(js, replacement);
+    replacement = js_template_to_string(js, replacement);
     if (is_err(replacement)) return replacement;
     ant_offset_t repl_off = vstr(js, replacement, &repl_len);
     repl_ptr = (char *)(uintptr_t)(repl_off);

@@ -534,6 +534,24 @@ static bool regexp_flags_pristine(ant_t *js, ant_value_t rx) {
     regexp_shape_flags_pristine(js, obj->shape);
 }
 
+ant_value_t regexp_require_global(ant_t *js, ant_value_t value, const char *method_name) {
+  ant_value_t is_re = is_regexp_like(js, value);
+  if (is_err(is_re)) return is_re;
+  if (!js_truthy(js, is_re)) return Ant_Value_Undefined;
+
+  ant_value_t flags = js_getprop_fallback(js, value, "flags");
+  if (is_err(flags)) return flags;
+  if (vtype(flags) == kTypeUndefined || vtype(flags) == kTypeNull)
+    return js_mkerr_typed(js, JS_ERR_TYPE, "String.prototype.%s called with a RegExp that has no flags", method_name);
+
+  flags = js_template_to_string(js, flags);
+  if (is_err(flags)) return flags;
+  ant_offset_t flags_len, flags_off = vstr(js, flags, &flags_len);
+  if (!memchr((const char *)(uintptr_t)flags_off, 'g', (size_t)flags_len))
+    return js_mkerr_typed(js, JS_ERR_TYPE, "String.prototype.%s called with a non-global RegExp", method_name);
+  return Ant_Value_Undefined;
+}
+
 ant_value_t regexp_read_flag(ant_t *js, ant_value_t rx, int index) {
   const regexp_flag_info_t *flag = &regexp_flag_info[index];
   if (regexp_flags_pristine(js, rx)) return Ant_Value_FromBool((regexp_flags_mask(js, rx, NULL) & flag->bit) != 0);

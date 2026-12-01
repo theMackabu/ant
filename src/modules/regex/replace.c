@@ -305,7 +305,7 @@ ant_value_t regexp_replace_fast_function(
 
     ant_value_t replacement = sv_vm_call(js->vm, js, replace_fn, Ant_Value_Undefined, call_args, ca, NULL, Ant_Value_Undefined);
     if (is_err(replacement)) { result = replacement; goto done; }
-    ant_value_t rep_str = js_tostring_val(js, replacement);
+    ant_value_t rep_str = js_template_to_string(js, replacement);
     if (is_err(rep_str)) { result = rep_str; goto done; }
 
     str_off = regexp_vstr(js, str, &str_len);
@@ -349,7 +349,7 @@ static bool regexp_named_object_capture(void *ctx, const char *name, size_t len,
   regexp_named_object_ctx_t *named = ctx;
   ant_value_t value = js_getprop_fallback_len(named->js, named->groups, name, len);
   if (!is_err(value) && vtype(value) == kTypeUndefined) return true;
-  if (!is_err(value)) value = js_tostring_val(named->js, value);
+  if (!is_err(value)) value = js_template_to_string(named->js, value);
   if (is_err(value)) {
     named->error = value;
     return false;
@@ -366,7 +366,7 @@ ant_value_t regexp_symbol_replace_impl(
   ant_value_t replace_str = Ant_Value_Undefined;
   if (!func_replace) {
     if (vtype(replace_value) != kTypeString) known = NULL;
-    replace_str = js_tostring_val(js, replace_value);
+    replace_str = js_template_to_string(js, replace_value);
     if (is_err(replace_str)) return replace_str;
   }
 
@@ -404,7 +404,7 @@ ant_value_t regexp_symbol_replace_impl(
     nresults++;
     if (!global) break;
 
-    ant_value_t match_str = js_tostring_val(js, js_arr_get(js, result, 0));
+    ant_value_t match_str = js_template_to_string(js, js_arr_get(js, result, 0));
     if (is_err(match_str)) return match_str;
     ant_offset_t mlen; vstr(js, match_str, &mlen);
     if (mlen == 0) {
@@ -433,7 +433,7 @@ ant_value_t regexp_symbol_replace_impl(
 
   for (ant_offset_t i = 0; i < nresults; i++) {
     ant_value_t result = js_arr_get(js, results, i);
-    ant_value_t matched = js_tostring_val(js, js_arr_get(js, result, 0));
+    ant_value_t matched = js_template_to_string(js, js_arr_get(js, result, 0));
     if (is_err(matched)) { free(buf); return matched; }
 
     ant_value_t pos_val = js_getprop_fallback(js, result, "index");
@@ -496,7 +496,7 @@ ant_value_t regexp_symbol_replace_impl(
       replacement = replace_str;
     }
     if (is_err(replacement)) { free(buf); return replacement; }
-    ant_value_t rep_str = js_tostring_val(js, replacement);
+    ant_value_t rep_str = js_template_to_string(js, replacement);
     if (is_err(rep_str)) { free(buf); return rep_str; }
 
     if (position >= next_src_pos) {
@@ -569,7 +569,7 @@ ant_value_t builtin_regexp_symbol_replace(ant_params_t) {
   if (!is_object_type(call_this))
     return js_mkerr_typed(js, JS_ERR_TYPE, "RegExp.prototype[@@replace] called on non-object");
 
-  ant_value_t str = nargs > 0 ? js_tostring_val(js, args[0]) : js_mkstr(js, "undefined", 9);
+  ant_value_t str = nargs > 0 ? js_template_to_string(js, args[0]) : js_mkstr(js, "undefined", 9);
   if (is_err(str)) return str;
   return regexp_symbol_replace_impl(js, call_this, str, nargs > 1 ? args[1] : Ant_Value_Undefined, NULL);
 }
