@@ -165,15 +165,6 @@ static inline bool sv_proto_guard_hit_cycle(sv_proto_guard_t *g, ant_value_t cur
   return sv_same_obj_identity(cur, g->fast);
 }
 
-static inline sv_ic_entry_t *sv_ic_slot_at(sv_func_t *func, uint16_t ic_idx) {
-  if (!func || !func->ic_slots || ic_idx == UINT16_MAX || ic_idx >= func->ic_count) return NULL;
-  return &func->ic_slots[ic_idx];
-}
-
-static inline sv_ic_entry_t *sv_ic_slot_for_ip(sv_func_t *func, uint8_t *ip) {
-  return ip ? sv_ic_slot_at(func, sv_get_u16(ip + 5)) : NULL;
-}
-
 static inline void sv_ic_set_shape_ref(
   ant_t *js, sv_ic_entry_t *ic, ant_shape_t **slot, sv_ic_flags_t mask, ant_shape_t *shape
 ) {
@@ -1099,7 +1090,7 @@ static inline __attribute__((always_inline)) bool sv_try_prop_get_ic_lookup(
 static inline bool sv_try_prop_get_field_ic_no_effect(
   ant_t *js, ant_value_t obj, sv_atom_t *a, sv_func_t *func, uint8_t *ip, ant_value_t *out
 ) {
-  return sv_try_prop_get_ic_lookup(js, obj, a, sv_ic_slot_for_ip(func, ip), true, out, NULL);
+  return sv_try_prop_get_ic_lookup(js, obj, a, sv_atom_ic_slot(js, func, ip), true, out, NULL);
 }
 
 static inline bool sv_try_prop_get_ic_no_effect(
@@ -1135,13 +1126,13 @@ static inline __attribute__((always_inline)) bool sv_get_field_own_data_hit(
 static inline ant_value_t sv_prop_get_field_ic(
   ant_t *js, ant_value_t obj, sv_atom_t *a, sv_func_t *func, uint8_t *ip
 ) {
-  return sv_prop_get_field_ic_entry(js, obj, a, sv_ic_slot_for_ip(func, ip), func, ip);
+  return sv_prop_get_field_ic_entry(js, obj, a, sv_atom_ic_slot(js, func, ip), func, ip);
 }
 
 static inline ant_value_t sv_prop_get_field_ic_interp(
   ant_t *js, ant_value_t obj, sv_atom_t *a, sv_func_t *func, uint8_t *ip
 ) {
-  sv_ic_entry_t *ic = sv_ic_slot_for_ip(func, ip);
+  sv_ic_entry_t *ic = sv_atom_ic_slot(js, func, ip);
   ant_value_t out;
   if (sv_get_field_own_data_hit(js, obj, a, ic, &out)) return out;
   return sv_prop_get_field_ic_entry(js, obj, a, ic, func, ip);
@@ -1199,7 +1190,7 @@ static inline ant_value_t sv_op_in_field(
   sv_func_t *func, uint8_t *ip
 ) {
   sv_atom_t *a = &func->atoms[sv_get_u32(ip + 1)];
-  ant_value_t res = sv_prop_in_field_ic(js, vm->stack[vm->sp - 1], a, sv_ic_slot_for_ip(func, ip));
+  ant_value_t res = sv_prop_in_field_ic(js, vm->stack[vm->sp - 1], a, sv_atom_ic_slot(js, func, ip));
   if (is_err(res)) return res;
   vm->stack[vm->sp - 1] = res;
   return Ant_Value_Undefined;
@@ -1656,7 +1647,7 @@ static inline ant_value_t sv_op_put_field(
   ant_value_t val = vm->stack[vm->sp - 1];
   ant_value_t obj = vm->stack[vm->sp - 2];
   
-  ant_value_t res = sv_put_field_cached(js, obj, val, a, sv_ic_slot_for_ip(func, ip));
+  ant_value_t res = sv_put_field_cached(js, obj, val, a, sv_atom_ic_slot(js, func, ip));
   vm->sp -= 2;
   
   return res;
@@ -1818,6 +1809,15 @@ static inline ant_value_t sv_op_put_elem(sv_vm_t *vm, ant_t *js) {
   return res;
 }
 
+ant_value_t sv_define_field(
+  ant_t *js, uint8_t flags,
+  ant_value_t obj, ant_value_t key, ant_value_t value
+);
+
+static inline void sv_define_field_slow(ant_t *js, ant_value_t obj, const char *interned_key, ant_value_t val) {
+  sv_define_field(js, 0, obj, intern_value(js, interned_key), val);
+}
+
 static inline bool sv_try_define_field_fast(
   ant_t *js,
   ant_value_t obj,
@@ -1858,8 +1858,7 @@ static inline void sv_op_define_field(
   sv_atom_t *a = &func->atoms[idx];
   ant_value_t val = vm->stack[vm->sp - 1];
   ant_value_t obj = vm->stack[vm->sp - 2];
-  if (!sv_try_define_field_fast(js, obj, a->str, val))
-    js_define_own_prop(js, obj, a->str, a->len, val);
+  if (!sv_try_define_field_fast(js, obj, a->str, val)) sv_define_field_slow(js, obj, a->str, val);
   vm->sp--;
 }
 
@@ -1874,8 +1873,7 @@ static inline void sv_define_slot(
     ant_property_mutation_invalidate(js, ptr, str);
     return;
   }
-  if (!sv_try_define_field_fast(js, obj, str, val))
-    js_define_own_prop(js, obj, str, len, val);
+  if (!sv_try_define_field_fast(js, obj, str, val)) sv_define_field_slow(js, obj, str, val);
 }
 
 static inline void sv_op_define_slot(
@@ -1942,7 +1940,7 @@ static inline ant_value_t sv_get_length_at(ant_t *js, ant_value_t obj, sv_func_t
   if (vtype(obj) == kTypeObject && buffer_typedarray_length_fast(js, js_obj_ptr(obj), &ta_length)) return Ant_Value_FromNumber(ta_length);
 
   sv_atom_t length = sv_length_atom(js);
-  sv_ic_entry_t *ic = sv_ic_slot_at(func, sv_get_u16(ip + 1));
+  sv_ic_entry_t *ic = sv_ic_slot_for_operand(js, func, ip, 1);
   return sv_prop_get_field_ic_entry(js, obj, &length, ic, func, ip);
 }
 
@@ -1957,11 +1955,6 @@ static inline ant_value_t sv_op_get_length(sv_vm_t *vm, ant_t *js, sv_func_t *fu
 }
 
 #ifdef SV_OPS_IMPLEMENTATION
-
-ant_value_t sv_define_field(
-  ant_t *js, uint8_t flags,
-  ant_value_t obj, ant_value_t key, ant_value_t value
-);
 
 ant_value_t sv_init_field_generic(
   ant_t *js, ant_value_t obj, ant_value_t val,
@@ -1981,7 +1974,7 @@ ant_value_t sv_op_init_field(
   sv_atom_t *a = &func->atoms[sv_get_u32(ip + 1)];
   ant_value_t obj = vm->stack[vm->sp - 2], val = vm->stack[vm->sp - 1];
   vm->sp -= 2;
-  return sv_init_field(js, obj, val, a, sv_ic_slot_for_ip(func, ip));
+  return sv_init_field(js, obj, val, a, sv_atom_ic_slot(js, func, ip));
 }
 
 void sv_gf_mega_store_in(

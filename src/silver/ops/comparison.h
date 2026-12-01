@@ -332,13 +332,6 @@ static inline ant_value_t sv_op_ge(sv_vm_t *vm, ant_t *js) {
   return Ant_Value_FromNumber(0);
 }
 
-static inline sv_ic_entry_t *sv_instanceof_ic_slot(sv_func_t *func, uint8_t *ip) {
-  if (!func || !func->ic_slots || !ip) return NULL;
-  uint16_t ic_idx = sv_get_u16(ip + 1);
-  if (ic_idx == UINT16_MAX || ic_idx >= func->ic_count) return NULL;
-  return &func->ic_slots[ic_idx];
-}
-
 static inline bool sv_instanceof_lhs_cache_key(
   ant_value_t l,
   ant_object_t **out_obj,
@@ -402,13 +395,6 @@ static inline bool sv_instanceof_rhs_ordinary_proto(
   return true;
 }
 
-static inline sv_ic_entry_t *sv_isproto_ic_slot(sv_func_t *func, uint8_t *ip) {
-  if (!func || !func->ic_slots || !ip) return NULL;
-  uint16_t ic_idx = sv_get_u16(ip + 1);
-  if (ic_idx == UINT16_MAX || ic_idx >= func->ic_count) return NULL;
-  return &func->ic_slots[ic_idx];
-}
-
 __attribute__((noinline)) ant_value_t sv_instanceof_ic_miss(
   ant_t *js, ant_value_t l, ant_value_t r, sv_ic_entry_t *ic
 );
@@ -417,7 +403,7 @@ static inline ant_value_t sv_instanceof_ic_eval(
   ant_t *js, ant_value_t l, ant_value_t r,
   sv_func_t *func, uint8_t *ip
 ) {
-  sv_ic_entry_t *ic = sv_instanceof_ic_slot(func, ip);
+  sv_ic_entry_t *ic = sv_ic_slot_for_operand(js, func, ip, 1);
   
   ant_object_t *lhs_ptr = NULL;
   ant_value_t lhs_proto = Ant_Value_Undefined;
@@ -474,7 +460,7 @@ static inline ant_value_t sv_isproto_ic_eval(
   ant_t *js, ant_value_t proto_obj, ant_value_t obj,
   sv_func_t *func, uint8_t *ip
 ) {
-  sv_ic_entry_t *ic = sv_isproto_ic_slot(func, ip);
+  sv_ic_entry_t *ic = sv_ic_slot_for_operand(js, func, ip, 1);
   ant_object_t *proto_ptr = is_object_type(proto_obj) ? js_obj_ptr(js_as_obj(proto_obj)) : NULL;
   ant_object_t *obj_ptr = is_object_type(obj) ? js_obj_ptr(js_as_obj(obj)) : NULL;
 

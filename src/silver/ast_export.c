@@ -115,11 +115,11 @@ static syntax_exported_t syntax_span_from_node(const syntax_export_ctx_t *ctx, c
   if (start > ctx->source_len) start = (uint32_t)ctx->source_len;
   if (end > ctx->source_len) end = (uint32_t)ctx->source_len;
   uintptr_t source_addr = (uintptr_t)ctx->source;
-  uintptr_t node_str_addr = (uintptr_t)node->str;
+  uintptr_t node_str_addr = (uintptr_t)ast_str(node);
   if (end <= start && node->type == N_IDENT &&
       node_str_addr >= source_addr && node_str_addr <= source_addr + ctx->source_len) {
     start = (uint32_t)(node_str_addr - source_addr);
-    end = start + node->len;
+    end = start + ast_len(node);
     if (end > ctx->source_len) end = (uint32_t)ctx->source_len;
   }
   out.start = start;
@@ -283,8 +283,8 @@ static void syntax_append_sequence(
   syntax_exported_t *parent
 ) {
   if (node && node->type == N_SEQUENCE) {
-    syntax_append_sequence(ctx, array, node->left, parent);
-    syntax_append_sequence(ctx, array, node->right, parent);
+    syntax_append_sequence(ctx, array, ast_left(node), parent);
+    syntax_append_sequence(ctx, array, ast_right(node), parent);
     return;
   }
   syntax_exported_t item = syntax_export_node(ctx, node, SYNTAX_ROLE_EXPRESSION);
@@ -313,18 +313,18 @@ static syntax_exported_t syntax_export_function(
     (role == SYNTAX_ROLE_STATEMENT || role == SYNTAX_ROLE_DECLARATION
       ? "FunctionDeclaration" : "FunctionExpression");
 
-  if (!arrow && node->str && node->len) {
-    syntax_exported_t id = syntax_named_identifier(ctx, node->str, node->len, NULL);
+  if (!arrow && ast_str(node) && ast_len(node)) {
+    syntax_exported_t id = syntax_named_identifier(ctx, ast_str(node), ast_len(node), NULL);
     syntax_set(ctx, out.value, "id", id.value);
   } else if (!arrow) {
     syntax_set(ctx, out.value, "id", Ant_Value_Null);
   }
-  syntax_set(ctx, out.value, "params", syntax_export_list(ctx, &node->args, SYNTAX_ROLE_PATTERN, &out));
-  syntax_set_child(ctx, &out, "body", node->body,
-    node->body && node->body->type == N_BLOCK ? SYNTAX_ROLE_STATEMENT : SYNTAX_ROLE_EXPRESSION);
+  syntax_set(ctx, out.value, "params", syntax_export_list(ctx, ast_args(node), SYNTAX_ROLE_PATTERN, &out));
+  syntax_set_child(ctx, &out, "body", ast_body(node),
+    ast_body(node) && ast_body(node)->type == N_BLOCK ? SYNTAX_ROLE_STATEMENT : SYNTAX_ROLE_EXPRESSION);
   syntax_set_bool(ctx, out.value, "async", (node->flags & FN_ASYNC) != 0);
   syntax_set_bool(ctx, out.value, "generator", (node->flags & FN_GENERATOR) != 0);
-  if (arrow) syntax_set_bool(ctx, out.value, "expression", node->body && node->body->type != N_BLOCK);
+  if (arrow) syntax_set_bool(ctx, out.value, "expression", ast_body(node) && ast_body(node)->type != N_BLOCK);
   syntax_add_common(ctx, &out, type);
   return out;
 }
@@ -336,16 +336,16 @@ static syntax_exported_t syntax_export_property(
   syntax_exported_t out
 ) {
   bool pattern = role == SYNTAX_ROLE_PATTERN;
-  syntax_set_child(ctx, &out, "key", node->left, SYNTAX_ROLE_EXPRESSION);
-  syntax_set_child(ctx, &out, "value", node->right,
+  syntax_set_child(ctx, &out, "key", ast_left(node), SYNTAX_ROLE_EXPRESSION);
+  syntax_set_child(ctx, &out, "value", ast_right(node),
     pattern ? SYNTAX_ROLE_PATTERN : SYNTAX_ROLE_EXPRESSION);
   const char *kind = (node->flags & FN_GETTER) ? "get" :
                      (node->flags & FN_SETTER) ? "set" : "init";
   syntax_set_str(ctx, out.value, "kind", kind);
   syntax_set_bool(ctx, out.value, "computed", (node->flags & FN_COMPUTED) != 0);
-  syntax_set_bool(ctx, out.value, "method", node->right && node->right->type == N_FUNC);
+  syntax_set_bool(ctx, out.value, "method", ast_right(node) && ast_right(node)->type == N_FUNC);
   syntax_set_bool(ctx, out.value, "shorthand", !(node->flags & FN_COLON) &&
-    node->right && node->right->type != N_FUNC);
+    ast_right(node) && ast_right(node)->type != N_FUNC);
   syntax_add_common(ctx, &out, "Property");
   return out;
 }
@@ -356,27 +356,27 @@ static syntax_exported_t syntax_export_class_element(
   syntax_exported_t out
 ) {
   if (node->type == N_STATIC_BLOCK) {
-    syntax_set(ctx, out.value, "body", syntax_export_list(ctx, &node->args, SYNTAX_ROLE_STATEMENT, &out));
+    syntax_set(ctx, out.value, "body", syntax_export_list(ctx, ast_args(node), SYNTAX_ROLE_STATEMENT, &out));
     syntax_add_common(ctx, &out, "StaticBlock");
     return out;
   }
 
-  bool method = node->right && node->right->type == N_FUNC;
-  syntax_set_child(ctx, &out, "key", node->left, SYNTAX_ROLE_EXPRESSION);
+  bool method = ast_right(node) && ast_right(node)->type == N_FUNC;
+  syntax_set_child(ctx, &out, "key", ast_left(node), SYNTAX_ROLE_EXPRESSION);
   syntax_set_bool(ctx, out.value, "computed", (node->flags & FN_COMPUTED) != 0);
   syntax_set_bool(ctx, out.value, "static", (node->flags & FN_STATIC) != 0);
   if (method) {
-    syntax_set_child(ctx, &out, "value", node->right, SYNTAX_ROLE_EXPRESSION);
+    syntax_set_child(ctx, &out, "value", ast_right(node), SYNTAX_ROLE_EXPRESSION);
     const char *kind = (node->flags & FN_GETTER) ? "get" :
                        (node->flags & FN_SETTER) ? "set" :
-      (node->left && node->left->type == N_IDENT && node->left->len == 11 &&
-       memcmp(node->left->str, "constructor", 11) == 0 ? "constructor" : "method");
+      (ast_left(node) && ast_left(node)->type == N_IDENT && ast_len(ast_left(node)) == 11 &&
+       memcmp(ast_str(ast_left(node)), "constructor", 11) == 0 ? "constructor" : "method");
     syntax_set_str(ctx, out.value, "kind", kind);
     syntax_add_common(ctx, &out, "MethodDefinition");
   } else {
-    if (!node->right || node->right->type == N_UNDEF)
+    if (!ast_right(node) || ast_right(node)->type == N_UNDEF)
       syntax_set(ctx, out.value, "value", Ant_Value_Null);
-    else syntax_set_child(ctx, &out, "value", node->right, SYNTAX_ROLE_EXPRESSION);
+    else syntax_set_child(ctx, &out, "value", ast_right(node), SYNTAX_ROLE_EXPRESSION);
     syntax_add_common(ctx, &out, "PropertyDefinition");
   }
   return out;
@@ -404,23 +404,23 @@ static syntax_exported_t syntax_export_node(
 
   switch (node->type) {
   case N_NUMBER:
-    syntax_set(ctx, out.value, "value", Ant_Value_FromNumber(node->num));
+    syntax_set(ctx, out.value, "value", Ant_Value_FromNumber(ast_numeric(node)->value));
     syntax_add_common(ctx, &out, "Literal");
     return out;
   case N_STRING:
-    syntax_set(ctx, out.value, "value", syntax_strn(ctx, node->str, node->len));
+    syntax_set(ctx, out.value, "value", syntax_strn(ctx, ast_str(node), ast_len(node)));
     syntax_add_common(ctx, &out, "Literal");
     return out;
   case N_BIGINT: {
-    size_t len = node->len;
-    if (len && node->str[len - 1] == 'n') len--;
+    size_t len = ast_len(node);
+    if (len && ast_str(node)[len - 1] == 'n') len--;
     syntax_set(ctx, out.value, "value", Ant_Value_Null);
-    syntax_set(ctx, out.value, "bigint", syntax_strn(ctx, node->str, len));
+    syntax_set(ctx, out.value, "bigint", syntax_strn(ctx, ast_str(node), len));
     syntax_add_common(ctx, &out, "Literal");
     return out;
   }
   case N_BOOL:
-    syntax_set(ctx, out.value, "value", Ant_Value_FromBool(node->num != 0));
+    syntax_set(ctx, out.value, "value", Ant_Value_FromBool(ast_numeric(node)->value != 0));
     syntax_add_common(ctx, &out, "Literal");
     return out;
   case N_NULL:
@@ -439,11 +439,11 @@ static syntax_exported_t syntax_export_node(
     return id;
   }
   case N_IDENT:
-    return syntax_named_identifier(ctx, node->str, node->len, &out);
+    return syntax_named_identifier(ctx, ast_str(node), ast_len(node), &out);
   case N_REGEXP: {
     ant_value_t regex = syntax_obj(ctx);
-    syntax_set(ctx, regex, "pattern", syntax_strn(ctx, node->str, node->len));
-    syntax_set(ctx, regex, "flags", syntax_strn(ctx, node->aux, node->aux_len));
+    syntax_set(ctx, regex, "pattern", syntax_strn(ctx, ast_str(node), ast_len(node)));
+    syntax_set(ctx, regex, "flags", syntax_strn(ctx, ast_aux(node)->str, ast_aux(node)->len));
     syntax_set(ctx, out.value, "value", Ant_Value_Null);
     syntax_set(ctx, out.value, "regex", regex);
     syntax_add_common(ctx, &out, "Literal");
@@ -453,16 +453,16 @@ static syntax_exported_t syntax_export_node(
     ant_value_t quasis = syntax_arr(ctx);
     ant_value_t expressions = syntax_arr(ctx);
     int quasi_index = 0;
-    int quasi_count = (node->args.count + 1) / 2;
-    for (int i = 0; i < node->args.count; i++) {
-      const sv_ast_t *part = node->args.items[i];
+    int quasi_count = (ast_argc(node) + 1) / 2;
+    for (int i = 0; i < ast_argc(node); i++) {
+      const sv_ast_t *part = ast_arg(node, i);
       if ((i & 1) == 0) {
         syntax_exported_t quasi = syntax_span_from_node(ctx, part);
         quasi.value = syntax_obj(ctx);
         ant_value_t value = syntax_obj(ctx);
-        syntax_set(ctx, value, "raw", syntax_strn(ctx, part->aux, part->aux_len));
+        syntax_set(ctx, value, "raw", syntax_strn(ctx, ast_aux(part)->str, ast_aux(part)->len));
         syntax_set(ctx, value, "cooked", (part->flags & FN_INVALID_COOKED)
-          ? Ant_Value_Null : syntax_strn(ctx, part->str, part->len));
+          ? Ant_Value_Null : syntax_strn(ctx, ast_str(part), ast_len(part)));
         syntax_set(ctx, quasi.value, "value", value);
         syntax_set_bool(ctx, quasi.value, "tail", ++quasi_index == quasi_count);
         syntax_add_common(ctx, &quasi, "TemplateElement");
@@ -480,8 +480,8 @@ static syntax_exported_t syntax_export_node(
   }
   case N_BINARY:
     syntax_set_str(ctx, out.value, "operator", syntax_operator(node->op));
-    syntax_set_child(ctx, &out, "left", node->left, SYNTAX_ROLE_EXPRESSION);
-    syntax_set_child(ctx, &out, "right", node->right, SYNTAX_ROLE_EXPRESSION);
+    syntax_set_child(ctx, &out, "left", ast_left(node), SYNTAX_ROLE_EXPRESSION);
+    syntax_set_child(ctx, &out, "right", ast_right(node), SYNTAX_ROLE_EXPRESSION);
     syntax_add_common(ctx, &out,
       node->op == TOK_LAND || node->op == TOK_LOR || node->op == TOK_NULLISH
         ? "LogicalExpression" : "BinaryExpression");
@@ -495,26 +495,26 @@ static syntax_exported_t syntax_export_node(
                      node->type == N_VOID ? "void" : syntax_operator(node->op);
     syntax_set_str(ctx, out.value, "operator", op);
     syntax_set_bool(ctx, out.value, "prefix", true);
-    syntax_set_child(ctx, &out, "argument", node->right, SYNTAX_ROLE_EXPRESSION);
+    syntax_set_child(ctx, &out, "argument", ast_right(node), SYNTAX_ROLE_EXPRESSION);
     syntax_add_common(ctx, &out, "UnaryExpression");
     return out;
   }
   case N_UPDATE:
     syntax_set_str(ctx, out.value, "operator", syntax_operator(node->op));
     syntax_set_bool(ctx, out.value, "prefix", node->flags != 0);
-    syntax_set_child(ctx, &out, "argument", node->right, SYNTAX_ROLE_EXPRESSION);
+    syntax_set_child(ctx, &out, "argument", ast_right(node), SYNTAX_ROLE_EXPRESSION);
     syntax_add_common(ctx, &out, "UpdateExpression");
     return out;
   case N_ASSIGN:
     syntax_set_str(ctx, out.value, "operator", syntax_operator(node->op));
-    syntax_set_child(ctx, &out, "left", node->left, SYNTAX_ROLE_PATTERN);
-    syntax_set_child(ctx, &out, "right", node->right, SYNTAX_ROLE_EXPRESSION);
+    syntax_set_child(ctx, &out, "left", ast_left(node), SYNTAX_ROLE_PATTERN);
+    syntax_set_child(ctx, &out, "right", ast_right(node), SYNTAX_ROLE_EXPRESSION);
     syntax_add_common(ctx, &out, "AssignmentExpression");
     return out;
   case N_TERNARY:
-    syntax_set_child(ctx, &out, "test", node->cond, SYNTAX_ROLE_EXPRESSION);
-    syntax_set_child(ctx, &out, "consequent", node->left, SYNTAX_ROLE_EXPRESSION);
-    syntax_set_child(ctx, &out, "alternate", node->right, SYNTAX_ROLE_EXPRESSION);
+    syntax_set_child(ctx, &out, "test", ast_cond(node), SYNTAX_ROLE_EXPRESSION);
+    syntax_set_child(ctx, &out, "consequent", ast_left(node), SYNTAX_ROLE_EXPRESSION);
+    syntax_set_child(ctx, &out, "alternate", ast_right(node), SYNTAX_ROLE_EXPRESSION);
     syntax_add_common(ctx, &out, "ConditionalExpression");
     return out;
   case N_SEQUENCE: {
@@ -525,70 +525,67 @@ static syntax_exported_t syntax_export_node(
     return out;
   }
   case N_CALL:
-    syntax_set_child(ctx, &out, "callee", node->left, SYNTAX_ROLE_EXPRESSION);
-    syntax_set(ctx, out.value, "arguments", syntax_export_list(ctx, &node->args, SYNTAX_ROLE_EXPRESSION, &out));
-    syntax_set_bool(ctx, out.value, "optional", node->left && node->left->type == N_OPTIONAL);
+    syntax_set_child(ctx, &out, "callee", ast_left(node), SYNTAX_ROLE_EXPRESSION);
+    syntax_set(ctx, out.value, "arguments", syntax_export_list(ctx, ast_args(node), SYNTAX_ROLE_EXPRESSION, &out));
+    syntax_set_bool(ctx, out.value, "optional", ast_left(node) && ast_left(node)->type == N_OPTIONAL);
     syntax_add_common(ctx, &out, "CallExpression");
     return out;
   case N_NEW:
-    syntax_set_child(ctx, &out, "callee", node->left, SYNTAX_ROLE_EXPRESSION);
-    syntax_set(ctx, out.value, "arguments", syntax_export_list(ctx, &node->args, SYNTAX_ROLE_EXPRESSION, &out));
+    syntax_set_child(ctx, &out, "callee", ast_left(node), SYNTAX_ROLE_EXPRESSION);
+    syntax_set(ctx, out.value, "arguments", syntax_export_list(ctx, ast_args(node), SYNTAX_ROLE_EXPRESSION, &out));
     syntax_add_common(ctx, &out, "NewExpression");
     return out;
   case N_MEMBER:
   case N_OPTIONAL:
-    syntax_set_child(ctx, &out, "object", node->left, SYNTAX_ROLE_EXPRESSION);
-    syntax_set_child(ctx, &out, "property", node->right, SYNTAX_ROLE_EXPRESSION);
+    syntax_set_child(ctx, &out, "object", ast_left(node), SYNTAX_ROLE_EXPRESSION);
+    syntax_set_child(ctx, &out, "property", ast_right(node), SYNTAX_ROLE_EXPRESSION);
     syntax_set_bool(ctx, out.value, "computed", node->flags != 0);
     syntax_set_bool(ctx, out.value, "optional", node->type == N_OPTIONAL);
     syntax_add_common(ctx, &out, "MemberExpression");
     return out;
   case N_ARRAY:
-  case N_ARRAY_PAT:
     syntax_set(ctx, out.value, "elements",
-      syntax_export_list(ctx, &node->args,
-        node->type == N_ARRAY_PAT || role == SYNTAX_ROLE_PATTERN ? SYNTAX_ROLE_PATTERN : SYNTAX_ROLE_EXPRESSION,
+      syntax_export_list(ctx, ast_args(node),
+        role == SYNTAX_ROLE_PATTERN ? SYNTAX_ROLE_PATTERN : SYNTAX_ROLE_EXPRESSION,
         &out));
     syntax_add_common(ctx, &out,
-      node->type == N_ARRAY_PAT || role == SYNTAX_ROLE_PATTERN ? "ArrayPattern" : "ArrayExpression");
+      role == SYNTAX_ROLE_PATTERN ? "ArrayPattern" : "ArrayExpression");
     return out;
   case N_OBJECT:
-  case N_OBJECT_PAT:
-    syntax_set(ctx, out.value, "properties", syntax_export_list(ctx, &node->args,
-      node->type == N_OBJECT_PAT || role == SYNTAX_ROLE_PATTERN ? SYNTAX_ROLE_PATTERN : SYNTAX_ROLE_EXPRESSION,
+    syntax_set(ctx, out.value, "properties", syntax_export_list(ctx, ast_args(node),
+      role == SYNTAX_ROLE_PATTERN ? SYNTAX_ROLE_PATTERN : SYNTAX_ROLE_EXPRESSION,
       &out));
     syntax_add_common(ctx, &out,
-      node->type == N_OBJECT_PAT || role == SYNTAX_ROLE_PATTERN ? "ObjectPattern" : "ObjectExpression");
+      role == SYNTAX_ROLE_PATTERN ? "ObjectPattern" : "ObjectExpression");
     return out;
   case N_PROPERTY:
     return syntax_export_property(ctx, node, role, out);
   case N_SPREAD:
   case N_REST:
-    syntax_set_child(ctx, &out, "argument", node->right,
+    syntax_set_child(ctx, &out, "argument", ast_right(node),
       role == SYNTAX_ROLE_PATTERN || node->type == N_REST ? SYNTAX_ROLE_PATTERN : SYNTAX_ROLE_EXPRESSION);
     syntax_add_common(ctx, &out,
       role == SYNTAX_ROLE_PATTERN || node->type == N_REST ? "RestElement" : "SpreadElement");
     return out;
   case N_ASSIGN_PAT:
-    syntax_set_child(ctx, &out, "left", node->left, SYNTAX_ROLE_PATTERN);
-    syntax_set_child(ctx, &out, "right", node->right, SYNTAX_ROLE_EXPRESSION);
+    syntax_set_child(ctx, &out, "left", ast_left(node), SYNTAX_ROLE_PATTERN);
+    syntax_set_child(ctx, &out, "right", ast_right(node), SYNTAX_ROLE_EXPRESSION);
     syntax_add_common(ctx, &out, "AssignmentPattern");
     return out;
-  case N_ARROW:
   case N_FUNC:
     return syntax_export_function(ctx, node, role, out);
   case N_YIELD:
-    syntax_set_child(ctx, &out, "argument", node->right, SYNTAX_ROLE_EXPRESSION);
+    syntax_set_child(ctx, &out, "argument", ast_right(node), SYNTAX_ROLE_EXPRESSION);
     syntax_set_bool(ctx, out.value, "delegate", (node->flags & FN_YIELD_STAR) != 0);
     syntax_add_common(ctx, &out, "YieldExpression");
     return out;
   case N_AWAIT:
-    syntax_set_child(ctx, &out, "argument", node->right, SYNTAX_ROLE_EXPRESSION);
+    syntax_set_child(ctx, &out, "argument", ast_right(node), SYNTAX_ROLE_EXPRESSION);
     syntax_add_common(ctx, &out, "AwaitExpression");
     return out;
   case N_TAGGED_TEMPLATE:
-    syntax_set_child(ctx, &out, "tag", node->left, SYNTAX_ROLE_EXPRESSION);
-    syntax_set_child(ctx, &out, "quasi", node->right, SYNTAX_ROLE_EXPRESSION);
+    syntax_set_child(ctx, &out, "tag", ast_left(node), SYNTAX_ROLE_EXPRESSION);
+    syntax_set_child(ctx, &out, "quasi", ast_right(node), SYNTAX_ROLE_EXPRESSION);
     syntax_add_common(ctx, &out, "TaggedTemplateExpression");
     return out;
   case N_NEW_TARGET: {
@@ -600,98 +597,98 @@ static syntax_exported_t syntax_export_node(
     return out;
   }
   case N_IMPORT:
-    syntax_set_child(ctx, &out, "source", node->right, SYNTAX_ROLE_EXPRESSION);
-    syntax_set_child(ctx, &out, "options", node->left, SYNTAX_ROLE_EXPRESSION);
+    syntax_set_child(ctx, &out, "source", ast_right(node), SYNTAX_ROLE_EXPRESSION);
+    syntax_set_child(ctx, &out, "options", ast_left(node), SYNTAX_ROLE_EXPRESSION);
     syntax_add_common(ctx, &out, "ImportExpression");
     return out;
   case N_BLOCK:
-    syntax_set(ctx, out.value, "body", syntax_export_list(ctx, &node->args, SYNTAX_ROLE_STATEMENT, &out));
+    syntax_set(ctx, out.value, "body", syntax_export_list(ctx, ast_args(node), SYNTAX_ROLE_STATEMENT, &out));
     syntax_add_common(ctx, &out, "BlockStatement");
     return out;
   case N_VAR:
     syntax_set_str(ctx, out.value, "kind", syntax_var_kind(node->var_kind));
-    syntax_set(ctx, out.value, "declarations", syntax_export_list(ctx, &node->args, SYNTAX_ROLE_PATTERN, &out));
+    syntax_set(ctx, out.value, "declarations", syntax_export_list(ctx, ast_args(node), SYNTAX_ROLE_PATTERN, &out));
     syntax_add_common(ctx, &out, "VariableDeclaration");
     return out;
   case N_VARDECL:
-    syntax_set_child(ctx, &out, "id", node->left, SYNTAX_ROLE_PATTERN);
-    syntax_set_child(ctx, &out, "init", node->right, SYNTAX_ROLE_EXPRESSION);
+    syntax_set_child(ctx, &out, "id", ast_left(node), SYNTAX_ROLE_PATTERN);
+    syntax_set_child(ctx, &out, "init", ast_right(node), SYNTAX_ROLE_EXPRESSION);
     syntax_add_common(ctx, &out, "VariableDeclarator");
     return out;
   case N_IF:
-    syntax_set_child(ctx, &out, "test", node->cond, SYNTAX_ROLE_EXPRESSION);
-    syntax_set_child(ctx, &out, "consequent", node->left, SYNTAX_ROLE_STATEMENT);
-    syntax_set_child(ctx, &out, "alternate", node->right, SYNTAX_ROLE_STATEMENT);
+    syntax_set_child(ctx, &out, "test", ast_cond(node), SYNTAX_ROLE_EXPRESSION);
+    syntax_set_child(ctx, &out, "consequent", ast_left(node), SYNTAX_ROLE_STATEMENT);
+    syntax_set_child(ctx, &out, "alternate", ast_right(node), SYNTAX_ROLE_STATEMENT);
     syntax_add_common(ctx, &out, "IfStatement");
     return out;
   case N_WHILE:
   case N_DO_WHILE:
-    syntax_set_child(ctx, &out, "test", node->cond, SYNTAX_ROLE_EXPRESSION);
-    syntax_set_child(ctx, &out, "body", node->body, SYNTAX_ROLE_STATEMENT);
+    syntax_set_child(ctx, &out, "test", ast_cond(node), SYNTAX_ROLE_EXPRESSION);
+    syntax_set_child(ctx, &out, "body", ast_body(node), SYNTAX_ROLE_STATEMENT);
     syntax_add_common(ctx, &out, node->type == N_WHILE ? "WhileStatement" : "DoWhileStatement");
     return out;
   case N_FOR:
-    syntax_set_child(ctx, &out, "init", node->init, SYNTAX_ROLE_EXPRESSION);
-    syntax_set_child(ctx, &out, "test", node->cond, SYNTAX_ROLE_EXPRESSION);
-    syntax_set_child(ctx, &out, "update", node->update, SYNTAX_ROLE_EXPRESSION);
-    syntax_set_child(ctx, &out, "body", node->body, SYNTAX_ROLE_STATEMENT);
+    syntax_set_child(ctx, &out, "init", ast_init(node), SYNTAX_ROLE_EXPRESSION);
+    syntax_set_child(ctx, &out, "test", ast_cond(node), SYNTAX_ROLE_EXPRESSION);
+    syntax_set_child(ctx, &out, "update", ast_update(node), SYNTAX_ROLE_EXPRESSION);
+    syntax_set_child(ctx, &out, "body", ast_body(node), SYNTAX_ROLE_STATEMENT);
     syntax_add_common(ctx, &out, "ForStatement");
     return out;
   case N_FOR_IN:
   case N_FOR_OF:
   case N_FOR_AWAIT_OF:
-    syntax_set_child(ctx, &out, "left", node->left, SYNTAX_ROLE_PATTERN);
-    syntax_set_child(ctx, &out, "right", node->right, SYNTAX_ROLE_EXPRESSION);
-    syntax_set_child(ctx, &out, "body", node->body, SYNTAX_ROLE_STATEMENT);
+    syntax_set_child(ctx, &out, "left", ast_left(node), SYNTAX_ROLE_PATTERN);
+    syntax_set_child(ctx, &out, "right", ast_right(node), SYNTAX_ROLE_EXPRESSION);
+    syntax_set_child(ctx, &out, "body", ast_body(node), SYNTAX_ROLE_STATEMENT);
     if (node->type != N_FOR_IN)
       syntax_set_bool(ctx, out.value, "await", node->type == N_FOR_AWAIT_OF);
     syntax_add_common(ctx, &out, node->type == N_FOR_IN ? "ForInStatement" : "ForOfStatement");
     return out;
   case N_RETURN:
-    syntax_set_child(ctx, &out, "argument", node->right, SYNTAX_ROLE_EXPRESSION);
+    syntax_set_child(ctx, &out, "argument", ast_right(node), SYNTAX_ROLE_EXPRESSION);
     syntax_add_common(ctx, &out, "ReturnStatement");
     return out;
   case N_THROW:
-    syntax_set_child(ctx, &out, "argument", node->right, SYNTAX_ROLE_EXPRESSION);
+    syntax_set_child(ctx, &out, "argument", ast_right(node), SYNTAX_ROLE_EXPRESSION);
     syntax_add_common(ctx, &out, "ThrowStatement");
     return out;
   case N_BREAK:
   case N_CONTINUE:
-    if (node->str && node->len) {
-      syntax_exported_t label = syntax_named_identifier(ctx, node->str, node->len, NULL);
+    if (ast_str(node) && ast_len(node)) {
+      syntax_exported_t label = syntax_named_identifier(ctx, ast_str(node), ast_len(node), NULL);
       syntax_set(ctx, out.value, "label", label.value);
     } else syntax_set(ctx, out.value, "label", Ant_Value_Null);
     syntax_add_common(ctx, &out, node->type == N_BREAK ? "BreakStatement" : "ContinueStatement");
     return out;
   case N_TRY: {
-    syntax_set_child(ctx, &out, "block", node->body, SYNTAX_ROLE_STATEMENT);
-    if (node->catch_body) {
-      syntax_exported_t handler = syntax_span_from_node(ctx, node->catch_body);
+    syntax_set_child(ctx, &out, "block", ast_body(node), SYNTAX_ROLE_STATEMENT);
+    if (ast_catch_body(node)) {
+      syntax_exported_t handler = syntax_span_from_node(ctx, ast_catch_body(node));
       handler.value = syntax_obj(ctx);
-      syntax_set_child(ctx, &handler, "param", node->catch_param, SYNTAX_ROLE_PATTERN);
-      syntax_set_child(ctx, &handler, "body", node->catch_body, SYNTAX_ROLE_STATEMENT);
+      syntax_set_child(ctx, &handler, "param", ast_catch_param(node), SYNTAX_ROLE_PATTERN);
+      syntax_set_child(ctx, &handler, "body", ast_catch_body(node), SYNTAX_ROLE_STATEMENT);
       syntax_add_common(ctx, &handler, "CatchClause");
       syntax_set(ctx, out.value, "handler", handler.value);
       syntax_span_merge(&out, &handler);
     } else syntax_set(ctx, out.value, "handler", Ant_Value_Null);
-    syntax_set_child(ctx, &out, "finalizer", node->finally_body, SYNTAX_ROLE_STATEMENT);
+    syntax_set_child(ctx, &out, "finalizer", ast_finally_body(node), SYNTAX_ROLE_STATEMENT);
     syntax_add_common(ctx, &out, "TryStatement");
     return out;
   }
   case N_SWITCH:
-    syntax_set_child(ctx, &out, "discriminant", node->cond, SYNTAX_ROLE_EXPRESSION);
-    syntax_set(ctx, out.value, "cases", syntax_export_list(ctx, &node->args, SYNTAX_ROLE_STATEMENT, &out));
+    syntax_set_child(ctx, &out, "discriminant", ast_cond(node), SYNTAX_ROLE_EXPRESSION);
+    syntax_set(ctx, out.value, "cases", syntax_export_list(ctx, ast_args(node), SYNTAX_ROLE_STATEMENT, &out));
     syntax_add_common(ctx, &out, "SwitchStatement");
     return out;
   case N_CASE:
-    syntax_set_child(ctx, &out, "test", node->left, SYNTAX_ROLE_EXPRESSION);
-    syntax_set(ctx, out.value, "consequent", syntax_export_list(ctx, &node->args, SYNTAX_ROLE_STATEMENT, &out));
+    syntax_set_child(ctx, &out, "test", ast_left(node), SYNTAX_ROLE_EXPRESSION);
+    syntax_set(ctx, out.value, "consequent", syntax_export_list(ctx, ast_args(node), SYNTAX_ROLE_STATEMENT, &out));
     syntax_add_common(ctx, &out, "SwitchCase");
     return out;
   case N_LABEL: {
-    syntax_exported_t label = syntax_named_identifier(ctx, node->str, node->len, NULL);
+    syntax_exported_t label = syntax_named_identifier(ctx, ast_str(node), ast_len(node), NULL);
     syntax_set(ctx, out.value, "label", label.value);
-    syntax_set_child(ctx, &out, "body", node->body, SYNTAX_ROLE_STATEMENT);
+    syntax_set_child(ctx, &out, "body", ast_body(node), SYNTAX_ROLE_STATEMENT);
     syntax_add_common(ctx, &out, "LabeledStatement");
     return out;
   }
@@ -702,20 +699,20 @@ static syntax_exported_t syntax_export_node(
     syntax_add_common(ctx, &out, "EmptyStatement");
     return out;
   case N_WITH:
-    syntax_set_child(ctx, &out, "object", node->left, SYNTAX_ROLE_EXPRESSION);
-    syntax_set_child(ctx, &out, "body", node->body, SYNTAX_ROLE_STATEMENT);
+    syntax_set_child(ctx, &out, "object", ast_left(node), SYNTAX_ROLE_EXPRESSION);
+    syntax_set_child(ctx, &out, "body", ast_body(node), SYNTAX_ROLE_STATEMENT);
     syntax_add_common(ctx, &out, "WithStatement");
     return out;
   case N_CLASS: {
     bool declaration = (node->flags & FN_CLASS_DECL) != 0 || role == SYNTAX_ROLE_STATEMENT;
-    if (node->str && node->len) {
-      syntax_exported_t id = syntax_named_identifier(ctx, node->str, node->len, NULL);
+    if (ast_str(node) && ast_len(node)) {
+      syntax_exported_t id = syntax_named_identifier(ctx, ast_str(node), ast_len(node), NULL);
       syntax_set(ctx, out.value, "id", id.value);
     } else syntax_set(ctx, out.value, "id", Ant_Value_Null);
-    syntax_set_child(ctx, &out, "superClass", node->left, SYNTAX_ROLE_EXPRESSION);
+    syntax_set_child(ctx, &out, "superClass", ast_left(node), SYNTAX_ROLE_EXPRESSION);
     syntax_exported_t body = syntax_span_from_node(ctx, node);
     body.value = syntax_obj(ctx);
-    syntax_set(ctx, body.value, "body", syntax_export_list(ctx, &node->args, SYNTAX_ROLE_CLASS_ELEMENT, &body));
+    syntax_set(ctx, body.value, "body", syntax_export_list(ctx, ast_args(node), SYNTAX_ROLE_CLASS_ELEMENT, &body));
     syntax_add_common(ctx, &body, "ClassBody");
     syntax_set(ctx, out.value, "body", body.value);
     syntax_span_merge(&out, &body);
@@ -726,44 +723,44 @@ static syntax_exported_t syntax_export_node(
   case N_STATIC_BLOCK:
     return syntax_export_class_element(ctx, node, out);
   case N_IMPORT_DECL:
-    syntax_set(ctx, out.value, "specifiers", syntax_export_list(ctx, &node->args, SYNTAX_ROLE_IMPORT_SPECIFIER, &out));
-    syntax_set_child(ctx, &out, "source", node->right, SYNTAX_ROLE_EXPRESSION);
+    syntax_set(ctx, out.value, "specifiers", syntax_export_list(ctx, ast_args(node), SYNTAX_ROLE_IMPORT_SPECIFIER, &out));
+    syntax_set_child(ctx, &out, "source", ast_right(node), SYNTAX_ROLE_EXPRESSION);
     syntax_add_common(ctx, &out, "ImportDeclaration");
     return out;
   case N_IMPORT_SPEC: {
     if (role == SYNTAX_ROLE_EXPORT_SPECIFIER) {
-      syntax_set_child(ctx, &out, "local", node->left, SYNTAX_ROLE_EXPRESSION);
-      syntax_set_child(ctx, &out, "exported", node->right, SYNTAX_ROLE_EXPRESSION);
+      syntax_set_child(ctx, &out, "local", ast_left(node), SYNTAX_ROLE_EXPRESSION);
+      syntax_set_child(ctx, &out, "exported", ast_right(node), SYNTAX_ROLE_EXPRESSION);
       syntax_add_common(ctx, &out, "ExportSpecifier");
     } else if (node->flags & 1) {
-      syntax_set_child(ctx, &out, "local", node->right, SYNTAX_ROLE_PATTERN);
+      syntax_set_child(ctx, &out, "local", ast_right(node), SYNTAX_ROLE_PATTERN);
       syntax_add_common(ctx, &out, "ImportDefaultSpecifier");
     } else if (node->flags & 2) {
-      syntax_set_child(ctx, &out, "local", node->right, SYNTAX_ROLE_PATTERN);
+      syntax_set_child(ctx, &out, "local", ast_right(node), SYNTAX_ROLE_PATTERN);
       syntax_add_common(ctx, &out, "ImportNamespaceSpecifier");
     } else {
-      syntax_set_child(ctx, &out, "imported", node->left, SYNTAX_ROLE_EXPRESSION);
-      syntax_set_child(ctx, &out, "local", node->right, SYNTAX_ROLE_PATTERN);
+      syntax_set_child(ctx, &out, "imported", ast_left(node), SYNTAX_ROLE_EXPRESSION);
+      syntax_set_child(ctx, &out, "local", ast_right(node), SYNTAX_ROLE_PATTERN);
       syntax_add_common(ctx, &out, "ImportSpecifier");
     }
     return out;
   }
   case N_EXPORT:
     if (node->flags & EX_DEFAULT) {
-      syntax_set_child(ctx, &out, "declaration", node->left,
-        node->left && (node->left->type == N_FUNC || node->left->type == N_CLASS)
+      syntax_set_child(ctx, &out, "declaration", ast_left(node),
+        ast_left(node) && (ast_left(node)->type == N_FUNC || ast_left(node)->type == N_CLASS)
           ? SYNTAX_ROLE_DECLARATION : SYNTAX_ROLE_EXPRESSION);
       syntax_add_common(ctx, &out, "ExportDefaultDeclaration");
     } else if (node->flags & EX_STAR) {
-      syntax_set_child(ctx, &out, "source", node->right, SYNTAX_ROLE_EXPRESSION);
-      if ((node->flags & EX_NAMESPACE) && node->args.count > 0)
-        syntax_set_child(ctx, &out, "exported", node->args.items[0]->right, SYNTAX_ROLE_EXPRESSION);
+      syntax_set_child(ctx, &out, "source", ast_right(node), SYNTAX_ROLE_EXPRESSION);
+      if ((node->flags & EX_NAMESPACE) && ast_argc(node) > 0)
+        syntax_set_child(ctx, &out, "exported", ast_right(ast_arg(node, 0)), SYNTAX_ROLE_EXPRESSION);
       else syntax_set(ctx, out.value, "exported", Ant_Value_Null);
       syntax_add_common(ctx, &out, "ExportAllDeclaration");
     } else {
-      syntax_set_child(ctx, &out, "declaration", node->left, SYNTAX_ROLE_STATEMENT);
-      syntax_set(ctx, out.value, "specifiers", syntax_export_list(ctx, &node->args, SYNTAX_ROLE_EXPORT_SPECIFIER, &out));
-      syntax_set_child(ctx, &out, "source", node->right, SYNTAX_ROLE_EXPRESSION);
+      syntax_set_child(ctx, &out, "declaration", ast_left(node), SYNTAX_ROLE_STATEMENT);
+      syntax_set(ctx, out.value, "specifiers", syntax_export_list(ctx, ast_args(node), SYNTAX_ROLE_EXPORT_SPECIFIER, &out));
+      syntax_set_child(ctx, &out, "source", ast_right(node), SYNTAX_ROLE_EXPRESSION);
       syntax_add_common(ctx, &out, "ExportNamedDeclaration");
     }
     return out;
@@ -772,11 +769,11 @@ static syntax_exported_t syntax_export_node(
     out.end = (uint32_t)ctx->source_len;
     out.has_span = true;
     syntax_set_str(ctx, out.value, "schema", "ant.syntax@1");
-    syntax_set(ctx, out.value, "body", syntax_export_list(ctx, &node->args, SYNTAX_ROLE_STATEMENT, &out));
+    syntax_set(ctx, out.value, "body", syntax_export_list(ctx, ast_args(node), SYNTAX_ROLE_STATEMENT, &out));
     syntax_add_common(ctx, &out, "Program");
     return out;
   case N_STRICT_EXPR:
-    return syntax_export_node(ctx, node->right, role);
+    return syntax_export_node(ctx, ast_right(node), role);
   case N__COUNT:
     break;
   }

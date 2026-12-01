@@ -7,8 +7,8 @@ static void emit_build_object_rest(sv_compiler_t *c, sv_ast_t *pat, int rest_idx
   
   int named = 0;
   for (int j = 0; j < rest_idx; j++) {
-    sv_ast_t *prev = pat->args.items[j];
-    if (prev && prev->type == N_PROPERTY && prev->left) named++;
+    sv_ast_t *prev = ast_arg(pat, j);
+    if (prev && prev->type == N_PROPERTY && ast_left(prev)) named++;
   }
   
   if (named > UINT16_MAX) {
@@ -18,11 +18,11 @@ static void emit_build_object_rest(sv_compiler_t *c, sv_ast_t *pat, int rest_idx
   
   uint16_t excluded = 0;
   for (int j = 0; j < rest_idx; j++) {
-    sv_ast_t *prev = pat->args.items[j];
-    if (!prev || prev->type != N_PROPERTY || !prev->left) continue;
+    sv_ast_t *prev = ast_arg(pat, j);
+    if (!prev || prev->type != N_PROPERTY || !ast_left(prev)) continue;
     
     if (prev->flags & FN_COMPUTED) emit_get_local(c, key_locals[j]);
-    else compile_static_property_key(c, prev->left);
+    else compile_static_property_key(c, ast_left(prev));
     excluded++;
   }
   
@@ -48,8 +48,7 @@ static void emit_require_destructurable(sv_compiler_t *c) {
 }
 
 bool is_destructure_pattern_node(sv_ast_t *node) {
-  return node && (node->type == N_ARRAY_PAT || node->type == N_ARRAY ||
-                  node->type == N_OBJECT_PAT || node->type == N_OBJECT);
+  return node && (node->type == N_ARRAY || node->type == N_OBJECT);
 }
 
 static void compile_destructure_store(sv_compiler_t *c, sv_ast_t *target,
@@ -64,7 +63,7 @@ static void compile_destructure_store(sv_compiler_t *c, sv_ast_t *target,
 
   if (target->type == N_IDENT) {
     if ((kind == SV_VAR_LET || kind == SV_VAR_CONST) && is_repl_top_level(c)) {
-      emit_atom_op(c, OP_INIT_GLOBAL_LEX, target->str, target->len);
+      emit_atom_op(c, OP_INIT_GLOBAL_LEX, ast_str(target), ast_len(target));
       return;
     }
     bool is_const = (
@@ -72,12 +71,12 @@ static void compile_destructure_store(sv_compiler_t *c, sv_ast_t *target,
       kind == SV_VAR_USING ||
       kind == SV_VAR_AWAIT_USING
     );
-    int spill = resolve_spill(c, target->str, target->len);
-    if (spill >= 0 && (kind == SV_VAR_VAR ? resolve_local(c, target->str, target->len) == -1 : c->spills[spill].depth == c->scope_depth)) {
+    int spill = resolve_spill(c, ast_str(target), ast_len(target));
+    if (spill >= 0 && (kind == SV_VAR_VAR ? resolve_local(c, ast_str(target), ast_len(target)) == -1 : c->spills[spill].depth == c->scope_depth)) {
       emit_spill_define(c, spill);
       return;
     }
-    int idx = ensure_local_at_depth(c, target->str, target->len, is_const, c->scope_depth);
+    int idx = ensure_local_at_depth(c, ast_str(target), ast_len(target), is_const, c->scope_depth);
     if (kind != SV_VAR_VAR) {
       if (!(c->locals[idx].eval_flags & SV_EVAL_BIND_LEXICAL)) c->eval_scope_shareable = false;
       c->locals[idx].eval_flags |= SV_EVAL_BIND_LEXICAL;
@@ -106,7 +105,7 @@ void compile_destructure_pattern(
   if (!pat) return;
   if (keep) emit_op(c, OP_DUP);
 
-  if (pat->type == N_ARRAY_PAT || pat->type == N_ARRAY) {
+  if (pat->type == N_ARRAY) {
     if (!consume_source && !keep) emit_op(c, OP_DUP);
     emit_op(c, OP_DESTRUCTURE_INIT);
     
@@ -114,8 +113,8 @@ void compile_destructure_pattern(
     int try_jump = emit_jump(c, OP_TRY_PUSH);
     c->try_depth++;
     
-    for (int i = 0; i < pat->args.count; i++) {
-      sv_ast_t *elem = pat->args.items[i];
+    for (int i = 0; i < ast_argc(pat); i++) {
+      sv_ast_t *elem = ast_arg(pat, i);
       if (!elem || elem->type == N_EMPTY) {
         emit_op(c, OP_DESTRUCTURE_NEXT);
         emit_op(c, OP_POP);
@@ -124,7 +123,7 @@ void compile_destructure_pattern(
       
       if (elem->type == N_REST || elem->type == N_SPREAD) {
         emit_op(c, OP_DESTRUCTURE_REST);
-        compile_destructure_store(c, elem->right, mode, kind);
+        compile_destructure_store(c, ast_right(elem), mode, kind);
         continue;
       }
       
@@ -132,8 +131,8 @@ void compile_destructure_pattern(
       sv_ast_t *default_val = NULL;
       if (elem->type == N_ASSIGN_PAT ||
           (elem->type == N_ASSIGN && elem->op == TOK_ASSIGN)) {
-        target = elem->left;
-        default_val = elem->right;
+        target = ast_left(elem);
+        default_val = ast_right(elem);
       }
       
       emit_op(c, OP_DESTRUCTURE_NEXT);
@@ -143,7 +142,7 @@ void compile_destructure_pattern(
         emit_op(c, OP_IS_UNDEF);
         int skip = emit_jump(c, OP_JMP_FALSE);
         emit_op(c, OP_POP);
-        if (target && target->type == N_IDENT) compile_expr_with_inferred_name(c, default_val, target->str, target->len);
+        if (target && target->type == N_IDENT) compile_expr_with_inferred_name(c, default_val, ast_str(target), ast_len(target));
         else compile_expr(c, default_val);
         patch_jump(c, skip);
       }
@@ -169,35 +168,35 @@ void compile_destructure_pattern(
     c->try_depth--;
     
     return;
-  } else if (pat->type == N_OBJECT_PAT || pat->type == N_OBJECT) {
-    sv_ast_t *last = pat->args.count ? pat->args.items[pat->args.count - 1] : NULL;
+  } else if (pat->type == N_OBJECT) {
+    sv_ast_t *last = ast_argc(pat) ? ast_arg(pat, ast_argc(pat) - 1) : NULL;
     bool has_rest = last && (last->type == N_REST || last->type == N_SPREAD);
     
     bool reads_property = false;
-    for (int i = 0; i < pat->args.count && !reads_property; i++)
-      reads_property = pat->args.items[i] && pat->args.items[i]->type == N_PROPERTY;
+    for (int i = 0; i < ast_argc(pat) && !reads_property; i++)
+      reads_property = ast_arg(pat, i) && ast_arg(pat, i)->type == N_PROPERTY;
     
     if (!reads_property) emit_require_destructurable(c);
-    int key_locals[has_rest ? pat->args.count : 1];
+    int key_locals[has_rest ? ast_argc(pat) : 1];
     
-    for (int i = 0; i < pat->args.count; i++) {
-      sv_ast_t *prop = pat->args.items[i];
+    for (int i = 0; i < ast_argc(pat); i++) {
+      sv_ast_t *prop = ast_arg(pat, i);
       if (!prop) continue;
 
       if (prop->type == N_REST || prop->type == N_SPREAD) {
         emit_build_object_rest(c, pat, i, key_locals);
-        compile_destructure_store(c, prop->right, mode, kind);
+        compile_destructure_store(c, ast_right(prop), mode, kind);
         continue;
       }
       if (prop->type != N_PROPERTY) continue;
 
-      sv_ast_t *key = prop->left;
-      sv_ast_t *value = prop->right;
+      sv_ast_t *key = ast_left(prop);
+      sv_ast_t *value = ast_right(prop);
       sv_ast_t *default_val = NULL;
       if (value && (value->type == N_ASSIGN_PAT ||
                     (value->type == N_ASSIGN && value->op == TOK_ASSIGN))) {
-        default_val = value->right;
-        value = value->left;
+        default_val = ast_right(value);
+        value = ast_left(value);
       }
 
       emit_op(c, OP_DUP);
@@ -210,7 +209,7 @@ void compile_destructure_pattern(
           emit_put_local(c, key_locals[i]);
         }
         emit_op(c, OP_GET_ELEM);
-      } else if (key->type == N_IDENT) emit_atom_op(c, OP_GET_FIELD, key->str, key->len);
+      } else if (key->type == N_IDENT) emit_atom_op(c, OP_GET_FIELD, ast_str(key), ast_len(key));
       else {
         compile_expr(c, key);
         emit_op(c, OP_GET_ELEM);
@@ -221,7 +220,7 @@ void compile_destructure_pattern(
         emit_op(c, OP_IS_UNDEF);
         int skip = emit_jump(c, OP_JMP_FALSE);
         emit_op(c, OP_POP);
-        if (value && value->type == N_IDENT) compile_expr_with_inferred_name(c, default_val, value->str, value->len);
+        if (value && value->type == N_IDENT) compile_expr_with_inferred_name(c, default_val, ast_str(value), ast_len(value));
         else compile_expr(c, default_val);
         patch_jump(c, skip);
       }

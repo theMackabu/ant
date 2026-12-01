@@ -255,6 +255,7 @@ bool js_get_plain_index(ant_t *js, ant_value_t obj, uint32_t idx, ant_value_t *o
 bool js_string_past_end_is_undefined(ant_t *js, ant_value_t str);
 bool js_try_get_own_data_prop_interned(ant_t *js, ant_value_t obj, const char *interned, ant_value_t *out);
 bool js_try_host_proxy_get(ant_t *js, ant_value_t obj, const char *key, size_t key_len, ant_value_t *out);
+bool js_proxy_plain_prototype(ant_t *js, ant_value_t proxy, ant_value_t *out);
 
 ant_value_t js_string_from_utf16_code_unit(ant_t *js, uint32_t code_unit);
 ant_value_t js_get_index_fast(ant_t *js, ant_value_t obj, ant_value_t key);
@@ -262,9 +263,9 @@ ant_value_t js_get_index_fast(ant_t *js, ant_value_t obj, ant_value_t key);
 ant_value_t js_group_by(ant_t *js, ant_value_t items, ant_value_t callback, js_group_add_fn add, void *ctx);
 ant_value_t js_define_property(ant_t *js, ant_value_t obj, ant_value_t prop, ant_value_t descriptor, bool reflect_mode);
 ant_value_t js_create_data_property_or_throw(ant_t *js, ant_value_t obj, ant_value_t prop, ant_value_t value);
+ant_value_t js_define_data_property_or_throw(ant_t *js, ant_value_t obj, ant_value_t prop, ant_value_t value, uint8_t attrs);
 ant_value_t js_proxy_has(ant_t *js, ant_value_t proxy, const char *key, size_t key_len);
 ant_value_t js_proxy_get_prototype(ant_t *js, ant_value_t proxy);
-bool js_proxy_plain_prototype(ant_t *js, ant_value_t proxy, ant_value_t *out);
 ant_value_t js_reflect_construct_listed(ant_t *js, ant_value_t target, ant_value_t new_target, bool explicit_new_target, ant_value_t *args, int argc);
 ant_value_t js_reflect_construct_array_like(ant_t *js, ant_value_t target, ant_value_t args_arr, ant_value_t new_target, bool explicit_new_target);
 ant_value_t js_proxy_prevent_extensions(ant_t *js, ant_value_t proxy);

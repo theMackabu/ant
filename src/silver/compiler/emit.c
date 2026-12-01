@@ -1,6 +1,8 @@
 #include "utf8.h"
 #include "private/codegen.h"
 
+#include <limits.h>
+
 const char *copy_source_text(ant_t *js, const char *source, ant_offset_t source_len) {
   if (!source || source_len <= 0) return source;
   const char *copy = sv_code_text(js, source, (size_t)source_len);
@@ -101,39 +103,41 @@ void emit_srcpos(sv_compiler_t *c, sv_ast_t *node) {
   if (end == off && off < (uint32_t)clen) end = off + 1;
   if (end == off) return;
 
-  if (c->srcpos_count > 0 && c->last_srcpos_off == off && c->last_srcpos_end == end) return;
+  sv_srcpos_t *last = c->srcpos_count ? &c->srcpos[c->srcpos_count - 1] : NULL;
+  if (last && last->src_off == off && last->src_end == end) return;
 
   uint32_t line, col;
   if (c->line_table) sv_compile_ctx_line_table_lookup(c->line_table, off, &line, &col);
-  else if (c->srcpos_count > 0 && off >= c->last_srcpos_off) {
-    line = c->srcpos[c->srcpos_count - 1].line;
-    col = c->srcpos[c->srcpos_count - 1].col;
-    for (uint32_t i = c->last_srcpos_off; i < off; i++) {
-      if (code[i] == '\n') { line++; col = 1; }
-      else col += utf16_units_for_utf8_byte((unsigned char)code[i]);
+  else {
+    uint32_t from = 0;
+    line = col = 1;
+    if (last && off >= last->src_off) {
+      from = last->src_off;
+      line = last->line;
+      col = last->col;
     }
-  } else {
-    line = 1; col = 1;
-    for (uint32_t i = 0; i < off; i++) {
+    for (uint32_t i = from; i < off; i++) {
       if (code[i] == '\n') { line++; col = 1; }
       else col += utf16_units_for_utf8_byte((unsigned char)code[i]);
     }
   }
 
-  if (c->srcpos_count >= c->srcpos_cap) {
-    sv_srcpos_t *srcpos = Silver_Compiler_Grow(c, c->srcpos, &c->srcpos_cap, c->srcpos_count + 1, 32, sizeof(sv_srcpos_t));
-    if (!srcpos) return;
-    c->srcpos = srcpos;
+  if (!last || last->bc_offset != (uint32_t)c->code_len) {
+    if (c->srcpos_count >= c->srcpos_cap) {
+      sv_srcpos_t *srcpos = Silver_Compiler_Grow(c, c->srcpos, &c->srcpos_cap, c->srcpos_count + 1, 32, sizeof(sv_srcpos_t));
+      if (!srcpos) return;
+      c->srcpos = srcpos;
+    }
+    last = &c->srcpos[c->srcpos_count++];
   }
-  c->srcpos[c->srcpos_count++] = (sv_srcpos_t){
+
+  *last = (sv_srcpos_t){
     .bc_offset = (uint32_t)c->code_len,
     .line = line,
     .col = col,
     .src_off = off,
     .src_end = end,
   };
-  c->last_srcpos_off = off;
-  c->last_srcpos_end = end;
 }
 
 static void patch_u32(sv_compiler_t *c, int offset, uint32_t val) {
@@ -260,18 +264,6 @@ bool build_gc_const_tables(ant_t *js, sv_func_t *func) {
 
   free(marked_slots);
   return true;
-}
-
-sv_ic_entry_t *alloc_ic_slots(ant_t *js, uint16_t count) {
-  if (count == 0) return NULL;
-  sv_ic_entry_t *slots = sv_code_bump(js, (size_t)count * sizeof(*slots));
-  if (!slots) return NULL;
-  
-  memset(slots, 0, (size_t)count * sizeof(*slots));
-  if (js->code_units.active) for (uint16_t i = 0; i < count; i++)
-    slots[i].shape_ref_mask = SV_IC_UNIT_OWNED;
-  
-  return slots;
 }
 
 void emit_constant(sv_compiler_t *c, ant_value_t val) {
@@ -425,9 +417,9 @@ uint32_t add_map_template_desc(
   desc->substitution_count = substitution_count;
   
   for (uint8_t i = 0; i <= substitution_count; i++) {
-    const sv_ast_t *segment = tpl->args.items[i * 2];
+    const sv_ast_t *segment = ast_arg(tpl, i * 2);
     int atom_idx = add_atom(
-      c, segment->str ? segment->str : "", segment->len);
+      c, ast_str(segment) ? ast_str(segment) : "", ast_len(segment));
     if (atom_idx >= 0) desc->segments[i] = c->atoms[atom_idx];
   }
   

@@ -7,15 +7,15 @@ bool sv_ast_is_directive(
 ) {
   if (!node || node->type != N_STRING) return false;
 
-  if (node->str && node->len == directive_len + 2 
-    && ((node->str[0] == '\'' && node->str[node->len - 1] == '\'') 
-    || (node->str[0] == '"' && node->str[node->len - 1] == '"')) 
-    && memcmp(node->str + 1, directive, directive_len) == 0
+  if (ast_str(node) && ast_len(node) == directive_len + 2
+    && ((ast_str(node)[0] == '\'' && ast_str(node)[ast_len(node) - 1] == '\'')
+    || (ast_str(node)[0] == '"' && ast_str(node)[ast_len(node) - 1] == '"'))
+    && memcmp(ast_str(node) + 1, directive, directive_len) == 0
   ) return true;
 
   return (
-    node->str && node->len == directive_len 
-    && memcmp(node->str, directive, directive_len) == 0
+    ast_str(node) && ast_len(node) == directive_len
+    && memcmp(ast_str(node), directive, directive_len) == 0
   );
 }
 

@@ -5,7 +5,7 @@ sv_ast_t *parse_member_suffix(sv_parser_t *p, sv_ast_t *left, uint8_t la) {
     p->lx.st.consumed = 1;
     sv_lexer_next(&p->lx);
     sv_ast_t *mem = mk(N_MEMBER);
-    mem->left = left;
+    ast_set_left(mem, left);
     if (p->lx.st.tok == TOK_HASH) {
       p->lx.st.consumed = 1;
       sv_lexer_next(&p->lx);
@@ -13,22 +13,22 @@ sv_ast_t *parse_member_suffix(sv_parser_t *p, sv_ast_t *left, uint8_t la) {
         SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "private field name expected");
         return mk(N_EMPTY);
       }
-      mem->right = mk_private_ident_from_tok(p);
+      ast_set_right(mem, mk_private_ident_from_tok(p));
       p->lx.st.consumed = 1;
     } else {
-      mem->right = parse_dot_property_name(p);
-      if (!mem->right) return mk(N_EMPTY);
+      ast_set_right(mem, parse_dot_property_name(p));
+      if (!ast_right(mem)) return mk(N_EMPTY);
     }
     mem->src_off = left ? left->src_off : mem->src_off;
-    mem->src_end = mem->right ? mem->right->src_end : (uint32_t)(p->lx.st.toff + p->lx.st.tlen);
+    mem->src_end = ast_right(mem) ? ast_right(mem)->src_end : (uint32_t)(p->lx.st.toff + p->lx.st.tlen);
     return mem;
   }
 
   if (la == TOK_LBRACKET) {
     p->lx.st.consumed = 1;
     sv_ast_t *mem = mk(N_MEMBER);
-    mem->left = left;
-    mem->right = parse_with_in(p, parse_expr);
+    ast_set_left(mem, left);
+    ast_set_right(mem, parse_with_in(p, parse_expr));
     mem->flags = 1;
     expect(p, TOK_RBRACKET);
     mem->src_off = left ? left->src_off : mem->src_off;
@@ -41,9 +41,9 @@ sv_ast_t *parse_member_suffix(sv_parser_t *p, sv_ast_t *left, uint8_t la) {
 
 sv_ast_t *parse_tagged_template(sv_parser_t *p, sv_ast_t *tag) {
   sv_ast_t *tagged = mk(N_TAGGED_TEMPLATE);
-  tagged->left = tag;
+  ast_set_left(tagged, tag);
   p->tagged_template = true;
-  tagged->right = parse_primary(p);
+  ast_set_right(tagged, parse_primary(p));
   return tagged;
 }
 
@@ -52,10 +52,10 @@ static void parse_call_args(sv_parser_t *p, sv_ast_t *call) {
     if (p->lx.st.tok == TOK_REST) {
       p->lx.st.consumed = 1;
       sv_ast_t *spread = mk(N_SPREAD);
-      spread->right = parse_with_in(p, parse_assign);
-      sv_ast_list_push(p->js, &call->args, spread);
+      ast_set_right(spread, parse_with_in(p, parse_assign));
+      sv_ast_list_push(p->js, ast_args_mut(call), spread);
     } else {
-      sv_ast_list_push(p->js, &call->args, parse_with_in(p, parse_assign));
+      sv_ast_list_push(p->js, ast_args_mut(call), parse_with_in(p, parse_assign));
     }
     if (sv_lexer_next(&p->lx) == TOK_COMMA) p->lx.st.consumed = 1;
     else break;
@@ -73,7 +73,7 @@ static sv_ast_t *parse_call(sv_parser_t *p) {
     if (la == TOK_LPAREN) {
       p->lx.st.consumed = 1;
       sv_ast_t *call = mk(N_CALL);
-      call->left = n;
+      ast_set_left(call, n);
       parse_call_args(p, call);
       call->src_off = n ? n->src_off : call->src_off;
       call->src_end = (uint32_t)(p->lx.st.toff + p->lx.st.tlen);
@@ -87,17 +87,17 @@ static sv_ast_t *parse_call(sv_parser_t *p) {
       p->lx.st.consumed = 1;
       optional_chain = true;
       sv_ast_t *opt = mk(N_OPTIONAL);
-      opt->left = n;
+      ast_set_left(opt, n);
       if (sv_lexer_next(&p->lx) == TOK_LBRACKET) {
         p->lx.st.consumed = 1;
-        opt->right = parse_with_in(p, parse_expr);
+        ast_set_right(opt, parse_with_in(p, parse_expr));
         opt->flags = 1;
         expect(p, TOK_RBRACKET);
         opt->src_end = (uint32_t)(p->lx.st.toff + p->lx.st.tlen);
       } else if (p->lx.st.tok == TOK_LPAREN) {
         if (sv_parse_chain_link(p, &links) || sv_parse_chain_link(p, &links)) return mk(N_EMPTY);
         sv_ast_t *call = mk(N_CALL);
-        call->left = opt;
+        ast_set_left(call, opt);
         p->lx.st.consumed = 1;
         parse_call_args(p, call);
         call->src_off = n ? n->src_off : call->src_off;
@@ -112,14 +112,14 @@ static sv_ast_t *parse_call(sv_parser_t *p) {
           SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "private field name expected");
           return mk(N_EMPTY);
         }
-        opt->right = mk_private_ident_from_tok(p);
+        ast_set_right(opt, mk_private_ident_from_tok(p));
         p->lx.st.consumed = 1;
       } else {
-        opt->right = parse_dot_property_name(p);
-        if (!opt->right) return mk(N_EMPTY);
+        ast_set_right(opt, parse_dot_property_name(p));
+        if (!ast_right(opt)) return mk(N_EMPTY);
       }
       opt->src_off = n ? n->src_off : opt->src_off;
-      if (opt->src_end <= opt->src_off && opt->right) opt->src_end = opt->right->src_end;
+      if (opt->src_end <= opt->src_off && ast_right(opt)) opt->src_end = ast_right(opt)->src_end;
       n = opt;
     } else if (la == TOK_TEMPLATE) {
       if (optional_chain) {
@@ -150,7 +150,7 @@ static sv_ast_t *parse_postfix(sv_parser_t *p) {
     p->lx.st.consumed = 1;
     sv_ast_t *u = mk(N_UPDATE);
     u->op = la;
-    u->right = n;
+    ast_set_right(u, n);
     u->src_off = n ? n->src_off : u->src_off;
     u->src_end = (uint32_t)(p->lx.st.toff + p->lx.st.tlen);
     return u;
@@ -184,8 +184,8 @@ sv_ast_t *parse_unary(sv_parser_t *p) {
     sv_ast_t *n = mk(N_UNARY);
     n->op = (la == TOK_PLUS) ? TOK_UPLUS :
             (la == TOK_MINUS) ? TOK_UMINUS : la;
-    n->right = parse_unary(p);
-    n->src_end = n->right ? n->right->src_end : n->src_end;
+    ast_set_right(n, parse_unary(p));
+    n->src_end = ast_right(n) ? ast_right(n)->src_end : n->src_end;
     if (sv_lexer_next(&p->lx) == TOK_EXP) {
       SV_MKERR_TYPED(
         p->js, JS_ERR_SYNTAX,
@@ -201,7 +201,7 @@ sv_ast_t *parse_unary(sv_parser_t *p) {
     if (sv_reject_assign_target(p, target, SV_TARGET_UPDATE)) return mk(N_EMPTY);
     sv_ast_t *n = mk(N_UPDATE);
     n->op = la;
-    n->right = target;
+    ast_set_right(n, target);
     n->flags = 1;
     n->src_end = target ? target->src_end : n->src_end;
     return n;
@@ -209,7 +209,7 @@ sv_ast_t *parse_unary(sv_parser_t *p) {
   if (la == TOK_THROW) {
     p->lx.st.consumed = 1;
     sv_ast_t *n = mk(N_THROW);
-    n->right = parse_assign(p);
+    ast_set_right(n, parse_assign(p));
     return n;
   }
   return parse_postfix(p);
@@ -231,8 +231,8 @@ static sv_ast_t *parse_binary(sv_parser_t *p, int min_prec) {
     sv_ast_t *right = parse_binary(p, next_prec);
     sv_ast_t *bin = mk(N_BINARY);
     bin->op = op;
-    bin->left = left;
-    bin->right = right;
+    ast_set_left(bin, left);
+    ast_set_right(bin, right);
     bin->src_off = left ? left->src_off : bin->src_off;
     bin->src_end = right ? right->src_end : bin->src_end;
     left = bin;
@@ -246,12 +246,12 @@ static sv_ast_t *parse_ternary(sv_parser_t *p) {
   if (sv_lexer_next(&p->lx) == TOK_Q) {
     p->lx.st.consumed = 1;
     sv_ast_t *n = mk(N_TERNARY);
-    n->cond = cond;
-    n->left = parse_with_in(p, parse_assign);
+    ast_set_cond(n, cond);
+    ast_set_left(n, parse_with_in(p, parse_assign));
     expect(p, TOK_COLON);
-    n->right = parse_assign(p);
+    ast_set_right(n, parse_assign(p));
     n->src_off = cond ? cond->src_off : n->src_off;
-    n->src_end = n->right ? n->right->src_end : n->src_end;
+    n->src_end = ast_right(n) ? ast_right(n)->src_end : n->src_end;
     return n;
   }
   return cond;
@@ -275,13 +275,13 @@ sv_ast_t *parse_yield(sv_parser_t *p) {
   if (next == TOK_MUL) {
     p->lx.st.consumed = 1;
     n->flags |= FN_YIELD_STAR;
-    n->right = parse_assign(p);
+    ast_set_right(n, parse_assign(p));
     return n;
   }
   if (
     next != TOK_SEMICOLON && next != TOK_RBRACE && next != TOK_RPAREN && next != TOK_RBRACKET &&
     next != TOK_EOF && next != TOK_COMMA && next != TOK_COLON && next != TOK_IN
-  ) n->right = parse_assign(p);
+  ) ast_set_right(n, parse_assign(p));
   return n;
 }
 
@@ -303,7 +303,7 @@ sv_ast_t *parse_assign(sv_parser_t *p) {
       p->lx.st.consumed = 1;
       if (first == TOK_NUMBER) return mk_num(p, Ant_Value_AsNumberUnchecked(p->lx.st.tval));
       sv_ast_t *n = mk_ident_from_tok(p);
-      if (sv_reject_ident_name(p, n->str, n->len)) return mk(N_EMPTY);
+      if (sv_reject_ident_name(p, ast_str(n), ast_len(n))) return mk(N_EMPTY);
       return n;
     }
   } else if (first == TOK_YIELD && p->in_generator) return parse_yield(p);
@@ -324,15 +324,15 @@ sv_ast_t *parse_assign(sv_parser_t *p) {
     if (arrow_param_is_name(left) && !(left->flags & FN_PAREN)) {
       push_arrow_params_from_expr(p, fn, left);
     } else if (left->flags & FN_PAREN) {
-      if (left->type != N_UNDEF || left->str) push_arrow_params_from_expr(p, fn, left);
+      if (left->type != N_UNDEF || ast_str(left)) push_arrow_params_from_expr(p, fn, left);
     } else {
       SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "Malformed arrow function parameter list");
       return mk(N_EMPTY);
     }
     if (Ant_Exception_Pending(p->js)) return mk(N_EMPTY);
     
-    fn->body = parse_arrow_body(p, false);
-    fn->src_end = node_src_end(p, fn->body);
+    ast_set_body(fn, parse_arrow_body(p, false));
+    fn->src_end = node_src_end(p, ast_body(fn));
     
     return finish_arrow(p, fn);
   }
@@ -343,10 +343,10 @@ sv_ast_t *parse_assign(sv_parser_t *p) {
     p->lx.st.consumed = 1;
     sv_ast_t *n = mk(N_ASSIGN);
     n->op = op;
-    n->left = left;
-    n->right = parse_assign(p);
+    ast_set_left(n, left);
+    ast_set_right(n, parse_assign(p));
     n->src_off = left ? left->src_off : n->src_off;
-    n->src_end = n->right ? n->right->src_end : n->src_end;
+    n->src_end = ast_right(n) ? ast_right(n)->src_end : n->src_end;
     return n;
   }
   
@@ -360,10 +360,10 @@ sv_ast_t *parse_expr(sv_parser_t *p) {
     if (sv_parse_chain_link(p, &links)) return mk(N_EMPTY);
     p->lx.st.consumed = 1;
     sv_ast_t *n = mk(N_SEQUENCE);
-    n->left = left;
-    n->right = parse_assign(p);
+    ast_set_left(n, left);
+    ast_set_right(n, parse_assign(p));
     n->src_off = left ? left->src_off : n->src_off;
-    n->src_end = n->right ? n->right->src_end : n->src_end;
+    n->src_end = ast_right(n) ? ast_right(n)->src_end : n->src_end;
     left = n;
   }
   sv_parse_chain_end(p, links);
@@ -377,7 +377,7 @@ static sv_ast_t *parse_paren_item(sv_parser_t *p, sv_ast_t **rest) {
   }
   p->lx.st.consumed = 1;
   sv_ast_t *n = mk(N_SPREAD);
-  n->right = parse_assign(p);
+  ast_set_right(n, parse_assign(p));
   *rest = n;
   return n;
 }
@@ -398,8 +398,8 @@ sv_ast_t *parse_paren_list(sv_parser_t *p, bool call_like) {
     }
 
     sv_ast_t *n = mk(N_SEQUENCE);
-    n->left = left;
-    n->right = parse_paren_item(p, &rest);
+    ast_set_left(n, left);
+    ast_set_right(n, parse_paren_item(p, &rest));
     any_rest |= rest != NULL;
     left = n;
   }

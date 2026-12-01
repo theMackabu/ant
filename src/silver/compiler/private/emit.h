@@ -36,7 +36,6 @@ uint32_t add_map_template_desc(
 );
 
 uint16_t alloc_ic_idx(sv_compiler_t *c);
-sv_ic_entry_t *alloc_ic_slots(ant_t *js, uint16_t count);
 
 sv_func_t *sv_func_new(ant_t *js);
 void sv_func_init_literal_sites(sv_compiler_t *c, sv_func_t *func);
@@ -56,8 +55,8 @@ uint32_t source_line_of(const sv_compiler_t *c, const sv_ast_t *node);
 void compile_expr_with_inferred_name(sv_compiler_t *c, sv_ast_t *node, const char *name, uint32_t len);
 
 static inline ant_value_t ast_string_const(sv_compiler_t *c, const sv_ast_t *node) {
-  if (!node || !node->str) return sv_const_str(c, "", 0);
-  return sv_const_str(c, node->str, node->len);
+  if (!node || !ast_str(node)) return sv_const_str(c, "", 0);
+  return sv_const_str(c, ast_str(node), ast_len(node));
 }
 
 static inline void emit_set_function_name(sv_compiler_t *c, const char *name, uint32_t len) {

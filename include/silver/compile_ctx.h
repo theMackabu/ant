@@ -33,7 +33,6 @@ sv_line_table_t *sv_compile_ctx_build_line_table(const char *source, ant_offset_
 
 void sv_compile_ctx_cleanup(sv_compiler_t *ctx);
 void *sv_compile_ctx_grow_types(const sv_type_scratch_t *types, void *items, size_t used, size_t size);
-void sv_compile_ctx_free_line_table(sv_line_table_t *lt);
 
 void sv_compile_ctx_ensure_local_lookup_capacity(sv_compiler_t *ctx, int next_count);
 void sv_compile_ctx_local_lookup_insert(sv_compiler_t *ctx, int idx);

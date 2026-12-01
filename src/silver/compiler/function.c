@@ -15,58 +15,39 @@ static bool ast_contains_await_expr(const sv_ast_t *node) {
 
 static bool func_params_contain_await(const sv_ast_t *node) {
   if (!node) return false;
-  for (int i = 0; i < node->args.count; i++)
-    if (ast_contains_await_expr(node->args.items[i])) return true;
+  for (int i = 0; i < ast_argc(node); i++)
+    if (ast_contains_await_expr(ast_arg(node, i))) return true;
   return false;
 }
 
+typedef struct {
+  ant_t *js;
+  sv_ast_list_t *names;
+} param_bindings_t;
+
+static bool collect_param_binding(const sv_ast_t *binding, void *data) {
+  param_bindings_t *bindings = data;
+  return !ast_len(binding) || sv_ast_list_push(bindings->js, bindings->names, (sv_ast_t *)binding);
+}
+
 static bool collect_param_bindings(ant_t *js, sv_ast_t *param, sv_ast_list_t *names) {
-  static const void *dispatch[N__COUNT] = {
-    [N_IDENT]      = &&l_ident,
-    [N_ASSIGN]     = &&l_left,
-    [N_ASSIGN_PAT] = &&l_left,
-    [N_REST]       = &&l_right,
-    [N_SPREAD]     = &&l_right,
-    [N_PROPERTY]   = &&l_right,
-    [N_ARRAY]      = &&l_items,
-    [N_ARRAY_PAT]  = &&l_items,
-    [N_OBJECT]     = &&l_items,
-    [N_OBJECT_PAT] = &&l_items,
-  };
-
-  if (!param) return true;
-  if ((unsigned)param->type >= N__COUNT || !dispatch[param->type]) return true;
-  goto *dispatch[param->type];
-
-l_ident:
-  if (!param->len) return true;
-  return sv_ast_list_push(js, names, param);
-
-l_left:
-  return collect_param_bindings(js, param->left, names);
-
-l_right:
-  return collect_param_bindings(js, param->right, names);
-
-l_items:
-  for (int i = 0; i < param->args.count; i++)
-    if (!collect_param_bindings(js, param->args.items[i], names)) return false;
-  return true;
+  param_bindings_t bindings = { .js = js, .names = names };
+  return sv_ast_each_binding(param, collect_param_binding, &bindings);
 }
 
 static int compare_param_names(const void *left, const void *right) {
   const sv_ast_t *a = *(sv_ast_t *const *)left;
   const sv_ast_t *b = *(sv_ast_t *const *)right;
-  if (a->len != b->len) return a->len < b->len ? -1 : 1;
-  return memcmp(a->str, b->str, a->len);
+  if (ast_len(a) != ast_len(b)) return ast_len(a) < ast_len(b) ? -1 : 1;
+  return memcmp(ast_str(a), ast_str(b), ast_len(a));
 }
 
 static bool check_function_param_names(ant_t *js, sv_ast_t *fn, bool strict, bool emit_error) {
   sv_ast_t *items[16];
   sv_ast_list_t names = {.items = items, .cap = sizeof(items) / sizeof(items[0])};
 
-  for (int i = 0; i < fn->args.count; i++) {
-    if (collect_param_bindings(js, fn->args.items[i], &names)) continue;
+  for (int i = 0; i < ast_argc(fn); i++) {
+    if (collect_param_bindings(js, ast_arg(fn, i), &names)) continue;
     if (emit_error) Ant_Error_CreateOutOfMemory(js);
     return false;
   }
@@ -76,25 +57,25 @@ static bool check_function_param_names(ant_t *js, sv_ast_t *fn, bool strict, boo
 
   for (int i = 0; i < names.count; i++) {
     sv_ast_t *name = names.items[i];
-    if (strict && is_strict_restricted_ident(name->str, name->len)) {
+    if (strict && is_strict_restricted_ident(ast_str(name), ast_len(name))) {
       if (emit_error) js_mkerr_typed(js, JS_ERR_SYNTAX,
-        "strict mode forbids '%.*s' as a parameter name", (int)name->len, name->str);
+        "strict mode forbids '%.*s' as a parameter name", (int)ast_len(name), ast_str(name));
       return false;
     }
 
     if (i == 0) continue;
     sv_ast_t *prev = names.items[i - 1];
-    if (!is_ident_str(name->str, name->len, prev->str, prev->len)) continue;
+    if (!is_ident_str(ast_str(name), ast_len(name), ast_str(prev), ast_len(prev))) continue;
     if (emit_error) js_mkerr_typed(js, JS_ERR_SYNTAX,
-      "duplicate parameter name '%.*s'", (int)name->len, name->str);
+      "duplicate parameter name '%.*s'", (int)ast_len(name), ast_str(name));
     return false;
   }
   return true;
 }
 
 static bool function_has_own_use_strict(ant_t *js, sv_ast_t *fn) {
-  if (fn->body && fn->body->type == N_BLOCK) for (int i = 0; i < fn->body->args.count; i++) {
-    sv_ast_t *stmt = fn->body->args.items[i];
+  if (ast_body(fn) && ast_body(fn)->type == N_BLOCK) for (int i = 0; i < ast_argc(ast_body(fn)); i++) {
+    sv_ast_t *stmt = ast_arg(ast_body(fn), i);
     if (!stmt || stmt->type == N_EMPTY) continue;
     if (stmt->type != N_STRING) break;
     if (sv_ast_is_use_strict(js, stmt)) return true;
@@ -103,8 +84,8 @@ static bool function_has_own_use_strict(ant_t *js, sv_ast_t *fn) {
 }
 
 static bool function_has_non_simple_params(sv_ast_t *fn) {
-  for (int i = 0; i < fn->args.count; i++) {
-    sv_ast_t *param = fn->args.items[i];
+  for (int i = 0; i < ast_argc(fn); i++) {
+    sv_ast_t *param = ast_arg(fn, i);
     if (!param || param->type != N_IDENT) return true;
   }
   return false;
@@ -118,7 +99,7 @@ bool check_function_param_early_errors(
   bool *out_has_non_simple_params,
   bool emit_error
 ) {
-  if (fn->args.count > UINT16_MAX) {
+  if (ast_argc(fn) > UINT16_MAX) {
     if (emit_error)
       js_mkerr_typed(js, JS_ERR_SYNTAX, "Too many parameters in function definition (only %d allowed)", UINT16_MAX);
     return false;
@@ -150,7 +131,7 @@ bool check_function_param_early_errors(
 static bool params_capture(const sv_ast_t *node) {
   if (!node) return false;
   if (node->type == N_FUNC || node->type == N_CLASS) return true;
-  if (node->type == N_CALL && is_ident_name(node->left, "eval")) return true;
+  if (node->type == N_CALL && is_ident_name(ast_left(node), "eval")) return true;
   const sv_ast_t *child;
   SV_AST_FOR_EACH_CHILD(node, child) if (params_capture(child)) return true;
   return false;
@@ -159,8 +140,8 @@ static bool params_capture(const sv_ast_t *node) {
 static uint16_t function_length_from_params(const sv_ast_t *node) {
   if (!node) return 0;
   uint16_t length = 0;
-  for (int i = 0; i < node->args.count; i++) {
-    sv_ast_t *param = node->args.items[i];
+  for (int i = 0; i < ast_argc(node); i++) {
+    sv_ast_t *param = ast_arg(node, i);
     if (!param || param->type == N_REST || param->type == N_ASSIGN_PAT) break;
     length++;
   }
@@ -252,10 +233,10 @@ static bool sv_func_compute_curried_step(sv_func_t *func) {
 
 static void snapshot_written_params(sv_compiler_t *c, const sv_ast_t *node) {
   uint64_t written = eval_written_params(c, node);
-  for (int i = 0; written && i < node->args.count; i++) {
-    const sv_ast_t *param = node->args.items[i];
+  for (int i = 0; written && i < ast_argc(node); i++) {
+    const sv_ast_t *param = ast_arg(node, i);
     if (i < 64 && !((written >> i) & 1)) continue;
-    int local = add_local(c, param->str, param->len, false, 0);
+    int local = add_local(c, ast_str(param), ast_len(param), false, 0);
     emit_op(c, OP_GET_ARG);
     emit_u16(c, (uint16_t)i);
     emit_put_local(c, local);
@@ -266,7 +247,7 @@ static void snapshot_written_params(sv_compiler_t *c, const sv_ast_t *node) {
 static void emit_field_thunk(sv_compiler_t *c) {
   sv_ast_t *thunk = sv_ast_new(c->js, N_FUNC);
   thunk->flags = FN_ARROW | FN_FIELD_THUNK;
-  thunk->body = sv_ast_new(c->js, N_BLOCK);
+  ast_set_body(thunk, sv_ast_new(c->js, N_BLOCK));
   
   int local = add_local(c, SV_FIELD_THUNK_NAME, SV_FIELD_THUNK_LEN, false, c->scope_depth);
   compile_func_expr(c, thunk);
@@ -301,9 +282,9 @@ sv_func_t *compile_function_body(
   if (!(node->flags & FN_GENERATOR)) {
     bool found = node->flags & FN_SCOPE_FACTS
       ? !!(node->flags & FN_OWN_YIELD)
-      : ast_contains_own_yield(node->body, NULL);
-    for (int i = 0; !found && !(node->flags & FN_SCOPE_FACTS) && i < node->args.count; i++)
-      found = ast_contains_own_yield(node->args.items[i], NULL);
+      : ast_contains_own_yield(ast_body(node), NULL);
+    for (int i = 0; !found && !(node->flags & FN_SCOPE_FACTS) && i < ast_argc(node); i++)
+      found = ast_contains_own_yield(ast_arg(node, i), NULL);
     if (found) {
       js_mkerr_typed(comp.js, JS_ERR_SYNTAX, "yield is only valid in generator functions");
       return NULL;
@@ -311,27 +292,27 @@ sv_func_t *compile_function_body(
   }
 
   if (has_own_use_strict) comp.is_strict = true;
-  for (int i = 0; i < node->args.count; i++) {
-    sv_ast_t *p = node->args.items[i];
+  for (int i = 0; i < ast_argc(node); i++) {
+    sv_ast_t *p = ast_arg(node, i);
     if (p->type == N_IDENT) {
-      add_local(&comp, p->str, p->len, false, -1);  
-    } else if (p->type == N_REST && p->right && p->right->type == N_IDENT) {
-      add_local(&comp, p->right->str, p->right->len, false, -1);
-    } else if (p->type == N_ASSIGN_PAT && p->left && p->left->type == N_IDENT) {
-      add_local(&comp, p->left->str, p->left->len, false, -1);
+      add_local(&comp, ast_str(p), ast_len(p), false, -1);
+    } else if (p->type == N_REST && ast_right(p) && ast_right(p)->type == N_IDENT) {
+      add_local(&comp, ast_str(ast_right(p)), ast_len(ast_right(p)), false, -1);
+    } else if (p->type == N_ASSIGN_PAT && ast_left(p) && ast_left(p)->type == N_IDENT) {
+      add_local(&comp, ast_str(ast_left(p)), ast_len(ast_left(p)), false, -1);
     } else add_local(&comp, "", 0, false, -1);
   }
 
   comp.param_locals = comp.local_count;
   bool params_bind_eval = false;
-  for (int i = 0; i < node->args.count; i++)
-    params_bind_eval |= ast_pattern_binds(node->args.items[i], "eval");
+  for (int i = 0; i < ast_argc(node); i++)
+    params_bind_eval |= ast_pattern_binds(ast_arg(node, i), "eval");
   bool may_eval = !(node->flags & FN_SCOPE_FACTS) || (node->flags & FN_DIRECT_EVAL);
   if (may_eval && !sv_compile_mode_is_eval(mode) && !is_repl_root(&comp) && !comp.is_strict && !params_bind_eval) {
-    for (int i = 0; !comp.owns_eval_env && i < node->args.count; i++)
-      comp.owns_eval_env = ast_has_own_eval(&comp, node->args.items[i]);
-    if (!comp.owns_eval_env && !ast_has_eval_var(node->body))
-      comp.owns_eval_env = ast_has_own_eval(&comp, node->body);
+    for (int i = 0; !comp.owns_eval_env && i < ast_argc(node); i++)
+      comp.owns_eval_env = ast_has_own_eval(&comp, ast_arg(node, i));
+    if (!comp.owns_eval_env && !ast_has_eval_var(ast_body(node)))
+      comp.owns_eval_env = ast_has_own_eval(&comp, ast_body(node));
   }
   comp.inherits_eval_env |= comp.owns_eval_env;
   comp.lazy_eval_env = comp.owns_eval_env;
@@ -339,8 +320,8 @@ sv_func_t *compile_function_body(
   if (node->flags & FN_CLASS_CTOR) emit_op(&comp, OP_CHECK_CTOR);
 
   bool value_params = !has_non_simple_params && !comp.owns_eval_env && !is_repl_root(&comp);
-  for (int i = 0; value_params && i < node->args.count; i++)
-    value_params = node->args.items[i]->type == N_IDENT;
+  for (int i = 0; value_params && i < ast_argc(node); i++)
+    value_params = ast_arg(node, i)->type == N_IDENT;
   if (value_params) comp.value_params_node = node;
   if (!comp.owns_eval_env && !is_repl_root(&comp) && !sv_compile_mode_is_eval(mode)) comp.write_scan_node = node;
 
@@ -371,9 +352,9 @@ sv_func_t *compile_function_body(
   bool uses_args = (node->flags & FN_USES_ARGS) != 0;
   bool is_program = !enclosing->enclosing && !enclosing->function_ctor_root;
   if (!uses_args && !is_program && (node->flags & FN_DIRECT_EVAL) && has_implicit_arguments_obj(&comp)) {
-    for (int i = 0; !uses_args && i < node->args.count; i++)
-      uses_args = ast_literal_eval_mentions_arguments(&comp, node->args.items[i]);
-    uses_args = uses_args || ast_literal_eval_mentions_arguments(&comp, node->body);
+    for (int i = 0; !uses_args && i < ast_argc(node); i++)
+      uses_args = ast_literal_eval_mentions_arguments(&comp, ast_arg(node, i));
+    uses_args = uses_args || ast_literal_eval_mentions_arguments(&comp, ast_body(node));
   }
 
   if (
@@ -390,21 +371,21 @@ sv_func_t *compile_function_body(
 
   comp.param_bind_end = comp.param_locals;
   if (
-    comp.is_strict && may_eval && !has_non_simple_params && node->body &&
+    comp.is_strict && may_eval && !has_non_simple_params && ast_body(node) &&
     has_implicit_arguments_obj(&comp) && comp.arguments_local < 0
   ) snapshot_written_params(&comp, node);
-  if (!has_non_simple_params && node->body) {
-    if (node->body->type == N_BLOCK) {
-      for (int i = 0; i < node->body->args.count; i++)
-        hoist_var_decls(&comp, node->body->args.items[i]);
-      hoist_lexical_decls(&comp, &node->body->args);
-      hoist_func_decls(&comp, &node->body->args);
-    } else hoist_var_decls(&comp, node->body);
+  if (!has_non_simple_params && ast_body(node)) {
+    if (ast_body(node)->type == N_BLOCK) {
+      for (int i = 0; i < ast_argc(ast_body(node)); i++)
+        hoist_var_decls(&comp, ast_arg(ast_body(node), i));
+      hoist_lexical_decls(&comp, ast_args(ast_body(node)));
+      hoist_func_decls(&comp, ast_args(ast_body(node)));
+    } else hoist_var_decls(&comp, ast_body(node));
   }
 
   if (!has_non_simple_params) {
-    for (int i = 0; i < node->args.count; i++) {
-      sv_ast_t *p = node->args.items[i];
+    for (int i = 0; i < ast_argc(node); i++) {
+      sv_ast_t *p = ast_arg(node, i);
       if (p->type == N_ASSIGN_PAT) {
         emit_op(&comp, OP_GET_ARG);
         emit_u16(&comp, (uint16_t)i);
@@ -412,35 +393,33 @@ sv_func_t *compile_function_body(
         emit_op(&comp, OP_IS_UNDEF);
         int skip = emit_jump(&comp, OP_JMP_FALSE);
         emit_op(&comp, OP_POP);
-        if (p->left && p->left->type == N_IDENT) compile_expr_with_inferred_name(&comp, p->right, p->left->str, p->left->len);
-        else compile_expr(&comp, p->right);
+        if (ast_left(p) && ast_left(p)->type == N_IDENT) compile_expr_with_inferred_name(&comp, ast_right(p), ast_str(ast_left(p)), ast_len(ast_left(p)));
+        else compile_expr(&comp, ast_right(p));
         patch_jump(&comp, skip);
-        if (p->left && p->left->type == N_IDENT) {
+        if (ast_left(p) && ast_left(p)->type == N_IDENT) {
           emit_op(&comp, OP_PUT_ARG);
           emit_u16(&comp, (uint16_t)i);
-        } else if (p->left) {
-          compile_destructure_binding(&comp, p->left, SV_VAR_VAR);
+        } else if (ast_left(p)) {
+          compile_destructure_binding(&comp, ast_left(p), SV_VAR_VAR);
           emit_op(&comp, OP_POP);
         } else emit_op(&comp, OP_POP);
-      } else if (
-        p->type == N_ARRAY_PAT || p->type == N_ARRAY ||
-        p->type == N_OBJECT_PAT || p->type == N_OBJECT) {
+      } else if (p->type == N_ARRAY || p->type == N_OBJECT) {
         emit_op(&comp, OP_GET_ARG);
         emit_u16(&comp, (uint16_t)i);
         compile_destructure_binding(&comp, p, SV_VAR_VAR);
         emit_op(&comp, OP_POP);
-      } else if (p->type == N_REST && p->right && p->right->type == N_IDENT) {
+      } else if (p->type == N_REST && ast_right(p) && ast_right(p)->type == N_IDENT) {
         emit_op(&comp, OP_REST);
         emit_u16(&comp, (uint16_t)i);
-        int loc = resolve_local(&comp, p->right->str, p->right->len);
+        int loc = resolve_local(&comp, ast_str(ast_right(p)), ast_len(ast_right(p)));
         if (loc >= 0) {
           emit_op(&comp, OP_PUT_ARG);
           emit_u16(&comp, (uint16_t)loc);
         }
-      } else if (p->type == N_REST && p->right) {
+      } else if (p->type == N_REST && ast_right(p)) {
         emit_op(&comp, OP_REST);
         emit_u16(&comp, (uint16_t)i);
-        compile_destructure_binding(&comp, p->right, SV_VAR_VAR);
+        compile_destructure_binding(&comp, ast_right(p), SV_VAR_VAR);
         emit_op(&comp, OP_POP);
       }
     }
@@ -449,22 +428,22 @@ sv_func_t *compile_function_body(
     int  param_bind_count  = 0;
     int  param_bind_cap    = 0;
 
-    for (int i = 0; !comp.param_split && i < node->args.count; i++) comp.param_split = params_capture(node->args.items[i]);
+    for (int i = 0; !comp.param_split && i < ast_argc(node); i++) comp.param_split = params_capture(ast_arg(node, i));
 
-    for (int i = 0; i < node->args.count; i++) {
-      sv_ast_t *p = node->args.items[i];
+    for (int i = 0; i < ast_argc(node); i++) {
+      sv_ast_t *p = ast_arg(node, i);
       const char *pname = NULL;
       uint32_t    plen  = 0;
       if (p->type == N_IDENT) {
-        pname = p->str; plen = p->len;
+        pname = ast_str(p); plen = ast_len(p);
       } else if ((
-        p->type == N_ASSIGN_PAT) && p->left &&
-        p->left->type == N_IDENT) {
-        pname = p->left->str; plen = p->left->len;
+        p->type == N_ASSIGN_PAT) && ast_left(p) &&
+        ast_left(p)->type == N_IDENT) {
+        pname = ast_str(ast_left(p)); plen = ast_len(ast_left(p));
       } else if (
-        p->type == N_REST && p->right &&
-        p->right->type == N_IDENT) {
-        pname = p->right->str; plen = p->right->len;
+        p->type == N_REST && ast_right(p) &&
+        ast_right(p)->type == N_IDENT) {
+        pname = ast_str(ast_right(p)); plen = ast_len(ast_right(p));
       }
 
       int lb = comp.local_count;
@@ -485,8 +464,8 @@ sv_func_t *compile_function_body(
       param_bind_locals[param_bind_count++] = lb;
     }
 
-    for (int i = 0; i < node->args.count; i++) {
-      sv_ast_t *p = node->args.items[i];
+    for (int i = 0; i < ast_argc(node); i++) {
+      sv_ast_t *p = ast_arg(node, i);
       int bind_lb = i < param_bind_count ? param_bind_locals[i] : comp.local_count;
 
       if (p->type == N_IDENT) {
@@ -506,30 +485,28 @@ sv_func_t *compile_function_body(
         emit_op(&comp, OP_IS_UNDEF);
         int skip = emit_jump(&comp, OP_JMP_FALSE);
         emit_op(&comp, OP_POP);
-        if (p->left && p->left->type == N_IDENT) compile_expr_with_inferred_name(&comp, p->right, p->left->str, p->left->len);
-        else compile_expr(&comp, p->right);
+        if (ast_left(p) && ast_left(p)->type == N_IDENT) compile_expr_with_inferred_name(&comp, ast_right(p), ast_str(ast_left(p)), ast_len(ast_left(p)));
+        else compile_expr(&comp, ast_right(p));
         patch_jump(&comp, skip);
-        if (p->left && p->left->type == N_IDENT && bind_lb < comp.local_count) {
+        if (ast_left(p) && ast_left(p)->type == N_IDENT && bind_lb < comp.local_count) {
           int slot = bind_lb - comp.param_locals;
           comp.locals[bind_lb].is_tdz = false;
           if (slot <= 255) { emit_op(&comp, OP_PUT_LOCAL8); emit(&comp, (uint8_t)slot); }
           else { emit_op(&comp, OP_PUT_LOCAL); emit_u16(&comp, (uint16_t)slot); }
           set_local_inferred_type(&comp, bind_lb, SV_TI_UNKNOWN);
-        } else if (p->left) {
-          compile_destructure_binding(&comp, p->left, SV_VAR_VAR);
+        } else if (ast_left(p)) {
+          compile_destructure_binding(&comp, ast_left(p), SV_VAR_VAR);
           emit_op(&comp, OP_POP);
         } else {
           emit_op(&comp, OP_POP);
         }
-      } else if (
-        p->type == N_ARRAY_PAT || p->type == N_ARRAY ||
-        p->type == N_OBJECT_PAT || p->type == N_OBJECT) {
+      } else if (p->type == N_ARRAY || p->type == N_OBJECT) {
         emit_op(&comp, OP_GET_ARG);
         emit_u16(&comp, (uint16_t)i);
         compile_destructure_binding(&comp, p, SV_VAR_VAR);
         emit_op(&comp, OP_POP);
       } else if (
-        p->type == N_REST && p->right && p->right->type == N_IDENT &&
+        p->type == N_REST && ast_right(p) && ast_right(p)->type == N_IDENT &&
         bind_lb < comp.local_count) {
         emit_op(&comp, OP_REST);
         emit_u16(&comp, (uint16_t)i);
@@ -538,31 +515,31 @@ sv_func_t *compile_function_body(
         if (slot <= 255) { emit_op(&comp, OP_PUT_LOCAL8); emit(&comp, (uint8_t)slot); }
         else { emit_op(&comp, OP_PUT_LOCAL); emit_u16(&comp, (uint16_t)slot); }
         set_local_inferred_type(&comp, bind_lb, SV_TI_UNKNOWN);
-      } else if (p->type == N_REST && p->right) {
+      } else if (p->type == N_REST && ast_right(p)) {
         emit_op(&comp, OP_REST);
         emit_u16(&comp, (uint16_t)i);
-        compile_destructure_binding(&comp, p->right, SV_VAR_VAR);
+        compile_destructure_binding(&comp, ast_right(p), SV_VAR_VAR);
         emit_op(&comp, OP_POP);
       }
     }
 
     free(param_bind_locals);
-    sv_ast_t *body = node->body;
+    sv_ast_t *body = ast_body(node);
     comp.param_bind_end = comp.local_count;
 
     if (body && body->type != N_BLOCK) {
       hoist_var_decls(&comp, body);
     } else if (body) {
-      for (int i = 0; i < body->args.count; i++)
-        hoist_var_decls(&comp, body->args.items[i]);
+      for (int i = 0; i < ast_argc(body); i++)
+        hoist_var_decls(&comp, ast_arg(body, i));
       if (comp.param_split && comp.owns_eval_env) {
         for (int i = comp.param_locals; i < comp.param_bind_end; i++) {
           sv_local_t *param = &comp.locals[i];
           if (param->name_len && resolve_local(&comp, param->name, param->name_len) == i) split_param_binding(&comp, i);
         }
       }
-      hoist_lexical_decls(&comp, &body->args);
-      hoist_func_decls(&comp, &body->args);
+      hoist_lexical_decls(&comp, ast_args(body));
+      hoist_func_decls(&comp, ast_args(body));
     }
   }
 
@@ -574,8 +551,8 @@ sv_func_t *compile_function_body(
   }
 
   bool body_has_await_using = false;
-  bool body_has_using = node->body && node->body->type == N_BLOCK &&
-    stmt_list_has_using_decl(&node->body->args, &body_has_await_using);
+  bool body_has_using = ast_body(node) && ast_body(node)->type == N_BLOCK &&
+    stmt_list_has_using_decl(ast_args(ast_body(node)), &body_has_await_using);
   int body_using_try_jump = -1;
   int body_using_err_local = -1;
   int old_using_stack = comp.using_stack_local;
@@ -604,16 +581,16 @@ sv_func_t *compile_function_body(
   }
 
   bool emitted_static_declarations =
-    should_emit_module_static_declarations(&comp, node->body);
+    should_emit_module_static_declarations(&comp, ast_body(node));
   if (emitted_static_declarations)
-    compile_module_static_declaration_prologue(&comp, &node->body->args);
+    compile_module_static_declaration_prologue(&comp, ast_args(ast_body(node)));
 
-  if (node->body && node->body->type == N_BLOCK) {
+  if (ast_body(node) && ast_body(node)->type == N_BLOCK) {
     sv_decl_names_t params;
     decl_names_init(&params);
-    for (int i = 0; i < node->args.count; i++) collect_pattern_names(node->args.items[i], &params);
+    for (int i = 0; i < ast_argc(node); i++) collect_pattern_names(ast_arg(node, i), &params);
     bool module_top = comp.mode == SV_COMPILE_MODULE && comp.enclosing && !comp.enclosing->enclosing;
-    check_statement_list_declarations(&comp, &node->body->args, module_top, &params, true);
+    check_statement_list_declarations(&comp, ast_args(ast_body(node)), module_top, &params, true);
     decl_names_free(&params);
   }
 
@@ -625,10 +602,10 @@ sv_func_t *compile_function_body(
     push_loop(&comp, 0, NULL, 0, SV_LOOP_RETURN_LANDING);
   }
 
-  if (node->body) {
-    if (node->body->type == N_BLOCK)
-      compile_body_block(&comp, node->body, emitted_static_declarations);
-    else compile_tail_return_expr(&comp, node->body);
+  if (ast_body(node)) {
+    if (ast_body(node)->type == N_BLOCK)
+      compile_body_block(&comp, ast_body(node), emitted_static_declarations);
+    else compile_tail_return_expr(&comp, ast_body(node));
   }
 
   if (return_landing) pop_loop(&comp);
@@ -697,7 +674,6 @@ sv_func_t *compile_function_body(
     func->atom_count = comp.atom_count;
   }
   func->ic_count = (uint16_t)comp.ic_count;
-  func->ic_slots = alloc_ic_slots(comp.js, func->ic_count);
 
   if (comp.upvalue_count > 0) {
     func->upval_descs = sv_code_bump(comp.js, 
@@ -747,10 +723,10 @@ sv_func_t *compile_function_body(
   func->debug->filename = enclosing->filename ? enclosing->filename : enclosing->js->filename;
   func->debug->source_line = (int)source_line_of(enclosing, node);
   
-  if (node->str && node->len > 0) {
-    char *name = sv_code_bump(comp.js, node->len + 1);
-    memcpy(name, node->str, node->len);
-    name[node->len] = '\0';
+  if (ast_str(node) && ast_len(node) > 0) {
+    char *name = sv_code_bump(comp.js, ast_len(node) + 1);
+    memcpy(name, ast_str(node), ast_len(node));
+    name[ast_len(node)] = '\0';
     func->debug->name = name;
   } else if (enclosing->inferred_name && enclosing->inferred_name_len > 0) {
     char *name = sv_code_bump(comp.js, enclosing->inferred_name_len + 1);

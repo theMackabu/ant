@@ -1,10 +1,12 @@
-#include "silver/compiler.h"
-#include "silver/compile_ctx.h"
-#include "utf8.h"
-
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "utf8.h"
+#include "hash.h"
+
+#include "silver/compiler.h"
+#include "silver/compile_ctx.h"
 
 static void sv_compile_ctx_rebuild_local_lookup(sv_compiler_t *ctx, int cap) {
   if (cap < 16) cap = 16;
@@ -116,14 +118,16 @@ void sv_compile_ctx_init_child(
   ctx->this_check_atom = -1;
   ctx->derived_return_local = -1;
   ctx->using_stack_local = -1;
-  ctx->param_count = node ? node->args.count : 0;
+  ctx->param_count = node ? ast_argc(node) : 0;
   ctx->private_scope = enclosing->private_scope;
   enclosing->type_child_count++;
+  
   if (enclosing->types) ctx->types = enclosing->types;
   else {
     ctx->types = &ctx->type_storage;
     type_seed_adopt(&ctx->type_storage, enclosing);
   }
+  
   ctx->type_dep_mark = ctx->types->dep_count;
   ctx->type_use_mark = ctx->types->use_count;
   ctx->type_promo_mark = ctx->types->promo_count;
@@ -182,64 +186,52 @@ void sv_compile_ctx_cleanup(sv_compiler_t *ctx) {
   }
 }
 
+static size_t source_line_count(const char *source, size_t len, bool *ascii) {
+  size_t lines = 1;
+  uint8_t high = 0;
+
+  for (size_t done = 0; done < len;) {
+    size_t run = len - done < UINT8_MAX ? len - done : UINT8_MAX;
+    uint8_t breaks = 0;
+    for (size_t i = 0; i < run; i++) {
+      uint8_t byte = (uint8_t)source[done + i];
+      breaks += byte == '\n';
+      high |= byte;
+    }
+    lines += breaks;
+    done += run;
+  }
+
+  *ascii = high < 0x80;
+  return lines;
+}
+
 sv_line_table_t *sv_compile_ctx_build_line_table(const char *source, ant_offset_t source_len) {
   if (!source || source_len <= 0) return NULL;
 
-  sv_line_table_t *lt = malloc(sizeof(sv_line_table_t));
+  bool ascii;
+  size_t len = (size_t)source_len;
+  size_t count = source_line_count(source, len, &ascii);
+  if (count > INT_MAX || count > (SIZE_MAX - sizeof(sv_line_table_t)) / sizeof(uint32_t)) return NULL;
+
+  sv_line_table_t *lt = malloc(sizeof(*lt) + count * sizeof(*lt->offsets));
   if (!lt) return NULL;
 
-  int cap = (int)(source_len / 32) + 64;
-  lt->offsets = malloc((size_t)cap * sizeof(uint32_t));
-  if (!lt->offsets) {
-    free(lt);
-    return NULL;
-  }
-  lt->source = source;
-  lt->count = 0;
-  lt->hint = 0;
-  lt->col_line = -1;
-  lt->offsets[lt->count++] = 0;
+  *lt = (sv_line_table_t){ .source = source, .count = (int)count, .col_line = -1, .ascii = ascii };
+  lt->offsets[0] = 0;
 
-  size_t len = (size_t)source_len;
-  uint64_t high = 0;
-  size_t i = 0;
-  
-  for (; i + 8 <= len; i += 8) {
-    uint64_t word;
-    memcpy(&word, source + i, 8);
-    high |= word;
-  }
-  for (; i < len; i++) high |= (uint64_t)(unsigned char)source[i];
-
-  const char *end = source + len;
-  for (const char *nl = source; (nl = memchr(nl, '\n', (size_t)(end - nl))); nl++) {
-    if (lt->count >= cap) {
-      uint32_t *offsets = cap <= INT_MAX / 2 ? realloc(lt->offsets, (size_t)cap * 2 * sizeof(uint32_t)) : NULL;
-      if (!offsets) {
-        sv_compile_ctx_free_line_table(lt);
-        return NULL;
-      }
-      lt->offsets = offsets;
-      cap *= 2;
-    }
-    lt->offsets[lt->count++] = (uint32_t)(nl + 1 - source);
+  const char *next = source, *end = source + len;
+  for (size_t i = 1; i < count; i++) {
+    next = (const char *)memchr(next, '\n', (size_t)(end - next)) + 1;
+    lt->offsets[i] = (uint32_t)(next - source);
   }
 
-  lt->ascii = (high & 0x8080808080808080ull) == 0;
   return lt;
-}
-
-void sv_compile_ctx_free_line_table(sv_line_table_t *lt) {
-  if (!lt) return;
-  free(lt->offsets);
-  free(lt);
 }
 
 void sv_compile_ctx_line_table_lookup(
   sv_line_table_t *lt,
-  uint32_t off,
-  uint32_t *out_line,
-  uint32_t *out_col
+  uint32_t off, uint32_t *out_line, uint32_t *out_col
 ) {
   int line = lt->hint;
   bool ahead = line < lt->count && lt->offsets[line] <= off;
@@ -285,7 +277,11 @@ found:
   *out_col = col;
 }
 
+static constexpr uint32_t SV_LONG_NAME = 8;
+
 uint32_t sv_compile_ctx_hash_local_name(const char *name, uint32_t len) {
+  if (len >= SV_LONG_NAME) return (uint32_t)hash_key(name, len);
+
   uint32_t hash = 2166136261u;
   for (uint32_t i = 0; i < len; i++) {
     hash ^= (uint8_t)name[i];

@@ -239,27 +239,6 @@ void mir_emit_fill_uncaptured_param_slots_from_args(
   }
 }
 
-void mir_emit_spill_child_captured_locals(
-    MIR_context_t ctx, MIR_item_t fn,
-    sv_func_t *parent_func, sv_func_t *child,
-    MIR_reg_t *local_regs, int n_locals, MIR_reg_t r_lbuf) {
-  if (!child || !parent_func || !local_regs || n_locals <= 0 || !r_lbuf) return;
-
-  for (int i = 0; i < child->upvalue_count; i++) {
-    sv_upval_desc_t *desc = &child->upval_descs[i];
-    if (!desc->is_local) continue;
-
-    int li = (int)desc->index - parent_func->param_count;
-    if (li < 0 || li >= n_locals) continue;
-
-    MIR_append_insn(ctx, fn,
-                    MIR_new_insn(ctx, MIR_MOV,
-                                 MIR_new_mem_op(ctx, MIR_T_I64,
-                                                (MIR_disp_t)(li * (int)sizeof(ant_value_t)), r_lbuf, 0, 1),
-                                 MIR_new_reg_op(ctx, local_regs[li])));
-  }
-}
-
 static void mir_emit_close_single_upvalue(
     MIR_context_t ctx, MIR_item_t fn,
     MIR_reg_t r_vm, MIR_reg_t r_slots, MIR_reg_t r_open_upvalues, MIR_reg_t r_open,

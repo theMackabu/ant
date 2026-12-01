@@ -61,4 +61,43 @@ assert.strictEqual(capturedArithmetic('2'), '21');
 assert.strictEqual(capturedArithmetic(object), 7);
 assert.throws(() => capturedArithmetic(symbol), TypeError);
 assert.throws(() => capturedArithmetic(4n), TypeError);
+function closeAfterGetter() {
+  let x = 1;
+  const read = () => x;
+  const o = { m() { x = 22; }, get g() { x = 23; return 0; } };
+  o.m();
+  o.g;
+  return read();
+}
+
+function captureAfterGetter(p) {
+  let x = 1;
+  const o = { get g() { x = 23; } };
+  o.g;
+  return () => x + p;
+}
+
+function appendAfterGetter() {
+  let x = 'a';
+  const o = { get g() { x = 'b'; } };
+  o.g;
+  x += '!';
+  return x;
+}
+
+function appendAcrossGetter() {
+  let x = 'a';
+  const suffix = { toString() { return x; } };
+  const o = { get g() { x = 'new'; return suffix; } };
+  x += '!';
+  x += o.g;
+  return x;
+}
+
+for (let i = 0; i < 400; i++) {
+  assert.strictEqual(closeAfterGetter(), 23);
+  assert.strictEqual(captureAfterGetter(1)(), 24);
+  assert.strictEqual(appendAfterGetter(), 'b!');
+  assert.strictEqual(appendAcrossGetter(), 'a!new');
+}
 console.log('PASS captured local reload');

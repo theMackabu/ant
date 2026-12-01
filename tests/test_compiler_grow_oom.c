@@ -243,8 +243,8 @@ static void check_line_table(void) {
   sv_line_table_t *lt = sv_compile_ctx_build_line_table(text, len);
   assert(lt && lt->count == 401);
   unsigned points = ctx_fault.calls;
-  assert(points >= 3);
-  sv_compile_ctx_free_line_table(lt);
+  assert(points > 0);
+  free(lt);
   for (unsigned n = 1; n <= points; n++) {
     ctx_fault = (fault_t){ .fail_at = n };
     assert(sv_compile_ctx_build_line_table(text, len) == NULL);

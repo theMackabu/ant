@@ -2118,12 +2118,12 @@ static bool esm_static_dependency_specifier(sv_ast_t *stmt, sv_ast_t **out_spec)
   if (!stmt) return false;
 
   if (stmt->type == N_IMPORT_DECL) {
-    if (out_spec) *out_spec = stmt->right;
+    if (out_spec) *out_spec = ast_right(stmt);
     return true;
   }
 
   if (stmt->type == N_EXPORT && (stmt->flags & EX_FROM)) {
-    if (out_spec) *out_spec = stmt->right;
+    if (out_spec) *out_spec = ast_right(stmt);
     return true;
   }
 
@@ -2208,20 +2208,16 @@ ant_value_t js_esm_load_node_builtin(ant_t *js, const char *specifier, size_t sp
     : esm_load_builtin(js, specifier, builtin);
 }
 
-static ant_value_t esm_load_static_dependency(
-  ant_t *js,
-  esm_module_t *parent,
-  sv_ast_t *spec
-) {
-  if (!spec || spec->type != N_STRING || !spec->str) return Ant_Value_Undefined;
+static ant_value_t esm_load_static_dependency(ant_t *js, esm_module_t *parent, sv_ast_t *spec) {
+  if (!spec || spec->type != N_STRING || !ast_str(spec)) return Ant_Value_Undefined;
 
   if (esm_hooks_present(js)) {
     bool handled = false;
-    ant_value_t ns = esm_import_via_hooks(js, spec->str, spec->len, parent->resolved_path, Ant_Value_Undefined, false, &handled);
+    ant_value_t ns = esm_import_via_hooks(js, ast_str(spec), ast_len(spec), parent->resolved_path, Ant_Value_Undefined, false, &handled);
     if (handled) return ns;
   }
 
-  char *specifier = strndup(spec->str, spec->len);
+  char *specifier = strndup(ast_str(spec), ast_len(spec));
   if (!specifier) return js_mkerr(js, "oom");
 
   char *file_url_path = esm_file_url_to_path(js, specifier);
@@ -2229,9 +2225,10 @@ static ant_value_t esm_load_static_dependency(
     free(specifier);
     specifier = file_url_path;
   }
+  
   specifier = esm_browser_remap_specifier(js, specifier, parent->resolved_path);
-
   esm_builtin_t builtin = esm_find_builtin(js, specifier, strlen(specifier));
+  
   if (builtin.kind != ANT_BUILTIN_NAME_NONE) {
     ant_value_t ns = esm_load_builtin(js, specifier, builtin);
     free(specifier);
@@ -2255,13 +2252,8 @@ static ant_value_t esm_load_static_dependency(
   esm_module_t *dep = esm_find_module(js, resolved_path);
   if (!dep) {
     dep = esm_create_module(
-      js,
-      specifier,
-      resolved_path,
-      resolved_path,
-      MODULE_EVAL_FORMAT_UNKNOWN,
-      NULL, 0,
-      false, ESM_MODULE_KIND_NONE
+      js, specifier, resolved_path, resolved_path,
+      MODULE_EVAL_FORMAT_UNKNOWN, NULL, 0, false, ESM_MODULE_KIND_NONE
     );
     if (!dep) {
       free(resolved_path);
@@ -2273,6 +2265,7 @@ static ant_value_t esm_load_static_dependency(
   ant_value_t result = esm_load_module(js, dep, Ant_Value_Undefined);
   free(resolved_path);
   free(specifier);
+  
   return result;
 }
 
@@ -2300,19 +2293,17 @@ static bool esm_pending_evaluations_add(esm_pending_evaluations_t *pending, ant_
 }
 
 static ant_value_t esm_instantiate_static_dependencies(
-  ant_t *js,
-  esm_module_t *mod,
-  sv_ast_t *program,
-  ant_value_t ns,
+  ant_t *js, esm_module_t *mod,
+  sv_ast_t *program, ant_value_t ns,
   esm_pending_evaluations_t *pending
 ) {
   if (!program || program->type != N_PROGRAM) return Ant_Value_Undefined;
 
   esm_predeclare_exports(js, program, ns);
 
-  for (int i = 0; i < program->args.count; i++) {
+  for (int i = 0; i < ast_argc(program); i++) {
     sv_ast_t *spec = NULL;
-    if (!esm_static_dependency_specifier(program->args.items[i], &spec)) continue;
+    if (!esm_static_dependency_specifier(ast_arg(program, i), &spec)) continue;
 
     ant_value_t dep = esm_load_static_dependency(js, mod, spec);
     if (is_err(dep)) return dep;

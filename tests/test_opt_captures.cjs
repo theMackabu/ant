@@ -241,6 +241,16 @@ function runCases() {
   for (let k = 0; k < warm; k++) s += mutatedAfter(k)() + mutatedInside(k);
   show('mutated', s);
 
+  // A default parameter in a grandchild can write the captured outer
+  // parameter after its reader has already been created.
+  function outerDefault(value) {
+    const read = () => value;
+    const makeWriter = () => (x = (value = 9)) => x;
+    makeWriter()();
+    return read();
+  }
+  assert.strictEqual(outerDefault(3), 9);
+
   show('semantics', [
     sloppyArguments(1), strictArguments(1), directEval(1), nestedEval(1), shadowingDeclaration(1)(),
     forInHead(1), destructured(1, 2), updated(1), redeclared(1), duplicate(1, 2)(), withDefault(1)(), withRest(1, 2, 3)(),

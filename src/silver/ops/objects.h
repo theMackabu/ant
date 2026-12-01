@@ -13,9 +13,16 @@ ant_value_t sv_define_field(
   ant_value_t obj, ant_value_t key, ant_value_t value
 );
 
+static inline ant_value_t sv_define_method_data(
+  ant_t *js, ant_value_t obj, ant_value_t key,
+  ant_value_t stored, ant_value_t fn, uint8_t attrs
+) {
+  if (stored == T_EMPTY) return js_define_data_property_or_throw(js, obj, key, fn, attrs);
+  return is_err(stored) ? stored : Ant_Value_Undefined;
+}
+
 static inline ant_value_t sv_define_method_comp(
-  ant_t *js, uint8_t flags,
-  ant_value_t obj, ant_value_t *key_slot, ant_value_t fn
+  ant_t *js, uint8_t flags, ant_value_t obj, ant_value_t *key_slot, ant_value_t fn
 ) {
   ant_value_t key = *key_slot;
 
@@ -48,11 +55,14 @@ static inline ant_value_t sv_define_method_comp(
     if (is_err(named)) return named;
   }
   
+  if (!is_getter && !is_setter && !(flags & SV_DEFINE_METHOD_NON_ENUM)) 
+    return sv_define_field(js, 0, obj, key, fn);
+
   bool defined = true;
   if (vtype(key) == kTypeSymbol) {
     if (is_getter) defined = js_set_sym_getter_desc(js, desc_obj, key, fn, accessor_desc);
     else if (is_setter) defined = js_set_sym_setter_desc(js, desc_obj, key, fn, accessor_desc);
-    else mkprop_symbol_attrs_impl(js, obj, key, fn, data_attrs, MKPROP_USE_DEFAULT_ATTRS);
+    else return sv_define_method_data(js, obj, key, mkprop_symbol_attrs_impl(js, obj, key, fn, data_attrs, MKPROP_DATA_DEFINE), fn, data_attrs);
     return defined ? Ant_Value_Undefined : Ant_Error_CreateOutOfMemory(js);
   }
   
@@ -66,7 +76,12 @@ static inline ant_value_t sv_define_method_comp(
   
   if (is_getter) defined = js_set_getter_desc(js, desc_obj, kptr, klen, fn, accessor_desc);
   else if (is_setter) defined = js_set_setter_desc(js, desc_obj, kptr, klen, fn, accessor_desc);
-  else mkprop(js, obj, key, fn, data_attrs);
+  else {
+    const char *interned = intern_string(js, kptr, (size_t)klen);
+    if (!interned) return Ant_Error_CreateOutOfMemory(js);
+    ant_value_t stored = mkprop_interned_attrs_impl(js, obj, interned, (size_t)klen, fn, data_attrs, MKPROP_DATA_DEFINE);
+    return sv_define_method_data(js, obj, key, stored, fn, data_attrs);
+  }
   
   return defined ? Ant_Value_Undefined : Ant_Error_CreateOutOfMemory(js);
 }

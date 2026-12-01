@@ -6,8 +6,8 @@ static inline bool is_invalid_cooked_string(const sv_ast_t *node) {
 
 bool template_has_valid_cooked_segments(const sv_ast_t *node) {
   if (!node || node->type != N_TEMPLATE) return false;
-  for (int i = 0; i < node->args.count; i++)
-    if (is_invalid_cooked_string(node->args.items[i])) return false;
+  for (int i = 0; i < ast_argc(node); i++)
+    if (is_invalid_cooked_string(ast_arg(node, i))) return false;
   return true;
 }
 
@@ -28,18 +28,18 @@ static inline bool is_numeric_result_op(uint8_t op) {
 static uint8_t infer_arithmetic_type(sv_compiler_t *c, sv_ast_t *node) {
   uint8_t want = SV_TI_NUM;
   if (node->op == TOK_PLUS) {
-    want = infer_expr_type(c, node->right);
+    want = infer_expr_type(c, ast_right(node));
     if (want != SV_TI_NUM && want != SV_TI_STR) return SV_TI_UNKNOWN;
-    node = node->left;
+    node = ast_left(node);
   }
 
   while (node && node->type == N_BINARY && is_additive_chain_op(node->op)) {
-    uint8_t right = infer_expr_type(c, node->right);
+    uint8_t right = infer_expr_type(c, ast_right(node));
     if (node->op != TOK_PLUS) {
       if (want != SV_TI_NUM) return SV_TI_UNKNOWN;
       if (right == SV_TI_NUM) return SV_TI_NUM;
     } else if (right != want) return SV_TI_UNKNOWN;
-    node = node->left;
+    node = ast_left(node);
   }
 
   return infer_expr_type(c, node) == want ? want : SV_TI_UNKNOWN;
@@ -64,12 +64,12 @@ static uint8_t binary_op_for_assign(uint8_t op) {
 }
 
 static uint8_t infer_assign_type_bounded(sv_compiler_t *c, sv_ast_t *node) {
-  if (node->op == TOK_ASSIGN) return infer_expr_type(c, node->right);
-  uint8_t right = infer_expr_type(c, node->right);
+  if (node->op == TOK_ASSIGN) return infer_expr_type(c, ast_right(node));
+  uint8_t right = infer_expr_type(c, ast_right(node));
   uint8_t op = binary_op_for_assign(node->op);
   if (op && op != TOK_PLUS && right == SV_TI_NUM) return SV_TI_NUM;
   if (!sv_type_is_known(right) && op == TOK_PLUS) return SV_TI_UNKNOWN;
-  uint8_t left = infer_expr_type(c, node->left);
+  uint8_t left = infer_expr_type(c, ast_left(node));
   if (!op) return left == right ? left : SV_TI_UNKNOWN;
   if (op == TOK_PLUS) return left == SV_TI_NUM && right == SV_TI_NUM ? SV_TI_NUM : SV_TI_UNKNOWN;
   return left == SV_TI_NUM ? SV_TI_NUM : SV_TI_UNKNOWN;
@@ -111,26 +111,26 @@ uint8_t infer_expr_type(sv_compiler_t *c, sv_ast_t *node) {
 
     case N_IDENT: {
       if (!c->type_any) return SV_TI_UNKNOWN;
-      int local = resolve_local(c, node->str, node->len);
-      if (local < 0 || local_with_shadowed(c, node->str, node->len)) return SV_TI_UNKNOWN;
+      int local = resolve_local(c, ast_str(node), ast_len(node));
+      if (local < 0 || local_with_shadowed(c, ast_str(node), ast_len(node))) return SV_TI_UNKNOWN;
       uint8_t type = get_local_inferred_type(c, local);
       if (c->type_loop_depth && sv_type_is_known(type)) type_dep_add(c, local);
       return type;
     }
 
     case N_SEQUENCE:
-      return infer_expr_type(c, node->right);
+      return infer_expr_type(c, ast_right(node));
 
     case N_ASSIGN:
       return infer_assign_type(c, node);
 
     case N_UPDATE:
-      return node->right && node->right->type == N_IDENT && infer_expr_type(c, node->right) == SV_TI_NUM
+      return ast_right(node) && ast_right(node)->type == N_IDENT && infer_expr_type(c, ast_right(node)) == SV_TI_NUM
         ? SV_TI_NUM : SV_TI_UNKNOWN;
 
     case N_TERNARY: {
-      uint8_t lt = infer_expr_type(c, node->left);
-      uint8_t rhs_type = infer_expr_type(c, node->right);
+      uint8_t lt = infer_expr_type(c, ast_left(node));
+      uint8_t rhs_type = infer_expr_type(c, ast_right(node));
       if (lt == rhs_type && sv_type_is_known(lt)) return lt;
       return SV_TI_UNKNOWN;
     }
@@ -139,7 +139,7 @@ uint8_t infer_expr_type(sv_compiler_t *c, sv_ast_t *node) {
       if (node->op == TOK_NOT) return SV_TI_BOOL;
       if (node->op == TOK_UPLUS) return SV_TI_NUM;
       if (node->op != TOK_UMINUS && node->op != TOK_TILDA) return SV_TI_UNKNOWN;
-      return sv_type_is_num(infer_expr_type(c, node->right)) ? SV_TI_NUM : SV_TI_UNKNOWN;
+      return sv_type_is_num(infer_expr_type(c, ast_right(node))) ? SV_TI_NUM : SV_TI_UNKNOWN;
     }
 
     case N_BINARY: {
@@ -158,13 +158,13 @@ uint8_t infer_expr_type(sv_compiler_t *c, sv_ast_t *node) {
           return SV_TI_BOOL;
         default: break;
       }
-      uint8_t rhs_type = infer_expr_type(c, node->right);
+      uint8_t rhs_type = infer_expr_type(c, ast_right(node));
       if (is_numeric_result_op(node->op)) {
         if (rhs_type == SV_TI_NUM) return SV_TI_NUM;
-        return infer_expr_type(c, node->left) == SV_TI_NUM ? SV_TI_NUM : SV_TI_UNKNOWN;
+        return infer_expr_type(c, ast_left(node)) == SV_TI_NUM ? SV_TI_NUM : SV_TI_UNKNOWN;
       }
       if (node->op != TOK_LAND && node->op != TOK_LOR && node->op != TOK_NULLISH) return SV_TI_UNKNOWN;
-      uint8_t lt = infer_expr_type(c, node->left);
+      uint8_t lt = infer_expr_type(c, ast_left(node));
       return lt == rhs_type && sv_type_is_known(lt) ? lt : SV_TI_UNKNOWN;
     }
 
@@ -189,7 +189,7 @@ static void emit_strict_leave(sv_compiler_t *c) {
 
 static void compile_strict_expr(sv_compiler_t *c, sv_ast_t *node) {
   if (c->in_strict_region) {
-    compile_expr(c, node->right);
+    compile_expr(c, ast_right(node));
     return;
   }
 
@@ -204,7 +204,7 @@ static void compile_strict_expr(sv_compiler_t *c, sv_ast_t *node) {
   c->try_depth++;
 
   emit_strict_enter(c);
-  compile_expr(c, node->right);
+  compile_expr(c, ast_right(node));
   emit_strict_leave(c);
 
   emit_op(c, OP_TRY_POP);
@@ -256,7 +256,7 @@ void compile_expr(sv_compiler_t *c, sv_ast_t *node) {
 
   switch (node->type) {
     case N_NUMBER:
-      emit_number(c, node->num);
+      emit_number(c, ast_numeric(node)->value);
       break;
 
     case N_STRING: {
@@ -266,8 +266,8 @@ void compile_expr(sv_compiler_t *c, sv_ast_t *node) {
 
     case N_BIGINT: {
       bool neg = false;
-      const char *digits = node->str;
-      uint32_t dlen = node->len;
+      const char *digits = ast_str(node);
+      uint32_t dlen = ast_len(node);
       if (dlen > 0 && digits[0] == '-') { neg = true; digits++; dlen--; }
       if (dlen > 0 && digits[dlen - 1] == 'n') dlen--;
       ant_value_t bi = sv_const_bigint(c, digits, dlen, neg);
@@ -276,7 +276,7 @@ void compile_expr(sv_compiler_t *c, sv_ast_t *node) {
     }
 
     case N_BOOL:
-      emit_op(c, node->num != 0.0 ? OP_TRUE : OP_FALSE);
+      emit_op(c, ast_numeric(node)->value != 0.0 ? OP_TRUE : OP_FALSE);
       break;
 
     case N_NULL:
@@ -308,7 +308,7 @@ void compile_expr(sv_compiler_t *c, sv_ast_t *node) {
         emit_op(c, OP_UNDEF);
         break;
       }
-      emit_get_var(c, node->str, node->len);
+      emit_get_var(c, ast_str(node), ast_len(node));
       break;
 
     case N_BINARY:
@@ -364,9 +364,9 @@ void compile_expr(sv_compiler_t *c, sv_ast_t *node) {
       break;
 
     case N_SEQUENCE:
-      compile_expr(c, node->left);
+      compile_expr(c, ast_left(node));
       emit_op(c, OP_POP);
-      compile_expr(c, node->right);
+      compile_expr(c, ast_right(node));
       break;
 
     case N_TYPEOF:
@@ -374,7 +374,7 @@ void compile_expr(sv_compiler_t *c, sv_ast_t *node) {
       break;
 
     case N_VOID:
-      compile_expr(c, node->right);
+      compile_expr(c, ast_right(node));
       emit_op(c, OP_VOID);
       break;
 
@@ -383,7 +383,7 @@ void compile_expr(sv_compiler_t *c, sv_ast_t *node) {
       break;
 
     case N_SPREAD:
-      compile_expr(c, node->right);
+      compile_expr(c, ast_right(node));
       break;
 
     case N_TEMPLATE:
@@ -393,7 +393,7 @@ void compile_expr(sv_compiler_t *c, sv_ast_t *node) {
     case N_AWAIT:
       if (!await_allowed(c)) js_mkerr_typed(c->js, JS_ERR_SYNTAX,
         "await is only valid in async functions and the top level bodies of modules");
-      compile_expr(c, node->right);
+      compile_expr(c, ast_right(node));
       if (c->in_strict_region) emit_strict_leave(c);
       emit_op(c, OP_AWAIT);
       if (c->in_strict_region) emit_strict_enter(c);
@@ -402,7 +402,7 @@ void compile_expr(sv_compiler_t *c, sv_ast_t *node) {
       break;
 
     case N_YIELD:
-      if (node->right) compile_expr(c, node->right);
+      if (ast_right(node)) compile_expr(c, ast_right(node));
       else emit_op(c, OP_UNDEF);
       if (c->in_strict_region) emit_strict_leave(c);
       if (node->flags & FN_YIELD_STAR) compile_yield_star_expr(c);
@@ -418,17 +418,17 @@ void compile_expr(sv_compiler_t *c, sv_ast_t *node) {
       break;
 
     case N_THROW:
-      compile_expr(c, node->right);
+      compile_expr(c, ast_right(node));
       emit_op(c, OP_THROW);
       break;
 
     case N_TAGGED_TEMPLATE: {
-      sv_call_kind_t tag_kind = compile_tag_setup(c, node->left);
-      sv_ast_t *tpl = node->right;
-      int n = tpl->args.count;
+      sv_call_kind_t tag_kind = compile_tag_setup(c, ast_left(node));
+      sv_ast_t *tpl = ast_right(node);
+      int n = ast_argc(tpl);
       int n_strings = 0, n_exprs = 0;
       for (int i = 0; i < n; i++) {
-        if (is_template_segment(tpl->args.items[i])) n_strings++;
+        if (is_template_segment(ast_arg(tpl, i))) n_strings++;
         else n_exprs++;
       }
       if (n_strings > UINT16_MAX || n_exprs >= UINT16_MAX) {
@@ -445,7 +445,7 @@ void compile_expr(sv_compiler_t *c, sv_ast_t *node) {
       int skip_jump = emit_jump(c, OP_JMP_TRUE_PEEK);
       emit_op(c, OP_POP);
       for (int i = 0; i < n; i++) {
-        sv_ast_t *item = tpl->args.items[i];
+        sv_ast_t *item = ast_arg(tpl, i);
         if (!is_template_segment(item)) continue;
         if (is_invalid_cooked_string(item))
           emit_op(c, OP_UNDEF);
@@ -454,10 +454,10 @@ void compile_expr(sv_compiler_t *c, sv_ast_t *node) {
       emit_op(c, OP_ARRAY);
       emit_u16(c, (uint16_t)n_strings);
       for (int i = 0; i < n; i++) {
-        sv_ast_t *item = tpl->args.items[i];
+        sv_ast_t *item = ast_arg(tpl, i);
         if (!is_template_segment(item)) continue;
-        const char *raw = item->aux ? item->aux : item->str;
-        uint32_t raw_len = item->aux ? item->aux_len : item->len;
+        const char *raw = ast_aux(item)->str ? ast_aux(item)->str : ast_str(item);
+        uint32_t raw_len = ast_aux(item)->str ? ast_aux(item)->len : ast_len(item);
         emit_constant(c, sv_const_str(c, raw ? raw : "", raw_len));
       }
       emit_op(c, OP_ARRAY);
@@ -480,7 +480,7 @@ void compile_expr(sv_compiler_t *c, sv_ast_t *node) {
       emit_u32(c, (uint32_t)cache_idx);
       patch_jump(c, skip_jump);
       for (int i = 0; i < n; i++) {
-        sv_ast_t *item = tpl->args.items[i];
+        sv_ast_t *item = ast_arg(tpl, i);
         if (is_template_segment(item)) continue;
         compile_expr(c, item);
       }
@@ -492,9 +492,9 @@ void compile_expr(sv_compiler_t *c, sv_ast_t *node) {
     case N_IMPORT: {
       bool module_binding = has_module_import_binding(c);
       if (module_binding) emit_get_module_import_binding(c);
-      compile_expr(c, node->right);
+      compile_expr(c, ast_right(node));
       if (node->flags & 1) emit_constant(c, sv_const_str(c, SV_IMPORT_SOURCE_PHASE, SV_IMPORT_SOURCE_PHASE_LEN));
-      else if (node->left) compile_expr(c, node->left);
+      else if (ast_left(node)) compile_expr(c, ast_left(node));
       else emit_op(c, OP_UNDEF);
       if (module_binding) {
         emit_op(c, OP_CALL);
@@ -504,8 +504,8 @@ void compile_expr(sv_compiler_t *c, sv_ast_t *node) {
     }
 
     case N_REGEXP:
-      emit_constant(c, sv_const_str(c, node->str ? node->str : "", node->len));
-      emit_constant(c, sv_const_str(c, node->aux ? node->aux : "", node->aux_len));
+      emit_constant(c, sv_const_str(c, ast_str(node) ? ast_str(node) : "", ast_len(node)));
+      emit_constant(c, sv_const_str(c, ast_aux(node)->str ? ast_aux(node)->str : "", ast_aux(node)->len));
       emit_op(c, OP_REGEXP);
       break;
 
@@ -519,9 +519,9 @@ static void compile_typeof_op(sv_compiler_t *c, sv_ast_t *node, int test_type);
 static __attribute__((noinline)) bool compile_typeof_name_compare(sv_compiler_t *c, sv_ast_t *node, sv_ast_t *type, sv_ast_t *name);
 
 static inline bool compile_primitive_type_compare(sv_compiler_t *c, sv_ast_t *node) {
-  sv_ast_t *type = node->left, *name = node->right;
+  sv_ast_t *type = ast_left(node), *name = ast_right(node);
   
-  if (name->type == N_TYPEOF) { type = node->right; name = node->left; }
+  if (name->type == N_TYPEOF) { type = ast_right(node); name = ast_left(node); }
   if (type->type != N_TYPEOF || name->type != N_STRING) return false;
   return compile_typeof_name_compare(c, node, type, name);
 }
@@ -535,7 +535,7 @@ static bool compile_typeof_name_compare(sv_compiler_t *c, sv_ast_t *node, sv_ast
   };
   
   for (size_t i = 0; i < sizeof(primitives) / sizeof(primitives[0]); i++) {
-    if (!is_ident_str(name->str, name->len, primitives[i].name, (uint32_t)strlen(primitives[i].name))) continue;
+    if (!is_ident_str(ast_str(name), ast_len(name), primitives[i].name, (uint32_t)strlen(primitives[i].name))) continue;
     compile_typeof_op(c, type, primitives[i].type);
     if (node->op == TOK_SNE || node->op == TOK_NE) emit_op(c, OP_NOT);
     return true;
@@ -546,7 +546,7 @@ static bool compile_typeof_name_compare(sv_compiler_t *c, sv_ast_t *node, sv_ast
 
 static void compile_arithmetic_chain(sv_compiler_t *c, sv_ast_t *node) {
   int depth = 1;
-  for (sv_ast_t *cur = node->left; cur && cur->type == N_BINARY && is_additive_chain_op(cur->op); cur = cur->left) depth++;
+  for (sv_ast_t *cur = ast_left(node); cur && cur->type == N_BINARY && is_additive_chain_op(cur->op); cur = ast_left(cur)) depth++;
 
   sv_ast_t *inline_nodes[16];
   sv_ast_t **nodes = depth <= 16 ? inline_nodes : malloc((size_t)depth * sizeof(*nodes));
@@ -557,7 +557,7 @@ static void compile_arithmetic_chain(sv_compiler_t *c, sv_ast_t *node) {
   }
 
   sv_ast_t *cur = node;
-  for (int i = 0; i < depth; i++, cur = cur->left) {
+  for (int i = 0; i < depth; i++, cur = ast_left(cur)) {
     nodes[i] = cur;
     if (i > 0) emit_srcpos(c, cur);
   }
@@ -569,10 +569,10 @@ static void compile_arithmetic_chain(sv_compiler_t *c, sv_ast_t *node) {
   
   for (int i = depth - 1; i >= 0; i--) {
     uint8_t op = nodes[i]->op;
-    compile_expr(c, nodes[i]->right);
+    compile_expr(c, ast_right(nodes[i]));
     int right_base = c->types->dep_count;
     bool right_matters = left_type == SV_TI_NUM || (i > 0 && (op != TOK_PLUS || left_type == SV_TI_STR));
-    uint8_t right_type = right_matters ? infer_expr_type(c, nodes[i]->right) : SV_TI_UNKNOWN;
+    uint8_t right_type = right_matters ? infer_expr_type(c, ast_right(nodes[i])) : SV_TI_UNKNOWN;
     if (!right_matters && op != TOK_PLUS) exact = false;
     bool numeric = left_type == SV_TI_NUM && right_type == SV_TI_NUM && type_deps_live(c, dep_base);
     
@@ -646,12 +646,12 @@ static inline sv_op_t logical_jump_op(uint8_t op) {
 }
 
 static inline bool binary_spine_continues(const sv_ast_t *node) {
-  return node->left && node->left->type == N_BINARY && !is_additive_chain_op(node->op);
+  return ast_left(node) && ast_left(node)->type == N_BINARY && !is_additive_chain_op(node->op);
 }
 
 static void compile_binary_spine(sv_compiler_t *c, sv_ast_t *node) {
   int depth = 0;
-  for (sv_ast_t *cur = node; binary_spine_continues(cur); cur = cur->left) depth++;
+  for (sv_ast_t *cur = node; binary_spine_continues(cur); cur = ast_left(cur)) depth++;
 
   sv_ast_t *inline_nodes[16];
   sv_ast_t **nodes = depth <= 16 ? inline_nodes : malloc((size_t)depth * sizeof(*nodes));
@@ -662,7 +662,7 @@ static void compile_binary_spine(sv_compiler_t *c, sv_ast_t *node) {
   }
 
   sv_ast_t *cur = node;
-  for (int i = 0; i < depth; i++, cur = cur->left) {
+  for (int i = 0; i < depth; i++, cur = ast_left(cur)) {
     nodes[i] = cur;
     if (i > 0) emit_srcpos(c, cur);
   }
@@ -673,11 +673,11 @@ static void compile_binary_spine(sv_compiler_t *c, sv_ast_t *node) {
     if (is_logical_op(op)) {
       int jump = emit_jump(c, logical_jump_op(op));
       emit_op(c, OP_POP);
-      compile_expr(c, nodes[i]->right);
+      compile_expr(c, ast_right(nodes[i]));
       patch_jump(c, jump);
       continue;
     }
-    compile_expr(c, nodes[i]->right);
+    compile_expr(c, ast_right(nodes[i]));
     emit_plain_binary_op(c, op);
   }
 
@@ -693,30 +693,30 @@ void compile_binary(sv_compiler_t *c, sv_ast_t *node) {
   if ((op == TOK_SEQ || op == TOK_SNE || op == TOK_EQ || op == TOK_NE) && compile_primitive_type_compare(c, node)) return;
 
   if (is_logical_op(op)) {
-    compile_expr(c, node->left);
+    compile_expr(c, ast_left(node));
     int jump = emit_jump(c, logical_jump_op(op));
     emit_op(c, OP_POP);
-    compile_expr(c, node->right);
+    compile_expr(c, ast_right(node));
     patch_jump(c, jump);
     return;
   }
 
-  if (op == TOK_IN && node->left->type == N_IDENT &&
-      node->left->len > 0 && node->left->str[0] == '#') {
-    compile_expr(c, node->right);
-    emit_private_token(c, node->left);
+  if (op == TOK_IN && ast_left(node)->type == N_IDENT &&
+      ast_len(ast_left(node)) > 0 && ast_str(ast_left(node))[0] == '#') {
+    compile_expr(c, ast_right(node));
+    emit_private_token(c, ast_left(node));
     emit_op(c, OP_HAS_PRIVATE);
     return;
   }
 
-  sv_ast_t *key = node->left;
+  sv_ast_t *key = ast_left(node);
   if (
-    op == TOK_IN && key->type == N_STRING && key->str &&
-    !(key->len > 0 && key->str[0] >= '0' && key->str[0] <= '9') &&
-    !(key->len == 6 && !memcmp(key->str, "length", 6))
+    op == TOK_IN && key->type == N_STRING && ast_str(key) &&
+    !(ast_len(key) > 0 && ast_str(key)[0] >= '0' && ast_str(key)[0] <= '9') &&
+    !(ast_len(key) == 6 && !memcmp(ast_str(key), "length", 6))
   ) {
-    compile_expr(c, node->right);
-    emit_atom_op(c, OP_IN_FIELD, key->str, key->len);
+    compile_expr(c, ast_right(node));
+    emit_atom_op(c, OP_IN_FIELD, ast_str(key), ast_len(key));
     return;
   }
 
@@ -725,13 +725,13 @@ void compile_binary(sv_compiler_t *c, sv_ast_t *node) {
     return;
   }
 
-  compile_expr(c, node->left);
-  compile_expr(c, node->right);
+  compile_expr(c, ast_left(node));
+  compile_expr(c, ast_right(node));
   emit_plain_binary_op(c, op);
 }
 
 void compile_unary(sv_compiler_t *c, sv_ast_t *node) {
-  compile_expr(c, node->right);
+  compile_expr(c, ast_right(node));
   switch (node->op) {
     case TOK_NOT:    emit_op(c, OP_NOT);   break;
     case TOK_TILDA:  emit_op(c, OP_BNOT);  break;
@@ -742,29 +742,29 @@ void compile_unary(sv_compiler_t *c, sv_ast_t *node) {
 }
 
 void compile_ternary(sv_compiler_t *c, sv_ast_t *node) {
-  compile_truthy_test_expr(c, node->cond);
+  compile_truthy_test_expr(c, ast_cond(node));
   int else_jump = emit_jump(c, OP_JMP_FALSE);
-  compile_expr(c, node->left);
+  compile_expr(c, ast_left(node));
   int end_jump = emit_jump(c, OP_JMP);
   patch_jump(c, else_jump);
-  compile_expr(c, node->right);
+  compile_expr(c, ast_right(node));
   patch_jump(c, end_jump);
 }
 
 static void compile_typeof_op(sv_compiler_t *c, sv_ast_t *node, int test_type) {
-  sv_ast_t *arg = node->right;
+  sv_ast_t *arg = ast_right(node);
   if (reject_super_identifier(c, arg)) return;
   if (is_ident_name(arg, "arguments") && reject_forbidden_arguments(c)) return;
   sv_patch_list_t found = {0};
   
   if (arg->type == N_IDENT) {
     sv_with_refs_t shadows = {0};
-    with_shadows(c, arg->str, arg->len, &shadows);
+    with_shadows(c, ast_str(arg), ast_len(arg), &shadows);
     
     bool shadowed = shadows.count > 0;
-    emit_with_tries(c, &shadows, OP_WITH_TRY_GET, arg->str, arg->len, 1, &found);
+    emit_with_tries(c, &shadows, OP_WITH_TRY_GET, ast_str(arg), ast_len(arg), 1, &found);
     
-    int local = resolve_local(c, arg->str, arg->len);
+    int local = resolve_local(c, ast_str(arg), ast_len(arg));
     if (local != -1) {
       uint8_t inferred = get_local_inferred_type(c, local);
       const char *known = typeof_name_for_type(inferred);
@@ -774,7 +774,7 @@ static void compile_typeof_op(sv_compiler_t *c, sv_ast_t *node, int test_type) {
       }
     }
     
-    emit_get_var_typeof(c, arg->str, arg->len);
+    emit_get_var_typeof(c, ast_str(arg), ast_len(arg));
     patch_list_resolve(c, &found);
   } else compile_expr(c, arg);
   
@@ -796,16 +796,16 @@ bool sv_node_has_optional_base(sv_ast_t *n) {
 
 static void compile_delete_optional(sv_compiler_t *c, sv_ast_t *arg) {
   sv_patch_list_t skipped = {0};
-  compile_chain_base(c, arg->left, &skipped);
+  compile_chain_base(c, ast_left(arg), &skipped);
   if (arg->type == N_OPTIONAL) {
     int ok_jump = emit_jump(c, OP_JMP_NOT_NULLISH);
     patch_list_add(c, &skipped, emit_jump(c, OP_JMP));
     patch_jump(c, ok_jump);
   }
   if (arg->flags & 1) {
-    compile_expr(c, arg->right);
+    compile_expr(c, ast_right(arg));
   } else {
-    ant_value_t key = sv_const_str(c, arg->right->str, arg->right->len);
+    ant_value_t key = sv_const_str(c, ast_str(ast_right(arg)), ast_len(ast_right(arg)));
     emit_constant(c, key);
   }
   emit_op(c, OP_DELETE);
@@ -817,48 +817,48 @@ static void compile_delete_optional(sv_compiler_t *c, sv_ast_t *arg) {
 }
 
 void compile_delete(sv_compiler_t *c, sv_ast_t *node) {
-  sv_ast_t *arg = node->right;
+  sv_ast_t *arg = ast_right(node);
   if ((arg->type == N_MEMBER || arg->type == N_OPTIONAL) &&
-      arg->right && is_private_name_node(arg->right)) {
+      ast_right(arg) && is_private_name_node(ast_right(arg))) {
     js_mkerr_typed(c->js, JS_ERR_SYNTAX, "Cannot delete private fields");
     emit_op(c, OP_TRUE);
     return;
   }
   if (arg->type == N_OPTIONAL) {
     compile_delete_optional(c, arg);
-  } else if (arg->type == N_MEMBER && sv_node_has_optional_base(arg->left)) {
+  } else if (arg->type == N_MEMBER && sv_node_has_optional_base(ast_left(arg))) {
     compile_delete_optional(c, arg);
-  } else if (arg->type == N_MEMBER && is_ident_name(arg->left, "super")) {
+  } else if (arg->type == N_MEMBER && is_ident_name(ast_left(arg), "super")) {
     static const char message[] = "Unsupported reference to 'super'";
     emit_super(c);
     emit_op(c, OP_POP);
     emit_this(c);
-    if (arg->flags & 1) compile_expr(c, arg->right);
+    if (arg->flags & 1) compile_expr(c, ast_right(arg));
     else emit_op(c, OP_UNDEF);
     emit_op(c, OP_POP);
     emit_op(c, OP_POP);
     emit_throw_error(c, JS_ERR_REFERENCE, message, sizeof(message) - 1);
     emit_op(c, OP_TRUE);
   } else if (arg->type == N_MEMBER && !(arg->flags & 1)) {
-    compile_expr(c, arg->left);
-    ant_value_t key = sv_const_str(c, arg->right->str, arg->right->len);
+    compile_expr(c, ast_left(arg));
+    ant_value_t key = sv_const_str(c, ast_str(ast_right(arg)), ast_len(ast_right(arg)));
     emit_constant(c, key);
     emit_op(c, OP_DELETE);
   } else if (arg->type == N_MEMBER && (arg->flags & 1)) {
-    compile_expr(c, arg->left);
-    compile_expr(c, arg->right);
+    compile_expr(c, ast_left(arg));
+    compile_expr(c, ast_right(arg));
     emit_op(c, OP_DELETE);
-  } else if (arg->type == N_IDENT && spilled_binding_visible(c, arg->str, arg->len)) {
+  } else if (arg->type == N_IDENT && spilled_binding_visible(c, ast_str(arg), ast_len(arg))) {
     emit_op(c, OP_FALSE);
   } else if (arg->type == N_IDENT) {
     sv_with_refs_t shadows = {0};
     sv_patch_list_t deleted = {0};
-    with_shadows(c, arg->str, arg->len, &shadows);
-    emit_with_tries(c, &shadows, OP_WITH_TRY_DEL, arg->str, arg->len, 1, &deleted);
+    with_shadows(c, ast_str(arg), ast_len(arg), &shadows);
+    emit_with_tries(c, &shadows, OP_WITH_TRY_DEL, ast_str(arg), ast_len(arg), 1, &deleted);
 
     bool binding_is_local = false;
     for (sv_compiler_t *cur = c; cur; cur = cur->enclosing) {
-      if (resolve_local(cur, arg->str, arg->len) != -1) {
+      if (resolve_local(cur, ast_str(arg), ast_len(arg)) != -1) {
         binding_is_local = true;
         break;
       }
@@ -867,8 +867,8 @@ void compile_delete(sv_compiler_t *c, sv_ast_t *node) {
     
     if (binding_is_local) emit_op(c, OP_FALSE);
     else {
-      emit_arguments_eval_env(c, arg->str, arg->len);
-      emit_atom_op(c, env_resolution_op(c, OP_DELETE_VAR, OP_DELETE_EVAL_VAR), arg->str, arg->len);
+      emit_arguments_eval_env(c, ast_str(arg), ast_len(arg));
+      emit_atom_op(c, env_resolution_op(c, OP_DELETE_VAR, OP_DELETE_EVAL_VAR), ast_str(arg), ast_len(arg));
     }
     
     patch_list_resolve(c, &deleted);
@@ -880,7 +880,7 @@ void compile_delete(sv_compiler_t *c, sv_ast_t *node) {
 }
 
 void compile_template(sv_compiler_t *c, sv_ast_t *node) {
-  int n = node->args.count;
+  int n = ast_argc(node);
   if (n == 0) {
     emit_constant(c, sv_const_str(c, "", 0));
     return;
@@ -889,21 +889,21 @@ void compile_template(sv_compiler_t *c, sv_ast_t *node) {
 }
 
 static bool is_direct_length_member(sv_ast_t *node) {
-  return !(node->flags & 1) && !is_private_name_node(node->right) &&
-    node->right->len == 6 && memcmp(node->right->str, "length", 6) == 0;
+  return !(node->flags & 1) && !is_private_name_node(ast_right(node)) &&
+    ast_len(ast_right(node)) == 6 && memcmp(ast_str(ast_right(node)), "length", 6) == 0;
 }
 
 static int resolve_raw_length_local(sv_compiler_t *c, sv_ast_t *base) {
   if (c->with_depth != 0 || base->type != N_IDENT) return -1;
 
-  int local = resolve_local(c, base->str, base->len);
+  int local = resolve_local(c, ast_str(base), ast_len(base));
   if (local < 0 || c->locals[local].is_tdz) return -1;
   return local_to_frame_slot(c, local);
 }
 
 void compile_member(sv_compiler_t *c, sv_ast_t *node) {
   sv_patch_list_t *outer = optional_chain_take(c);
-  if (is_ident_name(node->left, "super")) {
+  if (is_ident_name(ast_left(node), "super")) {
     if (reject_super_private(c, node)) return;
     emit_super_reference(c, node);
     emit_super_get(c, node);
@@ -920,23 +920,23 @@ void compile_member(sv_compiler_t *c, sv_ast_t *node) {
   }
 
   bool direct_length = is_direct_length_member(node);
-  int raw_length_local = direct_length ? resolve_raw_length_local(c, node->left) : -1;
+  int raw_length_local = direct_length ? resolve_raw_length_local(c, ast_left(node)) : -1;
 
   sv_patch_list_t own = {0};
   if (raw_length_local >= 0)
     emit_slot_op(c, OP_GET_SLOT_RAW, (uint16_t)raw_length_local);
-  else compile_chain_base(c, node->left, outer ? outer : &own);
+  else compile_chain_base(c, ast_left(node), outer ? outer : &own);
 
   if (node->flags & 1) {
-    compile_expr(c, node->right);
+    compile_expr(c, ast_right(node));
     emit_op(c, OP_GET_ELEM);
-  } else if (is_private_name_node(node->right)) {
-    emit_private_get(c, node->right, OP_GET_PRIVATE);
+  } else if (is_private_name_node(ast_right(node))) {
+    emit_private_get(c, ast_right(node), OP_GET_PRIVATE);
   } else {
     if (direct_length) emit_get_length(c);
     else {
-      emit_srcpos(c, node->right);
-      emit_atom_op(c, OP_GET_FIELD, node->right->str, node->right->len);
+      emit_srcpos(c, ast_right(node));
+      emit_atom_op(c, OP_GET_FIELD, ast_str(ast_right(node)), ast_len(ast_right(node)));
     }
   }
 
@@ -945,9 +945,9 @@ void compile_member(sv_compiler_t *c, sv_ast_t *node) {
 
 void compile_optional_get(sv_compiler_t *c, sv_ast_t *node) {
   if (node->flags & 1) {
-    bool constant_key = node->right && (node->right->type == N_NUMBER || node->right->type == N_STRING);
+    bool constant_key = ast_right(node) && (ast_right(node)->type == N_NUMBER || ast_right(node)->type == N_STRING);
     if (constant_key) {
-      compile_expr(c, node->right);
+      compile_expr(c, ast_right(node));
       emit_op(c, OP_GET_ELEM_OPT);
       return;
     }
@@ -957,21 +957,21 @@ void compile_optional_get(sv_compiler_t *c, sv_ast_t *node) {
     emit_op(c, OP_UNDEF);
     int done = emit_jump(c, OP_JMP);
     patch_jump(c, present);
-    compile_expr(c, node->right);
+    compile_expr(c, ast_right(node));
     emit_op(c, OP_GET_ELEM_OPT);
     patch_jump(c, done);
-  } else if (is_private_name_node(node->right)) {
-    emit_private_get(c, node->right, OP_GET_PRIVATE_OPT);
+  } else if (is_private_name_node(ast_right(node))) {
+    emit_private_get(c, ast_right(node), OP_GET_PRIVATE_OPT);
   } else {
-    emit_srcpos(c, node->right);
-    emit_atom_op(c, OP_GET_FIELD_OPT, node->right->str, node->right->len);
+    emit_srcpos(c, ast_right(node));
+    emit_atom_op(c, OP_GET_FIELD_OPT, ast_str(ast_right(node)), ast_len(ast_right(node)));
   }
 }
 
 void compile_optional(sv_compiler_t *c, sv_ast_t *node) {
   sv_patch_list_t *outer = optional_chain_take(c);
   sv_patch_list_t own = {0};
-  compile_chain_base(c, node->left, outer ? outer : &own);
+  compile_chain_base(c, ast_left(node), outer ? outer : &own);
   
   if (!outer) {
     compile_optional_get(c, node);
@@ -981,12 +981,12 @@ void compile_optional(sv_compiler_t *c, sv_ast_t *node) {
 
   emit_chain_short_circuit(c, outer);
   if (node->flags & 1) {
-    compile_expr(c, node->right);
+    compile_expr(c, ast_right(node));
     emit_op(c, OP_GET_ELEM);
-  } else if (is_private_name_node(node->right)) {
-    emit_private_get(c, node->right, OP_GET_PRIVATE);
+  } else if (is_private_name_node(ast_right(node))) {
+    emit_private_get(c, ast_right(node), OP_GET_PRIVATE);
   } else {
-    emit_srcpos(c, node->right);
-    emit_atom_op(c, OP_GET_FIELD, node->right->str, node->right->len);
+    emit_srcpos(c, ast_right(node));
+    emit_atom_op(c, OP_GET_FIELD, ast_str(ast_right(node)), ast_len(ast_right(node)));
   }
 }

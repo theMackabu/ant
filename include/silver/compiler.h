@@ -1,9 +1,8 @@
 #pragma once
 
-#include "silver/eval_scope_flags.h"
 #include "silver/ast.h"
-#include "silver/vm.h"
 #include "silver/engine.h"
+#include "silver/eval_scope_flags.h"
 
 typedef enum {
   SV_COMPILE_SCRIPT = 0,
@@ -207,13 +206,13 @@ typedef struct const_dedup_entry {
 
 typedef struct sv_line_table {
   const char *source;
-  uint32_t *offsets;
   int count;
   int hint;
-  bool ascii;
   int col_line;
   uint32_t col_off;
   uint32_t col;
+  bool ascii;
+  uint32_t offsets[];
 } sv_line_table_t;
 
 typedef struct {
@@ -449,8 +448,6 @@ typedef struct sv_compiler {
   sv_srcpos_t *srcpos;
   int srcpos_count;
   int srcpos_cap;
-  uint32_t last_srcpos_off;
-  uint32_t last_srcpos_end;
 
   sv_type_info_t *slot_types;
   int slot_type_cap;
@@ -555,7 +552,7 @@ void compile_object(sv_compiler_t *c, sv_ast_t *node);
 void compile_optional_get(sv_compiler_t *c, sv_ast_t *node);
 void compile_optional(sv_compiler_t *c, sv_ast_t *node);
 void compile_stmt(sv_compiler_t *c, sv_ast_t *node);
-void compile_stmts(sv_compiler_t *c, sv_ast_list_t *list);
+void compile_stmts(sv_compiler_t *c, const sv_ast_list_t *list);
 void compile_switch(sv_compiler_t *c, sv_ast_t *node);
 void compile_tail_return_expr(sv_compiler_t *c, sv_ast_t *expr);
 void compile_template(sv_compiler_t *c, sv_ast_t *node);

@@ -88,7 +88,7 @@ typedef struct {
   bool valid_cooked;
 } sv_tpl_cooked_t;
 
-void finish_func(sv_ast_t *fn);
+void finish_func(ant_t *js, sv_ast_t *fn);
 void sv_parse_stop(sv_parser_t *p);
 void consume_semicolon(sv_parser_t *p);
 
@@ -148,7 +148,7 @@ void parse_formal_params(sv_parser_t *p, sv_ast_t *fn, uint8_t close);
 void push_arrow_params_from_expr(sv_parser_t *p, sv_ast_t *fn, sv_ast_t *expr);
 void sv_parse_stmt_list(sv_parser_t *p, sv_ast_list_t *out, bool stop_at_rbrace, bool directive_ctx, bool module_items);
 
-unsigned scope_facts_eval_yield(const sv_ast_list_t *list, const sv_ast_t *body);
+unsigned scope_facts_eval_yield(const sv_ast_list_t *list, unsigned found);
 const char *bigint_key_decimal(ant_t *js, const char *lit, uint32_t len, uint32_t *out_len);
 
 static inline bool regex_line_terminator_at(const char *code, ant_offset_t len, ant_offset_t pos) {
@@ -165,22 +165,20 @@ static inline const char *tok_str(sv_parser_t *p) {
 
 static inline sv_ast_t *mk_num(sv_parser_t *p, double val) {
   sv_ast_t *n = mk(N_NUMBER);
-  n->num = val;
+  ast_numeric_mut(n)->value = val;
   n->src_end = (uint32_t)(p->lx.st.toff + p->lx.st.tlen);
   return n;
 }
 
 static inline sv_ast_t *mk_ident(sv_parser_t *p, const char *s, uint32_t len) {
   sv_ast_t *n = mk_plain(N_IDENT);
-  n->str = s;
-  n->len = len;
+  ast_set_text(n, s, len);
   return n;
 }
 
 static inline void sv_ast_set_string(sv_ast_t *n, sv_lex_string_t s) {
   if (!n || !s.ok) return;
-  n->str = s.str;
-  n->len = s.len;
+  ast_set_text(n, s.str, s.len);
 }
 
 static inline const char *decode_ident_into_arena(ant_t *js, const char *src, uint32_t len, uint32_t *out_len) {
@@ -227,6 +225,12 @@ static inline const char *tok_ident_str(sv_parser_t *p, uint32_t *out_len) {
     return tok_str(p);
   }
   return decode_ident_into_arena(p->js, tok_str(p), (uint32_t)p->lx.st.tlen, out_len);
+}
+
+static inline void set_text_from_ident_tok(sv_parser_t *p, sv_ast_t *n) {
+  uint32_t len = 0;
+  const char *str = tok_ident_str(p, &len);
+  ast_set_text(n, str, len);
 }
 
 static inline bool is_ident_like_tok(uint8_t tok) {
@@ -320,12 +324,12 @@ static inline bool ast_pattern_binds_eval_or_arguments(const sv_ast_t *n) {
 
 static inline bool sv_reject_assign_target(sv_parser_t *p, const sv_ast_t *node, sv_target_kind_t kind) {
   if (node->type == N_IDENT) {
-    char c = node->str[0];
-    if (__builtin_expect(c != '#' && !(c == 'e' && node->len == 4) && !(c == 'a' && node->len == 9), 1)) return false;
+    char c = ast_str(node)[0];
+    if (__builtin_expect(c != '#' && !(c == 'e' && ast_len(node) == 4) && !(c == 'a' && ast_len(node) == 9), 1)) return false;
   } else if (node->type == N_MEMBER) {
-    const sv_ast_t *base = node->left;
-    while (base->type == N_MEMBER) base = base->left;
-    if (base->type == N_THIS || (base->type == N_IDENT && base->len != 6)) return false;
+    const sv_ast_t *base = ast_left(node);
+    while (base->type == N_MEMBER) base = ast_left(base);
+    if (base->type == N_THIS || (base->type == N_IDENT && ast_len(base) != 6)) return false;
   }
   return sv_reject_assign_target_slow(p, node, kind);
 }
@@ -345,8 +349,7 @@ static inline sv_ast_t *mk_ident_from_tok(sv_parser_t *p) {
     const char *key = bigint_key_decimal(p->js, tok_str(p), (uint32_t)p->lx.st.tlen, &key_len);
     sv_ast_t *n = mk(N_STRING);
     
-    n->str = key ? key : tok_str(p);
-    n->len = key ? key_len : (uint32_t)p->lx.st.tlen;
+    ast_set_text(n, key ? key : tok_str(p), key ? key_len : (uint32_t)p->lx.st.tlen);
     n->src_end = (uint32_t)(p->lx.st.toff + p->lx.st.tlen);
     
     return n;
@@ -365,10 +368,10 @@ static inline sv_ast_t *mk_ident_from_tok(sv_parser_t *p) {
 static inline sv_ast_t *mk_private_ident_from_tok(sv_parser_t *p) {
   sv_ast_t *n = mk(N_IDENT);
   
-  if (__builtin_expect(!p->lx.st.escaped, 1)) {
-    n->str = &p->lx.code[p->lx.st.toff - 1];
-    n->len = (uint32_t)(p->lx.st.tlen + 1);
-  } else n->str = decode_ident_into_arena(p->js, &p->lx.code[p->lx.st.toff - 1], (uint32_t)(p->lx.st.tlen + 1), &n->len);
+  const char *str = &p->lx.code[p->lx.st.toff - 1];
+  uint32_t len = (uint32_t)(p->lx.st.tlen + 1);
+  if (__builtin_expect(p->lx.st.escaped, 0)) str = decode_ident_into_arena(p->js, str, len, &len);
+  ast_set_text(n, str, len);
   n->src_off = (uint32_t)(p->lx.st.toff > 0 ? p->lx.st.toff - 1 : p->lx.st.toff);
   n->src_end = (uint32_t)(p->lx.st.toff + p->lx.st.tlen);
   

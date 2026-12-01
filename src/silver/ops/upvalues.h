@@ -6,6 +6,8 @@
 #include "silver/upvalues.h"
 #include "eval_env.h"
 
+static constexpr unsigned SV_CAPTURE_SHORT_WALK = 8;
+
 static inline ant_value_t sv_mkprop_interned_exact_key(
   ant_t *js, ant_value_t obj,
   const char *interned_key, const char *fallback_key,
@@ -181,16 +183,88 @@ static inline ant_value_t sv_op_close_upval(sv_vm_t *vm, sv_frame_t *frame, uint
   return Ant_Value_Undefined;
 }
 
+static inline sv_upvalue_t *sv_open_upvalue_at(sv_vm_t *vm, sv_upvalue_t **pp, ant_value_t *slot) {
+  sv_upvalue_t *uv = *pp;
+  if (uv && uv->location == slot) return uv;
+
+  uv = js_upvalue_alloc(vm->js);
+  if (!uv) return NULL;
+  uv->location = slot;
+  uv->next = *pp;
+  *pp = uv;
+
+  return uv;
+}
+
+static inline bool sv_capture_hint_holds(ant_t *js, const sv_upvalue_t *uv, const ant_value_t *slot) {
+  return uv && fixed_arena_contains(&js->upvalue_arena, uv) && uv->location == slot;
+}
+
+static inline void sv_remember_capture(sv_vm_t *vm, size_t index, sv_upvalue_t *uv) {
+  vm->capture_hints[index] = uv;
+  vm->capture_hinted[index / 64] |= UINT64_C(1) << (index % 64);
+}
+
+static sv_upvalue_t **sv_capture_hinted_above(sv_vm_t *vm, size_t index, sv_upvalue_t **fallback) {
+  const ant_value_t *top = vm->open_upvalues->location;
+  size_t end = sv_slot_in_vm_stack(vm, top) ? (size_t)(top - vm->stack) + 1 : (size_t)vm->stack_size;
+
+  for (size_t i = index + 1; i < end;) {
+    uint64_t hinted = vm->capture_hinted[i / 64] >> (i % 64);
+    if (!hinted) {
+      i = (i / 64 + 1) * 64;
+      continue;
+    }
+
+    i += (size_t)__builtin_ctzll(hinted);
+    if (i >= end) break;
+    if (sv_capture_hint_holds(vm->js, vm->capture_hints[i], vm->stack + i)) return &vm->capture_hints[i]->next;
+
+    vm->capture_hinted[i / 64] &= ~(UINT64_C(1) << (i % 64));
+    i++;
+  }
+
+  return fallback;
+}
+
+__attribute__((noinline))
+static sv_upvalue_t *sv_capture_upvalue_deep(sv_vm_t *vm, sv_upvalue_t **pp, ant_value_t *slot) {
+  if (!sv_slot_in_vm_stack(vm, slot)) {
+    while (*pp && (uintptr_t)(*pp)->location > (uintptr_t)slot) pp = &(*pp)->next;
+    return sv_open_upvalue_at(vm, pp, slot);
+  }
+
+  size_t index = (size_t)(slot - vm->stack);
+  sv_upvalue_t *hint = vm->capture_hints[index];
+  if (sv_capture_hint_holds(vm->js, hint, slot)) return hint;
+
+  pp = sv_capture_hinted_above(vm, index, pp);
+  unsigned budget = 64;
+  while (*pp && (uintptr_t)(*pp)->location > (uintptr_t)slot && budget--) pp = &(*pp)->next;
+
+  while (*pp && (uintptr_t)(*pp)->location > (uintptr_t)slot) {
+    sv_upvalue_t *above = *pp;
+    if (sv_slot_in_vm_stack(vm, above->location))
+      sv_remember_capture(vm, (size_t)(above->location - vm->stack), above);
+    pp = &above->next;
+  }
+
+  sv_upvalue_t *uv = sv_open_upvalue_at(vm, pp, slot);
+  if (uv) sv_remember_capture(vm, index, uv);
+
+  return uv;
+}
+
 static inline sv_upvalue_t *sv_capture_upvalue(sv_vm_t *vm, ant_value_t *slot) {
   sv_upvalue_t **pp = &vm->open_upvalues;
-  
-  while (*pp && (uintptr_t)(*pp)->location > (uintptr_t)slot) pp = &(*pp)->next;
-  if (*pp && (*pp)->location == slot) return *pp;
+  unsigned budget = SV_CAPTURE_SHORT_WALK;
 
-  sv_upvalue_t *uv = js_upvalue_alloc(vm->js);
-  uv->location = slot; uv->next = *pp; *pp = uv;
-  
-  return uv;
+  while (*pp && (uintptr_t)(*pp)->location > (uintptr_t)slot) {
+    if (__builtin_expect(--budget == 0, 0)) return sv_capture_upvalue_deep(vm, pp, slot);
+    pp = &(*pp)->next;
+  }
+
+  return sv_open_upvalue_at(vm, pp, slot);
 }
 
 static inline sv_closure_t *sv_closure_init(
@@ -260,6 +334,7 @@ static ant_value_t sv_op_closure(
       ant_value_t *slot = sv_frame_slot_ptr(frame, desc->index);
       if (!slot) slot = frame->bp;
       closure->upvalues[i] = sv_capture_upvalue(vm, slot);
+      if (!closure->upvalues[i]) return Ant_Error_CreateOutOfMemory(js);
     } else closure->upvalues[i] = frame->upvalues[desc->index];
   }
 

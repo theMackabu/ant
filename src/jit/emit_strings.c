@@ -2,6 +2,13 @@
 
 _Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
 
+static void jit_spill_uncaptured_append_local(jit_compile_t *c, uint16_t idx) {
+  if (c->captured_locals && c->captured_locals[idx]) return;
+  MIR_append_insn(c->ctx, c->jit_func, MIR_new_insn(c->ctx, MIR_MOV,
+      MIR_new_mem_op(c->ctx, MIR_JSVAL, (MIR_disp_t)(idx * sizeof(ant_value_t)), c->r_lbuf, 0, 1),
+      MIR_new_reg_op(c->ctx, c->local_regs[idx])));
+}
+
 void jit_emit_strings(jit_compile_t *c) {
   switch (c->op) {
     case OP_STR_APPEND_LOCAL: {
@@ -68,6 +75,7 @@ void jit_emit_strings(jit_compile_t *c) {
         vstack_ensure_boxed(&c->vs, c->vs.sp - 1, c->ctx, c->jit_func, c->r_d_slot);
         rhs = vstack_pop(&c->vs);
 
+        jit_reload_captured_local(c, local_idx);
         lhs = c->local_regs[local_idx];
         mir_emit_string_builder_append_ascii_byte(
             c->ctx, c->jit_func, lhs, rhs, c->r_err_tmp,
@@ -75,11 +83,7 @@ void jit_emit_strings(jit_compile_t *c) {
             slow, append_done, -1, c->bc_off);
         MIR_append_insn(c->ctx, c->jit_func, slow);
 
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_MOV,
-                                     MIR_new_mem_op(c->ctx, MIR_T_I64,
-                                                    (MIR_disp_t)((int)local_idx * (int)sizeof(ant_value_t)), c->r_lbuf, 0, 1),
-                                     MIR_new_reg_op(c->ctx, c->local_regs[local_idx])));
+        jit_spill_uncaptured_append_local(c, local_idx);
 
         MIR_append_insn(c->ctx, c->jit_func,
                         MIR_new_call_insn(c->ctx, 11,
@@ -195,11 +199,7 @@ void jit_emit_strings(jit_compile_t *c) {
           MIR_append_insn(c->ctx, c->jit_func, flat_append_slow);
         }
 
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_MOV,
-                                     MIR_new_mem_op(c->ctx, MIR_T_I64,
-                                                    (MIR_disp_t)((int)local_idx * (int)sizeof(ant_value_t)), c->r_lbuf, 0, 1),
-                                     MIR_new_reg_op(c->ctx, c->local_regs[local_idx])));
+        jit_spill_uncaptured_append_local(c, local_idx);
 
         MIR_append_insn(c->ctx, c->jit_func,
                         MIR_new_call_insn(c->ctx, 12,

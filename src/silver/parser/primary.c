@@ -2,8 +2,7 @@
 #include "parser_internal.h"
 
 static void template_set_raw(sv_parser_t *p, sv_ast_t *s, const uint8_t *in, size_t start, size_t end) {
-  s->aux = (const char *)&in[start];
-  s->aux_len = (uint32_t)(end - start);
+  ast_set_aux(s, (const char *)&in[start], (uint32_t)(end - start));
   if (!memchr(in + start, '\r', end - start)) return;
 
   uint8_t *raw = parse_arena_bump(p->js, end - start);
@@ -18,8 +17,7 @@ static void template_set_raw(sv_parser_t *p, sv_ast_t *s, const uint8_t *in, siz
     if (in[i] == '\r' && i + 1 < end && in[i + 1] == '\n') i++;
   }
   
-  s->aux = (const char *)raw;
-  s->aux_len = (uint32_t)n;
+  ast_set_aux(s, (const char *)raw, (uint32_t)n);
 }
 
 static sv_tpl_cooked_t decode_template_segment(sv_parser_t *p, const uint8_t *in, size_t start, size_t end) {
@@ -131,8 +129,7 @@ sv_ast_t *parse_primary(sv_parser_t *p) {
   l_bigint: {
     p->lx.st.consumed = 1;
     sv_ast_t *n = mk(N_BIGINT);
-    n->str = tok_str(p);
-    n->len = (uint32_t)p->lx.st.tlen;
+    ast_set_text(n, tok_str(p), (uint32_t)p->lx.st.tlen);
     n->src_end = (uint32_t)(p->lx.st.toff + p->lx.st.tlen);
     return n;
   }
@@ -140,7 +137,7 @@ sv_ast_t *parse_primary(sv_parser_t *p) {
   l_true: {
     p->lx.st.consumed = 1;
     sv_ast_t *n = mk(N_BOOL);
-    n->num = 1;
+    ast_numeric_mut(n)->value = 1;
     n->src_end = (uint32_t)(p->lx.st.toff + p->lx.st.tlen);
     return n;
   }
@@ -148,7 +145,7 @@ sv_ast_t *parse_primary(sv_parser_t *p) {
   l_false: {
     p->lx.st.consumed = 1;
     sv_ast_t *n = mk(N_BOOL);
-    n->num = 0;
+    ast_numeric_mut(n)->value = 0;
     n->src_end = (uint32_t)(p->lx.st.toff + p->lx.st.tlen);
     return n;
   }
@@ -163,8 +160,7 @@ sv_ast_t *parse_primary(sv_parser_t *p) {
   l_undef: {
     p->lx.st.consumed = 1;
     sv_ast_t *n = mk(N_UNDEF);
-    n->str = tok_str(p);
-    n->len = (uint32_t)p->lx.st.tlen;
+    ast_set_text(n, tok_str(p), (uint32_t)p->lx.st.tlen);
     n->src_end = (uint32_t)(p->lx.st.toff + p->lx.st.tlen);
     return n;
   }
@@ -179,8 +175,7 @@ sv_ast_t *parse_primary(sv_parser_t *p) {
   l_globalthis: {
     p->lx.st.consumed = 1;
     sv_ast_t *n = mk(N_GLOBAL_THIS);
-    n->str = tok_str(p);
-    n->len = (uint32_t)p->lx.st.tlen;
+    ast_set_text(n, tok_str(p), (uint32_t)p->lx.st.tlen);
     n->src_end = (uint32_t)(p->lx.st.toff + p->lx.st.tlen);
     return n;
   }
@@ -196,7 +191,7 @@ sv_ast_t *parse_primary(sv_parser_t *p) {
   l_ident: {
     p->lx.st.consumed = 1;
     sv_ast_t *n = mk_ident_from_tok(p);
-    if (sv_reject_ident_name(p, n->str, n->len)) return mk(N_EMPTY);
+    if (sv_reject_ident_name(p, ast_str(n), ast_len(n))) return mk(N_EMPTY);
     return n;
   }
 
@@ -287,14 +282,13 @@ sv_ast_t *parse_primary(sv_parser_t *p) {
       template_set_raw(p, s, in, seg_start, i);
       sv_tpl_cooked_t cooked = decode_template_segment(p, in, seg_start, i);
       if (cooked.ok && cooked.valid_cooked) {
-        s->str = cooked.str;
-        s->len = cooked.len;
+        ast_set_text(s, cooked.str, cooked.len);
       } else if (cooked.ok && !tagged) {
         SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "%s", cooked.error);
         return n;
       } else if (cooked.ok) s->flags |= FN_INVALID_COOKED;
       
-      sv_ast_list_push(p->js, &n->args, s);
+      sv_ast_list_push(p->js, ast_args_mut(n), s);
       if (i >= tpl_len - 1 || in[i] != '$') break;
 
       i += 2;
@@ -312,7 +306,7 @@ sv_ast_t *parse_primary(sv_parser_t *p) {
       );
 
       sv_ast_t *expr = parse_with_in(p, parse_expr);
-      sv_ast_list_push(p->js, &n->args, expr);
+      sv_ast_list_push(p->js, ast_args_mut(n), expr);
 
       if (sv_lexer_next(&p->lx) != TOK_RBRACE) {
         SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "Unterminated template expression");
@@ -369,7 +363,7 @@ sv_ast_t *parse_primary(sv_parser_t *p) {
       if (sv_parse_chain_link(p, &links)) return mk(N_EMPTY);
     }
     sv_parse_chain_end(p, links);
-    n->left = callee;
+    ast_set_left(n, callee);
 
     if (sv_lexer_next(&p->lx) == TOK_OPTIONAL_CHAIN) {
       SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "Invalid optional chain from new expression");
@@ -382,37 +376,37 @@ sv_ast_t *parse_primary(sv_parser_t *p) {
         if (p->lx.st.tok == TOK_REST) {
           p->lx.st.consumed = 1;
           sv_ast_t *spread = mk(N_SPREAD);
-          spread->right = parse_with_in(p, parse_assign);
-          sv_ast_list_push(p->js, &n->args, spread);
-        } else sv_ast_list_push(p->js, &n->args, parse_with_in(p, parse_assign));
+          ast_set_right(spread, parse_with_in(p, parse_assign));
+          sv_ast_list_push(p->js, ast_args_mut(n), spread);
+        } else sv_ast_list_push(p->js, ast_args_mut(n), parse_with_in(p, parse_assign));
         if (sv_lexer_next(&p->lx) == TOK_COMMA) p->lx.st.consumed = 1;
         else break;
       } expect(p, TOK_RPAREN);
       n->src_end = (uint32_t)(p->lx.st.toff + p->lx.st.tlen);
     }
-    if (n->src_end <= n->src_off && n->left) n->src_end = n->left->src_end;
+    if (n->src_end <= n->src_off && ast_left(n)) n->src_end = ast_left(n)->src_end;
     return n;
   }
 
   l_typeof: {
     p->lx.st.consumed = 1;
     sv_ast_t *n = mk(N_TYPEOF);
-    n->right = parse_unary(p);
+    ast_set_right(n, parse_unary(p));
     return n;
   }
 
   l_void: {
     p->lx.st.consumed = 1;
     sv_ast_t *n = mk(N_VOID);
-    n->right = parse_unary(p);
+    ast_set_right(n, parse_unary(p));
     return n;
   }
 
   l_delete: {
     p->lx.st.consumed = 1;
     sv_ast_t *n = mk(N_DELETE);
-    n->right = parse_unary(p);
-    if (p->lx.strict && n->right && (n->right->type == N_IDENT || n->right->type == N_UNDEF || n->right->type == N_GLOBAL_THIS)) {
+    ast_set_right(n, parse_unary(p));
+    if (p->lx.strict && ast_right(n) && (ast_right(n)->type == N_IDENT || ast_right(n)->type == N_UNDEF || ast_right(n)->type == N_GLOBAL_THIS)) {
       SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "cannot delete bindings in strict mode");
       return mk(N_EMPTY);
     }
@@ -447,7 +441,7 @@ sv_ast_t *parse_primary(sv_parser_t *p) {
     p->lx.st.consumed = 1;
     sv_ast_t *n = mk(N_AWAIT);
     p->program_syntax |= SV_PROGRAM_SUSPEND;
-    n->right = parse_unary(p);
+    ast_set_right(n, parse_unary(p));
     return n;
   }
 
@@ -490,7 +484,7 @@ sv_ast_t *parse_primary(sv_parser_t *p) {
         }
         sv_ast_t *n = mk(N_IMPORT);
         n->flags |= 1;
-        n->right = parse_assign(p);
+        ast_set_right(n, parse_assign(p));
         expect(p, TOK_RPAREN);
         return n;
       }
@@ -499,12 +493,12 @@ sv_ast_t *parse_primary(sv_parser_t *p) {
         return mk(N_EMPTY);
       }
       sv_ast_t *mem = mk(N_MEMBER);
-      mem->left = mk_ident(p, "import", 6);
-      mem->left->src_off = import_off;
-      mem->left->src_end = import_off + 6;
-      mem->right = parse_dot_property_name(p);
+      ast_set_left(mem, mk_ident(p, "import", 6));
+      ast_left(mem)->src_off = import_off;
+      ast_left(mem)->src_end = import_off + 6;
+      ast_set_right(mem, parse_dot_property_name(p));
       mem->src_off = import_off;
-      mem->src_end = mem->right->src_end;
+      mem->src_end = ast_right(mem)->src_end;
       return mem;
     }
     if (p->lx.st.tok != TOK_LPAREN) {
@@ -517,9 +511,9 @@ sv_ast_t *parse_primary(sv_parser_t *p) {
       return mk(N_EMPTY);
     }
     sv_ast_t *n = mk(N_IMPORT);
-    n->right = parse_assign(p);
+    ast_set_right(n, parse_assign(p));
     if (sv_lexer_next(&p->lx) == TOK_COMMA && (p->lx.st.consumed = 1, sv_lexer_next(&p->lx) != TOK_RPAREN)) {
-      n->left = parse_assign(p);
+      ast_set_left(n, parse_assign(p));
       if (sv_lexer_next(&p->lx) == TOK_COMMA) p->lx.st.consumed = 1;
     }
     expect(p, TOK_RPAREN);
@@ -581,10 +575,8 @@ sv_ast_t *parse_primary(sv_parser_t *p) {
     }
     
     sv_ast_t *n = mk(N_REGEXP);
-    n->str = &p->lx.code[pattern_start];
-    n->len = (uint32_t)(pattern_end - pattern_start);
-    n->aux = &p->lx.code[flags_start];
-    n->aux_len = (uint32_t)(flags_end - flags_start);
+    ast_set_text(n, &p->lx.code[pattern_start], (uint32_t)(pattern_end - pattern_start));
+    ast_set_aux(n, &p->lx.code[flags_start], (uint32_t)(flags_end - flags_start));
     n->src_end = (uint32_t)flags_end;
     
     p->lx.st.consumed = 1;
@@ -610,17 +602,17 @@ sv_ast_t *parse_array(sv_parser_t *p) {
   while (sv_lexer_next(&p->lx) != TOK_RBRACKET && p->lx.st.tok != TOK_EOF) {
     if (p->lx.st.tok == TOK_COMMA) {
       p->lx.st.consumed = 1;
-      sv_ast_list_push(p->js, &n->args, mk(N_EMPTY));
+      sv_ast_list_push(p->js, ast_args_mut(n), mk(N_EMPTY));
       continue;
     }
     if (p->lx.st.tok == TOK_REST) {
       p->lx.st.consumed = 1;
       sv_ast_t *spread = mk(N_SPREAD);
-      spread->right = parse_assign(p);
-      sv_ast_list_push(p->js, &n->args, spread);
+      ast_set_right(spread, parse_assign(p));
+      sv_ast_list_push(p->js, ast_args_mut(n), spread);
       if (sv_lexer_next(&p->lx) == TOK_COMMA) n->flags |= FN_REST_COMMA;
     } else {
-      sv_ast_list_push(p->js, &n->args, parse_assign(p));
+      sv_ast_list_push(p->js, ast_args_mut(n), parse_assign(p));
     }
     if (sv_lexer_next(&p->lx) == TOK_COMMA) p->lx.st.consumed = 1;
     else break;
@@ -633,15 +625,15 @@ sv_ast_t *parse_array(sv_parser_t *p) {
 bool validate_accessor_params(sv_parser_t *p, sv_ast_t *fn, uint32_t flags) {
   if (!(flags & (FN_GETTER | FN_SETTER)) || !fn) return true;
 
-  if ((flags & FN_GETTER) && fn->args.count != 0) {
+  if ((flags & FN_GETTER) && ast_argc(fn) != 0) {
     SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "Getter must not have parameters");
     return false;
   }
 
   if (
     (flags & FN_SETTER) && (
-    fn->args.count != 1 ||
-    (fn->args.count == 1 && fn->args.items[0] && fn->args.items[0]->type == N_REST))
+    ast_argc(fn) != 1 ||
+    (ast_argc(fn) == 1 && ast_arg(fn, 0) && ast_arg(fn, 0)->type == N_REST))
   ) {
     SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "Setter must have exactly one non-rest parameter");
     return false;
@@ -665,8 +657,7 @@ sv_ast_t *parse_property_key(sv_parser_t *p, uint32_t *flags) {
     bool leading_zero_decimal = raw_len >= 2 && raw_len <= 10 && raw[0] == '0' && (raw[1] == '8' || raw[1] == '9');
     for (ant_offset_t i = 2; leading_zero_decimal && i < raw_len; i++) leading_zero_decimal = raw[i] >= '0' && raw[i] <= '9';
     if (leading_zero_decimal) {
-      key->str = raw;
-      key->len = (uint32_t)raw_len;
+      ast_set_text(key, raw, (uint32_t)raw_len);
     }
   } else if (p->lx.st.tok == TOK_STRING) {
     key = mk(N_STRING);
@@ -702,8 +693,8 @@ sv_ast_t *parse_object(sv_parser_t *p) {
     if (p->lx.st.tok == TOK_REST) {
       p->lx.st.consumed = 1;
       sv_ast_t *spread = mk(N_SPREAD);
-      spread->right = parse_with_in(p, parse_assign);
-      sv_ast_list_push(p->js, &n->args, spread);
+      ast_set_right(spread, parse_with_in(p, parse_assign));
+      sv_ast_list_push(p->js, ast_args_mut(n), spread);
       if (sv_lexer_next(&p->lx) == TOK_COMMA) {
         p->lx.st.consumed = 1;
         n->flags |= FN_REST_COMMA;
@@ -737,8 +728,8 @@ sv_ast_t *parse_object(sv_parser_t *p) {
 
     uint8_t key_tok = p->lx.st.tok;
     uint32_t key_flags = 0;
-    prop->left = parse_property_key(p, &key_flags);
-    if (!prop->left) return n;
+    ast_set_left(prop, parse_property_key(p, &key_flags));
+    if (!ast_left(prop)) return n;
     prop->flags |= key_flags;
 
     if (modifiers) {
@@ -747,10 +738,10 @@ sv_ast_t *parse_object(sv_parser_t *p) {
         return n;
       }
       prop->flags |= modifiers;
-      prop->right = parse_method_func(p, (modifiers & FN_ASYNC) != 0, (modifiers & FN_GENERATOR) != 0);
-      if (!validate_accessor_params(p, prop->right, prop->flags)) return n;
-      prop->right->src_off = prop->src_off;
-      sv_ast_list_push(p->js, &n->args, prop);
+      ast_set_right(prop, parse_method_func(p, (modifiers & FN_ASYNC) != 0, (modifiers & FN_GENERATOR) != 0));
+      if (!validate_accessor_params(p, ast_right(prop), prop->flags)) return n;
+      ast_right(prop)->src_off = prop->src_off;
+      sv_ast_list_push(p->js, ast_args_mut(n), prop);
       if (sv_lexer_next(&p->lx) == TOK_COMMA) p->lx.st.consumed = 1;
       else break;
       continue;
@@ -759,34 +750,34 @@ sv_ast_t *parse_object(sv_parser_t *p) {
     if (sv_lexer_next(&p->lx) == TOK_COLON) {
       p->lx.st.consumed = 1;
       prop->flags |= FN_COLON;
-      if (!(prop->flags & FN_COMPUTED) && sv_ast_is_proto_key(prop->left)) {
+      if (!(prop->flags & FN_COMPUTED) && sv_ast_is_proto_key(ast_left(prop))) {
         if (proto_set) n->flags |= FN_PATTERN_ONLY;
         proto_set = true;
       }
-      prop->right = parse_with_in(p, parse_assign);
+      ast_set_right(prop, parse_with_in(p, parse_assign));
     } else if (p->lx.st.tok == TOK_LPAREN) {
-      prop->right = parse_method_func(p, false, false);
-      prop->right->src_off = prop->src_off;
+      ast_set_right(prop, parse_method_func(p, false, false));
+      ast_right(prop)->src_off = prop->src_off;
     } else {
-      bool is_name = prop->left->type == N_IDENT && !(prop->flags & FN_COMPUTED) && key_tok != TOK_BIGINT;
+      bool is_name = ast_left(prop)->type == N_IDENT && !(prop->flags & FN_COMPUTED) && key_tok != TOK_BIGINT;
       if (!is_name || !ident_tok_here_as(p, key_tok)) {
         SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "Unexpected token in shorthand property");
         return n;
       }
-      if (sv_reject_ident_name(p, prop->left->str, prop->left->len)) return n;
-      prop->right = mk_ident(p, prop->left->str, prop->left->len);
+      if (sv_reject_ident_name(p, ast_str(ast_left(prop)), ast_len(ast_left(prop)))) return n;
+      ast_set_right(prop, mk_ident(p, ast_str(ast_left(prop)), ast_len(ast_left(prop))));
       if (sv_lexer_next(&p->lx) == TOK_ASSIGN) {
         p->lx.st.consumed = 1;
         n->flags |= FN_PATTERN_ONLY;
         sv_ast_t *def = mk(N_ASSIGN);
         def->op = TOK_ASSIGN;
-        def->left = prop->right;
-        def->right = parse_with_in(p, parse_assign);
-        prop->right = def;
+        ast_set_left(def, ast_right(prop));
+        ast_set_right(def, parse_with_in(p, parse_assign));
+        ast_set_right(prop, def);
       }
     }
 
-    sv_ast_list_push(p->js, &n->args, prop);
+    sv_ast_list_push(p->js, ast_args_mut(n), prop);
     if (sv_lexer_next(&p->lx) == TOK_COMMA) p->lx.st.consumed = 1;
     else break;
   }

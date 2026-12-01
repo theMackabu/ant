@@ -551,18 +551,21 @@ bool jit_setup_frame(jit_compile_t *c) {
   c->local_d_regs = NULL;
   c->known_func_locals = NULL;
   c->known_type_locals = NULL;
+  
   if (c->n_locals > 0) {
     c->local_regs = calloc((size_t)c->n_locals, sizeof(MIR_reg_t));
     c->local_d_regs = calloc((size_t)c->n_locals, sizeof(MIR_reg_t));
     c->known_func_locals = calloc((size_t)c->n_locals, sizeof(sv_func_t *));
     c->known_type_locals = calloc((size_t)c->n_locals, sizeof(uint8_t));
+    c->captured_locals = scan_captured_locals(c->func, c->n_locals);
 
-    if (!c->local_regs || !c->local_d_regs || !c->known_func_locals || !c->known_type_locals) {
+    if (!c->local_regs || !c->local_d_regs || !c->known_func_locals || !c->known_type_locals || !c->captured_locals) {
       vstack_free(&c->vs);
       free(c->local_regs);
       free(c->local_d_regs);
       free(c->known_func_locals);
       free(c->known_type_locals);
+      free(c->captured_locals);
 
       jit_discard_setup_module(c);
 
@@ -754,7 +757,6 @@ bool jit_setup_frame(jit_compile_t *c) {
   c->param_count = c->func->param_count;
   c->writes_params = func_writes_params(c->func);
   c->captured_params = scan_captured_params(c->func);
-  c->captured_locals = scan_captured_locals(c->func, c->n_locals);
   c->builder_target_slots = c->feat.builder_target_slots;
   c->has_captured_params = false;
   c->has_captures = false;

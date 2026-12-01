@@ -9,8 +9,6 @@
 #undef N_NULL
 #endif
 
-static constexpr uint32_t SV_AST_KIDS = 7;
-
 typedef enum: uint8_t {
   SV_PARSE_SCRIPT,
   SV_PARSE_MODULE,
@@ -27,111 +25,23 @@ typedef enum: uint8_t {
 } sv_var_kind_t;
 
 typedef enum: uint8_t {
-  N_NUMBER,
-  N_STRING,
-  N_BIGINT,
-  N_BOOL,
-  N_NULL,
-  N_UNDEF,
-  N_THIS,
-  N_GLOBAL_THIS,
-  N_TEMPLATE,
-  N_REGEXP,
-  N_IDENT,
-  N_BINARY,
-  N_UNARY,
-  N_UPDATE,
-  N_ASSIGN,
-  N_TERNARY,
-  N_CALL,
-  N_NEW,
-  N_MEMBER,
-  N_OPTIONAL,
-  N_ARRAY,
-  N_OBJECT,
-  N_PROPERTY,
-  N_SPREAD,
-  N_SEQUENCE,
-  N_ARROW,
-  N_YIELD,
-  N_AWAIT,
-  N_TYPEOF,
-  N_DELETE,
-  N_VOID,
-  N_TAGGED_TEMPLATE,
-  N_BLOCK,
-  N_VAR,
-  N_VARDECL,
-  N_IF,
-  N_WHILE,
-  N_DO_WHILE,
-  N_FOR,
-  N_FOR_IN,
-  N_FOR_OF,
-  N_FOR_AWAIT_OF,
-  N_RETURN,
-  N_BREAK,
-  N_CONTINUE,
-  N_THROW,
-  N_TRY,
-  N_SWITCH,
-  N_CASE,
-  N_LABEL,
-  N_DEBUGGER,
-  N_EMPTY,
-  N_WITH,
-  N_FUNC,
-  N_CLASS,
-  N_METHOD,
-  N_STATIC_BLOCK,
-  N_ARRAY_PAT,
-  N_OBJECT_PAT,
-  N_REST,
-  N_ASSIGN_PAT,
-  N_NEW_TARGET,
-  N_IMPORT,
-  N_IMPORT_DECL,
-  N_IMPORT_SPEC,
-  N_EXPORT,
-  N_PROGRAM,
-  N_STRICT_EXPR,
+#define SV_AST_NODE(NAME, expression, fields) N_##NAME,
+#include "silver/ast_nodes.h"
   N__COUNT
 } sv_node_type_t;
 
 enum {
-  FN_ASYNC            = 1 << 0,
-  FN_GENERATOR        = 1 << 1,
-  FN_ARROW            = 1 << 2,
-  FN_GETTER           = 1 << 3,
-  FN_SETTER           = 1 << 4,
-  FN_STATIC           = 1 << 5,
-  FN_COMPUTED         = 1 << 6,
-  FN_METHOD           = 1 << 7,
-  FN_COLON            = 1 << 8,
-  FN_PAREN            = 1 << 9,
-  FN_USES_ARGS        = 1 << 10,
-  FN_INVALID_COOKED   = 1 << 11,
-  FN_PARSE_STRICT     = 1 << 12,
-  FN_TEMPLATE_SEGMENT = 1 << 13,
-  FN_USES_NEW_TARGET  = 1 << 14,
-  FN_CLASS_BODY       = 1 << 15,
-  FN_MODULE_SYNTAX    = 1 << 16,
-  FN_DERIVED_CTOR     = 1 << 17,
-  FN_CLASS_DECL       = 1 << 18,
-  FN_CLASS_CTOR       = 1 << 19,
-  FN_YIELD_STAR       = 1 << 20,
-  FN_ARGS_LENGTH_ONLY = 1 << 21,
-  FN_SCOPE_FACTS      = 1 << 22,
-  FN_DIRECT_EVAL      = 1 << 23,
-  FN_OWN_YIELD        = 1 << 24,
-  FN_USES_SUPER       = 1 << 25,
-  FN_PATTERN_ONLY     = 1 << 26,
-  FN_LITERAL_DYNAMIC  = 1 << 27,
-  FN_FIELD_THUNK      = 1 << 28,
-  FN_SOLE_SUPER_CALL  = 1 << 29,
-  FN_SYNTHETIC        = 1 << 30,
-  FN_REST_COMMA       = 1u << 31,
-  FN_OPTIONAL_BASE    = FN_SOLE_SUPER_CALL,
+#define SV_AST_FLAG(NAME) FN_BIT_##NAME,
+#include "silver/ast_flags.h"
+  FN_BIT_COUNT
+};
+
+static_assert(FN_BIT_COUNT <= 32, "AST flags share one 32-bit word");
+
+enum {
+#define SV_AST_FLAG(NAME) FN_##NAME = 1u << FN_BIT_##NAME,
+#include "silver/ast_flags.h"
+  FN_OPTIONAL_BASE = FN_SOLE_SUPER_CALL,
 };
 
 enum {
@@ -155,9 +65,16 @@ typedef struct {
   int cap;
 } sv_ast_list_t;
 
+typedef union {
+  sv_ast_t *node;
+  uint64_t bits;
+} sv_ast_cell_t;
+
 typedef struct {
-  const sv_ast_t *node;
-  uint32_t slot;
+  const sv_ast_cell_t *children;
+  const sv_ast_list_t *args;
+  uint16_t pending;
+  uint8_t field;
   int arg;
 } sv_ast_children_t;
 
@@ -170,38 +87,126 @@ typedef struct {
   bool is_generator;
 } sv_function_parts_t;
 
+enum {
+  SV_WRITE_REPEATED = 1,
+  SV_WRITE_NESTED = 2,
+  SV_WRITE_SUBTREE = 4,
+};
+
+typedef struct {
+  const sv_ast_t *node;
+  unsigned flags;
+} sv_ast_write_site_t;
+
 struct sv_ast {
   sv_node_type_t type;
   uint8_t op;
-  
   sv_var_kind_t var_kind;
   uint8_t this_props;
-  
-  uint32_t flags;
-  uint32_t len;
-  uint32_t aux_len;
-  uint32_t src_off;
-  uint32_t src_end;
-
-  const char *str;
-  union {
-    sv_ast_t *kids[SV_AST_KIDS];
-    struct {
-      sv_ast_t *left;
-      sv_ast_t *right;
-      sv_ast_t *cond;
-      sv_ast_t *body;
-      union { sv_ast_t *init; sv_ast_t *catch_param; };
-      union { sv_ast_t *update; sv_ast_t *catch_body; };
-      sv_ast_t *finally_body;
-    };
-  };
-
-  double num;
-  const char *aux;
-  sv_ast_list_t args;
+  uint32_t flags, src_off, src_end;
 };
 
+typedef struct {
+  const char *str;
+  uint32_t len;
+} sv_ast_text_t;
+
+typedef struct {
+  double value;
+} sv_ast_number_t;
+
+typedef struct {
+  const sv_ast_write_site_t *body_writes;
+  uint32_t body_write_count;
+  bool body_writes_known;
+} sv_ast_function_info_t;
+
+enum {
+#define SV_AST_CHILD(NAME, name) AST_FIELD_##NAME,
+#include "silver/ast_children.h"
+  AST_CHILD_COUNT,
+  AST_LAST_CHILD = AST_CHILD_COUNT - 1,
+#define SV_AST_PAYLOAD(NAME, name, T) AST_FIELD_##NAME,
+#include "silver/ast_payloads.h"
+  AST_FIELD_COUNT
+};
+
+enum {
+#define SV_AST_CHILD(NAME, name) AST_##NAME = 1 << AST_FIELD_##NAME,
+#include "silver/ast_children.h"
+#define SV_AST_PAYLOAD(NAME, name, T) AST_##NAME = 1 << AST_FIELD_##NAME,
+#include "silver/ast_payloads.h"
+  AST_CHILDREN = (1 << AST_CHILD_COUNT) - 1,
+};
+
+typedef struct {
+  uint16_t fields;
+  uint8_t size;
+  bool expression;
+  uint8_t offset[AST_FIELD_COUNT];
+} sv_ast_layout_t;
+
+typedef struct {
+  uint8_t flags;
+  uint16_t once;
+} sv_ast_write_rule_t;
+
+extern const sv_ast_layout_t sv_ast_layouts[N__COUNT];
+extern const sv_ast_write_rule_t sv_ast_write_rules[N__COUNT];
+
+static inline const void *sv_ast_field(const sv_ast_t *node, unsigned field) {
+  unsigned offset = sv_ast_layouts[node->type].offset[field];
+  return offset ? (const char *)node + offset : NULL;
+}
+
+static inline void *sv_ast_field_mut(sv_ast_t *node, unsigned field) {
+  unsigned offset = sv_ast_layouts[node->type].offset[field];
+  if (!offset) __builtin_trap();
+  return (char *)node + offset;
+}
+
+#define SV_AST_CHILD(NAME, name)                                       \
+  static inline sv_ast_t *ast_##name(const sv_ast_t *node) {           \
+    sv_ast_t *const *slot = sv_ast_field(node, AST_FIELD_##NAME);      \
+    return slot ? *slot : NULL;                                        \
+  }                                                                    \
+  static inline void ast_set_##name(sv_ast_t *node, sv_ast_t *child) { \
+    *(sv_ast_t **)sv_ast_field_mut(node, AST_FIELD_##NAME) = child;    \
+  }
+#include "silver/ast_children.h"
+
+#define SV_AST_PAYLOAD(NAME, name, T)                        \
+  static inline const T *ast_##name(const sv_ast_t *node) {  \
+    static const T absent = {};                              \
+    const T *payload = sv_ast_field(node, AST_FIELD_##NAME); \
+    return payload ? payload : &absent;                      \
+  }                                                          \
+  static inline T *ast_##name##_mut(sv_ast_t *node) {        \
+    return sv_ast_field_mut(node, AST_FIELD_##NAME);         \
+  }
+#include "silver/ast_payloads.h"
+
+static inline const char *ast_str(const sv_ast_t *node) { return ast_text(node)->str; }
+static inline uint32_t ast_len(const sv_ast_t *node) { return ast_text(node)->len; }
+
+static inline sv_ast_t *ast_catch_param(const sv_ast_t *node) { return ast_init(node); }
+static inline sv_ast_t *ast_catch_body(const sv_ast_t *node) { return ast_update(node); }
+
+static inline void ast_set_catch_param(sv_ast_t *node, sv_ast_t *child) { ast_set_init(node, child); }
+static inline void ast_set_catch_body(sv_ast_t *node, sv_ast_t *child) { ast_set_update(node, child); }
+
+static inline int ast_argc(const sv_ast_t *node) { return ast_args(node)->count; }
+static inline sv_ast_t *ast_arg(const sv_ast_t *node, int index) { return ast_args(node)->items[index]; }
+
+static inline void ast_set_text(sv_ast_t *node, const char *str, uint32_t len) {
+  *ast_text_mut(node) = (sv_ast_text_t){ .str = str, .len = len };
+}
+
+static inline void ast_set_aux(sv_ast_t *node, const char *str, uint32_t len) {
+  *ast_aux_mut(node) = (sv_ast_text_t){ .str = str, .len = len };
+}
+
+void sv_ast_retype(sv_ast_t *node, sv_node_type_t type);
 sv_ast_t *sv_ast_new(ant_t *js, sv_node_type_t type);
 sv_ast_t *sv_parse_function_parts(ant_t *js, const sv_function_parts_t *parts);
 sv_ast_t *sv_parse(ant_t *js, const char *code, ant_offset_t clen, sv_parse_goal_t goal, bool strict);
@@ -216,6 +221,10 @@ bool ast_contains_direct_eval(const sv_ast_t *node);
 bool ast_references_new_target(const sv_ast_t *node);
 
 bool ast_contains_lexical_new_target(const sv_ast_t *node);
+typedef bool (*sv_ast_binding_visitor_t)(const sv_ast_t *binding, void *data);
+
+bool sv_ast_each_binding(const sv_ast_t *pattern, sv_ast_binding_visitor_t visit, void *data);
+bool ast_pattern_binds_name(const sv_ast_t *pattern, const char *name, uint32_t len);
 bool ast_pattern_binds(const sv_ast_t *node, const char *name);
 bool ast_arguments_length_only(const sv_ast_t *node, bool write, bool arrow);
 bool ast_mentions_name(const sv_ast_t *node, const char *name, uint32_t len);
@@ -228,49 +237,61 @@ static inline bool sv_program_has_syntax(const sv_ast_t *program, uint8_t syntax
 }
 
 static inline sv_ast_children_t sv_ast_children(const sv_ast_t *node) {
-  return (sv_ast_children_t){.node = node};
+  return (sv_ast_children_t){
+    .children = (const sv_ast_cell_t *)(node + 1),
+    .pending = sv_ast_layouts[node->type].fields & AST_CHILDREN,
+    .args = sv_ast_field(node, AST_FIELD_ARGS),
+  };
 }
 
 static inline sv_ast_t *sv_ast_next_child(sv_ast_children_t *it) {
-  const sv_ast_t *node = it->node;
-  
-  while (it->slot < SV_AST_KIDS) {
-    sv_ast_t *child = node->kids[it->slot++];
+  while (it->pending) {
+    it->field = (uint8_t)__builtin_ctz(it->pending);
+    it->pending &= it->pending - 1;
+    sv_ast_t *child = (it->children++)->node;
     if (child) return child;
   }
   
-  while (it->arg < node->args.count) {
-    sv_ast_t *child = node->args.items[it->arg++];
+  it->field = AST_FIELD_ARGS;
+  while (it->args && it->arg < it->args->count) {
+    sv_ast_t *child = it->args->items[it->arg++];
     if (child) return child;
   }
   
   return NULL;
 }
 
-static inline bool sv_ast_child_is_arg(const sv_ast_children_t *it) {
-  return it->arg > 0;
+static inline unsigned sv_ast_child_write_flags(const sv_ast_t *node, const sv_ast_children_t *it) {
+  const sv_ast_write_rule_t *rule = &sv_ast_write_rules[node->type];
+  return rule->once >> it->field & 1 ? 0 : rule->flags;
 }
 
 #define SV_AST_FOR_EACH_CHILD(node, child) \
   for (sv_ast_children_t child##_it = sv_ast_children(node); ((child) = sv_ast_next_child(&child##_it));)
 
 static inline bool is_private_name_node(const sv_ast_t *node) {
-  return node && node->type == N_IDENT && node->str && node->len > 0 && node->str[0] == '#';
+  return node && node->type == N_IDENT && ast_str(node) && ast_len(node) > 0 && ast_str(node)[0] == '#';
 }
 
 static inline bool ast_is_ident(const sv_ast_t *node, const char *name, uint32_t len) {
   return 
     node && node->type == N_IDENT && 
-    node->len == len && memcmp(node->str, name, len) == 0;
+    ast_len(node) == len && memcmp(ast_str(node), name, len) == 0;
+}
+
+static inline bool sv_ast_is_match_call(const sv_ast_t *call) {
+  const sv_ast_t *callee = ast_left(call);
+  return callee && callee->type == N_MEMBER && ast_is_ident(ast_left(callee), "Ant", 3) &&
+    ast_is_ident(ast_right(callee), "match", 5) && ast_argc(call) >= 2 && ast_arg(call, 1) && ast_arg(call, 1)->type == N_OBJECT;
 }
 
 static inline bool sv_ast_is_proto_key(const sv_ast_t *k) {
   static const char name[] = "__proto__";
   const uint32_t len = sizeof(name) - 1;
   
-  if (!k || !k->str || (k->type != N_STRING && k->type != N_IDENT)) return false;
-  if (k->len == len) return memcmp(k->str, name, len) == 0;
+  if (!k || !ast_str(k) || (k->type != N_STRING && k->type != N_IDENT)) return false;
+  if (ast_len(k) == len) return memcmp(ast_str(k), name, len) == 0;
   
-  return k->type == N_IDENT && k->len == len + 2 && (k->str[0] == '\'' || k->str[0] == '"') &&
-    k->str[len + 1] == k->str[0] && memcmp(k->str + 1, name, len) == 0;
+  return k->type == N_IDENT && ast_len(k) == len + 2 && (ast_str(k)[0] == '\'' || ast_str(k)[0] == '"') &&
+    ast_str(k)[len + 1] == ast_str(k)[0] && memcmp(ast_str(k) + 1, name, len) == 0;
 }

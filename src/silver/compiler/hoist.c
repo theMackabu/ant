@@ -37,24 +37,13 @@ static void decl_names_add(sv_decl_names_t *names, const char *str, uint32_t len
   names->items[names->count++] = (sv_decl_name_t){ str, len, is_function };
 }
 
+static bool collect_binding_name(const sv_ast_t *binding, void *out) {
+  decl_names_add(out, ast_str(binding), ast_len(binding), false);
+  return true;
+}
+
 void collect_pattern_names(sv_ast_t *pat, sv_decl_names_t *out) {
-  if (!pat) return;
-  switch (pat->type) {
-    case N_IDENT: decl_names_add(out, pat->str, pat->len, false); break;
-    case N_ARRAY: case N_ARRAY_PAT:
-      for (int i = 0; i < pat->args.count; i++) collect_pattern_names(pat->args.items[i], out);
-      break;
-    case N_OBJECT: case N_OBJECT_PAT:
-      for (int i = 0; i < pat->args.count; i++) {
-        sv_ast_t *prop = pat->args.items[i];
-        if (prop && (prop->type == N_PROPERTY || prop->type == N_REST || prop->type == N_SPREAD))
-          collect_pattern_names(prop->right, out);
-      }
-      break;
-    case N_ASSIGN_PAT: case N_ASSIGN: collect_pattern_names(pat->left, out); break;
-    case N_REST: case N_SPREAD: collect_pattern_names(pat->right, out); break;
-    default: break;
-  }
+  sv_ast_each_binding(pat, collect_binding_name, out);
 }
 
 static void collect_var_names(sv_ast_t *node, sv_decl_names_t *out) {
@@ -62,68 +51,66 @@ static void collect_var_names(sv_ast_t *node, sv_decl_names_t *out) {
   switch (node->type) {
     case N_VAR:
       if (node->var_kind == SV_VAR_VAR)
-        for (int i = 0; i < node->args.count; i++) {
-          sv_ast_t *decl = node->args.items[i];
-          if (decl && decl->type == N_VARDECL) collect_pattern_names(decl->left, out);
+        for (int i = 0; i < ast_argc(node); i++) {
+          sv_ast_t *decl = ast_arg(node, i);
+          if (decl && decl->type == N_VARDECL) collect_pattern_names(ast_left(decl), out);
         }
       break;
     case N_BLOCK:
-      for (int i = 0; i < node->args.count; i++) collect_var_names(node->args.items[i], out);
+      for (int i = 0; i < ast_argc(node); i++) collect_var_names(ast_arg(node, i), out);
       break;
-    case N_IF: collect_var_names(node->left, out); collect_var_names(node->right, out); break;
-    case N_WHILE: case N_DO_WHILE: case N_LABEL: case N_WITH: collect_var_names(node->body, out); break;
-    case N_FOR: collect_var_names(node->init, out); collect_var_names(node->body, out); break;
+    case N_IF: collect_var_names(ast_left(node), out); collect_var_names(ast_right(node), out); break;
+    case N_WHILE: case N_DO_WHILE: case N_LABEL: case N_WITH: collect_var_names(ast_body(node), out); break;
+    case N_FOR: collect_var_names(ast_init(node), out); collect_var_names(ast_body(node), out); break;
     case N_FOR_IN: case N_FOR_OF: case N_FOR_AWAIT_OF:
-      collect_var_names(node->left, out); collect_var_names(node->body, out); break;
+      collect_var_names(ast_left(node), out); collect_var_names(ast_body(node), out); break;
     case N_SWITCH:
-      for (int i = 0; i < node->args.count; i++) {
-        sv_ast_t *cas = node->args.items[i];
-        for (int j = 0; cas && j < cas->args.count; j++) collect_var_names(cas->args.items[j], out);
+      for (int i = 0; i < ast_argc(node); i++) {
+        sv_ast_t *cas = ast_arg(node, i);
+        for (int j = 0; cas && j < ast_argc(cas); j++) collect_var_names(ast_arg(cas, j), out);
       }
       break;
     case N_TRY:
-      collect_var_names(node->body, out);
-      collect_var_names(node->catch_body, out);
-      collect_var_names(node->finally_body, out);
+      collect_var_names(ast_body(node), out);
+      collect_var_names(ast_catch_body(node), out);
+      collect_var_names(ast_finally_body(node), out);
       break;
-    case N_EXPORT: collect_var_names(node->left, out); break;
+    case N_EXPORT: collect_var_names(ast_left(node), out); break;
     default: break;
   }
 }
 
 static inline bool is_function_declaration(sv_ast_t *node) {
-  return node && node->type == N_FUNC && node->str && !(node->flags & (FN_ARROW | FN_PAREN));
+  return node && node->type == N_FUNC && ast_str(node) && !(node->flags & (FN_ARROW | FN_PAREN));
 }
 
-static void collect_lexical_names(sv_ast_list_t *stmts, bool functions_lexical, sv_decl_names_t *lex, sv_decl_names_t *vars) {
+static void collect_lexical_names(const sv_ast_list_t *stmts, bool functions_lexical, sv_decl_names_t *lex, sv_decl_names_t *vars) {
   for (int i = 0; i < stmts->count; i++) {
     sv_ast_t *node = stmts->items[i];
-    if (node && node->type == N_EXPORT) node = node->left;
+    if (node && node->type == N_EXPORT) node = ast_left(node);
     if (!node) continue;
     
     if (node->type == N_VAR && node->var_kind != SV_VAR_VAR) {
-      for (int j = 0; j < node->args.count; j++) {
-        sv_ast_t *decl = node->args.items[j];
-        if (decl && decl->type == N_VARDECL) collect_pattern_names(decl->left, lex);
+      for (int j = 0; j < ast_argc(node); j++) {
+        sv_ast_t *decl = ast_arg(node, j);
+        if (decl && decl->type == N_VARDECL) collect_pattern_names(ast_left(decl), lex);
       }
-    } else if (node->type == N_CLASS && node->str && (node->flags & FN_CLASS_DECL)) {
-      decl_names_add(lex, node->str, node->len, false);
+    } else if (node->type == N_CLASS && ast_str(node) && (node->flags & FN_CLASS_DECL)) {
+      decl_names_add(lex, ast_str(node), ast_len(node), false);
     } else if (is_function_declaration(node)) {
-      decl_names_add(functions_lexical ? lex : vars, node->str, node->len, !(node->flags & (FN_ASYNC | FN_GENERATOR)));
+      decl_names_add(functions_lexical ? lex : vars, ast_str(node), ast_len(node), !(node->flags & (FN_ASYNC | FN_GENERATOR)));
     } else if (node->type == N_IMPORT_DECL) {
-      for (int j = 0; j < node->args.count; j++) {
-        sv_ast_t *spec = node->args.items[j];
-        if (spec && spec->type == N_IMPORT_SPEC && spec->right && spec->right->type == N_IDENT)
-          decl_names_add(lex, spec->right->str, spec->right->len, false);
+      for (int j = 0; j < ast_argc(node); j++) {
+        sv_ast_t *spec = ast_arg(node, j);
+        if (spec && spec->type == N_IMPORT_SPEC && ast_right(spec) && ast_right(spec)->type == N_IDENT)
+          decl_names_add(lex, ast_str(ast_right(spec)), ast_len(ast_right(spec)), false);
       }
     }
   }
 }
 
 static uint32_t decl_name_hash(const sv_decl_name_t *name) {
-  uint32_t h = 2166136261u;
-  for (uint32_t i = 0; i < name->len; i++) h = (h ^ (uint8_t)name->str[i]) * 16777619u;
-  return h;
+  return sv_compile_ctx_hash_local_name(name->str, name->len);
 }
 
 static inline bool decl_name_eq(const sv_decl_name_t *a, const sv_decl_name_t *b) {
@@ -181,7 +168,7 @@ static inline bool var_bloom_may_contain(const uint64_t bloom[4], uint32_t h) {
 }
 
 void check_statement_list_declarations(
-  sv_compiler_t *c, sv_ast_list_t *stmts, bool functions_lexical,
+  sv_compiler_t *c, const sv_ast_list_t *stmts, bool functions_lexical,
   const sv_decl_names_t *params, bool function_body
 ) {
   sv_decl_names_t lex, vars;
@@ -214,13 +201,13 @@ void check_switch_declarations(sv_compiler_t *c, sv_ast_t *node) {
   sv_decl_names_t lex, vars;
   decl_names_init(&lex);
   decl_names_init(&vars);
-  for (int i = 0; i < node->args.count; i++) {
-    sv_ast_t *cas = node->args.items[i];
-    if (cas) collect_lexical_names(&cas->args, true, &lex, &vars);
+  for (int i = 0; i < ast_argc(node); i++) {
+    sv_ast_t *cas = ast_arg(node, i);
+    if (cas) collect_lexical_names(ast_args(cas), true, &lex, &vars);
   }
-  if (lexical_names_may_be_vars(c, &lex)) for (int i = 0; i < node->args.count; i++) {
-    sv_ast_t *cas = node->args.items[i];
-    for (int j = 0; cas && j < cas->args.count; j++) collect_var_names(cas->args.items[j], &vars);
+  if (lexical_names_may_be_vars(c, &lex)) for (int i = 0; i < ast_argc(node); i++) {
+    sv_ast_t *cas = ast_arg(node, i);
+    for (int j = 0; cas && j < ast_argc(cas); j++) collect_var_names(ast_arg(cas, j), &vars);
   }
   check_scope_declarations(c, &lex, &vars, NULL);
   decl_names_free(&lex);
@@ -232,9 +219,9 @@ void check_for_head_declarations(sv_compiler_t *c, sv_ast_t *head, sv_ast_t *bod
   sv_decl_names_t lex, vars;
   decl_names_init(&lex);
   decl_names_init(&vars);
-  for (int i = 0; i < head->args.count; i++) {
-    sv_ast_t *decl = head->args.items[i];
-    if (decl && decl->type == N_VARDECL) collect_pattern_names(decl->left, &lex);
+  for (int i = 0; i < ast_argc(head); i++) {
+    sv_ast_t *decl = ast_arg(head, i);
+    if (decl && decl->type == N_VARDECL) collect_pattern_names(ast_left(decl), &lex);
   }
   if (lexical_names_may_be_vars(c, &lex)) collect_var_names(body, &vars);
   check_scope_declarations(c, &lex, &vars, NULL);
@@ -249,9 +236,9 @@ void check_catch_declarations(sv_compiler_t *c, sv_ast_t *param, sv_ast_t *body)
   decl_names_init(&body_lex);
   decl_names_init(&body_vars);
   collect_pattern_names(param, &names);
-  collect_lexical_names(&body->args, true, &body_lex, &body_vars);
+  collect_lexical_names(ast_args(body), true, &body_lex, &body_vars);
   if (param->type != N_IDENT && lexical_names_may_be_vars(c, &names))
-    for (int i = 0; i < body->args.count; i++) collect_var_names(body->args.items[i], &body_vars);
+    for (int i = 0; i < ast_argc(body); i++) collect_var_names(ast_arg(body, i), &body_vars);
   check_scope_declarations(c, &names, &body_lex, param->type != N_IDENT ? &body_vars : NULL);
   decl_names_free(&names);
   decl_names_free(&body_lex);
@@ -297,35 +284,35 @@ static void hoist_var_pattern(sv_compiler_t *c, sv_ast_t *pat) {
   if (!pat) return;
   switch (pat->type) {
     case N_IDENT: {
-      if (is_sloppy_eval(c)) { add_eval_var(c, pat->str, pat->len, false); break; }
-      int existing = resolve_local(c, pat->str, pat->len);
-      if (existing == -1) declare_function_var(c, pat->str, pat->len);
+      if (is_sloppy_eval(c)) { add_eval_var(c, ast_str(pat), ast_len(pat), false); break; }
+      int existing = resolve_local(c, ast_str(pat), ast_len(pat));
+      if (existing == -1) declare_function_var(c, ast_str(pat), ast_len(pat));
       else if (c->param_split && existing < c->param_bind_end) split_param_binding(c, existing);
       break;
     }
-    case N_ARRAY: case N_ARRAY_PAT:
-      for (int i = 0; i < pat->args.count; i++)
-        hoist_var_pattern(c, pat->args.items[i]);
+    case N_ARRAY:
+      for (int i = 0; i < ast_argc(pat); i++)
+        hoist_var_pattern(c, ast_arg(pat, i));
       break;
-    case N_OBJECT: case N_OBJECT_PAT:
-      for (int i = 0; i < pat->args.count; i++) {
-        sv_ast_t *prop = pat->args.items[i];
+    case N_OBJECT:
+      for (int i = 0; i < ast_argc(pat); i++) {
+        sv_ast_t *prop = ast_arg(pat, i);
         if (!prop) continue;
         if (prop->type == N_PROPERTY)
-          hoist_var_pattern(c, prop->right);
+          hoist_var_pattern(c, ast_right(prop));
         else if (prop->type == N_REST || prop->type == N_SPREAD)
-          hoist_var_pattern(c, prop->right);
+          hoist_var_pattern(c, ast_right(prop));
         mark_char_code_at_binding(c, prop);
       }
       break;
     case N_ASSIGN_PAT:
-      hoist_var_pattern(c, pat->left);
+      hoist_var_pattern(c, ast_left(pat));
       break;
     case N_ASSIGN:
-      hoist_var_pattern(c, pat->left);
+      hoist_var_pattern(c, ast_left(pat));
       break;
     case N_REST: case N_SPREAD:
-      hoist_var_pattern(c, pat->right);
+      hoist_var_pattern(c, ast_right(pat));
       break;
     default:
       break;
@@ -337,46 +324,46 @@ void hoist_var_decls(sv_compiler_t *c, sv_ast_t *node) {
   switch (node->type) {
     case N_VAR:
       if (node->var_kind == SV_VAR_VAR) {
-        for (int i = 0; i < node->args.count; i++) {
-          sv_ast_t *decl = node->args.items[i];
-          if (decl->type == N_VARDECL && decl->left)
-            hoist_var_pattern(c, decl->left);
+        for (int i = 0; i < ast_argc(node); i++) {
+          sv_ast_t *decl = ast_arg(node, i);
+          if (decl->type == N_VARDECL && ast_left(decl))
+            hoist_var_pattern(c, ast_left(decl));
         }
       }
       break;
     case N_BLOCK:
-      for (int i = 0; i < node->args.count; i++)
-        hoist_var_decls(c, node->args.items[i]);
+      for (int i = 0; i < ast_argc(node); i++)
+        hoist_var_decls(c, ast_arg(node, i));
       break;
     case N_IF:
-      hoist_var_decls(c, node->left);
-      hoist_var_decls(c, node->right);
+      hoist_var_decls(c, ast_left(node));
+      hoist_var_decls(c, ast_right(node));
       break;
     case N_WHILE: case N_DO_WHILE: case N_LABEL: case N_WITH:
-      hoist_var_decls(c, node->body);
+      hoist_var_decls(c, ast_body(node));
       break;
     case N_FOR:
-      hoist_var_decls(c, node->init);
-      hoist_var_decls(c, node->body);
+      hoist_var_decls(c, ast_init(node));
+      hoist_var_decls(c, ast_body(node));
       break;
     case N_FOR_IN: case N_FOR_OF: case N_FOR_AWAIT_OF:
-      hoist_var_decls(c, node->left);
-      hoist_var_decls(c, node->body);
+      hoist_var_decls(c, ast_left(node));
+      hoist_var_decls(c, ast_body(node));
       break;
     case N_SWITCH:
-      for (int i = 0; i < node->args.count; i++) {
-        sv_ast_t *cas = node->args.items[i];
-        for (int j = 0; j < cas->args.count; j++)
-          hoist_var_decls(c, cas->args.items[j]);
+      for (int i = 0; i < ast_argc(node); i++) {
+        sv_ast_t *cas = ast_arg(node, i);
+        for (int j = 0; j < ast_argc(cas); j++)
+          hoist_var_decls(c, ast_arg(cas, j));
       }
       break;
     case N_TRY:
-      hoist_var_decls(c, node->body);
-      hoist_var_decls(c, node->catch_body);
-      hoist_var_decls(c, node->finally_body);
+      hoist_var_decls(c, ast_body(node));
+      hoist_var_decls(c, ast_catch_body(node));
+      hoist_var_decls(c, ast_finally_body(node));
       break;
     case N_EXPORT:
-      hoist_var_decls(c, node->left);
+      hoist_var_decls(c, ast_left(node));
       break;
     default: break;
   }
@@ -389,40 +376,38 @@ void hoist_lexical_pattern(sv_compiler_t *c, sv_ast_t *pat,
   switch (pat->type) {
     case N_IDENT: {
       if (is_repl_top_level(c)) {
-        add_global_lexical(c, pat->str, pat->len, is_const);
+        add_global_lexical(c, ast_str(pat), ast_len(pat), is_const);
         break;
       }
-      if (declare_spilled(c, pat->str, pat->len, is_const, false)) break;
-      bool shadows_arguments = c->scope_depth == 0 && has_parameter_arguments(c) && resolve_local(c, pat->str, pat->len) == c->arguments_local;
+      if (declare_spilled(c, ast_str(pat), ast_len(pat), is_const, false)) break;
+      bool shadows_arguments = c->scope_depth == 0 && has_parameter_arguments(c) && resolve_local(c, ast_str(pat), ast_len(pat)) == c->arguments_local;
       int local = shadows_arguments
-        ? add_local(c, pat->str, pat->len, is_const, 0)
-        : ensure_local_at_depth(c, pat->str, pat->len, is_const, c->scope_depth);
+        ? add_local(c, ast_str(pat), ast_len(pat), is_const, 0)
+        : ensure_local_at_depth(c, ast_str(pat), ast_len(pat), is_const, c->scope_depth);
       if (!(c->locals[local].eval_flags & SV_EVAL_BIND_LEXICAL)) c->eval_scope_shareable = false;
       c->locals[local].eval_flags |= SV_EVAL_BIND_LEXICAL;
       break;
     }
     case N_ASSIGN_PAT:
     case N_ASSIGN:
-      hoist_lexical_pattern(c, pat->left, is_const);
+      hoist_lexical_pattern(c, ast_left(pat), is_const);
       break;
     case N_REST:
     case N_SPREAD:
-      hoist_lexical_pattern(c, pat->right, is_const);
+      hoist_lexical_pattern(c, ast_right(pat), is_const);
       break;
     case N_ARRAY:
-    case N_ARRAY_PAT:
-      for (int i = 0; i < pat->args.count; i++)
-        hoist_lexical_pattern(c, pat->args.items[i], is_const);
+      for (int i = 0; i < ast_argc(pat); i++)
+        hoist_lexical_pattern(c, ast_arg(pat, i), is_const);
       break;
     case N_OBJECT:
-    case N_OBJECT_PAT:
-      for (int i = 0; i < pat->args.count; i++) {
-        sv_ast_t *prop = pat->args.items[i];
+      for (int i = 0; i < ast_argc(pat); i++) {
+        sv_ast_t *prop = ast_arg(pat, i);
         if (!prop) continue;
         if (prop->type == N_PROPERTY)
-          hoist_lexical_pattern(c, prop->right, is_const);
+          hoist_lexical_pattern(c, ast_right(prop), is_const);
         else if (prop->type == N_REST || prop->type == N_SPREAD)
-          hoist_lexical_pattern(c, prop->right, is_const);
+          hoist_lexical_pattern(c, ast_right(prop), is_const);
         mark_char_code_at_binding(c, prop);
       }
       break;
@@ -433,14 +418,14 @@ void hoist_lexical_pattern(sv_compiler_t *c, sv_ast_t *pat,
 
 void annex_b_collect_funcs(ant_t *js, sv_ast_t *node, sv_ast_list_t *out) {
   if (!node) return;
-  if (node->type == N_FUNC && node->str && !(node->flags & (FN_ARROW | FN_PAREN))) {
+  if (node->type == N_FUNC && ast_str(node) && !(node->flags & (FN_ARROW | FN_PAREN))) {
     sv_ast_list_push(js, out, node);
     return;
   }
   if (node->type == N_IF) {
-    annex_b_collect_funcs(js, node->left, out);
-    annex_b_collect_funcs(js, node->right, out);
-  } else if (node->type == N_LABEL) annex_b_collect_funcs(js, node->body, out);
+    annex_b_collect_funcs(js, ast_left(node), out);
+    annex_b_collect_funcs(js, ast_right(node), out);
+  } else if (node->type == N_LABEL) annex_b_collect_funcs(js, ast_body(node), out);
 }
 
 typedef struct annex_b_scope {
@@ -449,59 +434,45 @@ typedef struct annex_b_scope {
 } annex_b_scope_t;
 
 static bool pattern_binds(const sv_ast_t *pat, const sv_ast_t *name) {
-  if (!pat) return false;
-  switch (pat->type) {
-    case N_IDENT:
-      return pat->len == name->len && memcmp(pat->str, name->str, name->len) == 0;
-    case N_ASSIGN_PAT: case N_ASSIGN:
-      return pattern_binds(pat->left, name);
-    case N_REST: case N_SPREAD: case N_PROPERTY:
-      return pattern_binds(pat->right, name);
-    case N_ARRAY: case N_ARRAY_PAT: case N_OBJECT: case N_OBJECT_PAT:
-      for (int i = 0; i < pat->args.count; i++)
-        if (pattern_binds(pat->args.items[i], name)) return true;
-      return false;
-    default:
-      return false;
-  }
+  return ast_pattern_binds_name(pat, ast_str(name), ast_len(name));
 }
 
 static bool is_block_func_decl(const sv_ast_t *stmt) {
-  return stmt && stmt->type == N_FUNC && stmt->str && !(stmt->flags & (FN_ARROW | FN_PAREN));
+  return stmt && stmt->type == N_FUNC && ast_str(stmt) && !(stmt->flags & (FN_ARROW | FN_PAREN));
 }
 
 static bool statement_declares_lexically(const sv_ast_t *stmt, const sv_ast_t *name) {
   if (!stmt) return false;
   if (stmt->type == N_VAR && stmt->var_kind != SV_VAR_VAR) {
-    for (int i = 0; i < stmt->args.count; i++) {
-      const sv_ast_t *decl = stmt->args.items[i];
-      if (decl && decl->type == N_VARDECL && pattern_binds(decl->left, name)) return true;
+    for (int i = 0; i < ast_argc(stmt); i++) {
+      const sv_ast_t *decl = ast_arg(stmt, i);
+      if (decl && decl->type == N_VARDECL && pattern_binds(ast_left(decl), name)) return true;
     }
     return false;
   }
-  bool named = is_block_func_decl(stmt) || (stmt->type == N_CLASS && stmt->str && (stmt->flags & FN_CLASS_DECL));
-  return named && stmt->len == name->len && memcmp(stmt->str, name->str, name->len) == 0;
+  bool named = is_block_func_decl(stmt) || (stmt->type == N_CLASS && ast_str(stmt) && (stmt->flags & FN_CLASS_DECL));
+  return named && ast_len(stmt) == ast_len(name) && memcmp(ast_str(stmt), ast_str(name), ast_len(name)) == 0;
 }
 
 static bool scope_declares_lexically(const sv_ast_t *scope, const sv_ast_t *name) {
   switch (scope->type) {
     case N_BLOCK:
-      for (int i = 0; i < scope->args.count; i++)
-        if (statement_declares_lexically(scope->args.items[i], name)) return true;
+      for (int i = 0; i < ast_argc(scope); i++)
+        if (statement_declares_lexically(ast_arg(scope, i), name)) return true;
       return false;
     case N_SWITCH:
-      for (int i = 0; i < scope->args.count; i++) {
-        const sv_ast_t *cas = scope->args.items[i];
-        for (int j = 0; cas && j < cas->args.count; j++)
-          if (statement_declares_lexically(cas->args.items[j], name)) return true;
+      for (int i = 0; i < ast_argc(scope); i++) {
+        const sv_ast_t *cas = ast_arg(scope, i);
+        for (int j = 0; cas && j < ast_argc(cas); j++)
+          if (statement_declares_lexically(ast_arg(cas, j), name)) return true;
       }
       return false;
     case N_FOR:
-      return statement_declares_lexically(scope->init, name);
+      return statement_declares_lexically(ast_init(scope), name);
     case N_FOR_IN: case N_FOR_OF: case N_FOR_AWAIT_OF:
-      return statement_declares_lexically(scope->left, name);
+      return statement_declares_lexically(ast_left(scope), name);
     case N_TRY:
-      return scope->catch_param && scope->catch_param->type != N_IDENT && pattern_binds(scope->catch_param, name);
+      return ast_catch_param(scope) && ast_catch_param(scope)->type != N_IDENT && pattern_binds(ast_catch_param(scope), name);
     default:
       return false;
   }
@@ -525,36 +496,36 @@ static void annex_b_collect_block_var_funcs(sv_compiler_t *c, sv_ast_t *node, sv
   annex_b_scope_t here = { node, enclosing };
   switch (node->type) {
     case N_BLOCK:
-      for (int i = 0; i < node->args.count; i++) {
-        sv_ast_t *stmt = node->args.items[i];
+      for (int i = 0; i < ast_argc(node); i++) {
+        sv_ast_t *stmt = ast_arg(node, i);
         if (is_block_func_decl(stmt)) annex_b_collect_block_func(c, stmt, out, enclosing);
         else annex_b_collect_block_var_funcs(c, stmt, out, &here);
       }
       break;
     case N_SWITCH:
-      for (int i = 0; i < node->args.count; i++) {
-        sv_ast_t *cas = node->args.items[i];
-        for (int j = 0; cas && j < cas->args.count; j++) {
-          sv_ast_t *stmt = cas->args.items[j];
+      for (int i = 0; i < ast_argc(node); i++) {
+        sv_ast_t *cas = ast_arg(node, i);
+        for (int j = 0; cas && j < ast_argc(cas); j++) {
+          sv_ast_t *stmt = ast_arg(cas, j);
           if (is_block_func_decl(stmt)) annex_b_collect_block_func(c, stmt, out, enclosing);
           else annex_b_collect_block_var_funcs(c, stmt, out, &here);
         }
       }
       break;
     case N_IF:
-      annex_b_collect_block_var_funcs(c, node->left, out, enclosing);
-      annex_b_collect_block_var_funcs(c, node->right, out, enclosing);
+      annex_b_collect_block_var_funcs(c, ast_left(node), out, enclosing);
+      annex_b_collect_block_var_funcs(c, ast_right(node), out, enclosing);
       break;
     case N_LABEL: case N_WHILE: case N_DO_WHILE: case N_WITH:
-      annex_b_collect_block_var_funcs(c, node->body, out, enclosing);
+      annex_b_collect_block_var_funcs(c, ast_body(node), out, enclosing);
       break;
     case N_FOR: case N_FOR_IN: case N_FOR_OF: case N_FOR_AWAIT_OF:
-      annex_b_collect_block_var_funcs(c, node->body, out, &here);
+      annex_b_collect_block_var_funcs(c, ast_body(node), out, &here);
       break;
     case N_TRY:
-      annex_b_collect_block_var_funcs(c, node->body, out, enclosing);
-      annex_b_collect_block_var_funcs(c, node->catch_body, out, &here);
-      annex_b_collect_block_var_funcs(c, node->finally_body, out, enclosing);
+      annex_b_collect_block_var_funcs(c, ast_body(node), out, enclosing);
+      annex_b_collect_block_var_funcs(c, ast_catch_body(node), out, &here);
+      annex_b_collect_block_var_funcs(c, ast_finally_body(node), out, enclosing);
       break;
     default:
       break;
@@ -589,43 +560,20 @@ void mark_export_binding(sv_compiler_t *c, const char *name, uint32_t len) {
   mark_export_binding_as(c, name, len, name, len);
 }
 
-void mark_export_pattern(sv_compiler_t *c, sv_ast_t *pat) {
-  if (!pat) return;
-  switch (pat->type) {
-    case N_IDENT:
-      mark_export_binding(c, pat->str, pat->len);
-      break;
-    case N_ASSIGN_PAT:
-      mark_export_pattern(c, pat->left);
-      break;
-    case N_REST:
-    case N_SPREAD:
-      mark_export_pattern(c, pat->right);
-      break;
-    case N_ARRAY:
-    case N_ARRAY_PAT:
-      for (int i = 0; i < pat->args.count; i++)
-        mark_export_pattern(c, pat->args.items[i]);
-      break;
-    case N_OBJECT:
-    case N_OBJECT_PAT:
-      for (int i = 0; i < pat->args.count; i++) {
-        sv_ast_t *prop = pat->args.items[i];
-        if (!prop) continue;
-        if (prop->type == N_PROPERTY) mark_export_pattern(c, prop->right);
-        else mark_export_pattern(c, prop);
-      }
-      break;
-    default:
-      break;
-  }
+static bool mark_export_pattern_binding(const sv_ast_t *binding, void *c) {
+  mark_export_binding(c, ast_str(binding), ast_len(binding));
+  return true;
 }
 
-void hoist_lexical_decls(sv_compiler_t *c, sv_ast_list_t *stmts) {
+void mark_export_pattern(sv_compiler_t *c, sv_ast_t *pat) {
+  sv_ast_each_binding(pat, mark_export_pattern_binding, c);
+}
+
+void hoist_lexical_decls(sv_compiler_t *c, const sv_ast_list_t *stmts) {
   for (int i = 0; i < stmts->count; i++) {
     sv_ast_t *node = stmts->items[i];
     if (!node) continue;
-    sv_ast_t *decl_node = (node->type == N_EXPORT) ? node->left : node;
+    sv_ast_t *decl_node = (node->type == N_EXPORT) ? ast_left(node) : node;
     if (!decl_node) continue;
 
     if (decl_node->type == N_VAR && decl_node->var_kind != SV_VAR_VAR) {
@@ -636,10 +584,10 @@ void hoist_lexical_decls(sv_compiler_t *c, sv_ast_list_t *stmts) {
       if (is_using && is_repl_top_level(c)) continue;
       int lb = c->local_count;
       c->spill_disabled += is_using;
-      for (int j = 0; j < decl_node->args.count; j++) {
-        sv_ast_t *decl = decl_node->args.items[j];
-        if (!decl || decl->type != N_VARDECL || !decl->left) continue;
-        hoist_lexical_pattern(c, decl->left, is_const);
+      for (int j = 0; j < ast_argc(decl_node); j++) {
+        sv_ast_t *decl = ast_arg(decl_node, j);
+        if (!decl || decl->type != N_VARDECL || !ast_left(decl)) continue;
+        hoist_lexical_pattern(c, ast_left(decl), is_const);
       }
       c->spill_disabled -= is_using;
       for (int j = lb; j < c->local_count; j++) {
@@ -650,35 +598,35 @@ void hoist_lexical_decls(sv_compiler_t *c, sv_ast_list_t *stmts) {
         emit_op(c, OP_SET_LOCAL_UNDEF);
         emit_u16(c, (uint16_t)slot);
       }
-      if (node->type == N_EXPORT) for (int j = 0; j < decl_node->args.count; j++) {
-        sv_ast_t *decl = decl_node->args.items[j];
+      if (node->type == N_EXPORT) for (int j = 0; j < ast_argc(decl_node); j++) {
+        sv_ast_t *decl = ast_arg(decl_node, j);
         if (!decl || decl->type != N_VARDECL) continue;
-        mark_export_pattern(c, decl->left);
+        mark_export_pattern(c, ast_left(decl));
       }
     } else if (decl_node->type == N_IMPORT_DECL) {
-      for (int j = 0; j < decl_node->args.count; j++) {
-        sv_ast_t *spec = decl_node->args.items[j];
+      for (int j = 0; j < ast_argc(decl_node); j++) {
+        sv_ast_t *spec = ast_arg(decl_node, j);
         if (!spec || spec->type != N_IMPORT_SPEC ||
-            !spec->right || spec->right->type != N_IDENT)
+            !ast_right(spec) || ast_right(spec)->type != N_IDENT)
           continue;
         if (is_repl_top_level(c)) {
-          add_global_lexical(c, spec->right->str, spec->right->len, true);
+          add_global_lexical(c, ast_str(ast_right(spec)), ast_len(ast_right(spec)), true);
           continue;
         }
-        int idx = ensure_local_at_depth(c, spec->right->str, spec->right->len, true, c->scope_depth);
+        int idx = ensure_local_at_depth(c, ast_str(ast_right(spec)), ast_len(ast_right(spec)), true, c->scope_depth);
         mark_import_binding(c, idx, spec);
       }
     } else if (
-      decl_node->type == N_CLASS && decl_node->str &&
+      decl_node->type == N_CLASS && ast_str(decl_node) &&
       (decl_node->flags & FN_CLASS_DECL) && is_repl_top_level(c)
     ) {
-      add_global_lexical(c, decl_node->str, decl_node->len, false);
+      add_global_lexical(c, ast_str(decl_node), ast_len(decl_node), false);
     } else if (
-      decl_node->type == N_CLASS && decl_node->str &&
+      decl_node->type == N_CLASS && ast_str(decl_node) &&
       (decl_node->flags & FN_CLASS_DECL)
     ) {
       int lb = c->local_count;
-      int class_local = ensure_local_at_depth(c, decl_node->str, decl_node->len, false, c->scope_depth);
+      int class_local = ensure_local_at_depth(c, ast_str(decl_node), ast_len(decl_node), false, c->scope_depth);
       if (!(c->locals[class_local].eval_flags & SV_EVAL_BIND_LEXICAL)) c->eval_scope_shareable = false;
       c->locals[class_local].eval_flags |= SV_EVAL_BIND_LEXICAL;
       if (c->local_count > lb) {
@@ -690,19 +638,19 @@ void hoist_lexical_decls(sv_compiler_t *c, sv_ast_list_t *stmts) {
       }
       if (node->type == N_EXPORT) {
         if (node->flags & EX_DEFAULT)
-          mark_export_binding_as(c, decl_node->str, decl_node->len, "default", 7);
+          mark_export_binding_as(c, ast_str(decl_node), ast_len(decl_node), "default", 7);
         else
-          mark_export_binding(c, decl_node->str, decl_node->len);
+          mark_export_binding(c, ast_str(decl_node), ast_len(decl_node));
       }
-    } else if (decl_node->type == N_FUNC && decl_node->str && !(decl_node->flags & (FN_ARROW | FN_PAREN))) {
+    } else if (decl_node->type == N_FUNC && ast_str(decl_node) && !(decl_node->flags & (FN_ARROW | FN_PAREN))) {
       if (is_sloppy_eval(c) && c->scope_depth == 0)
-        add_eval_var(c, decl_node->str, decl_node->len, false);
+        add_eval_var(c, ast_str(decl_node), ast_len(decl_node), false);
       else {
-        int local = resolve_local(c, decl_node->str, decl_node->len);
+        int local = resolve_local(c, ast_str(decl_node), ast_len(decl_node));
         bool split = c->param_split && c->scope_depth == 0 && local >= 0 && local < c->param_bind_end;
         bool declared = local != -1 && c->locals[local].depth == c->scope_depth && !split;
-        if (!declared && (split || !declare_spilled(c, decl_node->str, decl_node->len, false, true))) {
-          local = add_local(c, decl_node->str, decl_node->len, false, c->scope_depth);
+        if (!declared && (split || !declare_spilled(c, ast_str(decl_node), ast_len(decl_node), false, true))) {
+          local = add_local(c, ast_str(decl_node), ast_len(decl_node), false, c->scope_depth);
           declared = true;
         }
         if (declared) c->locals[local].eval_flags |= c->scope_depth > 0 ? SV_EVAL_BIND_LEXICAL : 0;
@@ -710,9 +658,9 @@ void hoist_lexical_decls(sv_compiler_t *c, sv_ast_list_t *stmts) {
       }
       if (node->type == N_EXPORT) {
         if (node->flags & EX_DEFAULT)
-          mark_export_binding_as(c, decl_node->str, decl_node->len, "default", 7);
+          mark_export_binding_as(c, ast_str(decl_node), ast_len(decl_node), "default", 7);
         else
-          mark_export_binding(c, decl_node->str, decl_node->len);
+          mark_export_binding(c, ast_str(decl_node), ast_len(decl_node));
       }
     }
     if (!c->is_strict && (decl_node->type == N_IF || decl_node->type == N_LABEL)) {
@@ -720,9 +668,9 @@ void hoist_lexical_decls(sv_compiler_t *c, sv_ast_list_t *stmts) {
       annex_b_collect_funcs(c->js, decl_node, &funcs);
       for (int j = 0; j < funcs.count; j++) {
         sv_ast_t *fn = funcs.items[j];
-        if (is_sloppy_eval(c) && c->scope_depth == 0) add_eval_var(c, fn->str, fn->len, true);
-        else if (resolve_local(c, fn->str, fn->len) == -1)
-          add_local(c, fn->str, fn->len, false, c->scope_depth);
+        if (is_sloppy_eval(c) && c->scope_depth == 0) add_eval_var(c, ast_str(fn), ast_len(fn), true);
+        else if (resolve_local(c, ast_str(fn), ast_len(fn)) == -1)
+          add_local(c, ast_str(fn), ast_len(fn), false, c->scope_depth);
       }
     }
     if (!c->is_strict && c->scope_depth == 0) {
@@ -730,12 +678,12 @@ void hoist_lexical_decls(sv_compiler_t *c, sv_ast_list_t *stmts) {
       annex_b_collect_block_var_funcs(c, decl_node, &funcs, NULL);
       for (int j = 0; j < funcs.count; j++) {
         sv_ast_t *fn = funcs.items[j];
-        if (is_sloppy_eval(c)) add_eval_var(c, fn->str, fn->len, true);
+        if (is_sloppy_eval(c)) add_eval_var(c, ast_str(fn), ast_len(fn), true);
         else {
-          int existing = resolve_local_at_depth(c, fn->str, fn->len, 0);
+          int existing = resolve_local_at_depth(c, ast_str(fn), ast_len(fn), 0);
           if (is_parameter_arguments(c, existing)) {
             if (c->param_split) split_param_binding(c, existing);
-          } else if (existing == -1 && !names_parameter(c, fn->str, fn->len)) add_local(c, fn->str, fn->len, false, 0);
+          } else if (existing == -1 && !names_parameter(c, ast_str(fn), ast_len(fn))) add_local(c, ast_str(fn), ast_len(fn), false, 0);
         }
       }
     }
@@ -762,25 +710,25 @@ void hoist_lexical_decls(sv_compiler_t *c, sv_ast_list_t *stmts) {
     sv_ast_t *node = stmts->items[i];
     if (!node || node->type != N_EXPORT) continue;
 
-    if ((node->flags & EX_DECL) && node->left && node->left->type == N_VAR) {
-      for (int j = 0; j < node->left->args.count; j++) {
-        sv_ast_t *decl = node->left->args.items[j];
+    if ((node->flags & EX_DECL) && ast_left(node) && ast_left(node)->type == N_VAR) {
+      for (int j = 0; j < ast_argc(ast_left(node)); j++) {
+        sv_ast_t *decl = ast_arg(ast_left(node), j);
         if (!decl || decl->type != N_VARDECL) continue;
-        mark_export_pattern(c, decl->left);
+        mark_export_pattern(c, ast_left(decl));
       }
       continue;
     }
 
     if (!(node->flags & EX_NAMED) || (node->flags & (EX_FROM | EX_DECL | EX_DEFAULT | EX_STAR)))
       continue;
-    for (int j = 0; j < node->args.count; j++) {
-      sv_ast_t *spec = node->args.items[j];
-      if (!spec || spec->type != N_IMPORT_SPEC || !spec->left || !spec->right ||
-          spec->left->type != N_IDENT || spec->right->type != N_IDENT)
+    for (int j = 0; j < ast_argc(node); j++) {
+      sv_ast_t *spec = ast_arg(node, j);
+      if (!spec || spec->type != N_IMPORT_SPEC || !ast_left(spec) || !ast_right(spec) ||
+          ast_left(spec)->type != N_IDENT || ast_right(spec)->type != N_IDENT)
         continue;
       mark_export_binding_as(
-        c, spec->left->str, spec->left->len,
-        spec->right->str, spec->right->len);
+        c, ast_str(ast_left(spec)), ast_len(ast_left(spec)),
+        ast_str(ast_right(spec)), ast_len(ast_right(spec)));
     }
   }
 }
@@ -799,7 +747,7 @@ void emit_closure(sv_compiler_t *c, int index) {
 
 int annex_b_var_local(sv_compiler_t *c, sv_ast_t *node) {
   if (is_sloppy_eval(c)) return -1;
-  int local = resolve_local_at_depth(c, node->str, node->len, 0);
+  int local = resolve_local_at_depth(c, ast_str(node), ast_len(node), 0);
   if (local < 0 || (c->locals[local].eval_flags & SV_EVAL_BIND_LEXICAL)) return -1;
   if (local < c->param_bind_end && local != c->arguments_local) return -1;
   return local;
@@ -810,32 +758,32 @@ void hoist_one_func(sv_compiler_t *c, sv_ast_t *node, bool annex_b_update_var) {
   if (!fn) return;
   int idx = add_constant(c, mkref(kTypeFunctionInfo, fn));
   emit_closure(c, idx);
-  emit_set_function_name(c, node->str, node->len);
+  emit_set_function_name(c, ast_str(node), ast_len(node));
   if (annex_b_var_hoist_blocked(c, node)) annex_b_update_var = false;
   int annex_var = annex_b_update_var ? annex_b_var_local(c, node) : -1;
-  bool eval_annex_var = annex_b_update_var && is_sloppy_eval(c) && find_eval_var(c, node->str, node->len) >= 0;
+  bool eval_annex_var = annex_b_update_var && is_sloppy_eval(c) && find_eval_var(c, ast_str(node), ast_len(node)) >= 0;
   if (annex_var >= 0 || eval_annex_var) emit_op(c, OP_DUP);
   if (is_sloppy_eval(c) && c->scope_depth == 0) {
-    bool declared = find_eval_var(c, node->str, node->len) >= 0;
-    if (declared) emit_atom_op(c, OP_PUT_EVAL_FUNCTION, node->str, node->len);
+    bool declared = find_eval_var(c, ast_str(node), ast_len(node)) >= 0;
+    if (declared) emit_atom_op(c, OP_PUT_EVAL_FUNCTION, ast_str(node), ast_len(node));
     else emit_op(c, OP_POP);
   } else {
-    int local = resolve_local(c, node->str, node->len);
-    int spill = resolve_spill(c, node->str, node->len);
+    int local = resolve_local(c, ast_str(node), ast_len(node));
+    int spill = resolve_spill(c, ast_str(node), ast_len(node));
     if (spill >= 0 && (local < 0 || c->locals[local].depth < c->spills[spill].depth)) emit_spill_define(c, spill);
     else emit_put_local(c, local);
   }
   if (annex_var >= 0) emit_put_local(c, annex_var);
-  if (eval_annex_var) emit_atom_op(c, OP_PUT_EVAL_FUNCTION, node->str, node->len);
+  if (eval_annex_var) emit_atom_op(c, OP_PUT_EVAL_FUNCTION, ast_str(node), ast_len(node));
 }
 
-void hoist_func_decls(sv_compiler_t *c, sv_ast_list_t *stmts) {
+void hoist_func_decls(sv_compiler_t *c, const sv_ast_list_t *stmts) {
   for (int i = 0; i < stmts->count; i++) {
     sv_ast_t *node = stmts->items[i];
-    if (node && node->type == N_EXPORT && node->left)
-      node = node->left;
+    if (node && node->type == N_EXPORT && ast_left(node))
+      node = ast_left(node);
     if (!node) continue;
-    if (node->type == N_FUNC && node->str && !(node->flags & (FN_ARROW | FN_PAREN))) {
+    if (node->type == N_FUNC && ast_str(node) && !(node->flags & (FN_ARROW | FN_PAREN))) {
       hoist_one_func(c, node, !c->is_strict && c->scope_depth > 0);
     }
     if (!c->is_strict && (node->type == N_IF || node->type == N_LABEL)) {

@@ -28,6 +28,8 @@ const files = {
     console.log('let:', require(base + '/d.js'));
 
     function shadowed(require) { return require('./not-a-module.js'); }
+    const shadowedArray = ([require = 1]) => require('./not-a-module-either.js');
+    const shadowedObject = ({ require = 1 }) => require('./nor-this-one.js');
     if (process.platform === 'nonexistent') require('./pruned-away.js');
     console.log('shadowed:', typeof shadowed);
 

@@ -7,8 +7,7 @@ struct sv_write_scan {
   void (*eval)(sv_write_scan_t *scan, const sv_ast_t *call);
   void *data;
   uint32_t used;
-  bool repeated;
-  bool nested;
+  unsigned flags;
   bool arguments_poisons;
   bool poisoned;
 };
@@ -17,7 +16,7 @@ static void write_scan_mark_pattern(sv_write_scan_t *scan, const sv_ast_t *node)
   if (!node) return;
   
   if (node->type == N_IDENT) {
-    scan->mark(scan, node->str, node->len);
+    scan->mark(scan, ast_str(node), ast_len(node));
     return;
   }
   
@@ -30,73 +29,74 @@ static void write_scan_mark_target(sv_write_scan_t *scan, const sv_ast_t *node) 
   switch (node->type) {
     case N_MEMBER: case N_OPTIONAL: case N_CALL: return;
     case N_VAR:
-      for (int i = 0; i < node->args.count; i++)
-        if (node->args.items[i]) write_scan_mark_pattern(scan, node->args.items[i]->left);
+      for (int i = 0; i < ast_argc(node); i++)
+        if (ast_arg(node, i)) write_scan_mark_pattern(scan, ast_left(ast_arg(node, i)));
       return;
     default: write_scan_mark_pattern(scan, node); return;
   }
 }
 
-static bool write_scan_repeats(const sv_ast_t *node, const sv_ast_t *child) {
-  switch (node->type) {
-    case N_FUNC: case N_ARROW: case N_CLASS: case N_METHOD: case N_STATIC_BLOCK: return true;
-    case N_WHILE: case N_DO_WHILE: return true;
-    case N_FOR: return child != node->init;
-    case N_FOR_IN: case N_FOR_OF: case N_FOR_AWAIT_OF: return child != node->right;
-    default: return false;
-  }
-}
+static void write_scan(sv_write_scan_t *scan, const sv_ast_t *node);
 
-static bool write_scan_nests(const sv_ast_t *node) {
+static void write_scan_site(sv_write_scan_t *scan, const sv_ast_t *node) {
   switch (node->type) {
-    case N_FUNC: case N_ARROW: case N_CLASS: case N_METHOD: case N_STATIC_BLOCK: return true;
-    default: return false;
-  }
-}
-
-static void write_scan(sv_write_scan_t *scan, const sv_ast_t *node) {
-  if (!node || scan->poisoned) return;
-  bool repeated = scan->repeated;
-  bool nested = scan->nested;
-  switch (node->type) {
-    case N_NUMBER: case N_STRING: case N_BIGINT: case N_BOOL:
-    case N_NULL: case N_UNDEF: case N_THIS: case N_GLOBAL_THIS:
-      return;
     case N_IDENT:
-      if (scan->arguments_poisons && is_ident_str(node->str, node->len, "arguments", 9)) scan->poisoned = true;
+      if (scan->arguments_poisons && is_ident_str(ast_str(node), ast_len(node), "arguments", 9)) scan->poisoned = true;
       return;
     case N_WITH:
       scan->poisoned = true;
       return;
     case N_CALL:
-      if (node->left && node->left->type == N_IDENT && is_ident_str(node->left->str, node->left->len, "eval", 4)) {
+      if (ast_left(node) && ast_left(node)->type == N_IDENT && is_ident_str(ast_str(ast_left(node)), ast_len(ast_left(node)), "eval", 4)) {
         if (scan->eval) scan->eval(scan, node);
         else scan->poisoned = true;
       }
       break;
-    case N_ASSIGN: write_scan_mark_target(scan, node->left); break;
-    case N_UPDATE: write_scan_mark_target(scan, node->right); break;
-    case N_VARDECL: if (node->right) write_scan_mark_pattern(scan, node->left); break;
-    case N_FOR_IN: case N_FOR_OF: case N_FOR_AWAIT_OF:
-      scan->repeated = true;
-      write_scan_mark_target(scan, node->left);
-      scan->repeated = repeated;
+    case N_ASSIGN: write_scan_mark_target(scan, ast_left(node)); break;
+    case N_UPDATE: write_scan_mark_target(scan, ast_right(node)); break;
+    case N_VARDECL: if (ast_right(node)) write_scan_mark_pattern(scan, ast_left(node)); break;
+    case N_FOR_IN: case N_FOR_OF: case N_FOR_AWAIT_OF: {
+      unsigned flags = scan->flags;
+      scan->flags |= SV_WRITE_REPEATED;
+      write_scan_mark_target(scan, ast_left(node));
+      scan->flags = flags;
       break;
+    }
     case N_FUNC: case N_CLASS:
-      if (node->str && node->len) scan->mark(scan, node->str, node->len);
+      if (ast_str(node) && ast_len(node)) scan->mark(scan, ast_str(node), ast_len(node));
       break;
     default: break;
   }
-  
+}
+
+static void write_scan_body(sv_write_scan_t *scan, const sv_ast_t *fn) {
+  if (!ast_function(fn)->body_writes_known) {
+    write_scan(scan, ast_body(fn));
+    return;
+  }
+  unsigned flags = scan->flags;
+  for (uint32_t i = 0; i < ast_function(fn)->body_write_count && !scan->poisoned; i++) {
+    const sv_ast_write_site_t *site = &ast_function(fn)->body_writes[i];
+    scan->flags = flags | site->flags;
+    if (site->flags & SV_WRITE_SUBTREE) write_scan(scan, site->node);
+    else write_scan_site(scan, site->node);
+  }
+  scan->flags = flags;
+}
+
+static void write_scan(sv_write_scan_t *scan, const sv_ast_t *node) {
+  if (!node || scan->poisoned) return;
+  write_scan_site(scan, node);
+  if (node->type <= N_GLOBAL_THIS || node->type == N_IDENT) return;
+  unsigned flags = scan->flags;
   sv_ast_children_t it = sv_ast_children(node);
   for (const sv_ast_t *child; (child = sv_ast_next_child(&it));) {
-    scan->repeated = repeated || write_scan_repeats(node, sv_ast_child_is_arg(&it) ? NULL : child);
-    scan->nested = nested || write_scan_nests(node);
-    write_scan(scan, child);
+    scan->flags = flags | sv_ast_child_write_flags(node, &it);
+    if (node->type == N_FUNC && child == ast_body(node) && ast_function(node)->body_writes_known) write_scan_body(scan, node);
+    else write_scan(scan, child);
   }
   
-  scan->repeated = repeated;
-  scan->nested = nested;
+  scan->flags = flags;
 }
 
 typedef struct {
@@ -107,9 +107,9 @@ typedef struct {
 
 static void value_params_mark(sv_write_scan_t *scan, const char *name, uint32_t len) {
   sv_value_params_t *params = scan->data;
-  for (int i = 0; i < params->params->args.count && i < 64; i++) {
-    const sv_ast_t *param = params->params->args.items[i];
-    if (is_ident_str(name, len, param->str, param->len)) params->written |= 1ull << i;
+  for (int i = 0; i < ast_argc(params->params) && i < 64; i++) {
+    const sv_ast_t *param = ast_arg(params->params, i);
+    if (is_ident_str(name, len, ast_str(param), ast_len(param))) params->written |= 1ull << i;
   }
 }
 
@@ -119,11 +119,11 @@ bool param_captured_by_value(sv_compiler_t *c, int local) {
     const sv_ast_t *fn = c->value_params_node;
     sv_value_params_t params = {.params = fn};
     sv_write_scan_t scan = {.mark = value_params_mark, .data = &params, .arguments_poisons = !c->is_strict || c->args_mapped};
-    for (int i = 0; i < fn->args.count && i < 64; i++)
+    for (int i = 0; i < ast_argc(fn) && i < 64; i++)
       for (int j = 0; j < i; j++)
-        if (is_ident_str(fn->args.items[i]->str, fn->args.items[i]->len, fn->args.items[j]->str, fn->args.items[j]->len))
+        if (is_ident_str(ast_str(ast_arg(fn, i)), ast_len(ast_arg(fn, i)), ast_str(ast_arg(fn, j)), ast_len(ast_arg(fn, j))))
           params.written |= (1ull << i) | (1ull << j);
-    write_scan(&scan, fn->body);
+    write_scan_body(&scan, fn);
     c->value_params = scan.poisoned ? 0 : ~params.written;
     c->value_params_known = true;
   }
@@ -132,25 +132,25 @@ bool param_captured_by_value(sv_compiler_t *c, int local) {
 
 static void eval_params_literal(void *data, const sv_ast_t *program) {
   if (!program || program->type != N_PROGRAM) return;
-  for (int i = 0; i < program->args.count; i++) write_scan(data, program->args.items[i]);
+  for (int i = 0; i < ast_argc(program); i++) write_scan(data, ast_arg(program, i));
 }
 
 static void eval_params_eval(sv_write_scan_t *scan, const sv_ast_t *call) {
   sv_value_params_t *params = scan->data;
-  if (scan->nested) {
+  if (scan->flags & SV_WRITE_NESTED) {
     params->written = ~0ull;
     return;
   }
   
-  const sv_ast_t *source = call->args.count > 0 ? call->args.items[0] : NULL;
+  const sv_ast_t *source = ast_argc(call) > 0 ? ast_arg(call, 0) : NULL;
   if (source && source->type == N_STRING) eval_source_visit(params->c, source, eval_params_literal, scan);
 }
 
 uint64_t eval_written_params(sv_compiler_t *c, const sv_ast_t *fn) {
   sv_value_params_t params = {.params = fn, .c = c};
   sv_write_scan_t scan = {.mark = value_params_mark, .eval = eval_params_eval, .data = &params};
-  write_scan(&scan, fn->body);
-  return scan.poisoned || fn->args.count > 64 ? ~0ull : params.written;
+  write_scan_body(&scan, fn);
+  return scan.poisoned || ast_argc(fn) > 64 ? ~0ull : params.written;
 }
 
 static sv_write_count_t *write_count_slot(sv_write_count_t *table, uint32_t cap, const char *name, uint32_t len) {
@@ -181,7 +181,7 @@ static void write_counts_mark(sv_write_scan_t *scan, const char *name, uint32_t 
     *entry = (sv_write_count_t){.name = name, .len = len};
     scan->used++;
   }
-  entry->writes = scan->repeated || entry->writes ? 2 : 1;
+  entry->writes = (scan->flags & SV_WRITE_REPEATED) || entry->writes ? 2 : 1;
 }
 
 bool local_written_once(sv_compiler_t *c, int local) {
@@ -192,7 +192,7 @@ bool local_written_once(sv_compiler_t *c, int local) {
   if (!c->write_counts_known) {
     c->write_counts_known = true;
     sv_write_scan_t scan = {.mark = write_counts_mark, .data = c};
-    write_scan(&scan, c->write_scan_node->body);
+    write_scan_body(&scan, c->write_scan_node);
     if (scan.poisoned) { c->write_scan_node = NULL; return false; }
   }
   
@@ -204,7 +204,7 @@ bool local_written_once(sv_compiler_t *c, int local) {
 
 uint32_t class_public_field_count(sv_ast_t **fields, int count) {
   uint32_t found = 0;
-  for (int i = 0; i < count; i++) found += !is_private_name_node(fields[i]->left);
+  for (int i = 0; i < count; i++) found += !is_private_name_node(ast_left(fields[i]));
   return found;
 }
 

@@ -1543,7 +1543,7 @@ bool mir_emit_get_global_ic_fastpath(
     uint8_t *ip, jit_stale_exit_t *stale_exit,
     const jit_global_hoist_t *hoist) {
   if (!func || !func->ic_slots || !ip) return false;
-  sv_ic_entry_t *ic = sv_global_ic_slot_for_ip(func, ip);
+  sv_ic_entry_t *ic = sv_atom_ic_slot(js, func, ip);
   if (!ic) return false;
 
   MIR_label_t snapshot_done = NULL;

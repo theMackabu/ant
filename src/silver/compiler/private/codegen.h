@@ -61,7 +61,7 @@ bool template_has_valid_cooked_segments(const sv_ast_t *node);
 void mark_char_code_at_binding(sv_compiler_t *c, sv_ast_t *prop);
 bool reject_super_private(sv_compiler_t *c, const sv_ast_t *member);
 int resolve_local(sv_compiler_t *c, const char *name, uint32_t len);
-bool stmt_list_has_using_decl(sv_ast_list_t *list, bool *has_await_using);
+bool stmt_list_has_using_decl(const sv_ast_list_t *list, bool *has_await_using);
 int capture_field_local(sv_compiler_t *c, sv_compiler_t *owner, int local);
 int find_loop_label(const sv_compiler_t *c, const char *label, uint32_t label_len);
 
@@ -84,8 +84,8 @@ static inline void compile_static_property_key(sv_compiler_t *c, sv_ast_t *key) 
   }
 
   if (key->type == N_IDENT) {
-    if (is_quoted_ident_key(key)) emit_constant(c, sv_const_str(c, key->str + 1, key->len - 2));
-    else emit_constant(c, sv_const_str(c, key->str, key->len));
+    if (is_quoted_ident_key(key)) emit_constant(c, sv_const_str(c, ast_str(key) + 1, ast_len(key) - 2));
+    else emit_constant(c, sv_const_str(c, ast_str(key), ast_len(key)));
     return;
   }
 
@@ -98,23 +98,23 @@ static inline uint8_t private_method_kind(const sv_ast_t *m) {
 }
 
 static inline const sv_ast_t *field_static_key(const sv_ast_t *m) {
-  const sv_ast_t *key = m->left;
+  const sv_ast_t *key = ast_left(m);
   if ((m->flags & FN_COMPUTED) || !key) return NULL;
   return key->type == N_IDENT || key->type == N_STRING || key->type == N_NUMBER ? key : NULL;
 }
 
 static inline uint8_t field_define_flags(const sv_ast_t *m) {
-  bool named_late = !field_static_key(m) && node_needs_inferred_function_name(m->right);
+  bool named_late = !field_static_key(m) && node_needs_inferred_function_name(ast_right(m));
   return SV_DEFINE_METHOD_FIELD | (named_late ? SV_DEFINE_METHOD_SET_NAME : 0);
 }
 
 static inline void compile_field_initializer(sv_compiler_t *c, sv_ast_t *expr, const sv_ast_t *key) {
   char buf[SV_LITERAL_NUM_KEY_BUF_SIZE];
   if (key && key->type == N_NUMBER)
-    compile_expr_with_inferred_name(c, expr, buf, (uint32_t)literal_num_key(key->num, buf, sizeof(buf)));
-  else if (!key || !key->str) compile_expr(c, expr);
-  else if (key->type != N_STRING && is_quoted_ident_key(key)) compile_expr_with_inferred_name(c, expr, key->str + 1, key->len - 2);
-  else compile_expr_with_inferred_name(c, expr, key->str, key->len);
+    compile_expr_with_inferred_name(c, expr, buf, (uint32_t)literal_num_key(ast_numeric(key)->value, buf, sizeof(buf)));
+  else if (!key || !ast_str(key)) compile_expr(c, expr);
+  else if (key->type != N_STRING && is_quoted_ident_key(key)) compile_expr_with_inferred_name(c, expr, ast_str(key) + 1, ast_len(key) - 2);
+  else compile_expr_with_inferred_name(c, expr, ast_str(key), ast_len(key));
 }
 
 static inline sv_patch_list_t *optional_chain_take(sv_compiler_t *c) {

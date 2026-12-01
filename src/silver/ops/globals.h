@@ -1,11 +1,12 @@
 #pragma once
 
-#include "silver/engine.h"
 #include "errors.h"
-#include "protectors.h"
 #include "shapes.h"
 #include "eval_env.h"
-#include "modules/regex.h"
+#include "silver/engine.h"
+
+#include "protectors.h"    // IWYU pragma: keep
+#include "modules/regex.h" // IWYU pragma: keep
 
 bool sv_global_try_store_own_data(
   ant_t *js, ant_value_t obj, const char *interned, uint32_t len, ant_value_t val
@@ -114,13 +115,6 @@ static inline ant_value_t sv_env_delete(
   return sv_global_delete(js, str, len);
 }
 
-static inline sv_ic_entry_t *sv_global_ic_slot_for_ip(sv_func_t *func, uint8_t *ip) {
-  if (!func || !func->ic_slots || !ip) return NULL;
-  uint16_t ic_idx = sv_get_u16(ip + 5);
-  if (ic_idx == UINT16_MAX || ic_idx >= func->ic_count) return NULL;
-  return &func->ic_slots[ic_idx];
-}
-
 static inline ant_object_t *sv_global_obj_ptr(ant_value_t target) {
   if (!is_object_type(target)) return NULL;
   return js_obj_ptr(js_as_obj(target));
@@ -186,7 +180,7 @@ static inline ant_value_t sv_global_get_interned_ic(
   ant_t *js, const char *interned, sv_func_t *func, uint8_t *ip
 ) {
   ant_value_t out = Ant_Value_Undefined;
-  sv_ic_entry_t *ic = sv_global_ic_slot_for_ip(func, ip);
+  sv_ic_entry_t *ic = sv_atom_ic_slot(js, func, ip);
   if (sv_global_ic_try_get_hit(js, js->global, ic, interned, &out)) return out;
   return sv_global_get_interned_miss(js, interned, ic);
 }
@@ -357,7 +351,7 @@ static inline ant_value_t sv_op_put_eval_global(
   bool strict = sv_frame_is_strict(frame);
   ant_value_t result = env == js->global
     ? sv_global_put(js, a->str, a->len, val, strict)
-    : sv_eval_global_put_interned_ic(js, env, a->str, a->len, val, strict, sv_global_ic_slot_for_ip(func, ip));
+    : sv_eval_global_put_interned_ic(js, env, a->str, a->len, val, strict, sv_atom_ic_slot(js, func, ip));
   vm->sp--;
   return result;
 }
@@ -935,7 +929,7 @@ ant_value_t sv_eval_global_get_interned_ic(
   sv_func_t *func, uint8_t *ip, bool *found
 ) {
   ant_value_t out = Ant_Value_Undefined;
-  sv_ic_entry_t *ic = sv_global_ic_slot_for_ip(func, ip);
+  sv_ic_entry_t *ic = sv_atom_ic_slot(js, func, ip);
 
   bool hit = env != js->global
     ? sv_eval_env_ic_get(js, env, ic, &out)

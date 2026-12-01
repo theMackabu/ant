@@ -520,7 +520,7 @@ static bool jit_try_get_global_data(
     ant_t *js, sv_func_t *func, uint8_t *ip,
     const sv_atom_t *atom, ant_value_t *out) {
   if (!js || !func || !ip || !atom || !out) return false;
-  sv_ic_entry_t *ic = sv_global_ic_slot_for_ip(func, ip);
+  sv_ic_entry_t *ic = sv_atom_ic_slot(js, func, ip);
   return sv_global_ic_try_get_hit(js, js->global, ic, atom->str, out) ||
          sv_global_ic_try_fill_unshadowed(js, js->global, ic, atom->str, out);
 }

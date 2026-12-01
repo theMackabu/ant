@@ -89,8 +89,8 @@ sv_func_t *sv_compile(
 
   if (sv_compile_mode_is_eval(mode) && sv_program_has_syntax(program, SV_PROGRAM_SUSPEND)) {
     const sv_ast_t *offender = NULL;
-    for (int i = 0; i < program->args.count; i++)
-      if (ast_contains_direct_suspend(program->args.items[i], &offender)) break;
+    for (int i = 0; i < ast_argc(program); i++)
+      if (ast_contains_direct_suspend(ast_arg(program, i), &offender)) break;
 
     if (offender) {
       js_mkerr_typed(js, JS_ERR_SYNTAX,
@@ -104,7 +104,7 @@ sv_func_t *sv_compile(
   if (sv_debug_unlikely(SV_DEBUG_COMPILE)) fprintf(
     stderr, "[compile] start kind=program mode=%d len=%u body=%d strict=%d\n",
     (int)mode, (unsigned)source_len,
-    program->args.count, (program->flags & FN_PARSE_STRICT) != 0 ? 1 : 0
+    ast_argc(program), (program->flags & FN_PARSE_STRICT) != 0 ? 1 : 0
   );
   
   static const char *k_top_name_script = "<script>";
@@ -122,19 +122,17 @@ sv_func_t *sv_compile(
     default:                top_name = k_top_name_script; break;
   }
 
-  sv_ast_t top_fn;
-  memset(&top_fn, 0, sizeof(top_fn));
+  sv_ast_t *top_fn = sv_ast_new(js, N_FUNC);
+  if (!top_fn) return NULL;
+
+  ast_set_text(top_fn, top_name, (uint32_t)strlen(top_name));
+  top_fn->src_off = 0;
+  top_fn->src_end = (source_len > 0) ? (uint32_t)source_len : 0;
+  ast_set_body(top_fn, sv_ast_new(js, N_BLOCK));
+  *ast_args_mut(ast_body(top_fn)) = *ast_args(program);
+  top_fn->flags |= program->flags & (FN_SCOPE_FACTS | FN_DIRECT_EVAL | FN_OWN_YIELD);
   
-  top_fn.type = N_FUNC;
-  top_fn.str = top_name;
-  top_fn.len = (uint32_t)strlen(top_name);
-  top_fn.src_off = 0;
-  top_fn.src_end = (source_len > 0) ? (uint32_t)source_len : 0;
-  top_fn.body = sv_ast_new(js, N_BLOCK);
-  top_fn.body->args = program->args;
-  top_fn.flags |= program->flags & (FN_SCOPE_FACTS | FN_DIRECT_EVAL | FN_OWN_YIELD);
-  
-  if (sv_compile_mode_is_eval(mode) && program_uses_new_target(program)) top_fn.flags |= FN_USES_NEW_TARGET;
+  if (sv_compile_mode_is_eval(mode) && program_uses_new_target(program)) top_fn->flags |= FN_USES_NEW_TARGET;
 
   sv_code_unit_t *unit = sv_compile_mode_is_eval(mode) || mode == SV_COMPILE_REPL ? sv_code_unit_begin(js) : NULL;
   const char *text = copy_source_text(js, source, source_len);
@@ -150,7 +148,7 @@ sv_func_t *sv_compile(
   sv_compile_ctx_init_root(
     &root, js, js->filename, text,
     source_len, mode,
-    (program->flags & FN_PARSE_STRICT) != 0,  NULL
+    (program->flags & FN_PARSE_STRICT) != 0, NULL
   );
   root.type_seed = &type_seed;
   
@@ -169,7 +167,7 @@ sv_func_t *sv_compile(
   }
   
   root.line_table = sv_compile_ctx_build_line_table(root.source, source_len);
-  sv_func_t *func = compile_function_body(&root, &top_fn, mode);
+  sv_func_t *func = compile_function_body(&root, top_fn, mode);
   report_out_of_memory(js, &root);
   if (func && unit) {
     sv_func_metadata_t *metadata = sv_func_metadata(func);
@@ -180,7 +178,7 @@ sv_func_t *sv_compile(
       sv_compile_mode_is_eval(mode) && !root.eval_reads_arguments && unit->funcs == func && !func->unit_next &&
       (!metadata || !metadata->eval_var_count);
   }
-  sv_compile_ctx_free_line_table(root.line_table);
+  free(root.line_table);
   sv_code_unit_finish(unit);
   
   if (sv_debug_unlikely(SV_DEBUG_COMPILE)) fprintf(
@@ -229,7 +227,7 @@ sv_func_t *sv_compile_function(ant_t *js, const sv_function_parts_t *parts) {
   sv_func_t *func = compile_function_body(&root, func_node, SV_COMPILE_SCRIPT);
   report_out_of_memory(js, &root);
   
-  sv_compile_ctx_free_line_table(root.line_table);
+  free(root.line_table);
   sv_code_unit_finish(unit);
   parse_arena_rewind(js, parse_mark);
 
@@ -282,15 +280,16 @@ sv_func_t *sv_compile_function_with_params(
   static const char *k_top_name_async_function = "<async function>";
   const char *top_name = is_async ? k_top_name_async_function : k_top_name_function;
 
-  sv_ast_t top_fn;
-  memset(&top_fn, 0, sizeof(top_fn));
+  sv_ast_t *top_fn = sv_ast_new(js, N_FUNC);
+  if (!top_fn) {
+    parse_arena_rewind(js, parse_mark);
+    return NULL;
+  }
 
-  top_fn.type = N_FUNC;
-  top_fn.str = top_name;
-  top_fn.len = (uint32_t)strlen(top_name);
-  top_fn.src_off = 0;
-  top_fn.src_end = (body_len > 0) ? (uint32_t)body_len : 0;
-  if (is_async) top_fn.flags |= FN_ASYNC;
+  ast_set_text(top_fn, top_name, (uint32_t)strlen(top_name));
+  top_fn->src_off = 0;
+  top_fn->src_end = (body_len > 0) ? (uint32_t)body_len : 0;
+  if (is_async) top_fn->flags |= FN_ASYNC;
 
   for (int i = 0; i < param_count; i++) {
     const char *name = (params && params[i].name) ? params[i].name : "";
@@ -305,19 +304,18 @@ sv_func_t *sv_compile_function_with_params(
       return NULL;
     }
 
-    ident->str = name;
-    ident->len = (uint32_t)name_len;
-    sv_ast_list_push(js, &top_fn.args, ident);
+    ast_set_text(ident, name, (uint32_t)name_len);
+    sv_ast_list_push(js, ast_args_mut(top_fn), ident);
   }
 
-  top_fn.body = sv_ast_new(js, N_BLOCK);
-  if (!top_fn.body) {
+  ast_set_body(top_fn, sv_ast_new(js, N_BLOCK));
+  if (!ast_body(top_fn)) {
     parse_arena_rewind(js, parse_mark);
     return NULL;
   }
   
-  top_fn.body->args = program->args;
-  top_fn.flags |= program->flags & (FN_SCOPE_FACTS | FN_DIRECT_EVAL | FN_OWN_YIELD | FN_USES_ARGS);
+  *ast_args_mut(ast_body(top_fn)) = *ast_args(program);
+  top_fn->flags |= program->flags & (FN_SCOPE_FACTS | FN_DIRECT_EVAL | FN_OWN_YIELD | FN_USES_ARGS);
   const char *text = copy_source_text(js, body, (ant_offset_t)body_len);
   if (!text && body && body_len > 0) {
     parse_arena_rewind(js, parse_mark);
@@ -336,11 +334,11 @@ sv_func_t *sv_compile_function_with_params(
   
   root.allows_new_target = true;
   root.line_table = sv_compile_ctx_build_line_table(root.source, (ant_offset_t)body_len);
-  if ((top_fn.flags & FN_DIRECT_EVAL) && ast_literal_eval_mentions_arguments(&root, top_fn.body)) top_fn.flags |= FN_USES_ARGS;
-  sv_func_t *func = compile_function_body(&root, &top_fn, SV_COMPILE_SCRIPT);
+  if ((top_fn->flags & FN_DIRECT_EVAL) && ast_literal_eval_mentions_arguments(&root, ast_body(top_fn))) top_fn->flags |= FN_USES_ARGS;
+  sv_func_t *func = compile_function_body(&root, top_fn, SV_COMPILE_SCRIPT);
   report_out_of_memory(js, &root);
   
-  sv_compile_ctx_free_line_table(root.line_table);
+  free(root.line_table);
   parse_arena_rewind(js, parse_mark);
   
   if (sv_debug_unlikely(SV_DEBUG_COMPILE)) fprintf(

@@ -231,15 +231,6 @@ void jit_emit_bindings(jit_compile_t *c) {
 
     case OP_CLOSE_UPVAL: {
       uint16_t idx = sv_get_u16(c->ip + 1);
-      if (c->has_captures && c->n_locals > 0 && c->r_lbuf) {
-        for (int i = 0; i < c->n_locals; i++)
-          if (c->captured_locals[i])
-            MIR_append_insn(c->ctx, c->jit_func,
-                            MIR_new_insn(c->ctx, MIR_MOV,
-                                         MIR_new_mem_op(c->ctx, MIR_T_I64,
-                                                        (MIR_disp_t)(i * (int)sizeof(ant_value_t)), c->r_lbuf, 0, 1),
-                                         MIR_new_reg_op(c->ctx, c->local_regs[i])));
-      }
       if (c->has_captured_params && idx < (uint16_t)c->param_count)
         mir_emit_close_marked_slots(c->ctx, c->jit_func,
                                     c->close_upval_proto, c->imp_close_upval,
@@ -394,15 +385,11 @@ void jit_emit_bindings(jit_compile_t *c) {
           child_slot_count = c->param_count;
           break;
         case JIT_CHILD_LOCAL_ONLY:
-          mir_emit_spill_child_captured_locals(
-              c->ctx, c->jit_func, c->func, child, c->local_regs, c->n_locals, c->r_lbuf);
           r_child_slots = c->r_lbuf;
           child_slot_base = c->param_count;
           child_slot_count = c->n_locals;
           break;
         case JIT_CHILD_MIXED:
-          mir_emit_spill_child_captured_locals(
-              c->ctx, c->jit_func, c->func, child, c->local_regs, c->n_locals, c->r_lbuf);
           r_child_slots = c->r_slotbuf;
           child_slot_count = c->slotbuf_count;
           break;
