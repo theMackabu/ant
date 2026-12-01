@@ -223,7 +223,7 @@ bool ast_references_new_target(const sv_ast_t *node);
 bool ast_contains_lexical_new_target(const sv_ast_t *node);
 typedef bool (*sv_ast_binding_visitor_t)(const sv_ast_t *binding, void *data);
 
-bool sv_ast_each_binding(const sv_ast_t *pattern, sv_ast_binding_visitor_t visit, void *data);
+bool sv_ast_each_nested_binding(const sv_ast_t *pattern, sv_ast_binding_visitor_t visit, void *data);
 bool ast_pattern_binds_name(const sv_ast_t *pattern, const char *name, uint32_t len);
 bool ast_pattern_binds(const sv_ast_t *node, const char *name);
 bool ast_arguments_length_only(const sv_ast_t *node, bool write, bool arrow);
@@ -271,6 +271,11 @@ static inline unsigned sv_ast_child_write_flags(const sv_ast_t *node, const sv_a
 
 static inline bool is_private_name_node(const sv_ast_t *node) {
   return node && node->type == N_IDENT && ast_str(node) && ast_len(node) > 0 && ast_str(node)[0] == '#';
+}
+
+static inline bool sv_ast_each_binding(const sv_ast_t *pattern, sv_ast_binding_visitor_t visit, void *data) {
+  if (pattern && pattern->type == N_IDENT) return visit(pattern, data);
+  return sv_ast_each_nested_binding(pattern, visit, data);
 }
 
 static inline bool ast_is_ident(const sv_ast_t *node, const char *name, uint32_t len) {

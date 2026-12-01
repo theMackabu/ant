@@ -97,13 +97,13 @@ bool sv_ast_can_be_expression_statement(const sv_ast_t *node) {
   return node->type < N__COUNT && sv_ast_layouts[node->type].expression;
 }
 
-bool sv_ast_each_binding(const sv_ast_t *pattern, sv_ast_binding_visitor_t visit, void *data) {
+bool sv_ast_each_nested_binding(const sv_ast_t *pattern, sv_ast_binding_visitor_t visit, void *data) {
   if (!pattern) return true;
   switch (pattern->type) {
     case N_IDENT: return visit(pattern, data);
     case N_ASSIGN: case N_ASSIGN_PAT: return sv_ast_each_binding(ast_left(pattern), visit, data);
     case N_REST: case N_SPREAD: case N_PROPERTY: return sv_ast_each_binding(ast_right(pattern), visit, data);
-    
+
     case N_ARRAY: case N_OBJECT:
       for (int i = 0; i < ast_argc(pattern); i++)
         if (!sv_ast_each_binding(ast_arg(pattern, i), visit, data)) return false;
