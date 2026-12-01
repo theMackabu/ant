@@ -1,22 +1,25 @@
-#include "esm/commonjs.h"
-#include "cfunc.h"
-#include "esm/loader.h"
-#include "loader_internal.h"
-#include "modules/module.h"
-#include "gc/roots.h"
-#include "esm/library.h"
-#include "gc/strings.h"
-#include "shapes.h"
+#include <string.h>
+#include <stdlib.h>
 
+#include "cfunc.h"
 #include "internal.h"
 #include "reactor.h"
 #include "errors.h"
+#include "shapes.h"
 
+#include "gc/roots.h"
+#include "gc/strings.h"
+
+#include "esm/loader.h"
+#include "esm/library.h"
+#include "esm/commonjs.h"
+
+#include "loader_internal.h"
+#include "modules/module.h"
+
+#include "silver/vm.h"
 #include "silver/compiler.h"
 #include "silver/engine.h"
-
-#include <string.h>
-#include <stdlib.h>
 
 static bool esm_require_cache_own(ant_t *js, ant_value_t ctor, ant_value_t *out) {
   ant_value_t obj = vtype(ctor) == kTypeFunction ? js_func_obj(ctor) : ctor;

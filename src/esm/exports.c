@@ -1,9 +1,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "esm/exports.h"
 #include "internal.h"
 #include "shapes.h"
+#include "esm/exports.h"
 #include "silver/engine.h"
 
 typedef struct {
@@ -36,51 +36,20 @@ static int export_name_compare(const void *left, const void *right) {
   return order ? order : (a->len > b->len) - (a->len < b->len);
 }
 
-static void collect_binding_names(export_names_t *names, sv_ast_t *pat) {
-  if (!pat) return;
-
-  static const void *dispatch[N__COUNT] = {
-    [N_IDENT]      = &&l_ident,
-    [N_ASSIGN_PAT] = &&l_left,
-    [N_REST]       = &&l_right,
-    [N_SPREAD]     = &&l_right,
-    [N_ARRAY]      = &&l_list,
-    [N_ARRAY_PAT]  = &&l_list,
-    [N_OBJECT]     = &&l_props,
-    [N_OBJECT_PAT] = &&l_props,
-  };
-
-  if ((unsigned)pat->type < N__COUNT && dispatch[pat->type])
-    goto *dispatch[pat->type];
-  return;
-
-  l_ident:
-    export_names_add(names, pat->str, pat->len);
-    return;
-  l_left:
-    collect_binding_names(names, pat->left);
-    return;
-  l_right:
-    collect_binding_names(names, pat->right);
-    return;
-  l_list:
-    for (int i = 0; i < pat->args.count; i++)
-      collect_binding_names(names, pat->args.items[i]);
-    return;
-  l_props:
-    for (int i = 0; i < pat->args.count; i++) {
-      sv_ast_t *p = pat->args.items[i];
-      if (!p) continue;
-      collect_binding_names(names, p->type == N_PROPERTY ? p->right : p);
-    }
-    return;
+static bool collect_binding_name(const sv_ast_t *binding, void *names) {
+  export_names_add(names, ast_str(binding), ast_len(binding));
+  return true;
 }
 
-static void collect_spec_names(export_names_t *names, sv_ast_list_t *specs) {
+static void collect_binding_names(export_names_t *names, sv_ast_t *pat) {
+  sv_ast_each_binding(pat, collect_binding_name, names);
+}
+
+static void collect_spec_names(export_names_t *names, const sv_ast_list_t *specs) {
 for (int i = 0; i < specs->count; i++) {
   sv_ast_t *spec = specs->items[i];
-  if (spec && spec->type == N_IMPORT_SPEC && spec->right && spec->right->type == N_IDENT)
-    export_names_add(names, spec->right->str, spec->right->len);
+  if (spec && spec->type == N_IMPORT_SPEC && ast_right(spec) && ast_right(spec)->type == N_IDENT)
+    export_names_add(names, ast_str(ast_right(spec)), ast_len(ast_right(spec)));
 }}
 
 static void predeclare_decl(export_names_t *names, sv_ast_t *decl) {
@@ -95,15 +64,15 @@ static void predeclare_decl(export_names_t *names, sv_ast_t *decl) {
   return;
 
   l_var:
-    for (int i = 0; i < decl->args.count; i++) {
-      sv_ast_t *var = decl->args.items[i];
+    for (int i = 0; i < ast_argc(decl); i++) {
+      sv_ast_t *var = ast_arg(decl, i);
       if (var && var->type == N_VARDECL)
-        collect_binding_names(names, var->left);
+        collect_binding_names(names, ast_left(var));
     }
     return;
   l_named:
-    if (decl->str && decl->len > 0)
-      export_names_add(names, decl->str, decl->len);
+    if (ast_str(decl) && ast_len(decl) > 0)
+      export_names_add(names, ast_str(decl), ast_len(decl));
     return;
 }
 
@@ -111,14 +80,14 @@ void esm_predeclare_exports(ant_t *js, sv_ast_t *program, ant_value_t ns) {
   if (!program || !is_object_type(ns)) return;
   export_names_t names = {0};
 
-  for (int i = 0; i < program->args.count; i++) {
-    sv_ast_t *stmt = program->args.items[i];
+  for (int i = 0; i < ast_argc(program); i++) {
+    sv_ast_t *stmt = ast_arg(program, i);
     if (!stmt || stmt->type != N_EXPORT) continue;
     uint32_t f = stmt->flags;
 
     if (f & EX_DEFAULT) export_names_add(&names, "default", 7);
-    else if ((f & EX_DECL) && stmt->left) predeclare_decl(&names, stmt->left);
-    else if ((f & EX_NAMED) || ((f & EX_STAR) && (f & EX_NAMESPACE))) collect_spec_names(&names, &stmt->args);
+    else if ((f & EX_DECL) && ast_left(stmt)) predeclare_decl(&names, ast_left(stmt));
+    else if ((f & EX_NAMED) || ((f & EX_STAR) && (f & EX_NAMESPACE))) collect_spec_names(&names, ast_args(stmt));
   }
 
   if (names.count > 1) qsort(names.items, (size_t)names.count, sizeof(*names.items), export_name_compare);

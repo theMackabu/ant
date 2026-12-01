@@ -7,13 +7,13 @@ static bool is_tail_callable(sv_compiler_t *c, sv_ast_t *node) {
   if (node->type != N_CALL) return false;
   if (call_has_spread_arg(node)) return false;
   
-  sv_ast_t *callee = node->left;
+  sv_ast_t *callee = ast_left(node);
   if (callee->type == N_OPTIONAL || sv_node_has_optional_base(callee)) return false;
-  if (callee->type == N_MEMBER && sv_node_has_optional_base(callee->left)) return false;
+  if (callee->type == N_MEMBER && sv_node_has_optional_base(ast_left(callee))) return false;
   if (
     callee->type == N_IDENT && 
-    ((callee->len == 5 && memcmp(callee->str, "super", 5) == 0) ||
-     (callee->len == 4 && memcmp(callee->str, "eval", 4) == 0))
+    ((ast_len(callee) == 5 && memcmp(ast_str(callee), "super", 5) == 0) ||
+     (ast_len(callee) == 4 && memcmp(ast_str(callee), "eval", 4) == 0))
   ) return false;
   
   return true;
@@ -173,12 +173,12 @@ void emit_return_from_stack(sv_compiler_t *c) {
 }
 
 static void compile_tail_call(sv_compiler_t *c, sv_ast_t *node) {
-  sv_ast_t *callee = node->left;
+  sv_ast_t *callee = ast_left(node);
 
   sv_call_kind_t kind = compile_call_setup_non_optional(c, callee);
-  int argc = node->args.count;
+  int argc = ast_argc(node);
   for (int i = 0; i < argc; i++)
-    compile_expr(c, node->args.items[i]);
+    compile_expr(c, ast_arg(node, i));
 
   emit_close_upvals(c);
   emit_call_srcpos(c, node);
@@ -196,16 +196,16 @@ static bool can_tail_await(sv_compiler_t *c) {
 
 void compile_tail_return_expr(sv_compiler_t *c, sv_ast_t *expr) {
   if (expr->type == N_TERNARY) {
-    compile_truthy_test_expr(c, expr->cond);
+    compile_truthy_test_expr(c, ast_cond(expr));
     int else_jump = emit_jump(c, OP_JMP_FALSE);
-    compile_tail_return_expr(c, expr->left);
+    compile_tail_return_expr(c, ast_left(expr));
     patch_jump(c, else_jump);
-    compile_tail_return_expr(c, expr->right);
+    compile_tail_return_expr(c, ast_right(expr));
     return;
   }
 
   if (expr->type == N_AWAIT && can_tail_await(c)) {
-    compile_expr(c, expr->right);
+    compile_expr(c, ast_right(expr));
     emit_close_upvals(c);
     emit_op(c, OP_AWAIT_RETURN);
     return;
@@ -225,7 +225,7 @@ void compile_tail_return_expr(sv_compiler_t *c, sv_ast_t *expr) {
   emit_return_from_stack(c);
 }
 
-void compile_stmts(sv_compiler_t *c, sv_ast_list_t *list) {
+void compile_stmts(sv_compiler_t *c, const sv_ast_list_t *list) {
   for (int i = 0; i < list->count; i++) compile_stmt(c, list->items[i]);
 }
 
@@ -234,21 +234,21 @@ void compile_body_block(
   sv_ast_t *body,
   bool skip_static_declarations
 ) {
-  for (int i = 0; i < body->args.count; i++) {
-    sv_ast_t *stmt = body->args.items[i];
+  for (int i = 0; i < ast_argc(body); i++) {
+    sv_ast_t *stmt = ast_arg(body, i);
     if (skip_static_declarations && module_stmt_is_static_declaration(stmt)) continue;
     compile_stmt(c, stmt);
     if (stmt == c->this_bound_stmt) c->this_bound = true;
   }
 }
 
-bool stmt_list_has_using_decl(sv_ast_list_t *list, bool *has_await_using) {
+bool stmt_list_has_using_decl(const sv_ast_list_t *list, bool *has_await_using) {
   bool found = false;
   for (int i = 0; i < list->count; i++) {
     sv_ast_t *node = list->items[i];
     if (!node) continue;
     
-    sv_ast_t *decl = (node->type == N_EXPORT) ? node->left : node;
+    sv_ast_t *decl = (node->type == N_EXPORT) ? ast_left(node) : node;
     if (!decl || decl->type != N_VAR) continue;
     
     if (decl->var_kind == SV_VAR_USING || decl->var_kind == SV_VAR_AWAIT_USING) {
@@ -306,15 +306,15 @@ void push_using_cleanup(
 
 static void compile_block_with_using(sv_compiler_t *c, sv_ast_t *node) {
   bool has_await_using = false;
-  bool has_using = stmt_list_has_using_decl(&node->args, &has_await_using);
+  bool has_using = stmt_list_has_using_decl(ast_args(node), &has_await_using);
 
   begin_scope(c);
-  check_statement_list_declarations(c, &node->args, true, NULL, false);
-  hoist_lexical_decls(c, &node->args);
-  hoist_func_decls(c, &node->args);
+  check_statement_list_declarations(c, ast_args(node), true, NULL, false);
+  hoist_lexical_decls(c, ast_args(node));
+  hoist_func_decls(c, ast_args(node));
 
   if (!has_using) {
-    compile_stmts(c, &node->args);
+    compile_stmts(c, ast_args(node));
     end_scope(c);
     return;
   }
@@ -336,7 +336,7 @@ static void compile_block_with_using(sv_compiler_t *c, sv_ast_t *node) {
   int try_jump = emit_jump(c, OP_TRY_PUSH);
   unwind_push(c, UNW_TRY_CATCH);
   
-  compile_stmts(c, &node->args);
+  compile_stmts(c, ast_args(node));
   emit_op(c, OP_TRY_POP);
   unwind_pop(c);
   c->try_depth--;
@@ -418,7 +418,7 @@ void compile_stmt(sv_compiler_t *c, sv_ast_t *node) {
 
     case N_RETURN:
       if (derived_return_needs_check(c)) {
-        if (node->right) compile_expr(c, node->right);
+        if (ast_right(node)) compile_expr(c, ast_right(node));
         else emit_op(c, OP_UNDEF);
         if (c->derived_return_local >= 0 && unwinding_runs_finally(c)) {
           emit_put_local(c, c->derived_return_local);
@@ -427,8 +427,8 @@ void compile_stmt(sv_compiler_t *c, sv_ast_t *node) {
           emit_derived_return_check(c);
           emit_return_from_stack(c);
         }
-      } else if (node->right) {
-        compile_tail_return_expr(c, node->right);
+      } else if (ast_right(node)) {
+        compile_tail_return_expr(c, ast_right(node));
       } else {
         emit_op(c, OP_UNDEF);
         emit_return_from_stack(c);
@@ -436,7 +436,7 @@ void compile_stmt(sv_compiler_t *c, sv_ast_t *node) {
       break;
 
     case N_THROW:
-      compile_expr(c, node->right);
+      compile_expr(c, ast_right(node));
       emit_op(c, OP_THROW);
       break;
 
@@ -467,7 +467,7 @@ void compile_stmt(sv_compiler_t *c, sv_ast_t *node) {
       break;
 
     case N_FUNC:
-      if (node->str && !(node->flags & (FN_ARROW | FN_PAREN))) break;
+      if (ast_str(node) && !(node->flags & (FN_ARROW | FN_PAREN))) break;
       compile_expr(c, node);
       emit_set_completion_from_stack(c);
       break;
@@ -480,7 +480,7 @@ void compile_stmt(sv_compiler_t *c, sv_ast_t *node) {
 
     case N_WITH: {
       emit_set_completion_undefined(c);
-      compile_expr(c, node->left);
+      compile_expr(c, ast_left(node));
       emit_op(c, OP_TO_OBJECT);
       
       begin_scope(c);
@@ -489,7 +489,7 @@ void compile_stmt(sv_compiler_t *c, sv_ast_t *node) {
       
       bool pushed = push_with_scope(c, (sv_with_scope_t){ .local = local, .depth = c->scope_depth, .block_depth = c->scope_depth });
       
-      compile_stmt(c, node->body);
+      compile_stmt(c, ast_body(node));
       if (pushed) c->with_depth--;
       c->eval_scope_shareable = false;
       end_scope(c);
@@ -514,50 +514,50 @@ void compile_var_decl(sv_compiler_t *c, sv_ast_t *node) {
   bool is_const = (kind == SV_VAR_CONST || is_using);
   bool global_lexical = !is_using && kind != SV_VAR_VAR && is_repl_top_level(c);
 
-  for (int i = 0; i < node->args.count; i++) {
-    sv_ast_t *decl = node->args.items[i];
+  for (int i = 0; i < ast_argc(node); i++) {
+    sv_ast_t *decl = ast_arg(node, i);
     if (decl->type != N_VARDECL) continue;
-    sv_ast_t *target = decl->left;
+    sv_ast_t *target = ast_left(decl);
 
     if (global_lexical && target->type == N_IDENT) {
-      if (decl->right)
-        compile_expr_with_inferred_name(c, decl->right, target->str, target->len);
+      if (ast_right(decl))
+        compile_expr_with_inferred_name(c, ast_right(decl), ast_str(target), ast_len(target));
       else emit_op(c, OP_UNDEF);
-      emit_atom_op(c, OP_INIT_GLOBAL_LEX, target->str, target->len);
+      emit_atom_op(c, OP_INIT_GLOBAL_LEX, ast_str(target), ast_len(target));
     } else if (kind == SV_VAR_VAR) {
-      if (decl->right) {
+      if (ast_right(decl)) {
         if (target->type == N_IDENT)
-          compile_expr_with_inferred_name(c, decl->right, target->str, target->len);
-        else compile_expr(c, decl->right);
+          compile_expr_with_inferred_name(c, ast_right(decl), ast_str(target), ast_len(target));
+        else compile_expr(c, ast_right(decl));
         if (target->type == N_IDENT) {
-          int idx = resolve_local(c, target->str, target->len);
-          if (idx >= 0 && c->locals[idx].depth != -1 && !local_with_shadowed(c, target->str, target->len)) {
+          int idx = resolve_local(c, ast_str(target), ast_len(target));
+          if (idx >= 0 && c->locals[idx].depth != -1 && !local_with_shadowed(c, ast_str(target), ast_len(target))) {
             int dep_base = c->types->dep_count;
-            emit_put_local_typed(c, idx, infer_expr_type(c, decl->right), dep_base);
+            emit_put_local_typed(c, idx, infer_expr_type(c, ast_right(decl)), dep_base);
             c->types->dep_count = dep_base;
           } else compile_lhs_set(c, target, false);
         } else compile_lhs_set(c, target, false);
       }
     } else {
-      int spill = target->type == N_IDENT ? resolve_spill(c, target->str, target->len) : -1;
+      int spill = target->type == N_IDENT ? resolve_spill(c, ast_str(target), ast_len(target)) : -1;
       if (spill >= 0 && c->spills[spill].depth == c->scope_depth) {
-        if (decl->right) compile_expr_with_inferred_name(c, decl->right, target->str, target->len);
+        if (ast_right(decl)) compile_expr_with_inferred_name(c, ast_right(decl), ast_str(target), ast_len(target));
         else emit_op(c, OP_UNDEF);
         emit_spill_define(c, spill);
       } else if (target->type == N_IDENT) {
-        int idx = ensure_local_at_depth(c, target->str, target->len, is_const, c->scope_depth);
+        int idx = ensure_local_at_depth(c, ast_str(target), ast_len(target), is_const, c->scope_depth);
         if (!(c->locals[idx].eval_flags & SV_EVAL_BIND_LEXICAL)) c->eval_scope_shareable = false;
         c->locals[idx].eval_flags |= SV_EVAL_BIND_LEXICAL;
         uint8_t init_type = SV_TI_UNKNOWN;
         int dep_base = c->types->dep_count;
-        if (decl->right) {
-          compile_expr_with_inferred_name(c, decl->right, target->str, target->len);
-          init_type = infer_expr_type(c, decl->right);
+        if (ast_right(decl)) {
+          compile_expr_with_inferred_name(c, ast_right(decl), ast_str(target), ast_len(target));
+          init_type = infer_expr_type(c, ast_right(decl));
         } else if (!is_const) {
           emit_op(c, OP_UNDEF);
           init_type = SV_TI_UNDEF;
         }
-        if (decl->right || !is_const) {
+        if (ast_right(decl) || !is_const) {
           emit_put_local_typed(c, idx, init_type, dep_base);
           c->types->dep_count = dep_base;
           c->locals[idx].is_tdz = false;
@@ -575,8 +575,8 @@ void compile_var_decl(sv_compiler_t *c, sv_ast_t *node) {
           }
         }
       } else {
-        if (decl->right) {
-          compile_expr(c, decl->right);
+        if (ast_right(decl)) {
+          compile_expr(c, ast_right(decl));
           compile_destructure_binding(c, target, kind);
           emit_op(c, OP_POP);
         }
@@ -599,26 +599,26 @@ static bool fold_static_typeof_compare(
 
   sv_ast_t *typeof_node = NULL;
   sv_ast_t *str_node = NULL;
-  if (cond->left && cond->left->type == N_TYPEOF &&
-      cond->right && cond->right->type == N_STRING) {
-    typeof_node = cond->left;
-    str_node = cond->right;
-  } else if (cond->right && cond->right->type == N_TYPEOF &&
-             cond->left && cond->left->type == N_STRING) {
-    typeof_node = cond->right;
-    str_node = cond->left;
+  if (ast_left(cond) && ast_left(cond)->type == N_TYPEOF &&
+      ast_right(cond) && ast_right(cond)->type == N_STRING) {
+    typeof_node = ast_left(cond);
+    str_node = ast_right(cond);
+  } else if (ast_right(cond) && ast_right(cond)->type == N_TYPEOF &&
+             ast_left(cond) && ast_left(cond)->type == N_STRING) {
+    typeof_node = ast_right(cond);
+    str_node = ast_left(cond);
   } else return false;
 
-  if (!typeof_node->right || typeof_node->right->type != N_IDENT) return false;
-  sv_ast_t *ident = typeof_node->right;
-  int local = resolve_local(c, ident->str, ident->len);
+  if (!ast_right(typeof_node) || ast_right(typeof_node)->type != N_IDENT) return false;
+  sv_ast_t *ident = ast_right(typeof_node);
+  int local = resolve_local(c, ast_str(ident), ast_len(ident));
   if (local < 0) return false;
   if (c->with_depth > 0 || !c->locals[local].is_const || c->locals[local].type_derived) return false;
   const char *known = typeof_name_for_type(get_local_inferred_type(c, local));
   if (!known) return false;
 
-  bool is_equal = (strlen(known) == str_node->len &&
-                   memcmp(known, str_node->str, str_node->len) == 0);
+  bool is_equal = (strlen(known) == ast_len(str_node) &&
+                   memcmp(known, ast_str(str_node), ast_len(str_node)) == 0);
   bool truth = (cond->op == TOK_SEQ || cond->op == TOK_EQ) ? is_equal : !is_equal;
   *out_truth = truth;
   return true;
@@ -628,22 +628,22 @@ void compile_if(sv_compiler_t *c, sv_ast_t *node) {
   emit_set_completion_undefined(c);
 
   bool folded_truth = false;
-  if (fold_static_typeof_compare(c, node->cond, &folded_truth)) {
-    if (folded_truth) compile_stmt(c, node->left);
-    else if (node->right) compile_stmt(c, node->right);
+  if (fold_static_typeof_compare(c, ast_cond(node), &folded_truth)) {
+    if (folded_truth) compile_stmt(c, ast_left(node));
+    else if (ast_right(node)) compile_stmt(c, ast_right(node));
     return;
   }
 
-  compile_truthy_test_expr(c, node->cond);
+  compile_truthy_test_expr(c, ast_cond(node));
   bool checked = c->this_checked;
   int else_jump = emit_jump(c, OP_JMP_FALSE);
-  compile_stmt_region(c, node->left);
-  if (node->right) {
+  compile_stmt_region(c, ast_left(node));
+  if (ast_right(node)) {
     bool then_checked = c->this_checked;
     int end_jump = emit_jump(c, OP_JMP);
     patch_jump(c, else_jump);
     c->this_checked = checked;
-    compile_stmt_region(c, node->right);
+    compile_stmt_region(c, ast_right(node));
     checked = then_checked && c->this_checked;
     patch_jump(c, end_jump);
   } else {
@@ -658,9 +658,9 @@ void compile_while(sv_compiler_t *c, sv_ast_t *node) {
   int loop_start = c->code_len;
   push_loop(c, loop_start, NULL, 0, SV_LOOP_ITERATION);
 
-  compile_truthy_test_expr(c, node->cond);
+  compile_truthy_test_expr(c, ast_cond(node));
   int exit_jump = emit_jump(c, OP_JMP_FALSE);
-  compile_stmt_region(c, node->body);
+  compile_stmt_region(c, ast_body(node));
 
   sv_loop_t *loop = loop_top(c);
   for (int i = 0; i < loop->continues.count; i++)
@@ -681,19 +681,19 @@ static void compile_finally_block(sv_compiler_t *c, sv_ast_t *finally_body) {
 }
 
 static void compile_catch_body(sv_compiler_t *c, sv_ast_t *node) {
-  check_catch_declarations(c, node->catch_param, node->catch_body);
+  check_catch_declarations(c, ast_catch_param(node), ast_catch_body(node));
   begin_scope(c);
-  if (node->catch_param && node->catch_param->type == N_IDENT) {
-    int loc = add_local(c, node->catch_param->str, node->catch_param->len, false, c->scope_depth);
+  if (ast_catch_param(node) && ast_catch_param(node)->type == N_IDENT) {
+    int loc = add_local(c, ast_str(ast_catch_param(node)), ast_len(ast_catch_param(node)), false, c->scope_depth);
     if (!(c->locals[loc].eval_flags & SV_EVAL_BIND_CATCH)) c->eval_scope_shareable = false;
     c->locals[loc].eval_flags |= SV_EVAL_BIND_CATCH;
     emit_put_local(c, loc);
-  } else if (node->catch_param && is_destructure_pattern_node(node->catch_param)) {
-    compile_destructure_binding(c, node->catch_param, SV_VAR_LET);
+  } else if (ast_catch_param(node) && is_destructure_pattern_node(ast_catch_param(node))) {
+    compile_destructure_binding(c, ast_catch_param(node), SV_VAR_LET);
     emit_op(c, OP_POP);
   } else emit_op(c, OP_POP);  
   
-  compile_stmt_region(c, node->catch_body);
+  compile_stmt_region(c, ast_catch_body(node));
   end_scope(c);
 }
 
@@ -707,8 +707,8 @@ void compile_try(sv_compiler_t *c, sv_ast_t *node) {
   int outer_close_floor = c->handler_close_floor;
   c->handler_close_floor = 0;
 
-  bool has_catch = (node->catch_body != NULL);
-  bool has_finally = (node->finally_body != NULL);
+  bool has_catch = (ast_catch_body(node) != NULL);
+  bool has_finally = (ast_finally_body(node) != NULL);
 
   c->try_depth++;
   int try_jump = emit_jump(c, has_finally ? OP_TRY_PUSH_FINALLY : OP_TRY_PUSH);
@@ -718,7 +718,7 @@ void compile_try(sv_compiler_t *c, sv_ast_t *node) {
     c->try_depth++;
     int inner_jump = emit_jump(c, OP_TRY_PUSH);
     unwind_push(c, UNW_TRY_CATCH);
-    compile_stmt_region(c, node->body);
+    compile_stmt_region(c, ast_body(node));
 
     emit_op(c, OP_TRY_POP);
     unwind_pop(c);
@@ -732,7 +732,7 @@ void compile_try(sv_compiler_t *c, sv_ast_t *node) {
     patch_jump(c, catch_tag);
     patch_jump(c, inner_end);
     c->try_depth--;
-  } else compile_stmt_region(c, node->body);
+  } else compile_stmt_region(c, ast_body(node));
 
   emit_op(c, OP_TRY_POP);
   unwind_pop(c);
@@ -760,39 +760,39 @@ void compile_try(sv_compiler_t *c, sv_ast_t *node) {
   patch_jump(c, to_finally_from_try);
   patch_jump(c, to_finally_from_throw);
   
-  compile_finally_block(c, node->finally_body);
+  compile_finally_block(c, ast_finally_body(node));
   c->try_depth--;
   merge_handler_close_floor(c, outer_close_floor);
 }
 
 // TODO: cleanup, reduce nesting
 static void hoist_switch_func_decls(sv_compiler_t *c, sv_ast_t *node) {
-  for (int i = 0; i < node->args.count; i++) {
-    sv_ast_t *cas = node->args.items[i];
-    for (int j = 0; cas && j < cas->args.count; j++) {
-      sv_ast_t *stmt = cas->args.items[j];
+  for (int i = 0; i < ast_argc(node); i++) {
+    sv_ast_t *cas = ast_arg(node, i);
+    for (int j = 0; cas && j < ast_argc(cas); j++) {
+      sv_ast_t *stmt = ast_arg(cas, j);
       if (!stmt) continue;
-      if (stmt->type == N_FUNC && stmt->str && !(stmt->flags & (FN_ARROW | FN_PAREN))) {
-        int local = ensure_local_at_depth(c, stmt->str, stmt->len, false, c->scope_depth);
+      if (stmt->type == N_FUNC && ast_str(stmt) && !(stmt->flags & (FN_ARROW | FN_PAREN))) {
+        int local = ensure_local_at_depth(c, ast_str(stmt), ast_len(stmt), false, c->scope_depth);
         if (!(c->locals[local].eval_flags & SV_EVAL_BIND_LEXICAL)) c->eval_scope_shareable = false;
         c->locals[local].eval_flags |= SV_EVAL_BIND_LEXICAL;
       } else if (!c->is_strict && (stmt->type == N_IF || stmt->type == N_LABEL)) {
         sv_ast_list_t funcs = {0};
         annex_b_collect_funcs(c->js, stmt, &funcs);
         for (int k = 0; k < funcs.count; k++)
-          if (resolve_local(c, funcs.items[k]->str, funcs.items[k]->len) == -1)
-            add_local(c, funcs.items[k]->str, funcs.items[k]->len, false, c->scope_depth);
+          if (resolve_local(c, ast_str(funcs.items[k]), ast_len(funcs.items[k])) == -1)
+            add_local(c, ast_str(funcs.items[k]), ast_len(funcs.items[k]), false, c->scope_depth);
       }
     }
   }
-  for (int i = 0; i < node->args.count; i++) {
-    sv_ast_t *cas = node->args.items[i];
-    for (int j = 0; cas && j < cas->args.count; j++) {
-      sv_ast_t *stmt = cas->args.items[j];
+  for (int i = 0; i < ast_argc(node); i++) {
+    sv_ast_t *cas = ast_arg(node, i);
+    for (int j = 0; cas && j < ast_argc(cas); j++) {
+      sv_ast_t *stmt = ast_arg(cas, j);
       if (!stmt) continue;
-      if (stmt->type == N_FUNC && stmt->str && !(stmt->flags & (FN_ARROW | FN_PAREN))) hoist_one_func(c, stmt, false);
+      if (stmt->type == N_FUNC && ast_str(stmt) && !(stmt->flags & (FN_ARROW | FN_PAREN))) hoist_one_func(c, stmt, false);
       else if (!c->is_strict && (stmt->type == N_IF || stmt->type == N_LABEL)) {
-        sv_ast_list_t one = { .items = &cas->args.items[j], .count = 1, .cap = 1 };
+        sv_ast_list_t one = { .items = &ast_args(cas)->items[j], .count = 1, .cap = 1 };
         hoist_func_decls(c, &one);
       }
     }
@@ -800,27 +800,27 @@ static void hoist_switch_func_decls(sv_compiler_t *c, sv_ast_t *node) {
 }
 
 static void emit_switch_func_annex_b(sv_compiler_t *c, sv_ast_t *node) {
-  if (c->is_strict || !node || node->type != N_FUNC || !node->str || (node->flags & (FN_ARROW | FN_PAREN))) return;
+  if (c->is_strict || !node || node->type != N_FUNC || !ast_str(node) || (node->flags & (FN_ARROW | FN_PAREN))) return;
   if (annex_b_var_hoist_blocked(c, node)) return;
   int annex_var = annex_b_var_local(c, node);
-  bool eval_annex_var = is_sloppy_eval(c) && find_eval_var(c, node->str, node->len) >= 0;
+  bool eval_annex_var = is_sloppy_eval(c) && find_eval_var(c, ast_str(node), ast_len(node)) >= 0;
   if (annex_var < 0 && !eval_annex_var) return;
-  emit_get_var(c, node->str, node->len);
+  emit_get_var(c, ast_str(node), ast_len(node));
   if (annex_var >= 0 && eval_annex_var) emit_op(c, OP_DUP);
   if (annex_var >= 0) emit_put_local(c, annex_var);
-  if (eval_annex_var) emit_atom_op(c, OP_PUT_EVAL_FUNCTION, node->str, node->len);
+  if (eval_annex_var) emit_atom_op(c, OP_PUT_EVAL_FUNCTION, ast_str(node), ast_len(node));
 }
 
 static void hoist_switch_lexical_decls(sv_compiler_t *c, sv_ast_t *node) {
-  for (int i = 0; i < node->args.count; i++) {
-    sv_ast_t *cas = node->args.items[i];
-    for (int j = 0; cas && j < cas->args.count; j++) {
-      sv_ast_t *stmt = cas->args.items[j];
+  for (int i = 0; i < ast_argc(node); i++) {
+    sv_ast_t *cas = ast_arg(node, i);
+    for (int j = 0; cas && j < ast_argc(cas); j++) {
+      sv_ast_t *stmt = ast_arg(cas, j);
       bool lexical = stmt && (
         (stmt->type == N_VAR && stmt->var_kind != SV_VAR_VAR) ||
-        (stmt->type == N_CLASS && stmt->str && (stmt->flags & FN_CLASS_DECL)));
+        (stmt->type == N_CLASS && ast_str(stmt) && (stmt->flags & FN_CLASS_DECL)));
       if (!lexical) continue;
-      sv_ast_list_t one = { .items = &cas->args.items[j], .count = 1, .cap = 1 };
+      sv_ast_list_t one = { .items = &ast_args(cas)->items[j], .count = 1, .cap = 1 };
       hoist_lexical_decls(c, &one);
     }
   }
@@ -829,7 +829,7 @@ static void hoist_switch_lexical_decls(sv_compiler_t *c, sv_ast_t *node) {
 void compile_switch(sv_compiler_t *c, sv_ast_t *node) {
   emit_set_completion_undefined(c);
 
-  int case_count = node->args.count;
+  int case_count = ast_argc(node);
   int default_case = -1;
   int *match_to_stub = NULL;
   int *stub_to_body = NULL;
@@ -847,7 +847,7 @@ void compile_switch(sv_compiler_t *c, sv_ast_t *node) {
     }
   }
 
-  compile_expr(c, node->cond);  
+  compile_expr(c, ast_cond(node));
   begin_scope(c);
   check_switch_declarations(c, node);
   int lexical_lb = c->local_count;
@@ -857,13 +857,13 @@ void compile_switch(sv_compiler_t *c, sv_ast_t *node) {
   push_loop(c, c->code_len, NULL, 0, SV_LOOP_SWITCH);
 
   for (int i = 0; i < case_count; i++) {
-    sv_ast_t *cas = node->args.items[i];
-    if (!cas->left) {
+    sv_ast_t *cas = ast_arg(node, i);
+    if (!ast_left(cas)) {
       default_case = i;
       continue;
     }
     emit_op(c, OP_DUP);
-    compile_expr(c, cas->left);
+    compile_expr(c, ast_left(cas));
     emit_op(c, OP_SEQ);
     match_to_stub[i] = emit_jump(c, OP_JMP_TRUE);
   }
@@ -893,11 +893,11 @@ void compile_switch(sv_compiler_t *c, sv_ast_t *node) {
       patch_jump(c, stub_to_body[i]);
 
     for (int j = lexical_lb; j < lexical_ub; j++) c->locals[j].is_tdz = true;
-    sv_ast_t *cas = node->args.items[i];
+    sv_ast_t *cas = ast_arg(node, i);
     int region = type_region_enter(c);
-    for (int j = 0; j < cas->args.count; j++) {
-      emit_switch_func_annex_b(c, cas->args.items[j]);
-      compile_stmt(c, cas->args.items[j]);
+    for (int j = 0; j < ast_argc(cas); j++) {
+      emit_switch_func_annex_b(c, ast_arg(cas, j));
+      compile_stmt(c, ast_arg(cas, j));
     }
     type_region_exit(c, region);
   }
@@ -919,24 +919,24 @@ static inline bool is_loop_node(sv_ast_t *n) {
 }
 
 void compile_label(sv_compiler_t *c, sv_ast_t *node) {
-  if (find_loop_label(c, node->str, node->len) >= 0) {
-    js_mkerr_typed(c->js, JS_ERR_SYNTAX, "Label '%.*s' has already been declared", (int)node->len, node->str);
+  if (find_loop_label(c, ast_str(node), ast_len(node)) >= 0) {
+    js_mkerr_typed(c->js, JS_ERR_SYNTAX, "Label '%.*s' has already been declared", (int)ast_len(node), ast_str(node));
     return;
   }
 
-  if (is_loop_node(node->body)) {
-    c->pending_label = node->str;
-    c->pending_label_len = node->len;
-    compile_stmt(c, node->body);
+  if (is_loop_node(ast_body(node))) {
+    c->pending_label = ast_str(node);
+    c->pending_label_len = ast_len(node);
+    compile_stmt(c, ast_body(node));
     c->pending_label = NULL;
     c->pending_label_len = 0;
   } else {
-    sv_ast_t *inner = node->body;
-    while (inner && inner->type == N_LABEL) inner = inner->body;
+    sv_ast_t *inner = ast_body(node);
+    while (inner && inner->type == N_LABEL) inner = ast_body(inner);
     
-    push_loop(c, c->code_len, node->str, node->len, is_loop_node(inner) ? SV_LOOP_LABEL_OF_LOOP : SV_LOOP_LABEL);
+    push_loop(c, c->code_len, ast_str(node), ast_len(node), is_loop_node(inner) ? SV_LOOP_LABEL_OF_LOOP : SV_LOOP_LABEL);
     
-    compile_stmt_region(c, node->body);
+    compile_stmt_region(c, ast_body(node));
     pop_loop(c);
   }
 }

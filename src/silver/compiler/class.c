@@ -60,23 +60,23 @@ static bool private_scope_add(
 ) {
   if (!is_private_name_node(name)) return true;
 
-  if (name->len == 12 && memcmp(name->str, "#constructor", 12) == 0) {
+  if (ast_len(name) == 12 && memcmp(ast_str(name), "#constructor", 12) == 0) {
     js_mkerr_typed(c->js, JS_ERR_SYNTAX, "Classes may not declare private constructor names");
     return false;
   }
 
-  sv_private_name_t *existing = private_scope_find_current(scope, name->str, name->len);
+  sv_private_name_t *existing = private_scope_find_current(scope, ast_str(name), ast_len(name));
   bool is_accessor = kind == SV_COMP_PRIVATE_GETTER || kind == SV_COMP_PRIVATE_SETTER;
   if (existing) {
     bool existing_accessor = existing->kind == SV_COMP_PRIVATE_GETTER ||
       existing->kind == SV_COMP_PRIVATE_SETTER;
     if (!is_accessor || !existing_accessor || existing->is_static != is_static) {
-      js_mkerr_typed(c->js, JS_ERR_SYNTAX, "Duplicate private name '%.*s'", (int)name->len, name->str);
+      js_mkerr_typed(c->js, JS_ERR_SYNTAX, "Duplicate private name '%.*s'", (int)ast_len(name), ast_str(name));
       return false;
     }
     if ((kind == SV_COMP_PRIVATE_GETTER && existing->has_getter) ||
         (kind == SV_COMP_PRIVATE_SETTER && existing->has_setter)) {
-      js_mkerr_typed(c->js, JS_ERR_SYNTAX, "Duplicate private accessor '%.*s'", (int)name->len, name->str);
+      js_mkerr_typed(c->js, JS_ERR_SYNTAX, "Duplicate private accessor '%.*s'", (int)ast_len(name), ast_str(name));
       return false;
     }
     if (kind == SV_COMP_PRIVATE_GETTER) existing->has_getter = true;
@@ -92,12 +92,12 @@ static bool private_scope_add(
 
   sv_private_name_t *p = &scope->names[scope->count++];
   
-  uint64_t hash64 = hash_key(name->str, (size_t)name->len);
+  uint64_t hash64 = hash_key(ast_str(name), (size_t)ast_len(name));
   uint32_t hash = (uint32_t)(hash64 ^ (hash64 >> 32));
   
   *p = (sv_private_name_t){
-    .name = name->str,
-    .len = name->len,
+    .name = ast_str(name),
+    .len = ast_len(name),
     .kind = kind,
     .hash = hash,
     .is_static = is_static,
@@ -186,8 +186,8 @@ static eval_private_kind_t eval_private_kind(sv_compiler_t *c, const char *name,
 
 bool private_name_resolvable(sv_compiler_t *c, sv_ast_t *name) {
   return
-    private_scope_resolve(c, name->str, name->len) ||
-    eval_private_kind(c, name->str, name->len) != EVAL_PRIVATE_NONE;
+    private_scope_resolve(c, ast_str(name), ast_len(name)) ||
+    eval_private_kind(c, ast_str(name), ast_len(name)) != EVAL_PRIVATE_NONE;
 }
 
 static bool private_binding_location(
@@ -249,19 +249,19 @@ static void emit_private_table_store(sv_compiler_t *c, int table_local, int slot
 }
 
 bool emit_private_token(sv_compiler_t *c, sv_ast_t *name) {
-  sv_private_name_t *p = private_scope_resolve(c, name->str, name->len);
-  if (!p && eval_private_kind(c, name->str, name->len) != EVAL_PRIVATE_NONE) {
-    emit_atom_op(c, OP_GET_EVAL_GLOBAL, name->str, name->len);
+  sv_private_name_t *p = private_scope_resolve(c, ast_str(name), ast_len(name));
+  if (!p && eval_private_kind(c, ast_str(name), ast_len(name)) != EVAL_PRIVATE_NONE) {
+    emit_atom_op(c, OP_GET_EVAL_GLOBAL, ast_str(name), ast_len(name));
     return true;
   }
   if (!p) {
-    js_mkerr_typed(c->js, JS_ERR_SYNTAX, "Private name '%.*s' is not declared", (int)name->len, name->str);
+    js_mkerr_typed(c->js, JS_ERR_SYNTAX, "Private name '%.*s' is not declared", (int)ast_len(name), ast_str(name));
     emit_op(c, OP_UNDEF);
     return false;
   }
   if (private_name_is_instance_method(p)) p = &p->scope->brand;
   if (!p->owner || p->local < 0) {
-    js_mkerr_typed(c->js, JS_ERR_SYNTAX, "Private name '%.*s' is not initialized", (int)name->len, name->str);
+    js_mkerr_typed(c->js, JS_ERR_SYNTAX, "Private name '%.*s' is not initialized", (int)ast_len(name), ast_str(name));
     emit_op(c, OP_UNDEF);
     return false;
   }
@@ -272,7 +272,7 @@ bool emit_private_token(sv_compiler_t *c, sv_ast_t *name) {
   }
   int upvalue = resolve_private_upvalue(c, p->owner, p->local);
   if (upvalue == -1) {
-    js_mkerr_typed(c->js, JS_ERR_SYNTAX, "Private name '%.*s' is not in scope", (int)name->len, name->str);
+    js_mkerr_typed(c->js, JS_ERR_SYNTAX, "Private name '%.*s' is not in scope", (int)ast_len(name), ast_str(name));
     emit_op(c, OP_UNDEF);
     return false;
   }
@@ -290,14 +290,14 @@ void compile_method_function(sv_compiler_t *c, sv_ast_t *m) {
   
   bool named = 
     !(m->flags & (FN_COMPUTED | FN_GETTER | FN_SETTER)) 
-    && m->left && m->left->str && m->left->len;
+    && ast_left(m) && ast_str(ast_left(m)) && ast_len(ast_left(m));
   
   if (named) {
-    c->inferred_name = m->left->str;
-    c->inferred_name_len = m->left->len;
+    c->inferred_name = ast_str(ast_left(m));
+    c->inferred_name_len = ast_len(ast_left(m));
   }
   
-  compile_func_expr(c, m->right);
+  compile_func_expr(c, ast_right(m));
   c->inferred_name = saved_name;
   c->inferred_name_len = saved_len;
 }
@@ -312,15 +312,15 @@ static void compile_class_method(
   bool is_fn = is_class_method_def(m);
 
   if (is_fn) {
-    if (is_static) m->right->flags |= FN_STATIC;
+    if (is_static) ast_right(m)->flags |= FN_STATIC;
     compile_method_function(c, m);
     emit_get_local(c, home_local);    
     emit_op(c, OP_SET_HOME_OBJ);      
     emit_op(c, OP_SWAP);              
   } else {
     emit_get_local(c, home_local);    
-    if (is_static) compile_static_initializer_value(c, m->right, field_static_key(m), preeval_key, ctor_local);
-    else if (m->right) compile_expr(c, m->right);
+    if (is_static) compile_static_initializer_value(c, ast_right(m), field_static_key(m), preeval_key, ctor_local);
+    else if (ast_right(m)) compile_expr(c, ast_right(m));
     else emit_op(c, OP_UNDEF);        
   }
 
@@ -333,8 +333,8 @@ static void compile_class_method(
 
   if (m->flags & FN_COMPUTED) {
     if (preeval_key >= 0) emit_get_local(c, preeval_key);
-    else compile_expr(c, m->left);
-  } else compile_static_property_key(c, m->left); 
+    else compile_expr(c, ast_left(m));
+  } else compile_static_property_key(c, ast_left(m));
   
   emit_op(c, OP_SWAP);                          
   emit_op(c, OP_DEFINE_METHOD_COMP);
@@ -345,17 +345,17 @@ static void compile_class_method(
 static void compile_private_static_element(sv_compiler_t *c, sv_ast_t *m, int ctor_local) {
   bool is_fn = is_class_method_def(m);
   emit_get_local(c, ctor_local);
-  emit_private_token(c, m->left);
+  emit_private_token(c, ast_left(m));
   if (is_fn) {
-    if (m->flags & FN_STATIC) m->right->flags |= FN_STATIC;
+    if (m->flags & FN_STATIC) ast_right(m)->flags |= FN_STATIC;
     compile_method_function(c, m);
     if (class_method_needs_home(m)) {
       emit_get_local(c, ctor_local);
       emit_op(c, OP_SET_HOME_OBJ);
       emit_op(c, OP_POP);
     }
-  } else if ((m->flags & FN_STATIC)) compile_static_initializer_value(c, m->right, m->left, -1, ctor_local);
-  else if (m->right) compile_expr(c, m->right);
+  } else if ((m->flags & FN_STATIC)) compile_static_initializer_value(c, ast_right(m), ast_left(m), -1, ctor_local);
+  else if (ast_right(m)) compile_expr(c, ast_right(m));
   else emit_op(c, OP_UNDEF);
 
   emit_op(c, OP_DEF_PRIVATE);
@@ -372,7 +372,7 @@ static void compile_class_element_strict(
 ) {
   bool saved_strict = c->is_strict;
   c->is_strict = true;
-  if (is_private_name_node(m->left)) {
+  if (is_private_name_node(ast_left(m))) {
     compile_private_static_element(c, m, ctor_local);
   } else {
     compile_class_method(c, m, ctor_local, proto_local, preeval_key);
@@ -394,7 +394,7 @@ static inline int compile_class_precompute_key(sv_compiler_t *c, sv_ast_t *key_e
 }
 
 static int private_brand_method_local(sv_compiler_t *c, sv_ast_t *m) {
-  sv_private_name_t *p = private_scope_find_current(c->private_scope, m->left->str, m->left->len);
+  sv_private_name_t *p = private_scope_find_current(c->private_scope, ast_str(ast_left(m)), ast_len(ast_left(m)));
   return p && private_name_is_instance_method(p) ? p->method_local : -1;
 }
 
@@ -425,8 +425,8 @@ static void emit_private_method_value(sv_compiler_t *c, const sv_private_name_t 
 }
 
 void emit_private_get(sv_compiler_t *c, sv_ast_t *name, sv_op_t op) {
-  sv_private_name_t *p = private_scope_resolve(c, name->str, name->len);
-  bool eval_method = !p && eval_private_kind(c, name->str, name->len) == EVAL_PRIVATE_METHOD;
+  sv_private_name_t *p = private_scope_resolve(c, ast_str(name), ast_len(name));
+  bool eval_method = !p && eval_private_kind(c, ast_str(name), ast_len(name)) == EVAL_PRIVATE_METHOD;
   bool method = eval_method || (p && private_name_is_instance_method(p) && p->method_local >= 0);
   int done = -1;
 
@@ -450,16 +450,16 @@ void emit_private_get(sv_compiler_t *c, sv_ast_t *name, sv_op_t op) {
   
   emit_op(c, OP_POP);
   if (eval_method) {
-    const char *binding = private_method_binding_name(c, name->str, name->len);
-    if (binding) emit_atom_op(c, OP_GET_EVAL_GLOBAL, binding, name->len + 2);
+    const char *binding = private_method_binding_name(c, ast_str(name), ast_len(name));
+    if (binding) emit_atom_op(c, OP_GET_EVAL_GLOBAL, binding, ast_len(name) + 2);
     else emit_op(c, OP_UNDEF);
   } else emit_private_method_value(c, p);
   if (done >= 0) patch_jump(c, done);
 }
 
 bool private_name_uses_brand(sv_compiler_t *c, sv_ast_t *name) {
-  sv_private_name_t *p = private_scope_resolve(c, name->str, name->len);
-  if (!p) return eval_private_kind(c, name->str, name->len) == EVAL_PRIVATE_METHOD;
+  sv_private_name_t *p = private_scope_resolve(c, ast_str(name), ast_len(name));
+  if (!p) return eval_private_kind(c, ast_str(name), ast_len(name)) == EVAL_PRIVATE_METHOD;
   return private_name_is_instance_method(p);
 }
 
@@ -470,9 +470,9 @@ static void compile_private_instance_methods(
     sv_ast_t *m = fields[i];
     if (!is_class_method_def(m)) continue;
     
-    sv_private_name_t *p = private_scope_find_current(c->private_scope, m->left->str, m->left->len);
+    sv_private_name_t *p = private_scope_find_current(c->private_scope, ast_str(ast_left(m)), ast_len(ast_left(m)));
     bool branded = p && private_name_is_instance_method(p);
-    if (!branded && method_count > 1) emit_private_token(c, m->left);
+    if (!branded && method_count > 1) emit_private_token(c, ast_left(m));
     compile_method_function(c, m);
     if (class_method_needs_home(m)) {
       emit_get_local(c, proto_local);
@@ -505,8 +505,8 @@ static const char *invalid_constructor_member(const sv_ast_t *m, bool is_fn, boo
 }
 
 static bool is_literal_key(const sv_ast_t *key, const char *name, uint32_t len) {
-  if (!key || !key->str || (key->type != N_IDENT && key->type != N_STRING)) return false;
-  return key->len == len && memcmp(key->str, name, len) == 0;
+  if (!key || !ast_str(key) || (key->type != N_IDENT && key->type != N_STRING)) return false;
+  return ast_len(key) == len && memcmp(ast_str(key), name, len) == 0;
 }
 
 static bool is_constructor_key(const sv_ast_t *key) {
@@ -516,7 +516,7 @@ static bool is_constructor_key(const sv_ast_t *key) {
 static bool ast_may_reference_super(const sv_ast_t *node) {
   if (!node) return false;
   if (is_ident_name(node, "super")) return true;
-  if (node->type == N_CALL && is_ident_name(node->left, "eval")) return true;
+  if (node->type == N_CALL && is_ident_name(ast_left(node), "eval")) return true;
   if (node->type == N_FUNC && !(node->flags & FN_ARROW)) return false;
   
   const sv_ast_t *child;
@@ -527,13 +527,13 @@ static bool ast_may_reference_super(const sv_ast_t *node) {
 }
 
 bool class_method_needs_home(const sv_ast_t *method) {
-  const sv_ast_t *fn = method ? method->right : NULL;
+  const sv_ast_t *fn = method ? ast_right(method) : NULL;
   return fn && fn->type == N_FUNC && (fn->flags & (FN_USES_SUPER | FN_DIRECT_EVAL));
 }
 
 static bool field_inits_use_super(sv_ast_t **fields, int count) {
   for (int i = 0; i < count; i++) {
-    if (!is_class_method_def(fields[i]) && ast_may_reference_super(fields[i]->right)) return true;
+    if (!is_class_method_def(fields[i]) && ast_may_reference_super(ast_right(fields[i]))) return true;
   }
   return false;
 }
@@ -562,11 +562,11 @@ static int compile_static_child_function(
     else emit_op(&comp, OP_UNDEF);
     emit_return_from_stack(&comp);
   } else {
-    check_statement_list_declarations(&comp, &node->args, false, NULL, true);
-    for (int i = 0; i < node->args.count; i++) hoist_var_decls(&comp, node->args.items[i]);
-    hoist_lexical_decls(&comp, &node->args);
-    hoist_func_decls(&comp, &node->args);
-    compile_stmts(&comp, &node->args);
+    check_statement_list_declarations(&comp, ast_args(node), false, NULL, true);
+    for (int i = 0; i < ast_argc(node); i++) hoist_var_decls(&comp, ast_arg(node, i));
+    hoist_lexical_decls(&comp, ast_args(node));
+    hoist_func_decls(&comp, ast_args(node));
+    compile_stmts(&comp, ast_args(node));
     emit_close_upvals(&comp);
     emit_op(&comp, OP_RETURN_UNDEF);
   }
@@ -588,7 +588,6 @@ static int compile_static_child_function(
     fn->atom_count = comp.atom_count;
   }
   fn->ic_count = (uint16_t)comp.ic_count;
-  fn->ic_slots = alloc_ic_slots(c->js, fn->ic_count);
   if (comp.upvalue_count > 0) {
     fn->upval_descs = sv_code_bump(c->js, (size_t)comp.upvalue_count * sizeof(sv_upval_desc_t));
     memcpy(fn->upval_descs, comp.upval_descs, (size_t)comp.upvalue_count * sizeof(sv_upval_desc_t));
@@ -640,7 +639,7 @@ static void compile_class_strict(
   const char *inferred_name, uint32_t inferred_name_len, int inferred_key_upval
 ) {
   int outer_name_local = -1;
-  bool binds_outer_name = node->str &&
+  bool binds_outer_name = ast_str(node) &&
     (node->flags & FN_CLASS_DECL);
   bool class_global_lexical = binds_outer_name && is_repl_top_level(c);
 
@@ -652,28 +651,28 @@ static void compile_class_strict(
   int static_init_count = 0;
 
   if (binds_outer_name)
-    outer_name_local = resolve_local(c, node->str, node->len);
+    outer_name_local = resolve_local(c, ast_str(node), ast_len(node));
 
   sv_private_scope_t private_scope = { .parent = c->private_scope, .brand = { .local = -1, .method_local = -1, .slot = -1, .method_slot = -1 } };
   sv_private_scope_t *saved_private_scope = c->private_scope;
   c->private_scope = &private_scope;
 
-  for (int i = 0; i < node->args.count; i++) {
-    sv_ast_t *m = node->args.items[i];
+  for (int i = 0; i < ast_argc(node); i++) {
+    sv_ast_t *m = ast_arg(node, i);
     if (m->type == N_STATIC_BLOCK) {
       static_init_count++;
       continue;
     }
     if (m->type != N_METHOD) continue;
     bool is_fn = is_class_method_def(m);
-    bool is_private = is_private_name_node(m->left);
+    bool is_private = is_private_name_node(ast_left(m));
     if (m->flags & FN_COMPUTED) has_computed_key = true;
 
     if (is_private) {
       uint8_t private_kind = (m->flags & FN_GETTER) ? SV_COMP_PRIVATE_GETTER :
         (m->flags & FN_SETTER) ? SV_COMP_PRIVATE_SETTER :
         is_fn ? SV_COMP_PRIVATE_METHOD : SV_COMP_PRIVATE_FIELD;
-      if (!private_scope_add(c, &private_scope, m->left, private_kind, !!(m->flags & FN_STATIC))) {
+      if (!private_scope_add(c, &private_scope, ast_left(m), private_kind, !!(m->flags & FN_STATIC))) {
         c->private_scope = saved_private_scope;
         free(private_scope.names);
         free(private_scope.index);
@@ -682,7 +681,7 @@ static void compile_class_strict(
       }
     }
     
-    if (!(m->flags & FN_COMPUTED) && is_constructor_key(m->left)) {
+    if (!(m->flags & FN_COMPUTED) && is_constructor_key(ast_left(m))) {
       const char *invalid = invalid_constructor_member(m, is_fn, ctor_method != NULL);
       if (invalid) {
         js_mkerr_typed(c->js, JS_ERR_SYNTAX, "%s", invalid);
@@ -695,7 +694,7 @@ static void compile_class_strict(
       if (is_fn && !(m->flags & FN_STATIC)) { ctor_method = m; continue; }
     }
 
-    if ((m->flags & FN_STATIC) && !(m->flags & FN_COMPUTED) && is_literal_key(m->left, "prototype", 9)) {
+    if ((m->flags & FN_STATIC) && !(m->flags & FN_COMPUTED) && is_literal_key(ast_left(m), "prototype", 9)) {
       js_mkerr_typed(c->js, JS_ERR_SYNTAX, "Classes may not have a static property named 'prototype'");
       c->private_scope = saved_private_scope;
       free(private_scope.names);
@@ -709,8 +708,8 @@ static void compile_class_strict(
     else if (m->flags & FN_STATIC) static_init_count++;
   }
 
-  const char *class_name = node->str;
-  uint32_t class_name_len = node->len;
+  const char *class_name = ast_str(node);
+  uint32_t class_name_len = ast_len(node);
   if (!class_name && inferred_name) {
     class_name = inferred_name;
     class_name_len = inferred_name_len;
@@ -718,12 +717,12 @@ static void compile_class_strict(
 
   int inner_name_local = -1;
   bool inner_name_tdz = false;
-  bool has_class_scope = node->str || private_scope.count > 0 || field_count > 0 || has_computed_key;
+  bool has_class_scope = ast_str(node) || private_scope.count > 0 || field_count > 0 || has_computed_key;
   if (has_class_scope) {
     begin_scope(c);
-    if (node->str) {
-      inner_name_local = add_local(c, node->str, node->len, true, c->scope_depth);
-      inner_name_tdz = has_computed_key || node->left;
+    if (ast_str(node)) {
+      inner_name_local = add_local(c, ast_str(node), ast_len(node), true, c->scope_depth);
+      inner_name_tdz = has_computed_key || ast_left(node);
     }
     if (inner_name_tdz) {
       c->locals[inner_name_local].is_tdz = true;
@@ -733,7 +732,7 @@ static void compile_class_strict(
   }
 
   c->private_scope = saved_private_scope;
-  if (node->left) compile_expr(c, node->left);
+  if (ast_left(node)) compile_expr(c, ast_left(node));
   else emit_op(c, OP_UNDEF);
   c->private_scope = &private_scope;
 
@@ -798,7 +797,7 @@ static void compile_class_strict(
   if (static_init_count > 0)
     static_init_items = malloc(sizeof(sv_class_emit_item_t) * static_init_count);
 
-  int member_count = node->args.count;
+  int member_count = ast_argc(node);
   if (
     (field_count > 0 && (!field_inits || !field_locals)) ||
     (method_emit_count > 0 && !method_emit_items) ||
@@ -810,7 +809,7 @@ static void compile_class_strict(
 
   int fi = 0, mi = 0, si = 0;
   for (int i = 0; i < member_count; i++) {
-    sv_ast_t *m = node->args.items[i];
+    sv_ast_t *m = ast_arg(node, i);
     if (m->type == N_STATIC_BLOCK) {
       static_init_items[si++] = (sv_class_emit_item_t){ m, -1 };
       continue;
@@ -818,7 +817,7 @@ static void compile_class_strict(
     if (m->type != N_METHOD || m == ctor_method) continue;
     
     bool is_fn = is_class_method_def(m);
-    bool is_private = is_private_name_node(m->left);
+    bool is_private = is_private_name_node(ast_left(m));
     bool is_static = !!(m->flags & FN_STATIC);
     bool needs_instance_init = !is_static && (is_private || !is_fn);
     
@@ -829,13 +828,13 @@ static void compile_class_strict(
         if (brand_local < 0 && private_method_count++ == 0) private_methods_local = reserve_private_method_local(c);
         field_locals[fi++] = brand_local;
       } else field_locals[fi++] = (!is_private && (m->flags & FN_COMPUTED))
-        ? compile_class_precompute_key(c, m->left) : -1;
+        ? compile_class_precompute_key(c, ast_left(m)) : -1;
       continue;
     }
 
     bool needs_preeval_key = !is_private && (m->flags & FN_COMPUTED) &&
       (is_fn || is_static);
-    int preeval_key = needs_preeval_key ? compile_class_precompute_key(c, m->left) : -1;
+    int preeval_key = needs_preeval_key ? compile_class_precompute_key(c, ast_left(m)) : -1;
 
     if (is_fn && (!is_private || is_static)) {
       method_emit_items[mi++] = (sv_class_emit_item_t){ m, preeval_key };
@@ -846,22 +845,22 @@ static void compile_class_strict(
 
   if (inner_name_tdz) c->locals[inner_name_local].is_tdz = false;
 
-  if (ctor_method && ctor_method->right) {
-    ctor_method->right->flags |= FN_CLASS_CTOR;
-    if (node->left) ctor_method->right->flags |= FN_DERIVED_CTOR;
+  if (ctor_method && ast_right(ctor_method)) {
+    ast_right(ctor_method)->flags |= FN_CLASS_CTOR;
+    if (ast_left(node)) ast_right(ctor_method)->flags |= FN_DERIVED_CTOR;
     c->field_inits = field_inits;
     c->field_init_count = field_count;
     c->field_locals = field_locals;
     c->private_method_count = private_method_count;
     c->private_methods_local = private_methods_local;
-    if (node->str && node->len) {
-      c->inferred_name = node->str;
-      c->inferred_name_len = node->len;
+    if (ast_str(node) && ast_len(node)) {
+      c->inferred_name = ast_str(node);
+      c->inferred_name_len = ast_len(node);
     } else {
       c->inferred_name = inferred_name;
       c->inferred_name_len = inferred_name_len;
     }
-    compile_func_expr(c, ctor_method->right);
+    compile_func_expr(c, ast_right(ctor_method));
     c->inferred_name = NULL;
     c->inferred_name_len = 0;
     c->field_inits = NULL;
@@ -874,12 +873,12 @@ static void compile_class_strict(
     sv_compiler_t comp;
     sv_compile_ctx_init_child(&comp, c, NULL, SV_COMPILE_SCRIPT);
     comp.is_strict = true;
-    comp.is_derived_ctor = node->left != NULL;
+    comp.is_derived_ctor = ast_left(node) != NULL;
 
     emit_op(&comp, OP_CHECK_CTOR);
     if (field_inits_use_super(field_inits, field_count)) emit_super_local(&comp);
 
-    if (node->left) {
+    if (ast_left(node)) {
       emit_op(&comp, OP_THIS);
       emit_op(&comp, OP_SPECIAL_OBJ);
       emit(&comp, SV_SPECIAL_SUPER);
@@ -893,7 +892,7 @@ static void compile_class_strict(
     emit_op(&comp, OP_RETURN_UNDEF);
 
     sv_func_t *fn = sv_func_new(c->js);
-    fn->is_derived_ctor = node->left != NULL;
+    fn->is_derived_ctor = ast_left(node) != NULL;
     fn->is_class_ctor = true;
     fn->uses_super = comp.super_referenced;
     sv_func_set_ctor_props(fn, ctor_prop_count(NULL, class_public_field_count(field_inits, field_count)));
@@ -912,7 +911,6 @@ static void compile_class_strict(
       fn->atom_count = comp.atom_count;
     }
     fn->ic_count = (uint16_t)comp.ic_count;
-    fn->ic_slots = alloc_ic_slots(c->js, fn->ic_count);
     if (comp.upvalue_count > 0) {
       fn->upval_descs = sv_code_bump(c->js, (size_t)comp.upvalue_count * sizeof(sv_upval_desc_t));
       memcpy(fn->upval_descs, comp.upval_descs, (size_t)comp.upvalue_count * sizeof(sv_upval_desc_t));
@@ -928,10 +926,10 @@ static void compile_class_strict(
     fn->debug->filename = c->js->filename;
     fn->debug->source_line = (int)source_line_of(c, node);
     
-    if (node->str && node->len > 0) {
-      char *name = sv_code_bump(c->js, node->len + 1);
-      memcpy(name, node->str, node->len);
-      name[node->len] = '\0';
+    if (ast_str(node) && ast_len(node) > 0) {
+      char *name = sv_code_bump(c->js, ast_len(node) + 1);
+      memcpy(name, ast_str(node), ast_len(node));
+      name[ast_len(node)] = '\0';
       fn->debug->name = name;
     }
     
@@ -951,7 +949,7 @@ static void compile_class_strict(
   emit_op(c, OP_DEFINE_CLASS);
   emit_u32(c, (uint32_t)atom);
   emit(c, SV_CLASS_FLAG_HAS_NAME |
-    (node->left ? SV_CLASS_FLAG_HAS_HERITAGE : 0));
+    (ast_left(node) ? SV_CLASS_FLAG_HAS_HERITAGE : 0));
   
   emit_u32(c, node->src_off);
   emit_u32(c, node->src_end);
@@ -978,7 +976,7 @@ static void compile_class_strict(
   free(field_inits);
   free(field_locals);
 
-  if (!node->str && inferred_key_upval != 0) {
+  if (!ast_str(node) && inferred_key_upval != 0) {
     emit_get_local(c, ctor_local);
     if (inferred_key_upval > 0) {
       emit_op(c, OP_GET_UPVAL);
@@ -1007,7 +1005,7 @@ static void compile_class_strict(
 
   if (class_global_lexical) {
     emit_op(c, OP_DUP);
-    emit_atom_op(c, OP_INIT_GLOBAL_LEX, node->str, node->len);
+    emit_atom_op(c, OP_INIT_GLOBAL_LEX, ast_str(node), ast_len(node));
   } else if (outer_name_local >= 0) {
     emit_op(c, OP_DUP);
     emit_put_local(c, outer_name_local);

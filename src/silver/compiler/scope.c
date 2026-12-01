@@ -395,7 +395,7 @@ int resolve_upvalue(sv_compiler_t *c, const char *name, uint32_t len) {
       if (resolve_local(enc, name, len) >= 0) break;
       if (!enc->is_arrow) return -1;
     }
-    for (sv_compiler_t *enc = c->enclosing; enc; enc = enc->enclosing) {
+    for (sv_compiler_t *enc = c->inherits_eval_env ? c->enclosing : NULL; enc; enc = enc->enclosing) {
       if (resolve_local(enc, name, len) >= 0) break;
       if (enc->owns_eval_env) return -1;
     }

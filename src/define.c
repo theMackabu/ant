@@ -979,12 +979,21 @@ static ant_value_t reflect_define_property(ant_t *js, ant_value_t obj, ant_value
   return result;
 }
 
-ant_value_t js_create_data_property_or_throw(ant_t *js, ant_value_t obj, ant_value_t prop, ant_value_t value) {
+ant_value_t js_define_data_property_or_throw(ant_t *js, ant_value_t obj, ant_value_t prop, ant_value_t value, uint8_t attrs) {
   define_desc_raw_t raw = {0};
+  
   raw.has[DESC_VALUE] = raw.has[DESC_WRITABLE] = raw.has[DESC_ENUMERABLE] = raw.has[DESC_CONFIGURABLE] = true;
   raw.val[DESC_VALUE] = value;
-  raw.val[DESC_WRITABLE] = raw.val[DESC_ENUMERABLE] = raw.val[DESC_CONFIGURABLE] = Ant_Value_True;
+  
+  raw.val[DESC_WRITABLE] = Ant_Value_FromBool((attrs & ANT_PROP_ATTR_WRITABLE) != 0);
+  raw.val[DESC_ENUMERABLE] = Ant_Value_FromBool((attrs & ANT_PROP_ATTR_ENUMERABLE) != 0);
+  raw.val[DESC_CONFIGURABLE] = Ant_Value_FromBool((attrs & ANT_PROP_ATTR_CONFIGURABLE) != 0);
+  
   return object_define_property_reporting(js, obj, prop, Ant_Value_Undefined, &raw, NULL);
+}
+
+ant_value_t js_create_data_property_or_throw(ant_t *js, ant_value_t obj, ant_value_t prop, ant_value_t value) {
+  return js_define_data_property_or_throw(js, obj, prop, value, ANT_PROP_ATTR_DEFAULT);
 }
 
 ant_value_t js_define_property(ant_t *js, ant_value_t obj, ant_value_t prop, ant_value_t descriptor, bool reflect_mode) {

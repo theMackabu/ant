@@ -61,8 +61,7 @@ static void parse_import_attributes(sv_parser_t *p, sv_ast_t *decl) {
     }
 
     has_type = true;
-    decl->aux = value.str;
-    decl->aux_len = value.len;
+    ast_set_aux(decl, value.str, value.len);
 
     if (sv_lexer_next(&p->lx) != TOK_COMMA) break;
     p->lx.st.consumed = 1;
@@ -84,9 +83,9 @@ static inline void import_decl_add_binding(
   sv_ast_t *spec = mk_plain(N_IMPORT_SPEC);
   spec->flags = flags;
   if (import_name)
-    spec->left = mk_ident(p, import_name, import_len);
-  spec->right = mk_ident(p, local_name, local_len);
-  sv_ast_list_push(p->js, &decl->args, spec);
+    ast_set_left(spec, mk_ident(p, import_name, import_len));
+  ast_set_right(spec, mk_ident(p, local_name, local_len));
+  sv_ast_list_push(p->js, ast_args_mut(decl), spec);
 }
 
 sv_ast_t *parse_import_stmt(sv_parser_t *p) {
@@ -98,7 +97,7 @@ sv_ast_t *parse_import_stmt(sv_parser_t *p) {
     sv_ast_set_string(spec, sv_lexer_str_literal(&p->lx));
     spec->src_end = (uint32_t)(p->lx.st.toff + p->lx.st.tlen);
     p->lx.st.consumed = 1;
-    decl->right = spec;
+    ast_set_right(decl, spec);
     parse_import_attributes(p, decl);
     consume_semicolon(p);
     return decl;
@@ -189,7 +188,7 @@ parse_from:
   sv_ast_set_string(spec, sv_lexer_str_literal(&p->lx));
   spec->src_end = (uint32_t)(p->lx.st.toff + p->lx.st.tlen);
   p->lx.st.consumed = 1;
-  decl->right = spec;
+  ast_set_right(decl, spec);
   parse_import_attributes(p, decl);
 
   consume_semicolon(p);
@@ -201,8 +200,7 @@ static sv_ast_t *parse_export_name(sv_parser_t *p) {
   if (p->lx.st.tok == TOK_STRING) {
     sv_lex_string_t s = sv_lexer_str_literal(&p->lx);
     sv_ast_t *name = mk(N_IDENT);
-    name->str = s.str;
-    name->len = s.len;
+    ast_set_text(name, s.str, s.len);
     p->lx.st.consumed = 1;
     return name;
   }
@@ -228,29 +226,29 @@ sv_ast_t *parse_export_stmt(sv_parser_t *p) {
       uint32_t async_off = (uint32_t)p->lx.st.toff;
       p->lx.st.consumed = 1;
       sv_lexer_next(&p->lx); p->lx.st.consumed = 1;
-      decl->left = parse_func_decl(p, true);
-      decl->left->flags |= FN_ASYNC;
-      decl->left->src_off = async_off;
+      ast_set_left(decl, parse_func_decl(p, true));
+      ast_left(decl)->flags |= FN_ASYNC;
+      ast_left(decl)->src_off = async_off;
       if (sv_lexer_next(&p->lx) == TOK_SEMICOLON) p->lx.st.consumed = 1;
       return decl;
     }
     if (p->lx.st.tok == TOK_FUNC) {
       p->lx.st.consumed = 1;
-      decl->left = parse_func_decl(p, false);
+      ast_set_left(decl, parse_func_decl(p, false));
       if (sv_lexer_next(&p->lx) == TOK_SEMICOLON) p->lx.st.consumed = 1;
       return decl;
     }
     if (p->lx.st.tok == TOK_CLASS) {
       uint32_t class_off = (uint32_t)p->lx.st.toff;
       p->lx.st.consumed = 1;
-      decl->left = parse_class(p);
-      decl->left->src_off = class_off;
-      decl->left->flags |= FN_CLASS_DECL;
+      ast_set_left(decl, parse_class(p));
+      ast_left(decl)->src_off = class_off;
+      ast_left(decl)->flags |= FN_CLASS_DECL;
       if (sv_lexer_next(&p->lx) == TOK_SEMICOLON) p->lx.st.consumed = 1;
       return decl;
     }
 
-    decl->left = parse_assign(p);
+    ast_set_left(decl, parse_assign(p));
     consume_semicolon(p);
     return decl;
   }
@@ -260,10 +258,10 @@ sv_ast_t *parse_export_stmt(sv_parser_t *p) {
     uint32_t async_off = (uint32_t)p->lx.st.toff;
     p->lx.st.consumed = 1;
     sv_lexer_next(&p->lx); p->lx.st.consumed = 1;
-    decl->left = parse_func_decl(p, true);
-    decl->left->flags |= FN_ASYNC;
-    decl->left->src_off = async_off;
-    if (!decl->left->str || decl->left->len == 0)
+    ast_set_left(decl, parse_func_decl(p, true));
+    ast_left(decl)->flags |= FN_ASYNC;
+    ast_left(decl)->src_off = async_off;
+    if (!ast_str(ast_left(decl)) || ast_len(ast_left(decl)) == 0)
       SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "exported function declarations require a name");
     return decl;
   }
@@ -271,8 +269,8 @@ sv_ast_t *parse_export_stmt(sv_parser_t *p) {
   if (p->lx.st.tok == TOK_FUNC) {
     decl->flags |= EX_DECL;
     p->lx.st.consumed = 1;
-    decl->left = parse_func_decl(p, false);
-    if (!decl->left->str || decl->left->len == 0)
+    ast_set_left(decl, parse_func_decl(p, false));
+    if (!ast_str(ast_left(decl)) || ast_len(ast_left(decl)) == 0)
       SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "exported function declarations require a name");
     return decl;
   }
@@ -280,10 +278,10 @@ sv_ast_t *parse_export_stmt(sv_parser_t *p) {
     decl->flags |= EX_DECL;
     uint32_t class_off = (uint32_t)p->lx.st.toff;
     p->lx.st.consumed = 1;
-    decl->left = parse_class(p);
-    decl->left->src_off = class_off;
-    decl->left->flags |= FN_CLASS_DECL;
-    if (!decl->left->str || decl->left->len == 0)
+    ast_set_left(decl, parse_class(p));
+    ast_left(decl)->src_off = class_off;
+    ast_left(decl)->flags |= FN_CLASS_DECL;
+    if (!ast_str(ast_left(decl)) || ast_len(ast_left(decl)) == 0)
       SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "exported class declarations require a name");
     return decl;
   }
@@ -294,7 +292,7 @@ sv_ast_t *parse_export_stmt(sv_parser_t *p) {
       p->lx.st.tok == TOK_VAR) ? SV_VAR_VAR :
       (p->lx.st.tok == TOK_LET) ? SV_VAR_LET : SV_VAR_CONST;
     p->lx.st.consumed = 1;
-    decl->left = parse_var_decl(p, kind, false);
+    ast_set_left(decl, parse_var_decl(p, kind, false));
     consume_semicolon(p);
     return decl;
   }
@@ -314,9 +312,9 @@ sv_ast_t *parse_export_stmt(sv_parser_t *p) {
       }
 
       sv_ast_t *spec = mk(N_IMPORT_SPEC);
-      spec->left = local_name;
-      spec->right = export_name;
-      sv_ast_list_push(p->js, &decl->args, spec);
+      ast_set_left(spec, local_name);
+      ast_set_right(spec, export_name);
+      sv_ast_list_push(p->js, ast_args_mut(decl), spec);
 
       if (sv_lexer_next(&p->lx) == TOK_COMMA) {
         p->lx.st.consumed = 1;
@@ -336,7 +334,7 @@ sv_ast_t *parse_export_stmt(sv_parser_t *p) {
       sv_ast_t *spec = mk(N_STRING);
       sv_ast_set_string(spec, sv_lexer_str_literal(&p->lx));
       spec->src_end = (uint32_t)(p->lx.st.toff + p->lx.st.tlen);
-      decl->right = spec;
+      ast_set_right(decl, spec);
       decl->flags |= EX_FROM;
       p->lx.st.consumed = 1;
       parse_import_attributes(p, decl);
@@ -358,8 +356,8 @@ sv_ast_t *parse_export_stmt(sv_parser_t *p) {
       if (!name) return decl;
 
       sv_ast_t *spec = mk(N_IMPORT_SPEC);
-      spec->right = name;
-      sv_ast_list_push(p->js, &decl->args, spec);
+      ast_set_right(spec, name);
+      sv_ast_list_push(p->js, ast_args_mut(decl), spec);
     }
 
     expect(p, TOK_FROM);
@@ -370,7 +368,7 @@ sv_ast_t *parse_export_stmt(sv_parser_t *p) {
     sv_ast_t *spec = mk(N_STRING);
     sv_ast_set_string(spec, sv_lexer_str_literal(&p->lx));
     spec->src_end = (uint32_t)(p->lx.st.toff + p->lx.st.tlen);
-    decl->right = spec;
+    ast_set_right(decl, spec);
     decl->flags |= EX_FROM;
     p->lx.st.consumed = 1;
     parse_import_attributes(p, decl);

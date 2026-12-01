@@ -139,7 +139,6 @@ static void jit_emit_stale_exits(jit_compile_t *c) {
     c->needs_bailout = true;
   }
 
-  // The prologue may have skipped the bailout buffers; a frame leaves here once
   MIR_label_t drop = MIR_new_label(ctx);
   for (int sp = 0; sp <= c->vs.max; sp++) {
     if (!c->stale_sp_exits[sp]) continue;
@@ -229,7 +228,6 @@ static void jit_sink_cold_blocks(jit_compile_t *c, MIR_insn_t body_tail) {
     MIR_insn_t block_last = end == target ? DLIST_PREV(MIR_insn_t, target) : NULL;
     while (block_last && block_last != jump && block_last->code == MIR_LABEL)
       block_last = DLIST_PREV(MIR_insn_t, block_last);
-    // `bt body, cond; jmp exit; body:` is an inverted branch, not a slow path
     MIR_insn_t branch = DLIST_PREV(MIR_insn_t, jump);
     bool inverted = branch && MIR_branch_code_p(branch->code) && branch->ops[0].u.label == first;
     bool bail_stub = block_last && block_last->code == MIR_JMP &&
@@ -320,6 +318,7 @@ _Thread_local sv_func_t *jit_compile_owner;
 static sv_jit_func_t jit_compile_tier(ant_t *js, sv_func_t *func, sv_closure_t *hint_closure, sv_jit_tier_t tier);
 
 sv_jit_func_t sv_jit_compile_tier(ant_t *js, sv_func_t *func, sv_closure_t *hint_closure, sv_jit_tier_t tier) {
+  sv_func_prepare_ic_slots(js, func);
   sv_func_t *outer = jit_compile_owner;
   jit_call_tagging_t *outer_tagging = jit_call_tagging;
   jit_compile_owner = func;

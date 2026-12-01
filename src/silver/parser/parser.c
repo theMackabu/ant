@@ -28,13 +28,13 @@ bool sv_reject_ident_name_slow(sv_parser_t *p, const char *s, uint32_t len) {
 }
 
 static bool pattern_name_ok(sv_parser_t *p, const sv_ast_t *node) {
-  if (node->type == N_UNDEF || node->type == N_GLOBAL_THIS) return node->str != NULL;
-  if (node->type != N_IDENT || !node->str || node->str[0] == '#') return false;
-  return !(p->lx.strict && is_eval_or_arguments_name(node->str, node->len));
+  if (node->type == N_UNDEF || node->type == N_GLOBAL_THIS) return ast_str(node) != NULL;
+  if (node->type != N_IDENT || !ast_str(node) || ast_str(node)[0] == '#') return false;
+  return !(p->lx.strict && is_eval_or_arguments_name(ast_str(node), ast_len(node)));
 }
 
 static bool target_chain_ok(const sv_ast_t *node) {
-  for (const sv_ast_t *cur = node->left; cur; cur = cur->left) {
+  for (const sv_ast_t *cur = ast_left(node); cur; cur = ast_left(cur)) {
     if (cur->flags & FN_PAREN) return true;
     if (cur->type == N_OPTIONAL) return false;
     if (cur->type != N_MEMBER && cur->type != N_CALL) return true;
@@ -49,10 +49,10 @@ static bool simple_target_ok(sv_parser_t *p, const sv_ast_t *node, bool allow_ca
     case N_GLOBAL_THIS:
       return pattern_name_ok(p, node);
     case N_MEMBER:
-      if (ast_is_ident(node->left, "import", 6) && !(node->left->flags & FN_PAREN)) return false;
+      if (ast_is_ident(ast_left(node), "import", 6) && !(ast_left(node)->flags & FN_PAREN)) return false;
       return target_chain_ok(node);
     case N_CALL:
-      return allow_call && !ast_is_ident(node->left, "super", 5) && target_chain_ok(node);
+      return allow_call && !ast_is_ident(ast_left(node), "super", 5) && target_chain_ok(node);
     default:
       return false;
   }
@@ -62,10 +62,10 @@ static bool pattern_ok(sv_parser_t *p, const sv_ast_t *node, bool binding, bool 
 
 static bool pattern_element_ok(sv_parser_t *p, const sv_ast_t *node, bool binding) {
   if (!node) return false;
-  if (node->type == N_ASSIGN && node->op == TOK_ASSIGN && !(node->flags & FN_PAREN)) node = node->left;
-  else if (node->type == N_ASSIGN_PAT) node = node->left;
+  if (node->type == N_ASSIGN && node->op == TOK_ASSIGN && !(node->flags & FN_PAREN)) node = ast_left(node);
+  else if (node->type == N_ASSIGN_PAT) node = ast_left(node);
   if (!node) return false;
-  if (node->type == N_ARRAY || node->type == N_OBJECT || node->type == N_ARRAY_PAT || node->type == N_OBJECT_PAT)
+  if (node->type == N_ARRAY || node->type == N_OBJECT)
     return !(node->flags & FN_PAREN) && pattern_ok(p, node, binding, false);
   if (binding) return !(node->flags & FN_PAREN) && pattern_name_ok(p, node);
   return simple_target_ok(p, node, false);
@@ -73,16 +73,16 @@ static bool pattern_element_ok(sv_parser_t *p, const sv_ast_t *node, bool bindin
 
 static bool pattern_ok(sv_parser_t *p, const sv_ast_t *node, bool binding, bool top) {
   if (node->flags & FN_REST_COMMA) return false;
-  bool is_array = node->type == N_ARRAY || node->type == N_ARRAY_PAT;
+  bool is_array = node->type == N_ARRAY;
 
-  for (int i = 0; i < node->args.count; i++) {
-    const sv_ast_t *item = node->args.items[i];
+  for (int i = 0; i < ast_argc(node); i++) {
+    const sv_ast_t *item = ast_arg(node, i);
     if (!item) return false;
     if (item->type == N_EMPTY && is_array) continue;
 
     if (item->type == N_SPREAD || item->type == N_REST) {
-      const sv_ast_t *rest = item->right;
-      if (i != node->args.count - 1 || !rest) return false;
+      const sv_ast_t *rest = ast_right(item);
+      if (i != ast_argc(node) - 1 || !rest) return false;
       if (is_array) {
         if (rest->type == N_ASSIGN || rest->type == N_ASSIGN_PAT || !pattern_element_ok(p, rest, binding)) return false;
       } else if (binding ? ((rest->flags & FN_PAREN) || !pattern_name_ok(p, rest)) : !simple_target_ok(p, rest, false)) return false;
@@ -95,8 +95,8 @@ static bool pattern_ok(sv_parser_t *p, const sv_ast_t *node, bool binding, bool 
     }
 
     if (item->type != N_PROPERTY || (item->flags & (FN_GETTER | FN_SETTER | FN_GENERATOR | FN_ASYNC))) return false;
-    if (!(item->flags & FN_COLON) && item->right && item->right->type == N_FUNC) return false;
-    if (!pattern_element_ok(p, item->right, binding)) return false;
+    if (!(item->flags & FN_COLON) && ast_right(item) && ast_right(item)->type == N_FUNC) return false;
+    if (!pattern_element_ok(p, ast_right(item), binding)) return false;
   }
 
   return true;
@@ -104,22 +104,22 @@ static bool pattern_ok(sv_parser_t *p, const sv_ast_t *node, bool binding, bool 
 
 bool sv_binding_pattern_ok(sv_parser_t *p, const sv_ast_t *node, bool top) {
   if (!node) return false;
-  if (node->type == N_ASSIGN_PAT) node = node->left;
-  else if (node->type == N_ASSIGN && node->op == TOK_ASSIGN && (top || !(node->flags & FN_PAREN))) node = node->left;
+  if (node->type == N_ASSIGN_PAT) node = ast_left(node);
+  else if (node->type == N_ASSIGN && node->op == TOK_ASSIGN && (top || !(node->flags & FN_PAREN))) node = ast_left(node);
   if (!node) return false;
   if (node->type == N_REST || node->type == N_SPREAD) {
-    node = node->right;
+    node = ast_right(node);
     if (!node || node->type == N_ASSIGN || node->type == N_ASSIGN_PAT || (node->flags & FN_PAREN)) return false;
     top = false;
   }
-  if (node->type == N_ARRAY || node->type == N_OBJECT || node->type == N_ARRAY_PAT || node->type == N_OBJECT_PAT)
+  if (node->type == N_ARRAY || node->type == N_OBJECT)
     return (top || !(node->flags & FN_PAREN)) && pattern_ok(p, node, true, false);
   return (top || !(node->flags & FN_PAREN)) && pattern_name_ok(p, node);
 }
 
 bool sv_assign_target_ok(sv_parser_t *p, const sv_ast_t *node, sv_target_kind_t kind) {
   if (!node) return false;
-  bool pattern = node->type == N_ARRAY || node->type == N_OBJECT || node->type == N_ARRAY_PAT || node->type == N_OBJECT_PAT;
+  bool pattern = node->type == N_ARRAY || node->type == N_OBJECT;
   if (pattern) return (kind == SV_TARGET_ASSIGN || kind == SV_TARGET_FOR) && !(node->flags & FN_PAREN) && pattern_ok(p, node, false, true);
   return simple_target_ok(p, node, kind != SV_TARGET_LOGICAL);
 }
@@ -150,8 +150,8 @@ bool sv_reject_assign_target_slow(sv_parser_t *p, const sv_ast_t *node, sv_targe
 static bool program_has_module_syntax(const sv_ast_t *program) {
   if (!program || program->type != N_PROGRAM) return false;
 
-  for (int i = 0; i < program->args.count; i++) {
-    const sv_ast_t *stmt = program->args.items[i];
+  for (int i = 0; i < ast_argc(program); i++) {
+    const sv_ast_t *stmt = ast_arg(program, i);
     if (!stmt) continue;
     if (stmt->type == N_IMPORT_DECL || stmt->type == N_EXPORT) return true;
   }
@@ -229,13 +229,13 @@ static sv_ast_t *parse_program(
   sv_lexer_init(&p->lx, js, code, clen, strict || goal == SV_PARSE_MODULE);
 
   sv_ast_t *program = mk(N_PROGRAM);
-  sv_parse_stmt_list(p, &program->args, false, true, true);
+  sv_parse_stmt_list(p, ast_args_mut(program), false, true, true);
   
   if (sv_debug_unlikely(SV_DEBUG_PARSE)) fprintf(
     stderr, "[parse] after-stmt-list thrown=%d strict=%d body=%d\n",
     Ant_Exception_Pending(js) ? 1 : 0,
     p->lx.strict ? 1 : 0,
-    program ? program->args.count : -1
+    program ? ast_argc(program) : -1
   );
 
   if (wants_module) *wants_module = p->wants_module;
@@ -244,7 +244,7 @@ static sv_ast_t *parse_program(
   if (p->lx.strict) program->flags |= FN_PARSE_STRICT;
   if (program_has_module_syntax(program)) program->flags |= FN_MODULE_SYNTAX;
 
-  program->flags |= scope_facts_eval_yield(&program->args, NULL);
+  program->flags |= scope_facts_eval_yield(ast_args(program), 0);
   program->op = p->program_syntax;
   return program;
 }
@@ -284,7 +284,7 @@ sv_ast_t *sv_parse(ant_t *js, const char *code, ant_offset_t clen, sv_parse_goal
 
   if (sv_debug_unlikely(SV_DEBUG_PARSE)) fprintf(stderr,
     "[parse] return %s body=%d\n", program ? "program" : "null",
-    program ? program->args.count : -1
+    program ? ast_argc(program) : -1
   );
   return program;
 }
@@ -298,8 +298,8 @@ sv_ast_t *sv_parse_expression(ant_t *js, const char *code, ant_offset_t clen) {
   sv_ast_t *expr = parse_expr(p);
   if (!expr || Ant_Exception_Pending(js) || sv_lexer_next(&p->lx) != TOK_EOF) return NULL;
 
-  sv_ast_list_push(js, &program->args, expr);
-  program->flags |= scope_facts_eval_yield(&program->args, NULL);
+  sv_ast_list_push(js, ast_args_mut(program), expr);
+  program->flags |= scope_facts_eval_yield(ast_args(program), 0);
   program->op = p->program_syntax;
   return program;
 }
@@ -330,13 +330,13 @@ sv_ast_t *sv_parse_function_parts(ant_t *js, const sv_function_parts_t *parts) {
   sv_lexer_init(&p->lx, js, parts->text, parts->body_end, false);
   p->lx.st.pos = parts->body_off;
   p->no_yield = false;
-  fn->body = mk_plain(N_BLOCK);
-  fn->body->src_off = (uint32_t)parts->body_off;
-  fn->body->src_end = (uint32_t)parts->body_end;
-  sv_parse_stmt_list(p, &fn->body->args, false, true, false);
+  ast_set_body(fn, mk_plain(N_BLOCK));
+  ast_body(fn)->src_off = (uint32_t)parts->body_off;
+  ast_body(fn)->src_end = (uint32_t)parts->body_end;
+  sv_parse_stmt_list(p, ast_args_mut(ast_body(fn)), false, true, false);
   if (Ant_Exception_Pending(js)) return NULL;
 
-  finish_func(fn);
+  finish_func(js, fn);
   return fn;
 }
 

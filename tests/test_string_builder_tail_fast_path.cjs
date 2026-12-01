@@ -232,4 +232,21 @@ check('ascii and astral mix', (() => {
   assert.strictEqual(m, '155' + 'x'.repeat(150), 'number then string');
 }
 
+{
+  function readThenAppend(seed, piece) {
+    let s = seed;
+    s = s + '';
+    const length = () => s.length;
+    const before = length();
+    s += piece;
+    return [before, length(), s];
+  }
+  for (let i = 0; i < 300; i++) {
+    assert.deepStrictEqual(readThenAppend(undefined, 1), [9, 10, 'undefined1'], 'number after a cached read');
+    assert.deepStrictEqual(readThenAppend('ab', -27), [2, 5, 'ab-27'], 'negative number after a cached read');
+    assert.deepStrictEqual(readThenAppend('ab', 'cd'), [2, 4, 'abcd'], 'string after a cached read');
+    assert.deepStrictEqual(readThenAppend(12, 1.5), [2, 5, '121.5'], 'fraction after a cached read');
+  }
+}
+
 console.log('ok');

@@ -523,7 +523,6 @@ static bool is_inline_literal_eval_expr(sv_ast_t *node) {
     case N_OBJECT:
     case N_SPREAD:
     case N_SEQUENCE:
-    case N_ARROW:
     case N_YIELD:
     case N_AWAIT:
     case N_TYPEOF:
@@ -545,20 +544,20 @@ static bool inline_eval_can_compile_without_early_errors(sv_compiler_t *c, sv_as
   if (node->type == N_CLASS) return false;
   if (is_private_name_node(node) && !private_name_resolvable(c, node)) return false;
   if (is_ident_name(node, "arguments") && arguments_forbidden(c)) return false;
-  if (node->type == N_CALL && is_ident_name(node->left, "super") && !lexical_owner(c)->is_derived_ctor) return false;
+  if (node->type == N_CALL && is_ident_name(ast_left(node), "super") && !lexical_owner(c)->is_derived_ctor) return false;
   if (is_ident_name(node, "super") && !compiler_has_super_binding(c)) return false;
   if (node->type == N_OBJECT && (node->flags & FN_PATTERN_ONLY)) return false;
   if (node->type == N_IDENT && is_private_name_node(node)) return false;
-  if ((node->type == N_MEMBER || node->type == N_OPTIONAL) && !(node->flags & 1) && node->right && is_private_name_node(node->right)) {
-    if (is_ident_name(node->left, "super") || !private_name_resolvable(c, node->right)) return false;
-    return inline_eval_can_compile_without_early_errors(c, node->left, strict);
+  if ((node->type == N_MEMBER || node->type == N_OPTIONAL) && !(node->flags & 1) && ast_right(node) && is_private_name_node(ast_right(node))) {
+    if (is_ident_name(ast_left(node), "super") || !private_name_resolvable(c, ast_right(node))) return false;
+    return inline_eval_can_compile_without_early_errors(c, ast_left(node), strict);
   }
-  if (node->type == N_BINARY && node->op == TOK_IN && node->left && node->left->type == N_IDENT && is_private_name_node(node->left)) {
-    if (!private_name_resolvable(c, node->left)) return false;
-    return inline_eval_can_compile_without_early_errors(c, node->right, strict);
+  if (node->type == N_BINARY && node->op == TOK_IN && ast_left(node) && ast_left(node)->type == N_IDENT && is_private_name_node(ast_left(node))) {
+    if (!private_name_resolvable(c, ast_left(node))) return false;
+    return inline_eval_can_compile_without_early_errors(c, ast_right(node), strict);
   }
-  if (node->type == N_DELETE && node->right && (node->right->type == N_MEMBER || node->right->type == N_OPTIONAL) &&
-      node->right->right && !(node->right->flags & 1) && is_private_name_node(node->right->right)) return false;
+  if (node->type == N_DELETE && ast_right(node) && (ast_right(node)->type == N_MEMBER || ast_right(node)->type == N_OPTIONAL) &&
+      ast_right(ast_right(node)) && !(ast_right(node)->flags & 1) && is_private_name_node(ast_right(ast_right(node)))) return false;
 
   if (node->type == N_FUNC) {
     bool has_own_use_strict = false;
@@ -575,9 +574,9 @@ static bool inline_eval_can_compile_without_early_errors(sv_compiler_t *c, sv_as
 }
 
 static bool compile_inline_literal_eval(sv_compiler_t *c, sv_ast_t *node) {
-  if (!node || node->args.count == 0) return false;
+  if (!node || ast_argc(node) == 0) return false;
 
-  sv_ast_t *arg = node->args.items[0];
+  sv_ast_t *arg = ast_arg(node, 0);
   if (!arg || arg->type != N_STRING) return false;
 
   GC_ROOT_SAVE(exception_mark, c->js);
@@ -585,7 +584,7 @@ static bool compile_inline_literal_eval(sv_compiler_t *c, sv_ast_t *node) {
   GC_ROOT_PIN(c->js, saved_exception);
 
   code_arena_mark_t mark = parse_arena_mark(c->js);
-  const char *source = copy_source_text(c->js, arg->str ? arg->str : "", arg->len);
+  const char *source = copy_source_text(c->js, ast_str(arg) ? ast_str(arg) : "", ast_len(arg));
   
   if (!source) {
     parse_arena_rewind(c->js, mark);
@@ -593,7 +592,7 @@ static bool compile_inline_literal_eval(sv_compiler_t *c, sv_ast_t *node) {
     return false;
   }
   
-  sv_ast_t *program = sv_parse(c->js, source, arg->len, SV_PARSE_SCRIPT, c->is_strict);
+  sv_ast_t *program = sv_parse(c->js, source, ast_len(arg), SV_PARSE_SCRIPT, c->is_strict);
 
   if (!program) {
     parse_arena_rewind(c->js, mark);
@@ -603,23 +602,23 @@ static bool compile_inline_literal_eval(sv_compiler_t *c, sv_ast_t *node) {
   }
 
   sv_ast_t *expr = NULL;
-  if (program->args.count == 0) {
+  if (ast_argc(program) == 0) {
     expr = NULL;
   } else if (
-    program->args.count == 1 &&
-    is_inline_literal_eval_expr(program->args.items[0]) &&
+    ast_argc(program) == 1 &&
+    is_inline_literal_eval_expr(ast_arg(program, 0)) &&
     (c->allows_new_target || !ast_contains_lexical_new_target(program)) &&
-    inline_eval_can_compile_without_early_errors(c, program->args.items[0], c->is_strict) &&
-    !ast_contains_direct_suspend(program->args.items[0], NULL)
-  ) expr = program->args.items[0]; else {
+    inline_eval_can_compile_without_early_errors(c, ast_arg(program, 0), c->is_strict) &&
+    !ast_contains_direct_suspend(ast_arg(program, 0), NULL)
+  ) expr = ast_arg(program, 0); else {
     parse_arena_rewind(c->js, mark);
     Ant_Exception_Set(c->js, saved_exception);
     GC_ROOT_RESTORE(c->js, exception_mark);
     return false;
   }
 
-  for (int i = 1; i < node->args.count; i++) {
-    compile_expr(c, node->args.items[i]);
+  for (int i = 1; i < ast_argc(node); i++) {
+    compile_expr(c, ast_arg(node, i));
     emit_op(c, OP_POP);
   }
 
@@ -691,7 +690,7 @@ static int emit_replaced_eval_call(sv_compiler_t *c, sv_ast_t *node, bool has_sp
   emit_op(c, OP_EVAL_INTACT);
   int intact_jump = emit_jump(c, OP_JMP_TRUE);
   
-  compile_expr(c, node->left);
+  compile_expr(c, ast_left(node));
   emit_op(c, OP_DUP);
   emit_constant(c, js_builtin_eval(c->js));
   emit_op(c, OP_SEQ);
@@ -704,10 +703,10 @@ static int emit_replaced_eval_call(sv_compiler_t *c, sv_ast_t *node, bool has_sp
     emit_op(c, OP_APPLY);
     emit_u16(c, 1);
   } else {
-    for (int i = 0; i < node->args.count; i++) compile_expr(c, node->args.items[i]);
+    for (int i = 0; i < ast_argc(node); i++) compile_expr(c, ast_arg(node, i));
     emit_srcpos(c, node);
     emit_op(c, OP_CALL);
-    emit_argc(c, node->args.count);
+    emit_argc(c, ast_argc(node));
   }
   
   int end_jump = emit_jump(c, OP_JMP);
@@ -728,7 +727,7 @@ static void compile_own_direct_eval(sv_compiler_t *c, sv_ast_t *node, bool has_s
     return;
   }
   
-  if (node->args.count == 0) {
+  if (ast_argc(node) == 0) {
     emit_op(c, OP_UNDEF);
     return;
   }
@@ -736,10 +735,10 @@ static void compile_own_direct_eval(sv_compiler_t *c, sv_ast_t *node, bool has_s
   bool may_inline = !(c->js->codegen_blocked & ANT_CODEGEN_NO_STRINGS);
   if (may_inline && compile_inline_literal_eval(c, node)) return;
 
-  if (eval_arg_is_definitely_non_string(node->args.items[0])) {
-    compile_expr(c, node->args.items[0]);
-    for (int i = 1; i < node->args.count; i++) {
-      compile_expr(c, node->args.items[i]);
+  if (eval_arg_is_definitely_non_string(ast_arg(node, 0))) {
+    compile_expr(c, ast_arg(node, 0));
+    for (int i = 1; i < ast_argc(node); i++) {
+      compile_expr(c, ast_arg(node, i));
       emit_op(c, OP_POP);
     }
     return;
@@ -747,9 +746,9 @@ static void compile_own_direct_eval(sv_compiler_t *c, sv_ast_t *node, bool has_s
 
   if (!capture_dynamic_eval_scope(c, &eval_scope)) return;
 
-  compile_expr(c, node->args.items[0]);
-  for (int i = 1; i < node->args.count; i++) {
-    compile_expr(c, node->args.items[i]);
+  compile_expr(c, ast_arg(node, 0));
+  for (int i = 1; i < ast_argc(node); i++) {
+    compile_expr(c, ast_arg(node, i));
     emit_op(c, OP_POP);
   }
 
@@ -768,23 +767,23 @@ static void compile_inherited_direct_eval(sv_compiler_t *c, sv_ast_t *node) {
   emit_constant(c, js_builtin_eval(c->js));
   emit_op(c, OP_SEQ);
   
-  for (int i = 0; i < node->args.count; i++) {
-    compile_expr(c, node->args.items[i]);
+  for (int i = 0; i < ast_argc(node); i++) {
+    compile_expr(c, ast_arg(node, i));
     emit_op(c, OP_SWAP);
   }
   
   int direct_jump = emit_jump(c, OP_JMP_TRUE);
   emit_op(c, OP_CALL);
-  emit_argc(c, node->args.count);
+  emit_argc(c, ast_argc(node));
   
   int end_jump = emit_jump(c, OP_JMP);
   patch_jump(c, direct_jump);
   
-  if (node->args.count == 0) {
+  if (ast_argc(node) == 0) {
     emit_op(c, OP_POP);
     emit_op(c, OP_UNDEF);
   } else {
-    for (int i = 1; i < node->args.count; i++) emit_op(c, OP_POP);
+    for (int i = 1; i < ast_argc(node); i++) emit_op(c, OP_POP);
     emit_op(c, OP_NIP);
     emit_lexical_new_target(c);
     note_eval_reads_arguments(c);
@@ -798,7 +797,7 @@ static void compile_inherited_direct_eval(sv_compiler_t *c, sv_ast_t *node) {
 bool compile_direct_eval_call(
   sv_compiler_t *c, sv_ast_t *node, bool has_spread
 ) {
-  sv_ast_t *callee = node->left;
+  sv_ast_t *callee = ast_left(node);
   if (
     !is_ident_name(callee, "eval") ||
     resolve_local(c, "eval", 4) != -1 ||
@@ -820,14 +819,14 @@ bool compile_direct_eval_call(
 
 static bool ast_decl_binds_eval(const sv_ast_t *node) {
   if (!node) return false;
-  if (node->type == N_EXPORT) return ast_decl_binds_eval(node->left);
+  if (node->type == N_EXPORT) return ast_decl_binds_eval(ast_left(node));
   if (node->type == N_VAR) {
-    for (int i = 0; i < node->args.count; i++)
-      if (ast_pattern_binds(node->args.items[i]->left, "eval")) return true;
+    for (int i = 0; i < ast_argc(node); i++)
+      if (ast_pattern_binds(ast_left(ast_arg(node, i)), "eval")) return true;
   }
   if ((node->type == N_FUNC && !(node->flags & (FN_ARROW | FN_PAREN))) ||
       (node->type == N_CLASS && (node->flags & FN_CLASS_DECL)))
-    return is_ident_str(node->str, node->len, "eval", 4);
+    return is_ident_str(ast_str(node), ast_len(node), "eval", 4);
   return false;
 }
 
@@ -850,22 +849,22 @@ static bool stmts_bind_eval(const sv_ast_list_t *stmts) {
 
 static bool scope_binds_eval(const sv_ast_t *node) {
   switch (node->type) {
-    case N_BLOCK: return stmts_bind_eval(&node->args);
+    case N_BLOCK: return stmts_bind_eval(ast_args(node));
     case N_SWITCH:
-      for (int i = 0; i < node->args.count; i++)
-        if (node->args.items[i] && stmts_bind_eval(&node->args.items[i]->args)) return true;
+      for (int i = 0; i < ast_argc(node); i++)
+        if (ast_arg(node, i) && stmts_bind_eval(ast_args(ast_arg(node, i)))) return true;
       return false;
-    case N_FOR: return ast_decl_binds_eval(node->init);
-    case N_FOR_IN: case N_FOR_OF: case N_FOR_AWAIT_OF: return ast_decl_binds_eval(node->left);
+    case N_FOR: return ast_decl_binds_eval(ast_init(node));
+    case N_FOR_IN: case N_FOR_OF: case N_FOR_AWAIT_OF: return ast_decl_binds_eval(ast_left(node));
     default: return false;
   }
 }
 
 static bool eval_program_needs_env(sv_compiler_t *c, const sv_ast_t *program) {
   if (!program) return true;
-  if (program->args.count == 0) return false;
-  if (program->args.count != 1) return true;
-  sv_ast_t *expr = program->args.items[0];
+  if (ast_argc(program) == 0) return false;
+  if (ast_argc(program) != 1) return true;
+  sv_ast_t *expr = ast_arg(program, 0);
   return
     !is_inline_literal_eval_expr(expr) ||
     !inline_eval_can_compile_without_early_errors(c, expr, c->is_strict) ||
@@ -875,9 +874,9 @@ static bool eval_program_needs_env(sv_compiler_t *c, const sv_ast_t *program) {
 
 static bool eval_program_mentions_arguments(sv_compiler_t *c, const sv_ast_t *node) {
   if (!node) return false;
-  if (node->type == N_IDENT) return is_ident_str(node->str, node->len, "arguments", 9);
-  for (int i = 0; node->type == N_PROGRAM && i < node->args.count; i++)
-    if (eval_program_mentions_arguments(c, node->args.items[i])) return true;
+  if (node->type == N_IDENT) return is_ident_str(ast_str(node), ast_len(node), "arguments", 9);
+  for (int i = 0; node->type == N_PROGRAM && i < ast_argc(node); i++)
+    if (eval_program_mentions_arguments(c, ast_arg(node, i))) return true;
 
   const sv_ast_t *child;
   SV_AST_FOR_EACH_CHILD(node, child)
@@ -895,7 +894,7 @@ void eval_source_visit(
   GC_ROOT_PIN(c->js, saved_exception);
   code_arena_mark_t mark = parse_arena_mark(c->js);
   
-  visit(data, sv_parse(c->js, source->str ? source->str : "", source->len, SV_PARSE_SCRIPT, c->is_strict));
+  visit(data, sv_parse(c->js, ast_str(source) ? ast_str(source) : "", ast_len(source), SV_PARSE_SCRIPT, c->is_strict));
   
   parse_arena_rewind(c->js, mark);
   Ant_Exception_Set(c->js, saved_exception);
@@ -925,11 +924,11 @@ static bool eval_source_test(
 bool ast_literal_eval_mentions_arguments(sv_compiler_t *c, const sv_ast_t *node) {
   if (!node || (node->type == N_FUNC && !(node->flags & FN_ARROW)) || node->type == N_CLASS) return false;
 
-  const sv_ast_t *source = node->type == N_CALL && is_ident_name(node->left, "eval") && node->args.count > 0
-    ? node->args.items[0] : NULL;
+  const sv_ast_t *source = node->type == N_CALL && is_ident_name(ast_left(node), "eval") && ast_argc(node) > 0
+    ? ast_arg(node, 0) : NULL;
   if (
-    source && source->type == N_STRING && source->str &&
-    memmem(source->str, source->len, "arguments", 9) &&
+    source && source->type == N_STRING && ast_str(source) &&
+    memmem(ast_str(source), ast_len(source), "arguments", 9) &&
     eval_source_test(c, source, eval_program_mentions_arguments)
   ) return true;
 
@@ -941,10 +940,10 @@ bool ast_literal_eval_mentions_arguments(sv_compiler_t *c, const sv_ast_t *node)
 }
 
 static bool eval_call_needs_env(sv_compiler_t *c, const sv_ast_t *node) {
-  if (node->type != N_CALL || !is_ident_name(node->left, "eval") || node->args.count == 0) return false;
+  if (node->type != N_CALL || !is_ident_name(ast_left(node), "eval") || ast_argc(node) == 0) return false;
   if (resolve_local(c, "eval", 4) != -1 || resolve_upvalue_raw(c, "eval", 4) != -1) return false;
   if (call_has_spread_arg(node)) return true;
-  const sv_ast_t *arg = node->args.items[0];
+  const sv_ast_t *arg = ast_arg(node, 0);
   if (eval_arg_is_definitely_non_string(arg)) return false;
   
   return !arg || arg->type != N_STRING || eval_source_test(c, arg, eval_program_needs_env);
@@ -952,13 +951,13 @@ static bool eval_call_needs_env(sv_compiler_t *c, const sv_ast_t *node) {
 
 bool ast_has_own_eval(sv_compiler_t *c, const sv_ast_t *node) {
   if (!node || node->type == N_FUNC || node->type == N_CLASS) return false;
-  if (node->type == N_SWITCH && ast_has_own_eval(c, node->cond)) return true;
+  if (node->type == N_SWITCH && ast_has_own_eval(c, ast_cond(node))) return true;
   if (scope_binds_eval(node)) return false;
 
   if (node->type == N_TRY) return
-    ast_has_own_eval(c, node->body) ||
-    (!ast_pattern_binds(node->catch_param, "eval") && ast_has_own_eval(c, node->catch_body)) ||
-    ast_has_own_eval(c, node->finally_body);
+    ast_has_own_eval(c, ast_body(node)) ||
+    (!ast_pattern_binds(ast_catch_param(node), "eval") && ast_has_own_eval(c, ast_catch_body(node))) ||
+    ast_has_own_eval(c, ast_finally_body(node));
   
   if (eval_call_needs_env(c, node)) return true;
   const sv_ast_t *child;

@@ -57,7 +57,9 @@
 static constexpr size_t SV_VM_GUARD_SIZE = 65536;
 static constexpr size_t SV_STACK_RESERVE = (size_t)SV_STACK_HARD_MAX * sizeof(ant_value_t);
 static constexpr size_t SV_FRAMES_RESERVE = (size_t)SV_FRAMES_HARD_MAX * sizeof(sv_frame_t);
-static constexpr size_t SV_VM_RESERVE = SV_STACK_RESERVE + SV_VM_GUARD_SIZE + SV_FRAMES_RESERVE;
+static constexpr size_t SV_HINTS_RESERVE = (size_t)SV_STACK_HARD_MAX * sizeof(sv_upvalue_t *);
+static constexpr size_t SV_HINTED_RESERVE = (size_t)SV_STACK_HARD_MAX / 8;
+static constexpr size_t SV_VM_RESERVE = SV_STACK_RESERVE + SV_VM_GUARD_SIZE + SV_FRAMES_RESERVE + SV_HINTS_RESERVE + SV_HINTED_RESERVE;
 
 static sv_gf_mega_cache_t *sv_gf_mega_new(ant_t *js) {
   if (!sv_ic_shape_ref_reserve(js, SV_GF_MEGA_PRIMARY + SV_GF_MEGA_SECONDARY)) return NULL;
@@ -420,10 +422,14 @@ sv_vm_t *sv_vm_create(ant_t *js) {
 
   vm->stack = (ant_value_t *)base;
   vm->frames = (sv_frame_t *)((char *)base + SV_STACK_RESERVE + SV_VM_GUARD_SIZE);
+  vm->capture_hints = (sv_upvalue_t **)((char *)vm->frames + SV_FRAMES_RESERVE);
+  vm->capture_hinted = (uint64_t *)((char *)vm->capture_hints + SV_HINTS_RESERVE);
 
   if (
     !sv_vm_commit_storage(vm->stack, (size_t)stack_size * sizeof(ant_value_t)) ||
-    !sv_vm_commit_storage(vm->frames, (size_t)max_frames * sizeof(sv_frame_t))
+    !sv_vm_commit_storage(vm->frames, (size_t)max_frames * sizeof(sv_frame_t)) ||
+    !sv_vm_commit_storage(vm->capture_hints, (size_t)stack_size * sizeof(sv_upvalue_t *)) ||
+    !sv_vm_commit_storage(vm->capture_hinted, SV_HINTED_RESERVE)
   ) {
     sv_vm_release_storage(base);
     free(vm->handler_stack);
@@ -475,6 +481,7 @@ static bool sv_vm_grow_stack(sv_vm_t *vm) {
   if (new_size > SV_STACK_HARD_MAX) new_size = SV_STACK_HARD_MAX;
   if (new_size <= vm->stack_size) return false;
   if (!sv_vm_commit_storage(vm->stack, (size_t)new_size * sizeof(ant_value_t))) return false;
+  if (!sv_vm_commit_storage(vm->capture_hints, (size_t)new_size * sizeof(sv_upvalue_t *))) return false;
   vm->stack_size = new_size;
   return true;
 }
@@ -735,7 +742,7 @@ static inline void sv_clear_jit_resume(sv_vm_t *vm) {
 }
 
 const sv_srcpos_t *sv_srcpos_at(sv_func_t *func, int bc_offset) {
-  if (!func || !func->debug->srcpos || func->debug->srcpos_count <= 0) return NULL;
+  if (!func || !func->debug || !func->debug->srcpos || func->debug->srcpos_count <= 0) return NULL;
   
   const sv_srcpos_t *pos = func->debug->srcpos;
   int lo = 0, hi = func->debug->srcpos_count;
@@ -790,7 +797,7 @@ static bool sv_builder_append_number(ant_string_builder_t *builder, ant_value_t 
   builder->tail_len = (uint16_t)(builder->tail_len + n);
   builder->len += (ant_offset_t)n;
   
-  if (vtype(builder->cached) == kTypeNumber) builder->cached = Ant_Value_FromNumber(Ant_Value_AsNumberUnchecked(builder->cached) + (double)n);
+  Silver_StringBuilder_GrowCachedLength(builder, n);
   if (builder->ascii_state != STR_ASCII_NO) builder->ascii_state = STR_ASCII_YES;
   
   return true;

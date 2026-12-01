@@ -235,11 +235,11 @@ static void ctor_scan(const sv_ast_t *node, ctor_scan_t *scan, bool in_arrow) {
       in_arrow = true;
       break;
     case N_RETURN: scan->returns |= !in_arrow; break;
-    case N_TRY: scan->has_finally |= node->finally_body && !in_arrow; break;
-    case N_MEMBER: scan->reads_this |= ast_is_ident(node->left, "super", 5); break;
+    case N_TRY: scan->has_finally |= ast_finally_body(node) && !in_arrow; break;
+    case N_MEMBER: scan->reads_this |= ast_is_ident(ast_left(node), "super", 5); break;
     case N_CALL:
-      scan->super_calls += ast_is_ident(node->left, "super", 5);
-      scan->has_eval |= ast_is_ident(node->left, "eval", 4);
+      scan->super_calls += ast_is_ident(ast_left(node), "super", 5);
+      scan->has_eval |= ast_is_ident(ast_left(node), "eval", 4);
       break;
     default: break;
   }
@@ -249,7 +249,7 @@ static void ctor_scan(const sv_ast_t *node, ctor_scan_t *scan, bool in_arrow) {
 }
 
 static bool is_super_call_stmt(const sv_ast_t *stmt) {
-  return stmt && stmt->type == N_CALL && is_ident_name(stmt->left, "super");
+  return stmt && stmt->type == N_CALL && is_ident_name(ast_left(stmt), "super");
 }
 
 typedef enum {
@@ -273,8 +273,8 @@ static bool this_flow_opaque(const sv_ast_t *node, this_flow_t state) {
 }
 
 static bool this_flow_args(const sv_ast_t *call, this_flow_t state) {
-  for (int i = 0; i < call->args.count; i++)
-    if (!this_flow_opaque(call->args.items[i], state)) return false;
+  for (int i = 0; i < ast_argc(call); i++)
+    if (!this_flow_opaque(ast_arg(call, i), state)) return false;
   return true;
 }
 
@@ -288,12 +288,12 @@ static bool this_flow_expr(const sv_ast_t *node, this_flow_t *state) {
   }
   
   if (node->type == N_SEQUENCE)
-    return this_flow_expr(node->left, state) && this_flow_expr(node->right, state);
+    return this_flow_expr(ast_left(node), state) && this_flow_expr(ast_right(node), state);
   
   if (node->type == N_TERNARY) {
-    if (!this_flow_opaque(node->cond, *state)) return false;
+    if (!this_flow_opaque(ast_cond(node), *state)) return false;
     this_flow_t taken = *state, skipped = *state;
-    if (!this_flow_expr(node->left, &taken) || !this_flow_expr(node->right, &skipped)) return false;
+    if (!this_flow_expr(ast_left(node), &taken) || !this_flow_expr(ast_right(node), &skipped)) return false;
     *state = this_flow_join(taken, skipped);
     return true;
   }
@@ -305,24 +305,24 @@ static bool this_flow_stmt(const sv_ast_t *node, this_flow_t *state) {
   if (!node || *state == THIS_FLOW_DEAD) return true;
   
   if (node->type == N_BLOCK) {
-    for (int i = 0; i < node->args.count; i++)
-      if (!this_flow_stmt(node->args.items[i], state)) return false;
+    for (int i = 0; i < ast_argc(node); i++)
+      if (!this_flow_stmt(ast_arg(node, i), state)) return false;
     return true;
   }
   
   if (node->type == N_IF) {
-    if (!this_flow_opaque(node->cond, *state)) return false;
+    if (!this_flow_opaque(ast_cond(node), *state)) return false;
     this_flow_t taken = *state, skipped = *state;
-    if (!this_flow_stmt(node->left, &taken) || !this_flow_stmt(node->right, &skipped)) return false;
+    if (!this_flow_stmt(ast_left(node), &taken) || !this_flow_stmt(ast_right(node), &skipped)) return false;
     *state = this_flow_join(taken, skipped);
     return true;
   }
   
   if (node->type == N_VAR) {
-    for (int i = 0; i < node->args.count; i++) {
-      const sv_ast_t *decl = node->args.items[i];
+    for (int i = 0; i < ast_argc(node); i++) {
+      const sv_ast_t *decl = ast_arg(node, i);
       if (!decl || decl->type != N_VARDECL) return this_flow_opaque(node, *state);
-      if (!this_flow_opaque(decl->left, *state) || !this_flow_expr(decl->right, state)) return false;
+      if (!this_flow_opaque(ast_left(decl), *state) || !this_flow_expr(ast_right(decl), state)) return false;
     }
     return true;
   }
@@ -345,9 +345,9 @@ static bool ast_returns_under_finally(const sv_ast_t *node, bool under) {
   if (!node || node->type == N_FUNC) return false;
   if (node->type == N_RETURN) return under;
   if (node->type == N_TRY) return
-    ast_returns_under_finally(node->body, under || node->finally_body) ||
-    ast_returns_under_finally(node->catch_body, under || node->finally_body) ||
-    ast_returns_under_finally(node->finally_body, under);
+    ast_returns_under_finally(ast_body(node), under || ast_finally_body(node)) ||
+    ast_returns_under_finally(ast_catch_body(node), under || ast_finally_body(node)) ||
+    ast_returns_under_finally(ast_finally_body(node), under);
   
   const sv_ast_t *child;
   SV_AST_FOR_EACH_CHILD(node, child)
@@ -358,37 +358,37 @@ static bool ast_returns_under_finally(const sv_ast_t *node, bool under) {
 
 static bool super_call_ignores_this(const sv_ast_t *call) {
   ctor_scan_t args = {0};
-  for (int i = 0; i < call->args.count; i++) ctor_scan(call->args.items[i], &args, false);
+  for (int i = 0; i < ast_argc(call); i++) ctor_scan(ast_arg(call, i), &args, false);
   return !args.reads_this;
 }
 
 static bool sole_super_opens_plain_ctor(const sv_ast_t *ctor) {
-  const sv_ast_t *body = ctor->body;
+  const sv_ast_t *body = ast_body(ctor);
   if (!(ctor->flags & FN_SOLE_SUPER_CALL) || (ctor->flags & FN_DIRECT_EVAL)) return false;
   if (!body || body->type != N_BLOCK) return false;
   
   int at = 0;
-  for (; at < body->args.count && !is_super_call_stmt(body->args.items[at]); at++) {
+  for (; at < ast_argc(body) && !is_super_call_stmt(ast_arg(body, at)); at++) {
     ctor_scan_t before = {0};
-    ctor_scan(body->args.items[at], &before, false);
+    ctor_scan(ast_arg(body, at), &before, false);
     if (before.reads_this || before.returns || before.super_calls || before.has_eval) return false;
   }
-  if (at == body->args.count) return false;
+  if (at == ast_argc(body)) return false;
   
-  for (int i = 0; i < ctor->args.count; i++)
-    if (ctor->args.items[i]->type != N_IDENT) return false;
+  for (int i = 0; i < ast_argc(ctor); i++)
+    if (ast_arg(ctor, i)->type != N_IDENT) return false;
   
-  return super_call_ignores_this(body->args.items[at]);
+  return super_call_ignores_this(ast_arg(body, at));
 }
 
 derived_ctor_plan_t derived_ctor_plan(const sv_ast_t *ctor) {
   if (sole_super_opens_plain_ctor(ctor)) return (derived_ctor_plan_t){0};
   
-  const sv_ast_t *body = ctor->body;
+  const sv_ast_t *body = ast_body(ctor);
   bool block_body = body && body->type == N_BLOCK;
   
   ctor_scan_t all = {0};
-  for (int i = 0; i < ctor->args.count; i++) ctor_scan(ctor->args.items[i], &all, false);
+  for (int i = 0; i < ast_argc(ctor); i++) ctor_scan(ast_arg(ctor, i), &all, false);
   bool params_are_inert = !all.reads_this && !all.super_calls && !all.has_eval;
   if (params_are_inert && block_body && this_flow_proves_body(body)) return (derived_ctor_plan_t){0};
   
@@ -400,8 +400,8 @@ derived_ctor_plan_t derived_ctor_plan(const sv_ast_t *ctor) {
   };
   
   bool sole_super = params_are_inert && block_body && !all.has_eval && all.super_calls == 1;
-  for (int i = 0; sole_super && i < body->args.count && !plan.sole_super_stmt; i++)
-    if (is_super_call_stmt(body->args.items[i])) plan.sole_super_stmt = body->args.items[i];
+  for (int i = 0; sole_super && i < ast_argc(body) && !plan.sole_super_stmt; i++)
+    if (is_super_call_stmt(ast_arg(body, i))) plan.sole_super_stmt = ast_arg(body, i);
   
   return plan;
 }

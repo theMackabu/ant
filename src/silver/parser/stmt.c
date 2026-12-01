@@ -10,7 +10,7 @@ static bool is_class_decl_stmt(const sv_ast_t *n) {
 
 static bool is_body_declaration(const sv_ast_t *n) {
   const sv_ast_t *body = n;
-  while (body && body->type == N_LABEL) body = body->body;
+  while (body && body->type == N_LABEL) body = ast_body(body);
   return is_lexical_decl_stmt((sv_ast_t *)n) || is_class_decl_stmt(n) || is_function_decl_stmt(body);
 }
 
@@ -35,7 +35,7 @@ static void check_loop_body(sv_parser_t *p, const sv_ast_t *body) {
 
 static bool check_if_branch(sv_parser_t *p, const sv_ast_t *branch) {
   const sv_ast_t *body = branch;
-  while (body && body->type == N_LABEL) body = body->body;
+  while (body && body->type == N_LABEL) body = ast_body(body);
 
   if (is_lexical_decl_stmt((sv_ast_t *)branch) || is_class_decl_stmt(branch)) {
     SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "Lexical declaration cannot appear in single-statement context");
@@ -120,7 +120,7 @@ sv_ast_t *parse_binding_pattern(sv_parser_t *p) {
   }
   if (binding_ident_here(p)) {
     sv_ast_t *id = mk_ident_from_tok(p);
-    sv_reject_binding_name(p, id->str, id->len);
+    sv_reject_binding_name(p, ast_str(id), ast_len(id));
     p->lx.st.consumed = 1;
     return id;
   }
@@ -132,7 +132,7 @@ sv_ast_t *parse_block(sv_parser_t *p, bool directive_ctx) {
   expect(p, TOK_LBRACE);
   sv_ast_t *block = mk(N_BLOCK);
   if (directive_ctx) p->function_depth++;
-  sv_parse_stmt_list(p, &block->args, true, directive_ctx, false);
+  sv_parse_stmt_list(p, ast_args_mut(block), true, directive_ctx, false);
   if (directive_ctx) p->function_depth--;
   if (Ant_Exception_Pending(p->js)) return block;
   expect(p, TOK_RBRACE);
@@ -149,32 +149,32 @@ sv_ast_t *parse_var_decl(sv_parser_t *p, sv_var_kind_t kind, bool allow_uninit_c
     sv_ast_t *decl = mk(N_VARDECL);
 
     if (p->lx.st.tok == TOK_LBRACKET || p->lx.st.tok == TOK_LBRACE) {
-      decl->left = p->lx.st.tok == TOK_LBRACKET ? parse_with_in(p, parse_array) : parse_with_in(p, parse_object);
-      if (sv_reject_binding_pattern(p, decl->left)) return var;
+      ast_set_left(decl, p->lx.st.tok == TOK_LBRACKET ? parse_with_in(p, parse_array) : parse_with_in(p, parse_object));
+      if (sv_reject_binding_pattern(p, ast_left(decl))) return var;
     } else if (!binding_ident_here(p)) {
       sv_parse_unexpected_token(p);
       return var;
     } else {
-      decl->left = mk_ident_from_tok(p);
-      if (sv_reject_binding_name(p, decl->left->str, decl->left->len)) return var;
+      ast_set_left(decl, mk_ident_from_tok(p));
+      if (sv_reject_binding_name(p, ast_str(ast_left(decl)), ast_len(ast_left(decl)))) return var;
       p->lx.st.consumed = 1;
     }
 
-    if (kind != SV_VAR_VAR && ast_pattern_binds(decl->left, "let")) {
+    if (kind != SV_VAR_VAR && ast_pattern_binds(ast_left(decl), "let")) {
       SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "let is disallowed as a lexically bound name");
       return var;
     }
 
     if (sv_lexer_next(&p->lx) == TOK_ASSIGN) {
       p->lx.st.consumed = 1;
-      decl->right = parse_assign(p);
+      ast_set_right(decl, parse_assign(p));
     } else if ((kind == SV_VAR_CONST || kind == SV_VAR_USING || kind == SV_VAR_AWAIT_USING) && !allow_uninit_const) {
       SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "Missing initializer in const declaration");
-    } else if (decl->left->type != N_IDENT && !allow_uninit_const) {
+    } else if (ast_left(decl)->type != N_IDENT && !allow_uninit_const) {
       SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "Missing initializer in destructuring declaration");
     }
 
-    sv_ast_list_push(p->js, &var->args, decl);
+    sv_ast_list_push(p->js, ast_args_mut(var), decl);
   } while (sv_lexer_next(&p->lx) == TOK_COMMA && (p->lx.st.consumed = 1, 1));
 
   return var;
@@ -278,14 +278,14 @@ static sv_ast_t *parse_stmt(sv_parser_t *p) {
     p->lx.st.consumed = 1;
     sv_ast_t *n = mk(N_IF);
     expect(p, TOK_LPAREN);
-    n->cond = parse_expr(p);
+    ast_set_cond(n, parse_expr(p));
     expect(p, TOK_RPAREN);
-    n->left = parse_body_stmt(p);
-    if (!check_if_branch(p, n->left)) return n;
+    ast_set_left(n, parse_body_stmt(p));
+    if (!check_if_branch(p, ast_left(n))) return n;
     if (sv_lexer_next(&p->lx) == TOK_ELSE) {
       p->lx.st.consumed = 1;
-      n->right = parse_body_stmt(p);
-      if (!check_if_branch(p, n->right)) return n;
+      ast_set_right(n, parse_body_stmt(p));
+      if (!check_if_branch(p, ast_right(n))) return n;
     }
     return n;
   }
@@ -294,21 +294,21 @@ static sv_ast_t *parse_stmt(sv_parser_t *p) {
     p->lx.st.consumed = 1;
     sv_ast_t *n = mk(N_WHILE);
     expect(p, TOK_LPAREN);
-    n->cond = parse_expr(p);
+    ast_set_cond(n, parse_expr(p));
     expect(p, TOK_RPAREN);
-    n->body = parse_body_stmt(p);
-    check_loop_body(p, n->body);
+    ast_set_body(n, parse_body_stmt(p));
+    check_loop_body(p, ast_body(n));
     return n;
   }
 
   l_do: {
     p->lx.st.consumed = 1;
     sv_ast_t *n = mk(N_DO_WHILE);
-    n->body = parse_body_stmt(p);
-    check_loop_body(p, n->body);
+    ast_set_body(n, parse_body_stmt(p));
+    check_loop_body(p, ast_body(n));
     expect(p, TOK_WHILE);
     expect(p, TOK_LPAREN);
-    n->cond = parse_expr(p);
+    ast_set_cond(n, parse_expr(p));
     expect(p, TOK_RPAREN);
     if (sv_lexer_next(&p->lx) == TOK_SEMICOLON) p->lx.st.consumed = 1;
     return n;
@@ -371,10 +371,10 @@ static sv_ast_t *parse_stmt(sv_parser_t *p) {
         return mk(N_EMPTY);
       }
       if (init_node && init_node->type == N_VAR) {
-        sv_ast_t *decl = init_node->args.count == 1 ? init_node->args.items[0] : NULL;
-        bool legacy_init = !is_of && !p->lx.strict && init_node->var_kind == SV_VAR_VAR && decl && decl->left && decl->left->type == N_IDENT;
+        sv_ast_t *decl = ast_argc(init_node) == 1 ? ast_arg(init_node, 0) : NULL;
+        bool legacy_init = !is_of && !p->lx.strict && init_node->var_kind == SV_VAR_VAR && decl && ast_left(decl) && ast_left(decl)->type == N_IDENT;
         bool using_in = !is_of && (init_node->var_kind == SV_VAR_USING || init_node->var_kind == SV_VAR_AWAIT_USING);
-        if (!decl || using_in || (decl->right && !legacy_init)) {
+        if (!decl || using_in || (ast_right(decl) && !legacy_init)) {
           SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "Invalid left-hand side in for-loop");
           return mk(N_EMPTY);
         }
@@ -385,11 +385,11 @@ static sv_ast_t *parse_stmt(sv_parser_t *p) {
       p->lx.st.consumed = 1;
       sv_ast_t *n = mk(is_of ? (is_for_await ? N_FOR_AWAIT_OF : N_FOR_OF) : N_FOR_IN);
       if (is_for_await) p->program_syntax |= SV_PROGRAM_SUSPEND;
-      n->left = init_node;
-      n->right = is_of ? parse_assign(p) : parse_expr(p);
+      ast_set_left(n, init_node);
+      ast_set_right(n, is_of ? parse_assign(p) : parse_expr(p));
       expect(p, TOK_RPAREN);
-      n->body = parse_body_stmt(p);
-      check_loop_body(p, n->body);
+      ast_set_body(n, parse_body_stmt(p));
+      check_loop_body(p, ast_body(n));
       return n;
     }
     if (is_for_await) {
@@ -402,14 +402,14 @@ static sv_ast_t *parse_stmt(sv_parser_t *p) {
         init_node->var_kind == SV_VAR_CONST ||
         init_node->var_kind == SV_VAR_USING ||
         init_node->var_kind == SV_VAR_AWAIT_USING;
-      for (int i = 0; i < init_node->args.count; i++) {
-        sv_ast_t *decl = init_node->args.items[i];
-        if (!decl || decl->type != N_VARDECL || decl->right) continue;
+      for (int i = 0; i < ast_argc(init_node); i++) {
+        sv_ast_t *decl = ast_arg(init_node, i);
+        if (!decl || decl->type != N_VARDECL || ast_right(decl)) continue;
         if (needs_init) {
           SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "Missing initializer in const declaration");
           return mk(N_EMPTY);
         }
-        if (decl->left && decl->left->type != N_IDENT) {
+        if (ast_left(decl) && ast_left(decl)->type != N_IDENT) {
           SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "Missing initializer in destructuring declaration");
           return mk(N_EMPTY);
         }
@@ -417,16 +417,16 @@ static sv_ast_t *parse_stmt(sv_parser_t *p) {
     }
 
     sv_ast_t *n = mk(N_FOR);
-    n->init = init_node;
+    ast_set_init(n, init_node);
     expect(p, TOK_SEMICOLON);
     if (sv_lexer_next(&p->lx) != TOK_SEMICOLON)
-      n->cond = parse_expr(p);
+      ast_set_cond(n, parse_expr(p));
     expect(p, TOK_SEMICOLON);
     if (sv_lexer_next(&p->lx) != TOK_RPAREN)
-      n->update = parse_expr(p);
+      ast_set_update(n, parse_expr(p));
     expect(p, TOK_RPAREN);
-    n->body = parse_body_stmt(p);
-    check_loop_body(p, n->body);
+    ast_set_body(n, parse_body_stmt(p));
+    check_loop_body(p, ast_body(n));
     return n;
   }
 
@@ -436,7 +436,7 @@ static sv_ast_t *parse_stmt(sv_parser_t *p) {
     sv_ast_t *n = mk(N_RETURN);
     if (sv_lexer_next(&p->lx) != TOK_SEMICOLON && p->lx.st.tok != TOK_RBRACE && p->lx.st.tok != TOK_EOF &&
         !p->lx.st.had_newline)
-      n->right = parse_expr(p);
+      ast_set_right(n, parse_expr(p));
     consume_semicolon(p);
     return n;
   }
@@ -444,7 +444,7 @@ static sv_ast_t *parse_stmt(sv_parser_t *p) {
   l_throw: {
     p->lx.st.consumed = 1;
     sv_ast_t *n = mk(N_THROW);
-    n->right = parse_expr(p);
+    ast_set_right(n, parse_expr(p));
     consume_semicolon(p);
     return n;
   }
@@ -453,7 +453,7 @@ static sv_ast_t *parse_stmt(sv_parser_t *p) {
     p->lx.st.consumed = 1;
     sv_ast_t *n = mk(N_BREAK);
     if (sv_lexer_next(&p->lx) != TOK_EOF && ident_tok_here(p) && !p->lx.st.had_newline) {
-      n->str = tok_ident_str(p, &n->len);
+      set_text_from_ident_tok(p, n);
       p->lx.st.consumed = 1;
     }
     consume_semicolon(p);
@@ -464,7 +464,7 @@ static sv_ast_t *parse_stmt(sv_parser_t *p) {
     p->lx.st.consumed = 1;
     sv_ast_t *n = mk(N_CONTINUE);
     if (sv_lexer_next(&p->lx) != TOK_EOF && ident_tok_here(p) && !p->lx.st.had_newline) {
-      n->str = tok_ident_str(p, &n->len);
+      set_text_from_ident_tok(p, n);
       p->lx.st.consumed = 1;
     }
     consume_semicolon(p);
@@ -474,23 +474,23 @@ static sv_ast_t *parse_stmt(sv_parser_t *p) {
   l_try: {
     p->lx.st.consumed = 1;
     sv_ast_t *n = mk(N_TRY);
-    n->body = parse_block(p, false);
+    ast_set_body(n, parse_block(p, false));
     if (sv_lexer_next(&p->lx) == TOK_CATCH) {
       p->lx.st.consumed = 1;
       if (sv_lexer_next(&p->lx) == TOK_LPAREN) {
         p->lx.st.consumed = 1;
-        n->catch_param = parse_binding_pattern(p);
-        if (n->catch_param->type != N_IDENT && ast_pattern_binds(n->catch_param, "let") && !Ant_Exception_Pending(p->js))
+        ast_set_catch_param(n, parse_binding_pattern(p));
+        if (ast_catch_param(n)->type != N_IDENT && ast_pattern_binds(ast_catch_param(n), "let") && !Ant_Exception_Pending(p->js))
           SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "let is disallowed as a lexically bound name");
         expect(p, TOK_RPAREN);
       }
-      n->catch_body = parse_block(p, false);
+      ast_set_catch_body(n, parse_block(p, false));
     }
     if (sv_lexer_next(&p->lx) == TOK_FINALLY) {
       p->lx.st.consumed = 1;
-      n->finally_body = parse_block(p, false);
+      ast_set_finally_body(n, parse_block(p, false));
     }
-    if (!n->catch_body && !n->finally_body && !Ant_Exception_Pending(p->js))
+    if (!ast_catch_body(n) && !ast_finally_body(n) && !Ant_Exception_Pending(p->js))
       SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "Missing catch or finally after try");
     return n;
   }
@@ -499,22 +499,22 @@ static sv_ast_t *parse_stmt(sv_parser_t *p) {
     p->lx.st.consumed = 1;
     sv_ast_t *n = mk(N_SWITCH);
     expect(p, TOK_LPAREN);
-    n->cond = parse_expr(p);
+    ast_set_cond(n, parse_expr(p));
     expect(p, TOK_RPAREN);
     expect(p, TOK_LBRACE);
     while (sv_lexer_next(&p->lx) != TOK_RBRACE && p->lx.st.tok != TOK_EOF) {
       sv_ast_t *c = mk(N_CASE);
       if (p->lx.st.tok == TOK_CASE) {
         p->lx.st.consumed = 1;
-        c->left = parse_expr(p);
+        ast_set_left(c, parse_expr(p));
       } else if (p->lx.st.tok == TOK_DEFAULT) {
         p->lx.st.consumed = 1;
       }
       expect(p, TOK_COLON);
       while (sv_lexer_next(&p->lx) != TOK_CASE && p->lx.st.tok != TOK_DEFAULT &&
              p->lx.st.tok != TOK_RBRACE && p->lx.st.tok != TOK_EOF)
-        sv_ast_list_push(p->js, &c->args, parse_stmt(p));
-      sv_ast_list_push(p->js, &n->args, c);
+        sv_ast_list_push(p->js, ast_args_mut(c), parse_stmt(p));
+      sv_ast_list_push(p->js, ast_args_mut(n), c);
     }
     expect(p, TOK_RBRACE);
     return n;
@@ -530,17 +530,17 @@ static sv_ast_t *parse_stmt(sv_parser_t *p) {
     p->lx.st.consumed = 1;
     sv_ast_t *n = mk(N_WITH);
     expect(p, TOK_LPAREN);
-    n->left = parse_expr(p);
+    ast_set_left(n, parse_expr(p));
     expect(p, TOK_RPAREN);
-    n->body = parse_body_stmt(p);
-    check_loop_body(p, n->body);
+    ast_set_body(n, parse_body_stmt(p));
+    check_loop_body(p, ast_body(n));
     return n;
   }
 
   l_func: {
     p->lx.st.consumed = 1;
     sv_ast_t *fn = parse_func_decl(p, false);
-    if (!fn->str && !Ant_Exception_Pending(p->js)) SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "Function statements require a function name");
+    if (!ast_str(fn) && !Ant_Exception_Pending(p->js)) SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "Function statements require a function name");
     return fn;
   }
 
@@ -550,7 +550,7 @@ static sv_ast_t *parse_stmt(sv_parser_t *p) {
     sv_ast_t *cls = parse_class(p);
     cls->src_off = class_off;
     cls->flags |= FN_CLASS_DECL;
-    if (!cls->str && !Ant_Exception_Pending(p->js)) SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "Class statements require a class name");
+    if (!ast_str(cls) && !Ant_Exception_Pending(p->js)) SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "Class statements require a class name");
     return cls;
   }
 
@@ -563,7 +563,7 @@ static sv_ast_t *parse_stmt(sv_parser_t *p) {
       sv_ast_t *fn = parse_func_decl(p, true);
       fn->flags |= FN_ASYNC;
       fn->src_off = async_off;
-      if (!fn->str && !Ant_Exception_Pending(p->js)) SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "Function statements require a function name");
+      if (!ast_str(fn) && !Ant_Exception_Pending(p->js)) SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "Function statements require a function name");
       return fn;
     }
     goto l_expr_stmt;
@@ -602,20 +602,21 @@ static sv_ast_t *parse_stmt(sv_parser_t *p) {
     bool adjacent_colon = p->lx.st.tok == TOK_IDENTIFIER && p->lx.st.pos < p->lx.clen && p->lx.code[p->lx.st.pos] == ':';
     sv_ast_t *expr = adjacent_colon ? mk_ident_from_tok(p) : parse_expr(p);
     if (adjacent_colon) {
-      if (sv_reject_ident_name(p, expr->str, expr->len)) return expr;
+      if (sv_reject_ident_name(p, ast_str(expr), ast_len(expr))) return expr;
       p->lx.st.consumed = 1;
     }
-    bool named = expr->type == N_IDENT || ((expr->type == N_UNDEF || expr->type == N_GLOBAL_THIS) && expr->str);
+    bool named = expr->type == N_IDENT || ((expr->type == N_UNDEF || expr->type == N_GLOBAL_THIS) && ast_str(expr));
     if (named && sv_lexer_next(&p->lx) == TOK_COLON && !(expr->flags & FN_PAREN)) {
-      sv_ast_t *label = expr;
-      label->type = N_LABEL;
-      label->src_end = 0;
+      sv_ast_t *label = mk_plain(N_LABEL);
+      label->src_off = expr->src_off;
+      label->flags = expr->flags;
+      ast_set_text(label, ast_str(expr), ast_len(expr));
       p->lx.st.consumed = 1;
-      label->body = parse_body_stmt(p);
-      if (is_lexical_decl_stmt(label->body) || is_class_decl_stmt(label->body)) {
+      ast_set_body(label, parse_body_stmt(p));
+      if (is_lexical_decl_stmt(ast_body(label)) || is_class_decl_stmt(ast_body(label))) {
         SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "Lexical declaration cannot appear in single-statement context");
-      } else if (is_function_decl_stmt(label->body) &&
-          (p->lx.strict || (label->body->flags & (FN_ASYNC | FN_GENERATOR)))) {
+      } else if (is_function_decl_stmt(ast_body(label)) &&
+          (p->lx.strict || (ast_body(label)->flags & (FN_ASYNC | FN_GENERATOR)))) {
         SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "In strict mode code, functions can only be declared at top level or inside a block");
       }
       return label;

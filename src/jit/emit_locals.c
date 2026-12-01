@@ -3,7 +3,7 @@
 
 _Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
 
-static void jit_reload_captured_local(jit_compile_t *c, uint8_t idx) {
+void jit_reload_captured_local(jit_compile_t *c, int idx) {
   if (!c->has_captures || !c->captured_locals || !c->captured_locals[idx]) return;
   MIR_append_insn(c->ctx, c->jit_func,
                   MIR_new_insn(c->ctx, MIR_MOV,

@@ -94,9 +94,9 @@ typedef struct {
 } derived_ctor_plan_t;
 
 static inline bool is_quoted_ident_key(const sv_ast_t *node) {
-  if (!node || node->type != N_IDENT || !node->str || node->len < 2) return false;
-  char open = node->str[0];
-  char close = node->str[node->len - 1];
+  if (!node || node->type != N_IDENT || !ast_str(node) || ast_len(node) < 2) return false;
+  char open = ast_str(node)[0];
+  char close = ast_str(node)[ast_len(node) - 1];
   return ((open == '\'' && close == '\'') || (open == '"' && close == '"'));
 }
 
@@ -107,7 +107,7 @@ static inline bool is_template_segment(const sv_ast_t *node) {
 static inline bool node_needs_inferred_function_name(const sv_ast_t *node) {
   return node && 
     (node->type == N_FUNC || node->type == N_CLASS) &&
-    (!node->str || node->len == 0);
+    (!ast_str(node) || ast_len(node) == 0);
 }
 
 static inline bool is_ident_str(const char *name, uint32_t len, const char *lit, uint32_t lit_len) {
@@ -180,12 +180,12 @@ static inline bool sv_type_is_num(uint8_t t) {
 static inline bool is_ident_name(const sv_ast_t *node, const char *name) {
   size_t n = strlen(name);
   return node 
-    && node->type == N_IDENT && node->len == (uint32_t)n 
-    && memcmp(node->str, name, n) == 0;
+    && node->type == N_IDENT && ast_len(node) == (uint32_t)n
+    && memcmp(ast_str(node), name, n) == 0;
 }
 
 static inline bool is_class_method_def(const sv_ast_t *m) {
   return
-    m && m->right && m->right->type == N_FUNC &&
-    (m->right->flags & FN_METHOD);
+    m && ast_right(m) && ast_right(m)->type == N_FUNC &&
+    (ast_right(m)->flags & FN_METHOD);
 }

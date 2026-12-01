@@ -426,6 +426,7 @@ static inline bool jit_speculate_unseen_numeric(const jit_compile_t *c, uint8_t 
   return feedback == 0 && sv_func_type_feedback(c->func) && c->osr_map.count && c->ctx == c->jc->ctx_hot;
 }
 
+void jit_reload_captured_local(jit_compile_t *c, int idx);
 void jit_emit_exit_ret(jit_compile_t *c, MIR_op_t ret_op);
 void jit_emit_interrupt_poll(jit_compile_t *c);
 void jit_emit_interrupt_exit(jit_compile_t *c);

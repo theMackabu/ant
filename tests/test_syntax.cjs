@@ -189,4 +189,9 @@ const largeTree = parseJavaScript(largeSource);
 assert(largeTree.body.length === 1500, 'large syntax trees survive allocation and GC pressure');
 JSON.stringify(largeTree);
 
+const labeled = parseJavaScript('undefined: { globalThis: { break undefined; } }').body[0];
+assert(labeled.label.name === 'undefined', 'a contextual name can label a block');
+assert(labeled.body.body[0].label.name === 'globalThis', 'nested labels keep their own names');
+assert(labeled.body.body[0].body.body[0].label.name === 'undefined', 'break preserves the outer label');
+
 console.log('ant:syntax tests passed');

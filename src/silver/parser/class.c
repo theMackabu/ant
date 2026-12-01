@@ -21,7 +21,7 @@ static void class_expr_facts(const sv_ast_t *node, class_expr_facts_t *facts) {
       facts->observes = true;
       return;
     case N_METHOD:
-      class_expr_facts(node->left, facts);
+      class_expr_facts(ast_left(node), facts);
       return;
     case N_STATIC_BLOCK:
       return;
@@ -31,7 +31,7 @@ static void class_expr_facts(const sv_ast_t *node, class_expr_facts_t *facts) {
       facts->observes = true;
       break;
     case N_CALL:
-      if (ast_is_ident(node->left, "eval", 4)) facts->observes = true;
+      if (ast_is_ident(ast_left(node), "eval", 4)) facts->observes = true;
       break;
     default: break;
   }
@@ -48,7 +48,7 @@ static sv_ast_t *class_strict_expr(sv_parser_t *p, sv_ast_t *expr, bool outer_st
 
   if (facts.suspends) {
     sv_ast_t *strict = mk(N_STRICT_EXPR);
-    strict->right = expr;
+    ast_set_right(strict, expr);
     strict->src_off = expr->src_off;
     strict->src_end = expr->src_end;
     return strict;
@@ -56,12 +56,12 @@ static sv_ast_t *class_strict_expr(sv_parser_t *p, sv_ast_t *expr, bool outer_st
 
   sv_ast_t *fn = mk(N_FUNC);
   fn->flags = FN_ARROW | FN_CLASS_BODY | FN_SYNTHETIC;
-  fn->body = expr;
+  ast_set_body(fn, expr);
   fn->src_off = expr->src_off;
   fn->src_end = expr->src_end;
 
   sv_ast_t *call = mk(N_CALL);
-  call->left = finish_arrow(p, fn);
+  ast_set_left(call, finish_arrow(p, fn));
   call->src_off = expr->src_off;
   call->src_end = expr->src_end;
   return call;
@@ -72,8 +72,8 @@ static sv_ast_t *parse_class_strict(sv_parser_t *p, bool outer_strict) {
 
   sv_lexer_next(&p->lx);
   if (binding_ident_here(p) && !(p->lx.st.tlen == 7 && memcmp(tok_str(p), "extends", 7) == 0)) {
-    cls->str = tok_ident_str(p, &cls->len);
-    if (sv_reject_binding_name(p, cls->str, cls->len)) return cls;
+    set_text_from_ident_tok(p, cls);
+    if (sv_reject_binding_name(p, ast_str(cls), ast_len(cls))) return cls;
     p->lx.st.consumed = 1;
   }
 
@@ -87,7 +87,7 @@ static sv_ast_t *parse_class_strict(sv_parser_t *p, bool outer_strict) {
       SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "Unexpected token in class heritage");
       return cls;
     }
-    cls->left = class_strict_expr(p, heritage, outer_strict);
+    ast_set_left(cls, class_strict_expr(p, heritage, outer_strict));
   }
 
   expect(p, TOK_LBRACE);
@@ -116,9 +116,9 @@ static sv_ast_t *parse_class_strict(sv_parser_t *p, bool outer_strict) {
         sv_parse_context_restore(p, saved);
         p->lx.strict = saved_strict;
         p->function_depth = saved_depth;
-        block->type = N_STATIC_BLOCK;
+        sv_ast_retype(block, N_STATIC_BLOCK);
         block->flags = FN_STATIC | FN_CLASS_BODY;
-        sv_ast_list_push(p->js, &cls->args, block);
+        sv_ast_list_push(p->js, ast_args_mut(cls), block);
         continue;
       }
     }
@@ -148,7 +148,7 @@ static sv_ast_t *parse_class_strict(sv_parser_t *p, bool outer_strict) {
 
     if (p->lx.st.tok == TOK_LBRACKET) {
       p->lx.st.consumed = 1;
-      method->left = class_strict_expr(p, parse_assign(p), outer_strict);
+      ast_set_left(method, class_strict_expr(p, parse_assign(p), outer_strict));
       expect(p, TOK_RBRACKET);
       flags |= FN_COMPUTED;
     } else if (p->lx.st.tok == TOK_HASH) {
@@ -158,18 +158,18 @@ static sv_ast_t *parse_class_strict(sv_parser_t *p, bool outer_strict) {
         SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "private field name expected");
         return mk(N_EMPTY);
       }
-      method->left = mk_private_ident_from_tok(p);
+      ast_set_left(method, mk_private_ident_from_tok(p));
       p->lx.st.consumed = 1;
     } else if (p->lx.st.tok == TOK_NUMBER) {
       p->lx.st.consumed = 1;
-      method->left = mk_num(p, Ant_Value_AsNumberUnchecked(p->lx.st.tval));
+      ast_set_left(method, mk_num(p, Ant_Value_AsNumberUnchecked(p->lx.st.tval)));
     } else if (p->lx.st.tok == TOK_STRING) {
-      method->left = mk(N_STRING);
-      sv_ast_set_string(method->left, sv_lexer_str_literal(&p->lx));
-      method->left->src_end = (uint32_t)(p->lx.st.toff + p->lx.st.tlen);
+      ast_set_left(method, mk(N_STRING));
+      sv_ast_set_string(ast_left(method), sv_lexer_str_literal(&p->lx));
+      ast_left(method)->src_end = (uint32_t)(p->lx.st.toff + p->lx.st.tlen);
       p->lx.st.consumed = 1;
     } else if (p->lx.st.tok == TOK_BIGINT || is_private_ident_like_tok(p->lx.st.tok)) {
-      method->left = mk_ident_from_tok(p);
+      ast_set_left(method, mk_ident_from_tok(p));
       p->lx.st.consumed = 1;
     } else {
       sv_parse_unexpected_token(p);
@@ -179,9 +179,9 @@ static sv_ast_t *parse_class_strict(sv_parser_t *p, bool outer_strict) {
     method->flags = flags;
 
     if (!(flags & FN_STATIC) && (flags & FN_GENERATOR) &&
-        method->left && method->left->type == N_IDENT &&
-        method->left->len == 11 &&
-        memcmp(method->left->str, "constructor", 11) == 0) {
+        ast_left(method) && ast_left(method)->type == N_IDENT &&
+        ast_len(ast_left(method)) == 11 &&
+        memcmp(ast_str(ast_left(method)), "constructor", 11) == 0) {
       SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "Class constructor may not be a generator");
       return cls;
     }
@@ -189,11 +189,11 @@ static sv_ast_t *parse_class_strict(sv_parser_t *p, bool outer_strict) {
     if (sv_lexer_next(&p->lx) == TOK_LPAREN) {
       bool saved_strict = p->lx.strict;
       p->lx.strict = true;
-      method->right = parse_method_func(p, (flags & FN_ASYNC) != 0, (flags & FN_GENERATOR) != 0);
+      ast_set_right(method, parse_method_func(p, (flags & FN_ASYNC) != 0, (flags & FN_GENERATOR) != 0));
       p->lx.strict = saved_strict;
-      if (!validate_accessor_params(p, method->right, method->flags)) return cls;
-      method->right->flags |= (flags & (FN_ASYNC | FN_GENERATOR)) | FN_METHOD | FN_CLASS_BODY;
-      method->right->src_off = method_src_off;
+      if (!validate_accessor_params(p, ast_right(method), method->flags)) return cls;
+      ast_right(method)->flags |= (flags & (FN_ASYNC | FN_GENERATOR)) | FN_METHOD | FN_CLASS_BODY;
+      ast_right(method)->src_off = method_src_off;
     } else if (flags & (FN_ASYNC | FN_GENERATOR | FN_GETTER | FN_SETTER)) {
       sv_parse_unexpected_token(p);
       return cls;
@@ -205,15 +205,15 @@ static sv_ast_t *parse_class_strict(sv_parser_t *p, bool outer_strict) {
       p->class_initializer = true;
       p->in_generator = false;
       p->no_yield = false;
-      method->right = parse_assign(p);
+      ast_set_right(method, parse_assign(p));
       sv_parse_context_restore(p, saved);
       consume_semicolon(p);
     } else {
-      method->right = mk(N_UNDEF);
+      ast_set_right(method, mk(N_UNDEF));
       consume_semicolon(p);
     }
 
-    sv_ast_list_push(p->js, &cls->args, method);
+    sv_ast_list_push(p->js, ast_args_mut(cls), method);
   }
   
   expect(p, TOK_RBRACE);

@@ -59,7 +59,7 @@ static bool trace_name_is(const char *name, size_t len, const char *literal) {
 }
 
 static bool trace_node_is_ident(const sv_ast_t *node, const char *name) {
-  return node && node->type == N_IDENT && node->str && trace_name_is(node->str, node->len, name);
+  return node && node->type == N_IDENT && ast_str(node) && trace_name_is(ast_str(node), ast_len(node), name);
 }
 
 void trace_scope_push(trace_ctx_t *ctx, bool function) {
@@ -194,12 +194,12 @@ trace_value_t trace_member(trace_ctx_t *ctx, trace_value_t base, const char *nam
 }
 
 static bool trace_member_key(trace_ctx_t *ctx, const sv_ast_t *node, const char **name, size_t *len) {
-  const sv_ast_t *key = node->right;
+  const sv_ast_t *key = ast_right(node);
   if (!key) return false;
   if (!node->flags) {
-    if (!key->str) return false;
-    *name = key->str;
-    *len = key->len;
+    if (!ast_str(key)) return false;
+    *name = ast_str(key);
+    *len = ast_len(key);
     return true;
   }
 
@@ -213,8 +213,8 @@ static bool trace_member_key(trace_ctx_t *ctx, const sv_ast_t *node, const char 
 }
 
 static bool trace_node_is_import_meta(const sv_ast_t *node) {
-  return node && node->type == N_MEMBER && !node->flags && trace_node_is_ident(node->left, "import") &&
-    node->right && node->right->str && trace_name_is(node->right->str, node->right->len, "meta");
+  return node && node->type == N_MEMBER && !node->flags && trace_node_is_ident(ast_left(node), "import") &&
+    ast_right(node) && ast_str(ast_right(node)) && trace_name_is(ast_str(ast_right(node)), ast_len(ast_right(node)), "meta");
 }
 
 static trace_value_t trace_eval_member(trace_ctx_t *ctx, const sv_ast_t *node) {
@@ -222,7 +222,7 @@ static trace_value_t trace_eval_member(trace_ctx_t *ctx, const sv_ast_t *node) {
   const char *name;
   size_t len;
   if (!trace_member_key(ctx, node, &name, &len)) return trace_unknown();
-  return trace_member(ctx, trace_eval(ctx, node->left), name, len);
+  return trace_member(ctx, trace_eval(ctx, ast_left(node)), name, len);
 }
 
 static char *trace_strip_file_url(trace_ctx_t *ctx, const char *text, void *user) {
@@ -255,19 +255,19 @@ static trace_value_t trace_path_join(trace_ctx_t *ctx, const sv_ast_t *call, boo
   int first = 0;
   if (resolve) {
     first = -1;
-    for (int i = call->args.count - 1; i >= 0 && first < 0; i--) {
-      trace_value_t arg = trace_eval(ctx, call->args.items[i]);
+    for (int i = ast_argc(call) - 1; i >= 0 && first < 0; i--) {
+      trace_value_t arg = trace_eval(ctx, ast_arg(call, i));
       if (trace_value_absolute(&arg)) first = i;
     }
     if (first < 0) return trace_unknown();
   }
-  if (first >= call->args.count) return trace_unknown();
+  if (first >= ast_argc(call)) return trace_unknown();
 
-  trace_value_t acc = trace_eval(ctx, call->args.items[first]);
+  trace_value_t acc = trace_eval(ctx, ast_arg(call, first));
   if (acc.kind != TRACE_VALUE_STRING) return trace_unknown();
   
-  for (int i = first + 1; i < call->args.count; i++) {
-    trace_value_t part = trace_eval(ctx, call->args.items[i]);
+  for (int i = first + 1; i < ast_argc(call); i++) {
+    trace_value_t part = trace_eval(ctx, ast_arg(call, i));
     if (part.kind != TRACE_VALUE_STRING) part = trace_unknown();
     acc = trace_concat(ctx, trace_concat(ctx, acc, trace_string(ctx, "/", 1)), part);
     if (acc.kind != TRACE_VALUE_STRING) return trace_unknown();
@@ -277,16 +277,16 @@ static trace_value_t trace_path_join(trace_ctx_t *ctx, const sv_ast_t *call, boo
 }
 
 static trace_value_t trace_url_ctor(trace_ctx_t *ctx, const sv_ast_t *call) {
-  if (call->args.count < 1) return trace_unknown();
-  trace_value_t spec = trace_eval(ctx, call->args.items[0]);
+  if (ast_argc(call) < 1) return trace_unknown();
+  trace_value_t spec = trace_eval(ctx, ast_arg(call, 0));
   if (spec.kind != TRACE_VALUE_STRING) return trace_unknown();
 
-  if (call->args.count < 2) {
+  if (ast_argc(call) < 2) {
     trace_value_t url = trace_map_alts(ctx, spec, TRACE_VALUE_URL, trace_strip_file_url, NULL);
     return url.kind == TRACE_VALUE_URL ? url : trace_unknown();
   }
 
-  trace_value_t base = trace_eval(ctx, call->args.items[1]);
+  trace_value_t base = trace_eval(ctx, ast_arg(call, 1));
   if (base.kind == TRACE_VALUE_STRING) base = trace_map_alts(ctx, base, TRACE_VALUE_URL, trace_strip_file_url, NULL);
   const char *base_path;
   if (base.kind != TRACE_VALUE_URL || base.count != 1 || trace_alt_has_hole(base.alts[0])) return trace_unknown();
@@ -301,9 +301,9 @@ static trace_value_t trace_url_ctor(trace_ctx_t *ctx, const sv_ast_t *call) {
 }
 
 static trace_value_t trace_eval_call(trace_ctx_t *ctx, const sv_ast_t *node, bool construct) {
-  trace_value_t callee = trace_eval(ctx, node->left);
+  trace_value_t callee = trace_eval(ctx, ast_left(node));
   if (callee.kind != TRACE_VALUE_FUNC) return trace_unknown();
-  trace_value_t arg = node->args.count ? trace_eval(ctx, node->args.items[0]) : trace_unknown();
+  trace_value_t arg = ast_argc(node) ? trace_eval(ctx, ast_arg(node, 0)) : trace_unknown();
   const char *text;
 
   switch ((trace_func_id_t)callee.id) {
@@ -339,10 +339,10 @@ static trace_value_t trace_eval_number(trace_ctx_t *ctx, double num) {
 
 static trace_value_t trace_eval_template(trace_ctx_t *ctx, const sv_ast_t *node) {
   trace_value_t acc = trace_string(ctx, "", 0);
-  for (int i = 0; i < node->args.count; i++) {
-    const sv_ast_t *part = node->args.items[i];
+  for (int i = 0; i < ast_argc(node); i++) {
+    const sv_ast_t *part = ast_arg(node, i);
     trace_value_t v;
-    if ((i & 1) == 0) v = part->flags & FN_INVALID_COOKED ? trace_unknown() : trace_string(ctx, part->str ? part->str : "", part->len);
+    if ((i & 1) == 0) v = part->flags & FN_INVALID_COOKED ? trace_unknown() : trace_string(ctx, ast_str(part) ? ast_str(part) : "", ast_len(part));
     else v = trace_eval(ctx, part);
     acc = trace_concat(ctx, acc, v);
   }
@@ -351,8 +351,8 @@ static trace_value_t trace_eval_template(trace_ctx_t *ctx, const sv_ast_t *node)
 
 static trace_value_t trace_eval_array(trace_ctx_t *ctx, const sv_ast_t *node) {
   trace_value_t acc = { .kind = TRACE_VALUE_UNKNOWN };
-  for (int i = 0; i < node->args.count; i++) {
-    trace_value_t item = trace_eval(ctx, node->args.items[i]);
+  for (int i = 0; i < ast_argc(node); i++) {
+    trace_value_t item = trace_eval(ctx, ast_arg(node, i));
     if (item.kind != TRACE_VALUE_STRING) item = trace_unknown();
     acc = i == 0 ? item : trace_union(ctx, acc, item);
   }
@@ -361,24 +361,24 @@ static trace_value_t trace_eval_array(trace_ctx_t *ctx, const sv_ast_t *node) {
 }
 
 static trace_value_t trace_eval_logical(trace_ctx_t *ctx, const sv_ast_t *node) {
-  trace_value_t left = trace_eval(ctx, node->left);
+  trace_value_t left = trace_eval(ctx, ast_left(node));
   bool truth;
   bool known = trace_value_truthy(&left, &truth);
 
   if (node->op == TOK_NULLISH) {
     if (left.kind == TRACE_VALUE_STRING && !left.partial) return left;
-    return trace_union(ctx, left, trace_eval(ctx, node->right));
+    return trace_union(ctx, left, trace_eval(ctx, ast_right(node)));
   }
 
   if (known && truth == (node->op == TOK_LOR)) return left;
-  if (known) return trace_eval(ctx, node->right);
-  return trace_union(ctx, left, trace_eval(ctx, node->right));
+  if (known) return trace_eval(ctx, ast_right(node));
+  return trace_union(ctx, left, trace_eval(ctx, ast_right(node)));
 }
 
 static trace_value_t trace_eval_binary(trace_ctx_t *ctx, const sv_ast_t *node) {
   switch (node->op) {
   case TOK_PLUS:
-    return trace_concat(ctx, trace_eval(ctx, node->left), trace_eval(ctx, node->right));
+    return trace_concat(ctx, trace_eval(ctx, ast_left(node)), trace_eval(ctx, ast_right(node)));
   case TOK_LAND:
   case TOK_LOR:
   case TOK_NULLISH:
@@ -387,7 +387,7 @@ static trace_value_t trace_eval_binary(trace_ctx_t *ctx, const sv_ast_t *node) {
   case TOK_NE:
   case TOK_SEQ:
   case TOK_SNE: {
-    trace_value_t a = trace_eval(ctx, node->left), b = trace_eval(ctx, node->right);
+    trace_value_t a = trace_eval(ctx, ast_left(node)), b = trace_eval(ctx, ast_right(node));
     bool equal;
     if (!trace_value_equal(&a, &b, &equal)) return trace_unknown();
     return trace_bool((node->op == TOK_EQ || node->op == TOK_SEQ) ? equal : !equal);
@@ -398,7 +398,7 @@ static trace_value_t trace_eval_binary(trace_ctx_t *ctx, const sv_ast_t *node) {
 }
 
 static trace_value_t trace_eval_typeof(trace_ctx_t *ctx, const sv_ast_t *node) {
-  trace_value_t v = trace_eval(ctx, node->right);
+  trace_value_t v = trace_eval(ctx, ast_right(node));
   const char *type = NULL;
   switch (v.kind) {
   case TRACE_VALUE_STRING: type = v.partial ? NULL : "string"; break;
@@ -414,18 +414,18 @@ static trace_value_t trace_eval_typeof(trace_ctx_t *ctx, const sv_ast_t *node) {
 }
 
 static trace_value_t trace_eval_ident(trace_ctx_t *ctx, const sv_ast_t *node) {
-  if (!node->str) return trace_unknown();
-  trace_binding_t *b = trace_lookup(ctx, node->str, node->len);
-  return b ? b->value : trace_global(ctx, node->str, node->len);
+  if (!ast_str(node)) return trace_unknown();
+  trace_binding_t *b = trace_lookup(ctx, ast_str(node), ast_len(node));
+  return b ? b->value : trace_global(ctx, ast_str(node), ast_len(node));
 }
 
 trace_value_t trace_eval(trace_ctx_t *ctx, const sv_ast_t *node) {
   if (!node || ctx->oom) return trace_unknown();
 
   switch (node->type) {
-  case N_STRING: return trace_string(ctx, node->str ? node->str : "", node->len);
-  case N_NUMBER: return trace_eval_number(ctx, node->num);
-  case N_BOOL: return trace_bool(node->num != 0);
+  case N_STRING: return trace_string(ctx, ast_str(node) ? ast_str(node) : "", ast_len(node));
+  case N_NUMBER: return trace_eval_number(ctx, ast_numeric(node)->value);
+  case N_BOOL: return trace_bool(ast_numeric(node)->value != 0);
   case N_TEMPLATE: return trace_eval_template(ctx, node);
   case N_IDENT: return trace_eval_ident(ctx, node);
   case N_MEMBER:
@@ -435,24 +435,24 @@ trace_value_t trace_eval(trace_ctx_t *ctx, const sv_ast_t *node) {
   case N_BINARY: return trace_eval_binary(ctx, node);
   case N_TYPEOF: return trace_eval_typeof(ctx, node);
   case N_ARRAY: return trace_eval_array(ctx, node);
-  case N_AWAIT: return trace_eval(ctx, node->right);
+  case N_AWAIT: return trace_eval(ctx, ast_right(node));
 
   case N_UNARY: {
     if (node->op != TOK_NOT) return trace_unknown();
-    trace_value_t v = trace_eval(ctx, node->right ? node->right : node->left);
+    trace_value_t v = trace_eval(ctx, ast_right(node) ? ast_right(node) : ast_left(node));
     bool truth;
     return trace_value_truthy(&v, &truth) ? trace_bool(!truth) : trace_unknown();
   }
 
   case N_TERNARY: {
-    trace_value_t cond = trace_eval(ctx, node->cond);
+    trace_value_t cond = trace_eval(ctx, ast_cond(node));
     bool truth;
-    if (trace_value_truthy(&cond, &truth)) return trace_eval(ctx, truth ? node->left : node->right);
-    return trace_union(ctx, trace_eval(ctx, node->left), trace_eval(ctx, node->right));
+    if (trace_value_truthy(&cond, &truth)) return trace_eval(ctx, truth ? ast_left(node) : ast_right(node));
+    return trace_union(ctx, trace_eval(ctx, ast_left(node)), trace_eval(ctx, ast_right(node)));
   }
 
   case N_IMPORT: {
-    trace_value_t spec = trace_eval(ctx, node->right);
+    trace_value_t spec = trace_eval(ctx, ast_right(node));
     const char *text;
     return trace_value_exact(&spec, &text) ? trace_import_value(ctx, text, strlen(text)) : trace_unknown();
   }
@@ -466,34 +466,33 @@ void trace_bind_pattern(trace_ctx_t *ctx, trace_scope_t *scope, const sv_ast_t *
   if (!pattern) return;
   switch (pattern->type) {
   case N_IDENT:
-    trace_declare(ctx, scope, pattern->str, pattern->len, value);
+    trace_declare(ctx, scope, ast_str(pattern), ast_len(pattern), value);
     return;
+  case N_ASSIGN:
   case N_ASSIGN_PAT:
-    trace_bind_pattern(ctx, scope, pattern->left, value.kind == TRACE_VALUE_UNKNOWN ? trace_eval(ctx, pattern->right) : value);
+    trace_bind_pattern(ctx, scope, ast_left(pattern), value.kind == TRACE_VALUE_UNKNOWN ? trace_eval(ctx, ast_right(pattern)) : value);
     return;
   case N_REST:
   case N_SPREAD:
-    trace_bind_pattern(ctx, scope, pattern->right, trace_unknown());
+    trace_bind_pattern(ctx, scope, ast_right(pattern), trace_unknown());
     return;
-  case N_ARRAY_PAT:
   case N_ARRAY:
-    for (int i = 0; i < pattern->args.count; i++) trace_bind_pattern(ctx, scope, pattern->args.items[i], trace_unknown());
+    for (int i = 0; i < ast_argc(pattern); i++) trace_bind_pattern(ctx, scope, ast_arg(pattern, i), trace_unknown());
     return;
-  case N_OBJECT_PAT:
   case N_OBJECT:
-    for (int i = 0; i < pattern->args.count; i++) {
-      const sv_ast_t *prop = pattern->args.items[i];
+    for (int i = 0; i < ast_argc(pattern); i++) {
+      const sv_ast_t *prop = ast_arg(pattern, i);
       if (!prop) continue;
       if (prop->type != N_PROPERTY) {
         trace_bind_pattern(ctx, scope, prop, trace_unknown());
         continue;
       }
       bool computed = (prop->flags & FN_COMPUTED) != 0;
-      const sv_ast_t *key = prop->left;
-      trace_value_t member = !computed && key && key->str
-        ? trace_member(ctx, value, key->str, key->len)
+      const sv_ast_t *key = ast_left(prop);
+      trace_value_t member = !computed && key && ast_str(key)
+        ? trace_member(ctx, value, ast_str(key), ast_len(key))
         : trace_unknown();
-      trace_bind_pattern(ctx, scope, prop->right ? prop->right : prop->left, member);
+      trace_bind_pattern(ctx, scope, ast_right(prop) ? ast_right(prop) : ast_left(prop), member);
     }
     return;
   default:

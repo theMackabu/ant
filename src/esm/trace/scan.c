@@ -19,17 +19,12 @@ static bool scan_bytes_contain(const char *value, uint32_t len, const char *need
 static bool scan_mentions_native_addon(const sv_ast_t *node) {
   if (!node) return false;
   if (node->type == N_STRING &&
-      (scan_bytes_contain(node->str, node->len, ".node") || scan_bytes_contain(node->aux, node->aux_len, ".node")))
+      (scan_bytes_contain(ast_str(node), ast_len(node), ".node") || scan_bytes_contain(ast_aux(node)->str, ast_aux(node)->len, ".node")))
     return true;
 
-  const sv_ast_t *children[] = {
-    node->left, node->right, node->cond, node->body, node->catch_param,
-    node->catch_body, node->finally_body, node->init, node->update,
-  };
-  for (size_t i = 0; i < sizeof(children) / sizeof(*children); i++)
-    if (scan_mentions_native_addon(children[i])) return true;
-  for (int i = 0; i < node->args.count; i++)
-    if (scan_mentions_native_addon(node->args.items[i])) return true;
+  const sv_ast_t *child;
+  SV_AST_FOR_EACH_CHILD(node, child)
+    if (scan_mentions_native_addon(child)) return true;
 
   return false;
 }
@@ -38,32 +33,28 @@ static void scan_collect_assigned(trace_ctx_t *ctx, const sv_ast_t *node) {
   if (!node || ctx->oom) return;
   const sv_ast_t *target = NULL;
 
-  if (node->type == N_ASSIGN) target = node->left;
-  else if (node->type == N_UPDATE) target = node->right;
-  else if ((node->type == N_FOR_IN || node->type == N_FOR_OF || node->type == N_FOR_AWAIT_OF) && node->left && node->left->type == N_IDENT)
-    target = node->left;
+  if (node->type == N_ASSIGN) target = ast_left(node);
+  else if (node->type == N_UPDATE) target = ast_right(node);
+  else if ((node->type == N_FOR_IN || node->type == N_FOR_OF || node->type == N_FOR_AWAIT_OF) && ast_left(node) && ast_left(node)->type == N_IDENT)
+    target = ast_left(node);
 
-  if (target && target->type == N_IDENT && target->str && !trace_name_assigned(ctx, target->str, target->len)) {
+  if (target && target->type == N_IDENT && ast_str(target) && !trace_name_assigned(ctx, ast_str(target), ast_len(target))) {
     trace_name_t *entry = trace_alloc(ctx, sizeof(*entry));
     if (entry) {
-      *entry = (trace_name_t){ .name = target->str, .len = target->len };
+      *entry = (trace_name_t){ .name = ast_str(target), .len = ast_len(target) };
       HASH_ADD_KEYPTR(hh, ctx->assigned, entry->name, entry->len, entry);
     }
   }
 
-  const sv_ast_t *children[] = {
-    node->left, node->right, node->cond, node->body, node->catch_param,
-    node->catch_body, node->finally_body, node->init, node->update,
-  };
-  for (size_t i = 0; i < sizeof(children) / sizeof(*children); i++) scan_collect_assigned(ctx, children[i]);
-  for (int i = 0; i < node->args.count; i++) scan_collect_assigned(ctx, node->args.items[i]);
+  const sv_ast_t *child;
+  SV_AST_FOR_EACH_CHILD(node, child) scan_collect_assigned(ctx, child);
 }
 
 static bool scan_pattern_assigned(trace_ctx_t *ctx, const sv_ast_t *pattern) {
   if (!pattern) return false;
-  if (pattern->type == N_IDENT) return pattern->str && trace_name_assigned(ctx, pattern->str, pattern->len);
-  if (scan_pattern_assigned(ctx, pattern->left) || (pattern->type != N_ASSIGN_PAT && scan_pattern_assigned(ctx, pattern->right))) return true;
-  for (int i = 0; i < pattern->args.count; i++) if (scan_pattern_assigned(ctx, pattern->args.items[i])) return true;
+  if (pattern->type == N_IDENT) return ast_str(pattern) && trace_name_assigned(ctx, ast_str(pattern), ast_len(pattern));
+  if (scan_pattern_assigned(ctx, ast_left(pattern)) || (pattern->type != N_ASSIGN_PAT && scan_pattern_assigned(ctx, ast_right(pattern)))) return true;
+  for (int i = 0; i < ast_argc(pattern); i++) if (scan_pattern_assigned(ctx, ast_arg(pattern, i))) return true;
   return false;
 }
 
@@ -160,23 +151,23 @@ static void scan_sink(trace_ctx_t *ctx, trace_sink_t sink, trace_value_t value, 
 }
 
 static trace_value_t scan_eval_arg(trace_ctx_t *ctx, const sv_ast_t *call, int index) {
-  return call->args.count > index ? trace_eval(ctx, call->args.items[index]) : trace_unknown();
+  return ast_argc(call) > index ? trace_eval(ctx, ast_arg(call, index)) : trace_unknown();
 }
 
 static void scan_asset(trace_ctx_t *ctx, const sv_ast_t *node) {
-  if (node->args.count < 2) return;
+  if (ast_argc(node) < 2) return;
   trace_value_t url = trace_eval(ctx, node);
   if (url.kind != TRACE_VALUE_URL || !url.located) return;
 
-  const sv_ast_t *spec = node->args.items[0];
-  if (spec && spec->type == N_STRING && spec->str) {
-    trace_value_t literal = trace_string(ctx, spec->str, spec->len);
+  const sv_ast_t *spec = ast_arg(node, 0);
+  if (spec && spec->type == N_STRING && ast_str(spec)) {
+    trace_value_t literal = trace_string(ctx, ast_str(spec), ast_len(spec));
     scan_sink(ctx, TRACE_SINK_ASSET, literal, spec, node->src_off);
   } else scan_sink(ctx, TRACE_SINK_ASSET, url, spec, node->src_off);
 }
 
 static void scan_call_sinks(trace_ctx_t *ctx, const sv_ast_t *node, bool construct) {
-  trace_value_t callee = trace_eval(ctx, node->left);
+  trace_value_t callee = trace_eval(ctx, ast_left(node));
   if (callee.kind != TRACE_VALUE_FUNC) return;
   trace_sink_t sink = trace_func_sink(callee.id);
 
@@ -184,10 +175,10 @@ static void scan_call_sinks(trace_ctx_t *ctx, const sv_ast_t *node, bool constru
   case TRACE_SINK_REQUIRE:
   case TRACE_SINK_RESOLVE:
   case TRACE_SINK_FORK:
-    if (!construct && node->args.count) scan_sink(ctx, sink, scan_eval_arg(ctx, node, 0), node->args.items[0], node->src_off);
+    if (!construct && ast_argc(node)) scan_sink(ctx, sink, scan_eval_arg(ctx, node, 0), ast_arg(node, 0), node->src_off);
     break;
   case TRACE_SINK_WORKER:
-    if (construct && node->args.count) scan_sink(ctx, sink, scan_eval_arg(ctx, node, 0), node->args.items[0], node->src_off);
+    if (construct && ast_argc(node)) scan_sink(ctx, sink, scan_eval_arg(ctx, node, 0), ast_arg(node, 0), node->src_off);
     break;
   case TRACE_SINK_ASSET:
     if (construct) scan_asset(ctx, node);
@@ -202,13 +193,13 @@ static void scan_list(trace_ctx_t *ctx, const sv_ast_list_t *list) {
 }
 
 static void scan_children(trace_ctx_t *ctx, const sv_ast_t *node) {
-  scan_node(ctx, node->left);
-  scan_node(ctx, node->right);
-  scan_node(ctx, node->cond);
-  scan_node(ctx, node->body);
-  scan_node(ctx, node->init);
-  scan_node(ctx, node->update);
-  scan_list(ctx, &node->args);
+  scan_node(ctx, ast_left(node));
+  scan_node(ctx, ast_right(node));
+  scan_node(ctx, ast_cond(node));
+  scan_node(ctx, ast_body(node));
+  scan_node(ctx, ast_init(node));
+  scan_node(ctx, ast_update(node));
+  scan_list(ctx, ast_args(node));
 }
 
 static trace_scope_t *scan_var_scope(trace_ctx_t *ctx, const sv_ast_t *var) {
@@ -217,59 +208,59 @@ static trace_scope_t *scan_var_scope(trace_ctx_t *ctx, const sv_ast_t *var) {
 
 static void scan_bind_var(trace_ctx_t *ctx, const sv_ast_t *var) {
   trace_scope_t *scope = scan_var_scope(ctx, var);
-  for (int i = 0; i < var->args.count; i++) {
-    const sv_ast_t *decl = var->args.items[i];
+  for (int i = 0; i < ast_argc(var); i++) {
+    const sv_ast_t *decl = ast_arg(var, i);
     if (!decl || decl->type != N_VARDECL) continue;
-    bool stable = var->var_kind == SV_VAR_CONST || !scan_pattern_assigned(ctx, decl->left);
-    trace_value_t value = stable && decl->right ? trace_eval(ctx, decl->right) : trace_unknown();
-    trace_bind_pattern(ctx, scope, decl->left, value);
+    bool stable = var->var_kind == SV_VAR_CONST || !scan_pattern_assigned(ctx, ast_left(decl));
+    trace_value_t value = stable && ast_right(decl) ? trace_eval(ctx, ast_right(decl)) : trace_unknown();
+    trace_bind_pattern(ctx, scope, ast_left(decl), value);
   }
 }
 
 static void scan_bind_import(trace_ctx_t *ctx, const sv_ast_t *decl) {
-  const sv_ast_t *source = decl->right;
-  trace_value_t module = source && source->type == N_STRING && source->str
-    ? trace_import_value(ctx, source->str, source->len)
+  const sv_ast_t *source = ast_right(decl);
+  trace_value_t module = source && source->type == N_STRING && ast_str(source)
+    ? trace_import_value(ctx, ast_str(source), ast_len(source))
     : trace_unknown();
 
-  for (int i = 0; i < decl->args.count; i++) {
-    const sv_ast_t *spec = decl->args.items[i];
-    if (!spec || !spec->right) continue;
+  for (int i = 0; i < ast_argc(decl); i++) {
+    const sv_ast_t *spec = ast_arg(decl, i);
+    if (!spec || !ast_right(spec)) continue;
     trace_value_t value = trace_unknown();
     if (spec->flags & 3) value = module;
-    else if (spec->left && spec->left->str) value = trace_member(ctx, module, spec->left->str, spec->left->len);
-    trace_bind_pattern(ctx, ctx->scope, spec->right, value);
+    else if (ast_left(spec) && ast_str(ast_left(spec))) value = trace_member(ctx, module, ast_str(ast_left(spec)), ast_len(ast_left(spec)));
+    trace_bind_pattern(ctx, ctx->scope, ast_right(spec), value);
   }
 }
 
 static const sv_ast_t *scan_declaration(const sv_ast_t *stmt) {
-  if (stmt && stmt->type == N_EXPORT && (stmt->flags & (EX_DECL | EX_DEFAULT))) return stmt->left;
+  if (stmt && stmt->type == N_EXPORT && (stmt->flags & (EX_DECL | EX_DEFAULT))) return ast_left(stmt);
   return stmt;
 }
 
 static void scan_hoist_vars(trace_ctx_t *ctx, trace_scope_t *scope, const sv_ast_t *node) {
-  if (!node || node->type == N_FUNC || node->type == N_ARROW || node->type == N_CLASS) return;
+  if (!node || node->type == N_FUNC || node->type == N_CLASS) return;
   if (node->type == N_VAR && node->var_kind == SV_VAR_VAR)
-    for (int i = 0; i < node->args.count; i++) {
-      const sv_ast_t *decl = node->args.items[i];
-      if (decl && decl->type == N_VARDECL) trace_bind_pattern(ctx, scope, decl->left, trace_unknown());
+    for (int i = 0; i < ast_argc(node); i++) {
+      const sv_ast_t *decl = ast_arg(node, i);
+      if (decl && decl->type == N_VARDECL) trace_bind_pattern(ctx, scope, ast_left(decl), trace_unknown());
     }
 
-  const sv_ast_t *children[] = { node->left, node->right, node->body, node->init, node->catch_body, node->finally_body };
+  const sv_ast_t *children[] = { ast_left(node), ast_right(node), ast_body(node), ast_init(node), ast_catch_body(node), ast_finally_body(node) };
   for (size_t i = 0; i < sizeof(children) / sizeof(*children); i++) scan_hoist_vars(ctx, scope, children[i]);
-  if (node->type != N_CALL && node->type != N_NEW) for (int i = 0; i < node->args.count; i++) scan_hoist_vars(ctx, scope, node->args.items[i]);
+  if (node->type != N_CALL && node->type != N_NEW) for (int i = 0; i < ast_argc(node); i++) scan_hoist_vars(ctx, scope, ast_arg(node, i));
 }
 
 static void scan_predeclare(trace_ctx_t *ctx, const sv_ast_list_t *body) {
   for (int i = 0; i < body->count; i++) {
     const sv_ast_t *stmt = scan_declaration(body->items[i]);
     if (!stmt) continue;
-    if ((stmt->type == N_FUNC || stmt->type == N_CLASS) && stmt->str && stmt->len)
-      trace_declare(ctx, ctx->scope, stmt->str, stmt->len, trace_unknown());
+    if ((stmt->type == N_FUNC || stmt->type == N_CLASS) && ast_str(stmt) && ast_len(stmt))
+      trace_declare(ctx, ctx->scope, ast_str(stmt), ast_len(stmt), trace_unknown());
     else if (stmt->type == N_VAR && stmt->var_kind != SV_VAR_VAR)
-      for (int j = 0; j < stmt->args.count; j++) {
-        const sv_ast_t *decl = stmt->args.items[j];
-        if (decl && decl->type == N_VARDECL) trace_bind_pattern(ctx, ctx->scope, decl->left, trace_unknown());
+      for (int j = 0; j < ast_argc(stmt); j++) {
+        const sv_ast_t *decl = ast_arg(stmt, j);
+        if (decl && decl->type == N_VARDECL) trace_bind_pattern(ctx, ctx->scope, ast_left(decl), trace_unknown());
       }
   }
 
@@ -295,16 +286,16 @@ static void scan_block(trace_ctx_t *ctx, const sv_ast_list_t *body) {
 
 static void scan_function(trace_ctx_t *ctx, const sv_ast_t *fn) {
   trace_scope_push(ctx, true);
-  if (fn->str && fn->len && !(fn->flags & FN_ARROW)) trace_declare(ctx, ctx->scope, fn->str, fn->len, trace_unknown());
+  if (ast_str(fn) && ast_len(fn) && !(fn->flags & FN_ARROW)) trace_declare(ctx, ctx->scope, ast_str(fn), ast_len(fn), trace_unknown());
 
-  for (int i = 0; i < fn->args.count; i++) {
-    const sv_ast_t *param = fn->args.items[i];
+  for (int i = 0; i < ast_argc(fn); i++) {
+    const sv_ast_t *param = ast_arg(fn, i);
     trace_bind_pattern(ctx, ctx->scope, param, trace_unknown());
-    if (param && param->type == N_ASSIGN_PAT) scan_node(ctx, param->right);
+    if (param && param->type == N_ASSIGN_PAT) scan_node(ctx, ast_right(param));
   }
 
-  if (fn->body && fn->body->type == N_BLOCK) scan_body(ctx, &fn->body->args, true);
-  else scan_node(ctx, fn->body);
+  if (ast_body(fn) && ast_body(fn)->type == N_BLOCK) scan_body(ctx, ast_args(ast_body(fn)), true);
+  else scan_node(ctx, ast_body(fn));
 
   trace_scope_pop(ctx);
 }
@@ -324,66 +315,66 @@ static void scan_branch(trace_ctx_t *ctx, const sv_ast_t *cond, const sv_ast_t *
 }
 
 static void scan_logical(trace_ctx_t *ctx, const sv_ast_t *node) {
-  scan_node(ctx, node->left);
+  scan_node(ctx, ast_left(node));
   if (node->op == TOK_LAND || node->op == TOK_LOR) {
-    trace_value_t left = trace_eval(ctx, node->left);
+    trace_value_t left = trace_eval(ctx, ast_left(node));
     bool truth;
     if (trace_value_truthy(&left, &truth) && truth == (node->op == TOK_LOR)) return;
   }
-  scan_node(ctx, node->right);
+  scan_node(ctx, ast_right(node));
 }
 
 static void scan_for_of(trace_ctx_t *ctx, const sv_ast_t *node) {
   trace_scope_push(ctx, false);
-  scan_node(ctx, node->right);
+  scan_node(ctx, ast_right(node));
 
-  trace_value_t items = trace_eval(ctx, node->right);
+  trace_value_t items = trace_eval(ctx, ast_right(node));
   trace_value_t item = items.kind == TRACE_VALUE_LIST ? items : trace_unknown();
   if (item.kind == TRACE_VALUE_LIST) item.kind = TRACE_VALUE_STRING;
 
-  const sv_ast_t *left = node->left;
+  const sv_ast_t *left = ast_left(node);
   if (left && left->type == N_VAR) {
     bool stable = left->var_kind == SV_VAR_CONST;
-    for (int i = 0; i < left->args.count; i++) {
-      const sv_ast_t *decl = left->args.items[i];
+    for (int i = 0; i < ast_argc(left); i++) {
+      const sv_ast_t *decl = ast_arg(left, i);
       if (decl && decl->type == N_VARDECL)
-        trace_bind_pattern(ctx, scan_var_scope(ctx, left), decl->left, node->type == N_FOR_OF && stable ? item : trace_unknown());
+        trace_bind_pattern(ctx, scan_var_scope(ctx, left), ast_left(decl), node->type == N_FOR_OF && stable ? item : trace_unknown());
     }
   }
 
-  scan_node(ctx, node->body);
+  scan_node(ctx, ast_body(node));
   trace_scope_pop(ctx);
 }
 
 static void scan_try(trace_ctx_t *ctx, const sv_ast_t *node) {
   ctx->try_depth++;
-  scan_node(ctx, node->body);
+  scan_node(ctx, ast_body(node));
   ctx->try_depth--;
 
   trace_scope_push(ctx, false);
-  trace_bind_pattern(ctx, ctx->scope, node->catch_param, trace_unknown());
-  scan_node(ctx, node->catch_body);
+  trace_bind_pattern(ctx, ctx->scope, ast_catch_param(node), trace_unknown());
+  scan_node(ctx, ast_catch_body(node));
   trace_scope_pop(ctx);
 
-  scan_node(ctx, node->finally_body);
+  scan_node(ctx, ast_finally_body(node));
 }
 
 static void scan_class(trace_ctx_t *ctx, const sv_ast_t *node) {
-  scan_node(ctx, node->left);
-  for (int i = 0; i < node->args.count; i++) {
-    const sv_ast_t *member = node->args.items[i];
+  scan_node(ctx, ast_left(node));
+  for (int i = 0; i < ast_argc(node); i++) {
+    const sv_ast_t *member = ast_arg(node, i);
     if (!member) continue;
-    if (member->type == N_STATIC_BLOCK) scan_block(ctx, &member->args);
+    if (member->type == N_STATIC_BLOCK) scan_block(ctx, ast_args(member));
     else {
-      if (member->flags & FN_COMPUTED) scan_node(ctx, member->left);
-      scan_node(ctx, member->right);
+      if (member->flags & FN_COMPUTED) scan_node(ctx, ast_left(member));
+      scan_node(ctx, ast_right(member));
     }
   }
 }
 
 static void scan_static_source(trace_ctx_t *ctx, const sv_ast_t *source, uint32_t offset) {
-  if (source && source->type == N_STRING && source->str) {
-    trace_value_t literal = trace_string(ctx, source->str, source->len);
+  if (source && source->type == N_STRING && ast_str(source)) {
+    trace_value_t literal = trace_string(ctx, ast_str(source), ast_len(source));
     const char *text;
     if (trace_value_exact(&literal, &text)) scan_push_dep(ctx, TRACE_SINK_STATIC, text, offset, true);
   }
@@ -394,24 +385,23 @@ static void scan_node(trace_ctx_t *ctx, const sv_ast_t *node) {
 
   switch (node->type) {
   case N_FUNC:
-  case N_ARROW:
     scan_function(ctx, node);
     return;
   case N_CLASS:
     scan_class(ctx, node);
     return;
   case N_BLOCK:
-    scan_block(ctx, &node->args);
+    scan_block(ctx, ast_args(node));
     return;
   case N_VAR:
     scan_bind_var(ctx, node);
-    for (int i = 0; i < node->args.count; i++) if (node->args.items[i]) scan_node(ctx, node->args.items[i]->right);
+    for (int i = 0; i < ast_argc(node); i++) if (ast_arg(node, i)) scan_node(ctx, ast_right(ast_arg(node, i)));
     return;
   case N_IF:
-    scan_branch(ctx, node->cond, node->left, node->right);
+    scan_branch(ctx, ast_cond(node), ast_left(node), ast_right(node));
     return;
   case N_TERNARY:
-    scan_branch(ctx, node->cond, node->left, node->right);
+    scan_branch(ctx, ast_cond(node), ast_left(node), ast_right(node));
     return;
   case N_BINARY:
     scan_logical(ctx, node);
@@ -430,25 +420,25 @@ static void scan_node(trace_ctx_t *ctx, const sv_ast_t *node) {
     trace_scope_pop(ctx);
     return;
   case N_SWITCH:
-    scan_node(ctx, node->cond);
+    scan_node(ctx, ast_cond(node));
     trace_scope_push(ctx, false);
-    for (int i = 0; i < node->args.count; i++) {
-      const sv_ast_t *c = node->args.items[i];
+    for (int i = 0; i < ast_argc(node); i++) {
+      const sv_ast_t *c = ast_arg(node, i);
       if (!c) continue;
-      scan_node(ctx, c->left);
-      scan_body(ctx, &c->args, false);
+      scan_node(ctx, ast_left(c));
+      scan_body(ctx, ast_args(c), false);
     }
     trace_scope_pop(ctx);
     return;
   case N_IMPORT_DECL:
-    scan_static_source(ctx, node->right, node->src_off);
+    scan_static_source(ctx, ast_right(node), node->src_off);
     return;
   case N_EXPORT:
-    if (node->flags & EX_FROM) scan_static_source(ctx, node->right, node->src_off);
-    scan_node(ctx, node->left);
+    if (node->flags & EX_FROM) scan_static_source(ctx, ast_right(node), node->src_off);
+    scan_node(ctx, ast_left(node));
     return;
   case N_IMPORT:
-    if (node->right) scan_sink(ctx, TRACE_SINK_IMPORT, trace_eval(ctx, node->right), node->right, node->src_off);
+    if (ast_right(node)) scan_sink(ctx, TRACE_SINK_IMPORT, trace_eval(ctx, ast_right(node)), ast_right(node), node->src_off);
     scan_children(ctx, node);
     return;
   case N_CALL:
@@ -461,18 +451,18 @@ static void scan_node(trace_ctx_t *ctx, const sv_ast_t *node) {
     return;
   default:
     scan_children(ctx, node);
-    scan_node(ctx, node->catch_param);
-    scan_node(ctx, node->catch_body);
-    scan_node(ctx, node->finally_body);
+    scan_node(ctx, ast_catch_param(node));
+    scan_node(ctx, ast_catch_body(node));
+    scan_node(ctx, ast_finally_body(node));
     return;
   }
 }
 
 static const sv_ast_list_t *scan_program_body(const sv_ast_t *program, bool cjs_wrapped) {
-  if (!cjs_wrapped || program->args.count < 1) return &program->args;
-  const sv_ast_t *wrapper = program->args.items[0];
-  if (wrapper && wrapper->type == N_FUNC && wrapper->body && wrapper->body->type == N_BLOCK) return &wrapper->body->args;
-  return &program->args;
+  if (!cjs_wrapped || ast_argc(program) < 1) return ast_args(program);
+  const sv_ast_t *wrapper = ast_arg(program, 0);
+  if (wrapper && wrapper->type == N_FUNC && ast_body(wrapper) && ast_body(wrapper)->type == N_BLOCK) return ast_args(ast_body(wrapper));
+  return ast_args(program);
 }
 
 bool trace_scan_module(trace_ctx_t *ctx, const sv_ast_t *program, bool cjs_wrapped) {

@@ -18,22 +18,20 @@ static void arrow_param_bind_names(sv_ast_t *node) {
   switch (node->type) {
     case N_UNDEF:
     case N_GLOBAL_THIS:
-      if (node->str) node->type = N_IDENT;
+      if (ast_str(node)) sv_ast_retype(node, N_IDENT);
       return;
     case N_ASSIGN:
     case N_ASSIGN_PAT:
-      arrow_param_bind_names(node->left);
+      arrow_param_bind_names(ast_left(node));
       return;
     case N_SPREAD:
     case N_REST:
     case N_PROPERTY:
-      arrow_param_bind_names(node->right);
+      arrow_param_bind_names(ast_right(node));
       return;
     case N_ARRAY:
-    case N_ARRAY_PAT:
     case N_OBJECT:
-    case N_OBJECT_PAT:
-      for (int i = 0; i < node->args.count; i++) arrow_param_bind_names(node->args.items[i]);
+      for (int i = 0; i < ast_argc(node); i++) arrow_param_bind_names(ast_arg(node, i));
       return;
     default:
       return;
@@ -41,7 +39,7 @@ static void arrow_param_bind_names(sv_ast_t *node) {
 }
 
 bool arrow_param_is_name(const sv_ast_t *node) {
-  return node && (node->type == N_IDENT || ((node->type == N_UNDEF || node->type == N_GLOBAL_THIS) && node->str));
+  return node && (node->type == N_IDENT || ((node->type == N_UNDEF || node->type == N_GLOBAL_THIS) && ast_str(node)));
 }
 
 static bool params_suspend(const sv_ast_t *node) {
@@ -54,13 +52,13 @@ static bool params_suspend(const sv_ast_t *node) {
 
 static void push_arrow_param(sv_parser_t *p, sv_ast_t *fn, sv_ast_t *expr, bool top, bool last) {
   if (expr->type == N_SEQUENCE && (top || !(expr->flags & FN_PAREN))) {
-    push_arrow_param(p, fn, expr->left, false, false);
-    push_arrow_param(p, fn, expr->right, false, last);
+    push_arrow_param(p, fn, ast_left(expr), false, false);
+    push_arrow_param(p, fn, ast_right(expr), false, last);
     return;
   }
   
-  if (expr->type == N_IDENT && (top || !(expr->flags & FN_PAREN)) && !p->lx.strict && !(fn->flags & FN_ASYNC) && expr->str[0] != '#') {
-    sv_ast_list_push(p->js, &fn->args, expr);
+  if (expr->type == N_IDENT && (top || !(expr->flags & FN_PAREN)) && !p->lx.strict && !(fn->flags & FN_ASYNC) && ast_str(expr)[0] != '#') {
+    sv_ast_list_push(p->js, ast_args_mut(fn), expr);
     return;
   }
   
@@ -77,22 +75,22 @@ static void push_arrow_param(sv_parser_t *p, sv_ast_t *fn, sv_ast_t *expr, bool 
   
   if (expr->type == N_ASSIGN && expr->op == TOK_ASSIGN) {
     sv_ast_t *def = mk_plain(N_ASSIGN_PAT);
-    def->left = expr->left;
-    def->right = expr->right;
+    ast_set_left(def, ast_left(expr));
+    ast_set_right(def, ast_right(expr));
     def->src_off = expr->src_off;
-    sv_ast_list_push(p->js, &fn->args, def);
+    sv_ast_list_push(p->js, ast_args_mut(fn), def);
     return;
   }
   
   if (rest) {
     sv_ast_t *node = mk_plain(N_REST);
-    node->right = expr->right;
+    ast_set_right(node, ast_right(expr));
     node->src_off = expr->src_off;
-    sv_ast_list_push(p->js, &fn->args, node);
+    sv_ast_list_push(p->js, ast_args_mut(fn), node);
     return;
   }
   
-  sv_ast_list_push(p->js, &fn->args, expr);
+  sv_ast_list_push(p->js, ast_args_mut(fn), expr);
 }
 
 void push_arrow_params_from_expr(sv_parser_t *p, sv_ast_t *fn, sv_ast_t *expr) {
@@ -113,7 +111,7 @@ static bool async_arrow_line_break(sv_parser_t *p) {
 static bool async_params_mention_await(const sv_ast_t *node) {
   if (!node || node->type == N_FUNC || node->type == N_CLASS) return false;
   if (node->type == N_AWAIT) return true;
-  if (node->type == N_IDENT) return node->str && node->len == 5 && memcmp(node->str, "await", 5) == 0;
+  if (node->type == N_IDENT) return ast_str(node) && ast_len(node) == 5 && memcmp(ast_str(node), "await", 5) == 0;
   const sv_ast_t *child;
   SV_AST_FOR_EACH_CHILD(node, child)
     if (async_params_mention_await(child)) return true;
@@ -135,9 +133,9 @@ sv_ast_t *try_parse_async_arrow(sv_parser_t *p) {
         sv_lexer_next(&p->lx); p->lx.st.consumed = 1;
         sv_ast_t *fn = mk(N_FUNC);
         fn->flags = FN_ARROW | FN_ASYNC;
-        fn->body = parse_arrow_body(p, true);
+        ast_set_body(fn, parse_arrow_body(p, true));
         fn->src_off = async_off;
-        fn->src_end = node_src_end(p, fn->body);
+        fn->src_end = node_src_end(p, ast_body(fn));
         return finish_arrow(p, fn);
       }
       sv_lexer_restore_state(&p->lx, &saved);
@@ -160,9 +158,9 @@ sv_ast_t *try_parse_async_arrow(sv_parser_t *p) {
       sv_ast_t *fn = mk(N_FUNC);
       fn->flags = FN_ARROW | FN_ASYNC;
       push_arrow_params_from_expr(p, fn, expr);
-      fn->body = parse_arrow_body(p, true);
+      ast_set_body(fn, parse_arrow_body(p, true));
       fn->src_off = async_off;
-      fn->src_end = node_src_end(p, fn->body);
+      fn->src_end = node_src_end(p, ast_body(fn));
       return finish_arrow(p, fn);
     }
     sv_lexer_restore_state(&p->lx, &saved);
@@ -179,15 +177,15 @@ sv_ast_t *try_parse_async_arrow(sv_parser_t *p) {
         SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "Unexpected reserved word");
         return id;
       }
-      if (sv_reject_binding_name(p, id->str, id->len)) return id;
-      if (id->type != N_IDENT) id->type = N_IDENT;
+      if (sv_reject_binding_name(p, ast_str(id), ast_len(id))) return id;
+      sv_ast_retype(id, N_IDENT);
       sv_lexer_next(&p->lx); p->lx.st.consumed = 1;
       sv_ast_t *fn = mk(N_FUNC);
       fn->flags = FN_ARROW | FN_ASYNC;
-      sv_ast_list_push(p->js, &fn->args, id);
-      fn->body = parse_arrow_body(p, true);
+      sv_ast_list_push(p->js, ast_args_mut(fn), id);
+      ast_set_body(fn, parse_arrow_body(p, true));
       fn->src_off = async_off;
-      fn->src_end = node_src_end(p, fn->body);
+      fn->src_end = node_src_end(p, ast_body(fn));
       return finish_arrow(p, fn);
     }
     sv_lexer_restore_state(&p->lx, &saved);
@@ -202,8 +200,8 @@ void parse_formal_params(sv_parser_t *p, sv_ast_t *fn, uint8_t close) {
     if (p->lx.st.tok == TOK_REST) {
       p->lx.st.consumed = 1;
       sv_ast_t *rest = mk(N_REST);
-      rest->right = parse_binding_pattern(p);
-      sv_ast_list_push(p->js, &fn->args, rest);
+      ast_set_right(rest, parse_binding_pattern(p));
+      sv_ast_list_push(p->js, ast_args_mut(fn), rest);
       if (sv_lexer_next(&p->lx) != close && !Ant_Exception_Pending(p->js)) sv_parse_unexpected_token(p);
       break;
     }
@@ -211,11 +209,11 @@ void parse_formal_params(sv_parser_t *p, sv_ast_t *fn, uint8_t close) {
     if (sv_lexer_next(&p->lx) == TOK_ASSIGN) {
       p->lx.st.consumed = 1;
       sv_ast_t *def = mk(N_ASSIGN_PAT);
-      def->left = param;
-      def->right = parse_assign(p);
+      ast_set_left(def, param);
+      ast_set_right(def, parse_assign(p));
       param = def;
     }
-    sv_ast_list_push(p->js, &fn->args, param);
+    sv_ast_list_push(p->js, ast_args_mut(fn), param);
     if (sv_lexer_next(&p->lx) == TOK_COMMA) {
       p->lx.st.consumed = 1;
       if (sv_lexer_next(&p->lx) == close) break;
@@ -238,49 +236,94 @@ typedef struct {
 } this_props_t;
 
 static void this_props_note(this_props_t *props, const sv_ast_t *node) {
-  const sv_ast_t *target = node->left;
+  const sv_ast_t *target = ast_left(node);
   if (
-    !target || target->type != N_MEMBER || (target->flags & 1) || !target->left || target->left->type != N_THIS ||
-    !target->right || !target->right->len || is_private_name_node(target->right)
+    !target || target->type != N_MEMBER || (target->flags & 1) || !ast_left(target) || ast_left(target)->type != N_THIS ||
+    !ast_right(target) || !ast_len(ast_right(target)) || is_private_name_node(ast_right(target))
   ) return;
-  const sv_ast_t *key = target->right;
+  const sv_ast_t *key = ast_right(target);
   for (uint32_t i = 0; i < props->count; i++)
-    if (props->names[i]->len == key->len && memcmp(props->names[i]->str, key->str, key->len) == 0) return;
+    if (ast_len(props->names[i]) == ast_len(key) && memcmp(ast_str(props->names[i]), ast_str(key), ast_len(key)) == 0) return;
   props->names[props->count++] = key;
 }
 
-static unsigned ast_scope_facts(const sv_ast_t *node, unsigned want, bool in_arrow, this_props_t *props) {
+typedef struct {
+  ant_t *js;
+  sv_ast_write_site_t *items;
+  uint32_t count, cap;
+  bool failed;
+} body_writes_t;
+
+static void note_body_write(body_writes_t *writes, const sv_ast_t *node, unsigned flags) {
+  if (writes->failed) return;
+  if (writes->count == writes->cap) {
+    uint32_t cap = writes->cap ? writes->cap * 2 : 4;
+    sv_ast_write_site_t *items = cap > writes->cap && SIZE_MAX / cap >= sizeof(*items)
+      ? parse_arena_bump(writes->js, sizeof(*items) * cap) : NULL;
+    if (!items) {
+      writes->failed = true;
+      return;
+    }
+    if (writes->count) memcpy(items, writes->items, sizeof(*items) * writes->count);
+    writes->items = items;
+    writes->cap = cap;
+  }
+  writes->items[writes->count++] = (sv_ast_write_site_t){node, flags};
+}
+
+static unsigned ast_scope_facts(
+  const sv_ast_t *node, unsigned want, bool in_arrow, this_props_t *props, body_writes_t *writes, unsigned write_flags
+) {
   if (!node) return 0;
   if (props && props->count > ANT_INOBJ_LARGE_SLOTS) {
     props->partial = true;
     props = NULL;
   }
-  if (!want && !props) return 0;
+  if (!want && !props && !writes) return 0;
   unsigned found = 0;
 
   switch (node->type) {
     case N_IDENT:
-      return ast_is_ident(node, "arguments", 9) ? SCOPE_ARGUMENTS & want : 0;
+      if (!ast_is_ident(node, "arguments", 9)) return 0;
+      if (writes) note_body_write(writes, node, write_flags);
+      return SCOPE_ARGUMENTS & want;
     case N_NEW_TARGET:
       return SCOPE_NEW_TARGET & want;
     case N_YIELD:
       found |= SCOPE_YIELD;
       break;
     case N_CALL:
-      if (ast_is_ident(node->left, "eval", 4)) found |= in_arrow ? SCOPE_EVAL | SCOPE_ARGUMENTS : SCOPE_EVAL;
-      if (ast_is_ident(node->left, "super", 5)) {
+      if (ast_is_ident(ast_left(node), "eval", 4)) {
+        if (writes) note_body_write(writes, node, write_flags);
+        found |= in_arrow ? SCOPE_EVAL | SCOPE_ARGUMENTS : SCOPE_EVAL;
+      }
+      if (writes && sv_ast_is_match_call(node)) {
+        note_body_write(writes, node, write_flags | SV_WRITE_SUBTREE);
+        writes = NULL;
+      }
+      if (ast_is_ident(ast_left(node), "super", 5)) {
         if (in_arrow) found |= SCOPE_NEW_TARGET;
         if (props) props->super_calls++;
       }
       break;
     case N_ASSIGN:
       if (props) this_props_note(props, node);
+      if (writes) note_body_write(writes, node, write_flags);
+      break;
+    case N_FOR_IN: case N_FOR_OF: case N_FOR_AWAIT_OF:
+    case N_WITH: case N_UPDATE: case N_VARDECL:
+      if (writes && (node->type != N_VARDECL || ast_right(node))) note_body_write(writes, node, write_flags);
       break;
     case N_CLASS:
+      if (writes && ast_str(node) && ast_len(node)) note_body_write(writes, node, write_flags);
       if (props) props->partial = true;
       props = NULL;
       break;
     case N_FUNC:
+      if (writes) {
+        note_body_write(writes, node, write_flags | SV_WRITE_SUBTREE);
+        writes = NULL;
+      }
       if (!(node->flags & FN_ARROW)) return 0;
       if (!props && !(want & SCOPE_NEW_TARGET) && (node->flags & FN_SCOPE_FACTS)) {
         unsigned cached = node->flags & FN_DIRECT_EVAL ? SCOPE_EVAL | SCOPE_ARGUMENTS : 0;
@@ -290,18 +333,16 @@ static unsigned ast_scope_facts(const sv_ast_t *node, unsigned want, bool in_arr
       in_arrow = true;
       want &= ~SCOPE_YIELD;
       break;
-    case N_ARROW:
-      want &= ~SCOPE_YIELD;
-      break;
     default:
       break;
   }
 
   found &= want;
-  const sv_ast_t *child;
-  SV_AST_FOR_EACH_CHILD(node, child) {
-    if (found == want && !props) break;
-    found |= ast_scope_facts(child, want & ~found, in_arrow, props);
+  sv_ast_children_t it = sv_ast_children(node);
+  for (const sv_ast_t *child; (child = sv_ast_next_child(&it));) {
+    if (found == want && !props && !writes) break;
+    unsigned flags = writes ? write_flags | sv_ast_child_write_flags(node, &it) : 0;
+    found |= ast_scope_facts(child, want & ~found, in_arrow, props, writes, flags);
   }
   
   return found;
@@ -312,24 +353,33 @@ static constexpr unsigned SCOPE_ALL = SCOPE_ARGUMENTS | SCOPE_NEW_TARGET | SCOPE
   (FN_SCOPE_FACTS | ((facts) & SCOPE_EVAL ? FN_DIRECT_EVAL : 0) | ((facts) & SCOPE_YIELD ? FN_OWN_YIELD : 0) | \
   ((facts) & SCOPE_ARGUMENTS ? FN_USES_ARGS : 0))
 
-void finish_func(sv_ast_t *fn) {
+static unsigned body_facts(ant_t *js, sv_ast_t *fn, unsigned want, this_props_t *props) {
+  body_writes_t writes = {.js = js};
+  unsigned facts = ast_scope_facts(ast_body(fn), want, false, props, &writes, 0);
+  ast_function_mut(fn)->body_writes_known = !writes.failed;
+  ast_function_mut(fn)->body_writes = writes.items;
+  ast_function_mut(fn)->body_write_count = writes.count;
+  return facts;
+}
+
+void finish_func(ant_t *js, sv_ast_t *fn) {
   if (fn->flags & FN_ARROW) return;
   this_props_t props = {.count = 0};
   bool counts = !(fn->flags & (FN_GENERATOR | FN_ASYNC));
   
-  unsigned body = ast_scope_facts(fn->body, SCOPE_ALL, false, counts ? &props : NULL);
+  unsigned body = body_facts(js, fn, SCOPE_ALL, counts ? &props : NULL);
   if (counts) fn->this_props = (uint8_t)props.count;
   if (counts && props.super_calls == 1 && !props.partial) fn->flags |= FN_SOLE_SUPER_CALL;
   
   unsigned params = 0;
-  for (int i = 0; i < fn->args.count && params != SCOPE_ALL; i++)
-    params |= ast_scope_facts(fn->args.items[i], SCOPE_ALL & ~params, false, NULL);
+  for (int i = 0; i < ast_argc(fn) && params != SCOPE_ALL; i++)
+    params |= ast_scope_facts(ast_arg(fn, i), SCOPE_ALL & ~params, false, NULL, NULL, 0);
   unsigned facts = body | params;
 
-  bool length_only = (facts & (SCOPE_ARGUMENTS | SCOPE_EVAL)) == SCOPE_ARGUMENTS && ast_arguments_length_only(fn->body, false, false);
+  bool length_only = (facts & (SCOPE_ARGUMENTS | SCOPE_EVAL)) == SCOPE_ARGUMENTS && ast_arguments_length_only(ast_body(fn), false, false);
   
-  for (int i = 0; length_only && i < fn->args.count; i++)
-    length_only = ast_arguments_length_only(fn->args.items[i], false, false);
+  for (int i = 0; length_only && i < ast_argc(fn); i++)
+    length_only = ast_arguments_length_only(ast_arg(fn, i), false, false);
   
   if (length_only) fn->flags |= FN_ARGS_LENGTH_ONLY;
   if (facts & (SCOPE_NEW_TARGET | SCOPE_EVAL)) fn->flags |= FN_USES_NEW_TARGET;
@@ -337,35 +387,25 @@ void finish_func(sv_ast_t *fn) {
   fn->flags |= SCOPE_FACTS_FLAGS(facts);
 }
 
-unsigned scope_facts_eval_yield(const sv_ast_list_t *list, const sv_ast_t *body) {
+unsigned scope_facts_eval_yield(const sv_ast_list_t *list, unsigned found) {
   const unsigned want = SCOPE_ARGUMENTS | SCOPE_EVAL | SCOPE_YIELD;
-  unsigned found = body ? ast_scope_facts(body, want, false, NULL) : 0;
   for (int i = 0; list && i < list->count && found != want; i++)
-    found |= ast_scope_facts(list->items[i], want & ~found, false, NULL);
+    found |= ast_scope_facts(list->items[i], want & ~found, false, NULL, NULL, 0);
   return SCOPE_FACTS_FLAGS(found);
 }
 
+static bool binding_is_unreserved(const sv_ast_t *binding, void *data) {
+  return !ast_str(binding) || !is_strict_reserved_name(ast_str(binding), ast_len(binding));
+}
+
 static bool pattern_binds_strict_reserved(const sv_ast_t *node) {
-  if (!node) return false;
-  switch (node->type) {
-    case N_IDENT:
-      return node->str && is_strict_reserved_name(node->str, node->len);
-    case N_ASSIGN: case N_ASSIGN_PAT:
-      return pattern_binds_strict_reserved(node->left);
-    case N_REST: case N_SPREAD: case N_PROPERTY:
-      return pattern_binds_strict_reserved(node->right);
-    case N_ARRAY: case N_ARRAY_PAT: case N_OBJECT: case N_OBJECT_PAT:
-      for (int i = 0; i < node->args.count; i++)
-        if (pattern_binds_strict_reserved(node->args.items[i])) return true;
-      return false;
-    default: return false;
-  }
+  return !sv_ast_each_binding(node, binding_is_unreserved, NULL);
 }
 
 static bool body_has_use_strict(sv_parser_t *p, const sv_ast_t *body) {
   if (!body || body->type != N_BLOCK) return false;
-  for (int i = 0; i < body->args.count; i++) {
-    const sv_ast_t *stmt = body->args.items[i];
+  for (int i = 0; i < ast_argc(body); i++) {
+    const sv_ast_t *stmt = ast_arg(body, i);
     if (!stmt || stmt->type == N_EMPTY) continue;
     if (stmt->type != N_STRING) return false;
     if (sv_ast_is_use_strict(p->js, stmt)) return true;
@@ -374,26 +414,28 @@ static bool body_has_use_strict(sv_parser_t *p, const sv_ast_t *body) {
 }
 
 static void check_retroactive_strict_slow(sv_parser_t *p, const sv_ast_t *fn) {
-  if (Ant_Exception_Pending(p->js) || !body_has_use_strict(p, fn->body)) return;
-  bool reserved = fn->str && (is_strict_reserved_name(fn->str, fn->len) || is_eval_or_arguments_name(fn->str, fn->len));
-  for (int i = 0; !reserved && i < fn->args.count; i++) reserved = pattern_binds_strict_reserved(fn->args.items[i]);
+  if (Ant_Exception_Pending(p->js) || !body_has_use_strict(p, ast_body(fn))) return;
+  bool reserved = ast_str(fn) && (is_strict_reserved_name(ast_str(fn), ast_len(fn)) || is_eval_or_arguments_name(ast_str(fn), ast_len(fn)));
+  for (int i = 0; !reserved && i < ast_argc(fn); i++) reserved = pattern_binds_strict_reserved(ast_arg(fn, i));
   if (reserved) SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "Unexpected strict mode reserved word");
 }
 
 static inline bool body_starts_with_string(const sv_ast_t *body) {
-  if (!body || body->type != N_BLOCK || body->args.count == 0) return false;
-  const sv_ast_t *first = body->args.items[0];
+  if (!body || body->type != N_BLOCK || ast_argc(body) == 0) return false;
+  const sv_ast_t *first = ast_arg(body, 0);
   return first && (first->type == N_STRING || first->type == N_EMPTY);
 }
 
 static inline void check_retroactive_strict(sv_parser_t *p, const sv_ast_t *fn) {
-  if (__builtin_expect(p->lx.strict || !body_starts_with_string(fn->body), 1)) return;
+  if (__builtin_expect(p->lx.strict || !body_starts_with_string(ast_body(fn)), 1)) return;
   check_retroactive_strict_slow(p, fn);
 }
 
 sv_ast_t *finish_arrow(sv_parser_t *p, sv_ast_t *fn) {
   check_retroactive_strict(p, fn);
-  fn->flags |= scope_facts_eval_yield(&fn->args, fn->body);
+  const unsigned want = SCOPE_ARGUMENTS | SCOPE_EVAL | SCOPE_YIELD;
+  unsigned facts = body_facts(p->js, fn, want, NULL);
+  fn->flags |= scope_facts_eval_yield(ast_args(fn), facts);
   return fn;
 }
 
@@ -413,11 +455,11 @@ static sv_ast_t *parse_func_kind(sv_parser_t *p, bool is_async, bool is_generato
     ? ident_tok_here(p)
     : kind == SV_FUNC_EXPRESSION && ident_tok_allowed(p, p->lx.st.tok, is_async || p->goal == SV_PARSE_MODULE, is_generator);
   if (named) {
-    fn->str = tok_ident_str(p, &fn->len);
-    if (kind == SV_FUNC_DECLARATION ? sv_reject_binding_name(p, fn->str, fn->len) : (
-      (p->lx.strict && (is_strict_reserved_name(fn->str, fn->len) || is_eval_or_arguments_name(fn->str, fn->len))) ||
-      (is_generator && fn->len == 5 && memcmp(fn->str, "yield", 5) == 0) ||
-      ((is_async || p->goal == SV_PARSE_MODULE) && fn->len == 5 && memcmp(fn->str, "await", 5) == 0)
+    set_text_from_ident_tok(p, fn);
+    if (kind == SV_FUNC_DECLARATION ? sv_reject_binding_name(p, ast_str(fn), ast_len(fn)) : (
+      (p->lx.strict && (is_strict_reserved_name(ast_str(fn), ast_len(fn)) || is_eval_or_arguments_name(ast_str(fn), ast_len(fn)))) ||
+      (is_generator && ast_len(fn) == 5 && memcmp(ast_str(fn), "yield", 5) == 0) ||
+      ((is_async || p->goal == SV_PARSE_MODULE) && ast_len(fn) == 5 && memcmp(ast_str(fn), "await", 5) == 0)
     )) {
       if (!Ant_Exception_Pending(p->js)) SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "Unexpected strict mode reserved word");
       return fn;
@@ -438,12 +480,12 @@ static sv_ast_t *parse_func_kind(sv_parser_t *p, bool is_async, bool is_generato
   expect(p, TOK_RPAREN);
   
   p->no_yield = false;
-  fn->body = parse_block(p, true);
+  ast_set_body(fn, parse_block(p, true));
   sv_parse_context_restore(p, saved);
 
   fn->src_end = (uint32_t)(p->lx.st.toff + p->lx.st.tlen);
   check_retroactive_strict(p, fn);
-  finish_func(fn);
+  finish_func(p->js, fn);
   
   return fn;
 }

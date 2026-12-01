@@ -163,6 +163,15 @@ async function main() {
     assert.throws(() => vm.isContext(1), (e) => e.code === 'ERR_INVALID_ARG_TYPE');
     assert.throws(() => vm.createContext({}, { microtaskMode: 'x' }), (e) => e.code === 'ERR_INVALID_ARG_VALUE');
 
+    for (const [prefix, lineOffset, columnOffset, line, column] of [
+      ['(()=>{ "😀"; ', 20, 9, 21, 29],
+      ['(()=>{\n"😀"; ', 20, 9, 22, 13],
+      ['(()=>{ "😀"; ', -3, -90, 1, 20],
+    ]) {
+      const script = new vm.Script(prefix + 'throw new Error() })()', { filename: 'columns.vm', lineOffset, columnOffset });
+      assert.throws(() => script.runInThisContext(), e => e.stack.split('\n')[1].endsWith(`(columns.vm:${line}:${column})`));
+    }
+
     try {
       new vm.Script('\n\nthrow new Error("x")', { filename: 'file.vm', lineOffset: 10 }).runInThisContext();
       assert.fail('should throw');

@@ -186,6 +186,15 @@ void sv_code_unit_charge(ant_t *js, size_t bytes) {
   if (js->code_units.active) js->gc.code_alloc += bytes;
 }
 
+void sv_func_alloc_ic_slots(ant_t *js, sv_func_t *func) {
+  size_t size = (size_t)func->ic_count * sizeof(sv_ic_entry_t);
+  sv_ic_entry_t *slots = func->unit ? sv_code_unit_bump(func->unit, size) : code_arena_bump(js, size);
+  if (!slots) return;
+  memset(slots, 0, size);
+  if (func->unit) for (uint16_t i = 0; i < func->ic_count; i++) slots[i].shape_ref_mask = SV_IC_UNIT_OWNED;
+  func->ic_slots = slots;
+}
+
 void sv_code_unit_add_func(ant_t *js, sv_func_t *func) {
   if (!func) return;
   

@@ -441,10 +441,6 @@ void mir_emit_fill_uncaptured_param_slots_from_args(
     MIR_context_t ctx, MIR_item_t fn,
     MIR_reg_t r_slotbuf, MIR_reg_t r_args, MIR_reg_t r_argc,
     bool *captured_params, int param_count);
-void mir_emit_spill_child_captured_locals(
-    MIR_context_t ctx, MIR_item_t fn,
-    sv_func_t *parent_func, sv_func_t *child,
-    MIR_reg_t *local_regs, int n_locals, MIR_reg_t r_lbuf);
 void mir_emit_close_marked_slots(
     MIR_context_t ctx, MIR_item_t fn,
     MIR_item_t close_upval_proto, MIR_item_t imp_close_upval,

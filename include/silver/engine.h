@@ -499,8 +499,10 @@ static_assert(
 
 bool sv_ic_shape_ref_register(ant_t *js, ant_shape_t **slot);
 bool sv_ic_shape_ref_reserve(ant_t *js, size_t count);
+
 void sv_ic_shape_refs_mark(ant_t *js);
 void sv_ic_shape_refs_cleanup(ant_t *js);
+void sv_func_alloc_ic_slots(ant_t *js, sv_func_t *func);
 
 typedef struct {
   uint32_t bc_off;
@@ -845,6 +847,10 @@ static_assert(
   sizeof(void *) != 8 || sizeof(sv_func_t) <= 232,
   "sv_func_t must not grow past 232 bytes on 64-bit targets"
 );
+
+static inline void sv_func_prepare_ic_slots(ant_t *js, sv_func_t *func) {
+  if (__builtin_expect(func->ic_count && !func->ic_slots, 0)) sv_func_alloc_ic_slots(js, func);
+}
 
 static inline uint8_t sv_ctor_slot_class(uint32_t props) {
   if (props <= ANT_INOBJ_BASE_SLOTS) return 0;
@@ -1388,6 +1394,8 @@ struct sv_vm {
   int max_frames;
 
   sv_upvalue_t *open_upvalues;
+  sv_upvalue_t **capture_hints;
+  uint64_t *capture_hinted;
 
   struct {
     sv_jit_osr_t osr;
@@ -1451,6 +1459,26 @@ static inline int8_t  sv_get_i8(const uint8_t *ip)  { return (int8_t)ip[0]; }
 
 static inline uint16_t sv_get_u16(const uint8_t *ip) {
   uint16_t v; memcpy(&v, ip, 2); return v;
+}
+
+static inline sv_ic_entry_t *sv_ic_slot_for_operand(ant_t *js, sv_func_t *func, const uint8_t *ip, unsigned offset) {
+  if (!func || !ip) return NULL;
+  uint16_t idx = sv_get_u16(ip + offset);
+  
+  if (idx >= func->ic_count) return NULL;
+  sv_ic_entry_t *slots = func->ic_slots;
+  
+  if (__builtin_expect(!slots, 0)) {
+    sv_func_alloc_ic_slots(js, func);
+    slots = func->ic_slots;
+    if (!slots) return NULL;
+  }
+  
+  return &slots[idx];
+}
+
+static inline sv_ic_entry_t *sv_atom_ic_slot(ant_t *js, sv_func_t *func, const uint8_t *ip) {
+  return sv_ic_slot_for_operand(js, func, ip, 5);
 }
 
 static inline uint32_t sv_get_u32(const uint8_t *ip) {
@@ -1583,6 +1611,13 @@ static inline ant_value_t *sv_frame_slot_ptr(sv_frame_t *frame, uint16_t slot_id
   return &frame->lp[slot_idx - param_count];
 }
 
+static inline void Silver_StringBuilder_GrowCachedLength(ant_string_builder_t *builder, size_t units) {
+  ant_value_t cached = builder->cached;
+  builder->cached = vtype(cached) == kTypeNumber
+    ? Ant_Value_FromNumber(Ant_Value_AsNumberUnchecked(cached) + (double)units)
+    : Ant_Value_Undefined;
+}
+
 __attribute__((always_inline)) 
 static inline bool Silver_StringBuilder_TryAppendTail(ant_value_t lhs, ant_value_t rhs) {
   if (!str_is_heap_builder(lhs)) return false;
@@ -1599,10 +1634,6 @@ static inline bool Silver_StringBuilder_TryAppendTail(ant_value_t lhs, ant_value
     if (n > room) return false;
     
     ant_int32_write(builder->tail + tail_len, n, iv);
-    ant_value_t cached = builder->cached;
-    
-    if (vtype(cached) == kTypeNumber)
-      builder->cached = Ant_Value_FromNumber(Ant_Value_AsNumberUnchecked(cached) + (double)n);
   } else {
     ant_flat_string_t *flat = ant_str_flat_ptr(rhs);
     if (!flat || (flat->meta & STR_META_ASCII_MASK) != ((uint64_t)STR_ASCII_YES << STR_META_ASCII_SHIFT)) return false;
@@ -1610,13 +1641,9 @@ static inline bool Silver_StringBuilder_TryAppendTail(ant_value_t lhs, ant_value
     if (n == 0 || n > room) return false;
     
     str_copy_small(builder->tail + tail_len, flat->bytes, n);
-    ant_value_t cached = builder->cached;
-    
-    builder->cached = vtype(cached) == kTypeNumber
-      ? Ant_Value_FromNumber(Ant_Value_AsNumberUnchecked(cached) + (double)n)
-      : Ant_Value_Undefined;
   }
 
+  Silver_StringBuilder_GrowCachedLength(builder, n);
   builder->tail_len = (uint16_t)(tail_len + n);
   builder->len += (ant_offset_t)n;
   if (builder->ascii_state == STR_ASCII_UNKNOWN) builder->ascii_state = STR_ASCII_YES;

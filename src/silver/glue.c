@@ -993,7 +993,7 @@ static __attribute__((noinline)) ant_value_t jit_get_field_fallback(
   if (func && bc_off >= 0 && bc_off < func->code_len) ip = func->code + bc_off;
   
   ant_value_t out = sv_prop_get_field_ic(js, obj, atom, func, ip);
-  sv_ic_entry_t *ic = ip ? sv_ic_slot_for_ip(func, ip) : NULL;
+  sv_ic_entry_t *ic = sv_atom_ic_slot(js, func, ip);
   
   if (ic && (ic->shape_ref_mask & SV_IC_POLY_MEGA) && func->jit_code &&
       !(ic->shape_ref_mask & SV_IC_MEGA_COMPILED) &&
@@ -1016,7 +1016,7 @@ ant_value_t jit_helper_get_field(
   ant_t *js, ant_value_t obj, sv_atom_t *atom, sv_func_t *func, int32_t bc_off
 ) {
   bool in_code = func && bc_off >= 0 && bc_off < func->code_len;
-  sv_ic_entry_t *ic = in_code ? sv_ic_slot_for_ip(func, func->code + bc_off) : NULL;
+  sv_ic_entry_t *ic = in_code ? sv_atom_ic_slot(js, func, func->code + bc_off) : NULL;
   
   ant_value_t out;
   if (
@@ -1030,7 +1030,7 @@ ant_value_t jit_helper_get_field(
 ant_value_t jit_helper_in_field(
   ant_t *js, ant_value_t obj, sv_atom_t *atom, sv_func_t *func, int32_t bc_off
 ) {
-  return sv_prop_in_field_ic(js, obj, atom, sv_ic_slot_for_ip(func, func->code + bc_off));
+  return sv_prop_in_field_ic(js, obj, atom, sv_atom_ic_slot(js, func, func->code + bc_off));
 }
 
 ant_value_t jit_helper_get_field_inline(
@@ -1445,8 +1445,7 @@ void jit_helper_define_field(
   sv_vm_t *vm, ant_t *js, ant_value_t obj,
   ant_value_t val, const char *str, uint32_t len
 ) {
-  if (!sv_try_define_field_fast(js, obj, str, val))
-    js_define_own_prop(js, obj, str, len, val);
+  if (!sv_try_define_field_fast(js, obj, str, val)) sv_define_field_slow(js, obj, str, val);
 }
 
 void jit_helper_set_name(
@@ -1658,7 +1657,7 @@ ant_value_t jit_helper_slow_get_field(ant_t *js, ant_value_t obj, sv_func_t *fun
 }
 
 ant_value_t jit_helper_slow_put_field(ant_t *js, ant_value_t obj, ant_value_t val, sv_func_t *func, uint8_t *ip) {
-  return jit_helper_put_field_ic(js->vm, js, obj, val, &func->atoms[sv_get_u32(ip + 1)], sv_ic_slot_for_ip(func, ip), func->is_strict);
+  return jit_helper_put_field_ic(js->vm, js, obj, val, &func->atoms[sv_get_u32(ip + 1)], sv_atom_ic_slot(js, func, ip), func->is_strict);
 }
 
 bool jit_helper_get_elem_string(ant_t *js, ant_value_t obj, ant_value_t key, ant_value_t *out) {
@@ -1698,7 +1697,7 @@ ant_value_t jit_helper_slow_init_field(
   ant_t *js, ant_value_t obj, ant_value_t val,
   sv_func_t *func, uint8_t *ip
 ) {
-  return sv_init_field(js, obj, val, &func->atoms[sv_get_u32(ip + 1)], sv_ic_slot_for_ip(func, ip));
+  return sv_init_field(js, obj, val, &func->atoms[sv_get_u32(ip + 1)], sv_atom_ic_slot(js, func, ip));
 }
 
 ant_value_t jit_helper_slow_init_field_adding(
