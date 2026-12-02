@@ -1,18 +1,19 @@
 #pragma once
 
-#include "silver/call.h"
+#include <pcre2.h>
 
-#include "cfunc.h"
 #include "utf8.h"
 #include "utils.h"
+#include "cfunc.h"
 #include "ascii.h"
 #include "index.h"
-#include "modules/regex.h"
+
+#include "silver/call.h"
 #include "protectors.h"
+
+#include "modules/regex.h"
 #include "modules/symbol.h"
 #include "modules/iterator.h"
-
-#include <pcre2.h>
 
 static constexpr size_t REGEXP_REQUIRED_LITERAL_MAX = 32;
 static constexpr ant_offset_t REGEXP_PLAIN_LITERAL_MAX = 32;
@@ -656,20 +657,22 @@ static __attribute__((always_inline)) inline int regexp_match_code(
       compiled->deep_subject_len && (size_t)str_len >= compiled->deep_subject_len
     ) {
       rc = regexp_match_deep(js, compiled, code, str_ptr, str_len, start_offset, match_options, scope->match_data);
-    } else if (__builtin_expect(match_ctx != NULL && match_options == 0, 1)) {
-      rc = pcre2_jit_match_lean(
-        code, (PCRE2_SPTR)str_ptr, str_len, start_offset, scope->match_data, match_ctx, ovector, ovcount
+    } else {
+      if (__builtin_expect(match_ctx != NULL && match_options == 0, 1)) {
+        rc = pcre2_jit_match_lean(
+          code, (PCRE2_SPTR)str_ptr, str_len, start_offset, scope->match_data, match_ctx, ovector, ovcount
+        );
+        if (__builtin_expect(rc != PCRE2_ERROR_JIT_STACKLIMIT, 1)) return rc;
+      } else rc = pcre2_jit_match(
+        code, (PCRE2_SPTR)str_ptr, str_len, start_offset,
+        match_options, scope->match_data, match_ctx
       );
-      if (__builtin_expect(rc != PCRE2_ERROR_JIT_STACKLIMIT, 1)) return rc;
-    } else rc = pcre2_jit_match(
-      code, (PCRE2_SPTR)str_ptr, str_len, start_offset,
-      match_options, scope->match_data, match_ctx
-    );
-    if (__builtin_expect(rc == PCRE2_ERROR_JIT_STACKLIMIT, 0)) {
-      uint32_t overflowed = (size_t)str_len < UINT32_MAX ? (uint32_t)str_len : UINT32_MAX;
-      if (overflowed >= REGEXP_DEEP_SUBJECT_MIN && (!compiled->deep_subject_len || overflowed < compiled->deep_subject_len))
-        compiled->deep_subject_len = overflowed;
-      rc = regexp_match_deep(js, compiled, code, str_ptr, str_len, start_offset, match_options, scope->match_data);
+      if (__builtin_expect(rc == PCRE2_ERROR_JIT_STACKLIMIT, 0)) {
+        uint32_t overflowed = (size_t)str_len < UINT32_MAX ? (uint32_t)str_len : UINT32_MAX;
+        if (overflowed >= REGEXP_DEEP_SUBJECT_MIN && (!compiled->deep_subject_len || overflowed < compiled->deep_subject_len))
+          compiled->deep_subject_len = overflowed;
+        rc = regexp_match_deep(js, compiled, code, str_ptr, str_len, start_offset, match_options, scope->match_data);
+      }
     }
   } else {
     if (compiled->interpreted_matches < UINT8_MAX) compiled->interpreted_matches++;
