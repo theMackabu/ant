@@ -76,17 +76,10 @@ done:
   return result;
 }
 
-static __attribute__((noinline)) ant_value_t regexp_split_fast_units(
-  ant_t *js, const regexp_fast_t *fast, ant_value_t str, uint32_t limit
-) {
-  ant_value_t subject = regexp_subject_units(js, str);
-  if (is_err(subject)) return subject;
-  return regexp_split_fast_on(js, fast, subject, str, limit);
-}
-
 static ant_value_t regexp_split_fast(ant_t *js, const regexp_fast_t *fast, ant_value_t str, uint32_t limit) {
-  if (__builtin_expect(regexp_needs_units(fast->compiled, str), 0)) return regexp_split_fast_units(js, fast, str, limit);
-  return regexp_split_fast_on(js, fast, str, str, limit);
+  ant_value_t subject;
+  if (!regexp_subject_select(js, fast->compiled, str, &subject)) return subject;
+  return regexp_split_fast_on(js, fast, subject, str, limit);
 }
 
 ant_value_t regexp_split_limit(ant_t *js, ant_value_t limit, uint32_t *out) {

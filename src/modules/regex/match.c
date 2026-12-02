@@ -24,17 +24,10 @@ static __attribute__((always_inline)) inline ant_value_t regexp_match_fast_globa
   return scan.count == 0 ? Ant_Value_Null : matches;
 }
 
-static __attribute__((noinline)) ant_value_t regexp_match_fast_global_units(
-  ant_t *js, const regexp_fast_t *fast, ant_value_t str
-) {
-  ant_value_t subject = regexp_subject_units(js, str);
-  if (is_err(subject)) return subject;
-  return regexp_match_fast_global_on(js, fast, subject, str);
-}
-
 static ant_value_t regexp_match_fast_global(ant_t *js, const regexp_fast_t *fast, ant_value_t str) {
-  if (__builtin_expect(regexp_needs_units(fast->compiled, str), 0)) return regexp_match_fast_global_units(js, fast, str);
-  return regexp_match_fast_global_on(js, fast, str, str);
+  ant_value_t subject;
+  if (!regexp_subject_select(js, fast->compiled, str, &subject)) return subject;
+  return regexp_match_fast_global_on(js, fast, subject, str);
 }
 
 ant_value_t regexp_match_fast(ant_t *js, ant_value_t rx, const regexp_fast_t *fast, ant_value_t str) {
@@ -312,19 +305,11 @@ ant_value_t regexp_search_fast_on(ant_t *js, const regexp_fast_t *fast, ant_valu
   return index;
 }
 
-static __attribute__((noinline)) ant_value_t regexp_search_fast_units(
-  ant_t *js, const regexp_fast_t *fast, ant_value_t str
-) {
-  ant_value_t subject = regexp_subject_view(js, str);
-  if (is_err(subject)) return subject;
-  return regexp_search_fast_on(js, fast, subject, ant_str_flat_ptr(subject));
-}
-
 ant_value_t regexp_search_fast(ant_t *js, const regexp_fast_t *fast, ant_value_t str) {
-  const ant_flat_string_t *flat = ant_str_flat_ptr(str);
-  if (__builtin_expect(fast->compiled->code_units, 0) && __builtin_expect(!regexp_flat_plain(flat), 0))
-    return regexp_search_fast_units(js, fast, str);
-  return regexp_search_fast_on(js, fast, str, flat);
+  const ant_flat_string_t *flat;
+  ant_value_t subject;
+  if (!regexp_subject_select_flat(js, fast->compiled, str, &subject, &flat)) return subject;
+  return regexp_search_fast_on(js, fast, subject, flat);
 }
 
 static ant_value_t regexp_symbol_search_impl(ant_t *js, ant_value_t rx, ant_value_t str) {

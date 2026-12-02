@@ -53,6 +53,7 @@ typedef struct compiled_regex_cache_entry {
   uint8_t cache_refs;
   uint8_t required_literal_len;
   char required_literal[REGEXP_REQUIRED_LITERAL_MAX];
+  uint32_t deep_subject_len;
 } compiled_regex_cache_entry_t;
 
 enum {
@@ -152,6 +153,9 @@ struct ant_regex_state {
 
   pcre2_match_context *match_ctx;
   pcre2_jit_stack *jit_stack;
+  pcre2_match_context *deep_ctx;
+  pcre2_jit_stack *deep_stack;
+  bool deep_used;
   ant_value_t flag_strings[256];
 
   char *out_buf;
@@ -224,8 +228,12 @@ __attribute__((noinline, cold)) void update_regexp_statics_eager(
 ant_value_t regexp_subject_input(ant_t *js, ant_value_t subject);
 __attribute__((noinline)) ant_value_t regexp_subject_view(ant_t *js, ant_value_t str);
 __attribute__((noinline, cold)) ant_value_t regexp_match_error(ant_t *js, int rc);
-__attribute__((noinline, cold)) int regexp_match_deep(
-  compiled_regex_cache_entry_t *compiled, pcre2_code *code,
+static constexpr size_t REGEXP_DEEP_SUBJECT_MIN = 4096;
+
+void regexp_deep_stack_release(ant_regex_state_t *state);
+size_t regexp_join_pairs(const char *str, size_t len, char *out);
+__attribute__((noinline)) int regexp_match_deep(
+  ant_t *js, compiled_regex_cache_entry_t *compiled, pcre2_code *code,
   const char *str_ptr, ant_offset_t str_len, PCRE2_SIZE start_offset,
   uint32_t match_options, pcre2_match_data *match_data
 );
@@ -235,24 +243,45 @@ static inline ant_value_t regexp_scan_error(ant_t *js, int rc) {
 }
 
 static __attribute__((always_inline)) inline bool regexp_flat_plain(const ant_flat_string_t *flat) {
-  if (__builtin_expect(flat == NULL, 0)) return false;
-  if (str_flat_ascii_state(flat) == STR_ASCII_YES) return true;
-  return (flat->meta & (STR_META_SUPPLEMENTARY_CHECKED | STR_META_SUPPLEMENTARY)) == STR_META_SUPPLEMENTARY_CHECKED;
+  return flat != NULL && (flat->meta & STR_META_NO_SUPPLEMENTARY) != 0;
+}
+
+static __attribute__((always_inline)) inline bool regexp_flat_mark_ascii(const ant_flat_string_t *flat) {
+  if (flat == NULL || str_flat_ascii_state(flat) != STR_ASCII_YES) return false;
+  ((ant_flat_string_t *)flat)->meta |= STR_META_NO_SUPPLEMENTARY;
+  return true;
 }
 
 static __attribute__((always_inline)) inline bool regexp_subject_plain(ant_value_t str) {
-  return regexp_flat_plain(ant_str_flat_ptr(str));
+  const ant_flat_string_t *flat = ant_str_flat_ptr(str);
+  return regexp_flat_plain(flat) || regexp_flat_mark_ascii(flat);
 }
 
-static __attribute__((always_inline)) inline bool regexp_needs_units(
-  const compiled_regex_cache_entry_t *compiled, ant_value_t str
+static __attribute__((always_inline)) inline bool regexp_subject_select_flat(
+  ant_t *js, const compiled_regex_cache_entry_t *compiled, ant_value_t str,
+  ant_value_t *subject, const ant_flat_string_t **flat
 ) {
-  if (__builtin_expect(!compiled->code_units, 1)) return false;
-  return !regexp_subject_plain(str);
+  *subject = str;
+  *flat = ant_str_flat_ptr(str);
+  if (__builtin_expect(!compiled->code_units, 1) || regexp_flat_plain(*flat)) return true;
+  if (regexp_flat_mark_ascii(*flat)) return true;
+
+  if (str == js->mutable_roots.regexp_view_source) *subject = js->mutable_roots.regexp_view;
+  else if (is_err(*subject = regexp_subject_view(js, str))) return false;
+  if (*subject != str) *flat = (const ant_flat_string_t *)vptr(*subject);
+  return true;
+}
+
+static __attribute__((always_inline)) inline bool regexp_subject_select(
+  ant_t *js, const compiled_regex_cache_entry_t *compiled, ant_value_t str, ant_value_t *subject
+) {
+  const ant_flat_string_t *flat;
+  return regexp_subject_select_flat(js, compiled, str, subject, &flat);
 }
 
 static inline ant_value_t regexp_subject_units(ant_t *js, ant_value_t str) {
   if (regexp_subject_plain(str)) return str;
+  if (str == js->mutable_roots.regexp_view_source) return js->mutable_roots.regexp_view;
   return regexp_subject_view(js, str);
 }
 
@@ -622,7 +651,12 @@ static __attribute__((always_inline)) inline int regexp_match_code(
     __builtin_expect(jit_ready && !sticky, 1) ||
     (compiled->jit_pending && !sticky && code == compiled->code && regexp_jit_tier_up(compiled, (size_t)str_len))
   ) {
-    if (__builtin_expect(match_ctx != NULL && match_options == 0, 1)) {
+    if (
+      __builtin_expect((size_t)str_len >= REGEXP_DEEP_SUBJECT_MIN, 0) &&
+      compiled->deep_subject_len && (size_t)str_len >= compiled->deep_subject_len
+    ) {
+      rc = regexp_match_deep(js, compiled, code, str_ptr, str_len, start_offset, match_options, scope->match_data);
+    } else if (__builtin_expect(match_ctx != NULL && match_options == 0, 1)) {
       rc = pcre2_jit_match_lean(
         code, (PCRE2_SPTR)str_ptr, str_len, start_offset, scope->match_data, match_ctx, ovector, ovcount
       );
@@ -631,8 +665,12 @@ static __attribute__((always_inline)) inline int regexp_match_code(
       code, (PCRE2_SPTR)str_ptr, str_len, start_offset,
       match_options, scope->match_data, match_ctx
     );
-    if (__builtin_expect(rc == PCRE2_ERROR_JIT_STACKLIMIT, 0))
-      rc = regexp_match_deep(compiled, code, str_ptr, str_len, start_offset, match_options, scope->match_data);
+    if (__builtin_expect(rc == PCRE2_ERROR_JIT_STACKLIMIT, 0)) {
+      uint32_t overflowed = (size_t)str_len < UINT32_MAX ? (uint32_t)str_len : UINT32_MAX;
+      if (overflowed >= REGEXP_DEEP_SUBJECT_MIN && (!compiled->deep_subject_len || overflowed < compiled->deep_subject_len))
+        compiled->deep_subject_len = overflowed;
+      rc = regexp_match_deep(js, compiled, code, str_ptr, str_len, start_offset, match_options, scope->match_data);
+    }
   } else {
     if (compiled->interpreted_matches < UINT8_MAX) compiled->interpreted_matches++;
     scope->interpreted = true;
@@ -743,22 +781,14 @@ static __attribute__((always_inline)) inline ant_value_t regexp_exec_run_on(
   return result;
 }
 
-__attribute__((noinline)) ant_value_t regexp_exec_run_units(
-  ant_t *js, ant_value_t regexp, regexp_fast_t fast,
-  double last_index, ant_value_t subject, ant_value_t str_arg, bool truthy_only
-);
-
 static __attribute__((always_inline)) inline ant_value_t regexp_exec_run(
   ant_t *js, ant_value_t regexp, const regexp_fast_t *fast,
   double last_index, ant_value_t str_arg, bool truthy_only
 ) {
-  const ant_flat_string_t *flat = ant_str_flat_ptr(str_arg);
-  if (__builtin_expect(fast->compiled->code_units, 0) && __builtin_expect(!regexp_flat_plain(flat), 0)) {
-    ant_value_t subject = regexp_subject_view(js, str_arg);
-    if (__builtin_expect(subject != str_arg, 0))
-      return regexp_exec_run_units(js, regexp, *fast, last_index, subject, str_arg, truthy_only);
-  }
-  return regexp_exec_run_on(js, regexp, fast, last_index, str_arg, flat, str_arg, truthy_only);
+  const ant_flat_string_t *flat;
+  ant_value_t subject;
+  if (!regexp_subject_select_flat(js, fast->compiled, str_arg, &subject, &flat)) return subject;
+  return regexp_exec_run_on(js, regexp, fast, last_index, subject, flat, str_arg, truthy_only);
 }
 
 static inline PCRE2_SIZE regexp_advance_empty_match(const char *str_ptr, ant_offset_t str_len, PCRE2_SIZE offset) {

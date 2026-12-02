@@ -2,6 +2,10 @@
 
 #include "regex_internal.h"
 
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+
 static int regexp_group_name_cmp(const void *a, const void *b) {
   const regexp_group_name_t *x = a, *y = b;
   return (x->group > y->group) - (x->group < y->group);
@@ -86,25 +90,35 @@ pcre2_match_context *regex_get_match_context(ant_t *js) {
   return state->match_ctx;
 }
 
-__attribute__((noinline, cold)) int regexp_match_deep(
-  compiled_regex_cache_entry_t *compiled, pcre2_code *code,
+void regexp_deep_stack_release(ant_regex_state_t *state) {
+  pcre2_jit_stack_free(state->deep_stack);
+  pcre2_match_context_free(state->deep_ctx);
+  state->deep_stack = NULL;
+  state->deep_ctx = NULL;
+}
+
+__attribute__((noinline)) int regexp_match_deep(
+  ant_t *js, compiled_regex_cache_entry_t *compiled, pcre2_code *code,
   const char *str_ptr, ant_offset_t str_len, PCRE2_SIZE start_offset,
   uint32_t match_options, pcre2_match_data *match_data
 ) {
-  pcre2_match_context *match_ctx = pcre2_match_context_create(NULL);
-  pcre2_jit_stack *stack = match_ctx ? pcre2_jit_stack_create(1024 * 1024, REGEXP_DEEP_STACK_MAX, NULL) : NULL;
-  int rc = PCRE2_ERROR_NOMEMORY;
-  if (stack) {
-    regexp_match_context_limits(match_ctx);
-    pcre2_jit_stack_assign(match_ctx, NULL, stack);
-    if (compiled->legacy_backrefs) pcre2_set_callout(match_ctx, regexp_legacy_backref_callout, compiled);
-    rc = pcre2_jit_match(
-      code, (PCRE2_SPTR)str_ptr, str_len, start_offset, match_options, match_data, match_ctx
-    );
+  ant_regex_state_t *state = js->regex_state;
+  if (!state->deep_stack) {
+    state->deep_ctx = pcre2_match_context_create(NULL);
+    state->deep_stack = state->deep_ctx ? pcre2_jit_stack_create(1024 * 1024, REGEXP_DEEP_STACK_MAX, NULL) : NULL;
+    if (!state->deep_stack) {
+      regexp_deep_stack_release(state);
+      return PCRE2_ERROR_NOMEMORY;
+    }
+    regexp_match_context_limits(state->deep_ctx);
+    pcre2_jit_stack_assign(state->deep_ctx, NULL, state->deep_stack);
   }
-  pcre2_jit_stack_free(stack);
-  pcre2_match_context_free(match_ctx);
-  return rc;
+
+  state->deep_used = true;
+  pcre2_set_callout(state->deep_ctx, compiled->legacy_backrefs ? regexp_legacy_backref_callout : NULL, compiled);
+  return pcre2_jit_match(
+    code, (PCRE2_SPTR)str_ptr, str_len, start_offset, match_options, match_data, state->deep_ctx
+  );
 }
 
 __attribute__((noinline, cold)) ant_value_t regexp_match_error(ant_t *js, int rc) {
@@ -128,40 +142,125 @@ ant_value_t regexp_subject_input(ant_t *js, ant_value_t subject) {
   return js_mkstr(js, flat->bytes, (size_t)flat->len);
 }
 
-static __attribute__((noinline)) ant_value_t regexp_subject_split(ant_t *js, ant_value_t str) {
+static constexpr uint64_t REGEXP_BYTE_LOW = UINT64_C(0x0101010101010101);
+static constexpr uint64_t REGEXP_BYTE_HIGH = UINT64_C(0x8080808080808080);
+
+static inline uint64_t regexp_bytes_from(uint64_t word, unsigned char first) {
+  uint64_t reach = ((word & ~REGEXP_BYTE_HIGH) + REGEXP_BYTE_LOW * (0x80 - (first & 0x7F))) & word;
+  return reach & REGEXP_BYTE_HIGH;
+}
+
+static inline size_t regexp_copy_below(
+  const unsigned char *s, unsigned char *d, size_t avail, unsigned char first, bool *hit
+) {
+#if defined(__aarch64__) && defined(__ARM_NEON)
+  if (avail >= 16) {
+    uint8x16_t chunk = vld1q_u8(s);
+    vst1q_u8(d, chunk);
+    uint8x8_t narrowed = vshrn_n_u16(vreinterpretq_u16_u8(vcgeq_u8(chunk, vdupq_n_u8(first))), 4);
+    uint64_t found = vget_lane_u64(vreinterpret_u64_u8(narrowed), 0);
+    *hit = found != 0;
+    return found ? (size_t)__builtin_ctzll(found) >> 2 : 16;
+  }
+#endif
+  if (avail >= 8) {
+    uint64_t word;
+    memcpy(&word, s, 8);
+    memcpy(d, &word, 8);
+    uint64_t found = regexp_bytes_from(word, first);
+    *hit = found != 0;
+    return found ? (size_t)__builtin_ctzll(found) >> 3 : 8;
+  }
+
+  *hit = s[0] >= first;
+  if (*hit) return 0;
+  d[0] = s[0];
+  return 1;
+}
+
+static void regexp_split_pairs(const char *str, size_t len, char *out) {
+  const unsigned char *s = (const unsigned char *)str;
+  unsigned char *d = (unsigned char *)out;
+  size_t r = 0, w = 0;
+  while (r < len) {
+    bool lead;
+    size_t run = regexp_copy_below(s + r, d + w, len - r, 0xF0, &lead);
+    r += run;
+    w += run;
+    if (!lead) continue;
+    if (r + 4 > len) {
+      d[w++] = s[r++];
+      continue;
+    }
+
+    uint32_t cp = ((uint32_t)(s[r] & 0x07) << 18) | ((uint32_t)(s[r + 1] & 0x3F) << 12) |
+      ((uint32_t)(s[r + 2] & 0x3F) << 6) | (uint32_t)(s[r + 3] & 0x3F);
+    uint32_t high = 0xD800 + ((cp - 0x10000) >> 10), low = 0xDC00 + ((cp - 0x10000) & 0x3FF);
+    d[w] = 0xED;
+    d[w + 1] = (unsigned char)(0x80 | ((high >> 6) & 0x3F));
+    d[w + 2] = (unsigned char)(0x80 | (high & 0x3F));
+    d[w + 3] = 0xED;
+    d[w + 4] = (unsigned char)(0x80 | ((low >> 6) & 0x3F));
+    d[w + 5] = (unsigned char)(0x80 | (low & 0x3F));
+    r += 4;
+    w += 6;
+  }
+}
+
+size_t regexp_join_pairs(const char *str, size_t len, char *out) {
+  const unsigned char *s = (const unsigned char *)str;
+  unsigned char *d = (unsigned char *)out;
+  size_t r = 0, w = 0;
+  while (r < len) {
+    bool lead;
+    size_t run = regexp_copy_below(s + r, d + w, len - r, 0xED, &lead);
+    r += run;
+    w += run;
+    if (!lead) continue;
+    if (
+      r + 6 > len || s[r] != 0xED || (s[r + 1] & 0xF0) != 0xA0 ||
+      s[r + 3] != 0xED || (s[r + 4] & 0xF0) != 0xB0
+    ) {
+      d[w++] = s[r++];
+      continue;
+    }
+
+    uint32_t high = ((uint32_t)(s[r + 1] & 0x0F) << 6) | (s[r + 2] & 0x3F);
+    uint32_t low = ((uint32_t)(s[r + 4] & 0x0F) << 6) | (s[r + 5] & 0x3F);
+    uint32_t cp = 0x10000 + (high << 10) + low;
+    d[w] = (unsigned char)(0xF0 | (cp >> 18));
+    d[w + 1] = (unsigned char)(0x80 | ((cp >> 12) & 0x3F));
+    d[w + 2] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F));
+    d[w + 3] = (unsigned char)(0x80 | (cp & 0x3F));
+    r += 6;
+    w += 4;
+  }
+  return w;
+}
+
+__attribute__((noinline)) ant_value_t regexp_subject_view(ant_t *js, ant_value_t str) {
   ant_offset_t len, off = regexp_vstr(js, str, &len);
   const char *bytes = (const char *)(uintptr_t)off;
-  
   ant_flat_string_t *source = str_flat_from_bytes(bytes);
-  if ((source->meta & (STR_META_SUPPLEMENTARY_CHECKED | STR_META_SUPPLEMENTARY)) == STR_META_SUPPLEMENTARY_CHECKED) return str;
+  if (source->meta & STR_META_NO_SUPPLEMENTARY) return str;
 
   size_t supplementary = wtf8_count_supplementary(bytes, (size_t)len);
-  source->meta |= STR_META_SUPPLEMENTARY_CHECKED | (supplementary ? STR_META_SUPPLEMENTARY : 0);
+  source->meta &= ~(STR_META_NO_SUPPLEMENTARY | STR_META_SUPPLEMENTARY);
+  source->meta |= supplementary ? STR_META_SUPPLEMENTARY : STR_META_NO_SUPPLEMENTARY;
   if (!supplementary) return str;
 
   char *out;
   ant_value_t view = js_mkstr_utf8_reserve(js, (size_t)len + supplementary * 2, &out);
   if (is_err(view)) return view;
-  
-  wtf8_split_pairs_into(bytes, (size_t)len, out);
+
+  regexp_split_pairs(bytes, (size_t)len, out);
   ant_flat_string_t *flat = ant_str_flat_ptr(view);
   str_flat_set_ascii_state(flat, STR_ASCII_NO);
   flat->meta |= STR_META_WTF8_CHECKED | STR_META_WTF8_VALID | STR_META_CODE_UNIT_VIEW;
 
   js->mutable_roots.regexp_view_source = str;
   js->mutable_roots.regexp_view = view;
-  
   return view;
-}
-
-__attribute__((noinline)) ant_value_t regexp_subject_view(ant_t *js, ant_value_t str) {
-  if (str == js->mutable_roots.regexp_view_source) return js->mutable_roots.regexp_view;
-
-  ant_flat_string_t *flat = ant_str_flat_ptr(str);
-  if (!flat || (flat->meta & STR_META_SUPPLEMENTARY) || wtf8_has_supplementary(flat->bytes, (size_t)flat->len))
-    return regexp_subject_split(js, str);
-  flat->meta |= STR_META_SUPPLEMENTARY_CHECKED;
-  return str;
 }
 
 static uint64_t compiled_regex_key_hash(const char *pattern, size_t pattern_len, uint8_t flags_mask) {

@@ -98,6 +98,8 @@ void gc_age_regex_cache(ant_t *js, bool minor) {
   ant_gc_shapes_mark(js, state->instance_shape.base);
   regexp_sites_clear(state);
   compiled_regex_cache_rotate(state);
+  if (!state->deep_used) regexp_deep_stack_release(state);
+  state->deep_used = false;
 }
 
 void cleanup_regex_module(ant_t *js) {
@@ -115,6 +117,7 @@ void cleanup_regex_module(ant_t *js) {
   free(state->out_buf);
   pcre2_jit_stack_free(state->jit_stack);
   pcre2_match_context_free(state->match_ctx);
+  regexp_deep_stack_release(state);
   free(state);
   js->regex_state = NULL;
 }

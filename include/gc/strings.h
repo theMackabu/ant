@@ -35,15 +35,14 @@ static constexpr uint64_t STR_META_ASCII_SHIFT = 56;
 static constexpr uint64_t STR_META_VALID_SHIFT = 58;
 static constexpr uint64_t STR_META_FIELD_MASK  = 0x3;
 
-static constexpr uint64_t STR_META_PERMANENT      = UINT64_C(1) << 60;
-static constexpr uint64_t STR_META_WELL_FORMED    = UINT64_C(1) << 61;
-static constexpr uint64_t STR_META_WTF8_CHECKED   = UINT64_C(1) << 62;
-static constexpr uint64_t STR_META_WTF8_VALID     = UINT64_C(1) << 63;
-static constexpr uint64_t STR_META_LONE_SURROGATE = UINT64_C(1) << 55;
-
-static constexpr uint64_t STR_META_SUPPLEMENTARY          = UINT64_C(1) << 54;
-static constexpr uint64_t STR_META_SUPPLEMENTARY_CHECKED  = UINT64_C(1) << 53;
-static constexpr uint64_t STR_META_CODE_UNIT_VIEW         = UINT64_C(1) << 52;
+static constexpr uint64_t STR_META_PERMANENT        = UINT64_C(1) << 60;
+static constexpr uint64_t STR_META_WELL_FORMED      = UINT64_C(1) << 61;
+static constexpr uint64_t STR_META_WTF8_CHECKED     = UINT64_C(1) << 62;
+static constexpr uint64_t STR_META_WTF8_VALID       = UINT64_C(1) << 63;
+static constexpr uint64_t STR_META_LONE_SURROGATE   = UINT64_C(1) << 55;
+static constexpr uint64_t STR_META_SUPPLEMENTARY    = UINT64_C(1) << 54;
+static constexpr uint64_t STR_META_NO_SUPPLEMENTARY = UINT64_C(1) << 53;
+static constexpr uint64_t STR_META_CODE_UNIT_VIEW   = UINT64_C(1) << 52;
 
 static constexpr uint64_t STR_META_UTF16_MASK   = STR_META_CODE_UNIT_VIEW - 1;
 static constexpr uint64_t STR_META_ASCII_MASK   = STR_META_FIELD_MASK << STR_META_ASCII_SHIFT;

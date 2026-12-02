@@ -96,6 +96,7 @@ typedef struct {
   size_t cap;
   bool scratch;
   bool ascii;
+  bool pairs;
 } regexp_out_t;
 
 static inline bool regexp_bytes_known_ascii(const char *bytes) {
@@ -135,10 +136,23 @@ static void regexp_out_end(ant_t *js, regexp_out_t *out) {
   *out = (regexp_out_t){0};
 }
 
+static ant_value_t regexp_out_joined(ant_t *js, const regexp_out_t *out) {
+  char *bytes;
+  ant_value_t result = js_mkstr_utf8_reserve(js, out->len, &bytes);
+  if (is_err(result)) return result;
+
+  ant_flat_string_t *flat = ant_str_flat_ptr(result);
+  flat->len = (ant_offset_t)regexp_join_pairs(out->buf, out->len, bytes);
+  flat->bytes[flat->len] = '\0';
+  return result;
+}
+
 static ant_value_t regexp_out_finish(ant_t *js, regexp_out_t *out, const char *tail, size_t tail_len) {
   ant_value_t result = !str_buf_append(&out->buf, &out->len, &out->cap, tail, tail_len)
     ? js_mkerr(js, "oom")
-    : out->ascii ? js_mkstr_ascii(js, out->buf, out->len) : js_mkstr(js, out->buf, out->len);
+    : out->ascii ? js_mkstr_ascii(js, out->buf, out->len)
+    : out->pairs && out->len ? regexp_out_joined(js, out)
+    : js_mkstr(js, out->buf, out->len);
   regexp_out_end(js, out);
   return result;
 }
@@ -202,6 +216,7 @@ static __attribute__((always_inline)) inline ant_value_t regexp_replace_fast_str
         break;
       }
       out.ascii = regexp_bytes_known_ascii(scan.str_ptr) && regexp_bytes_known_ascii(repl_ptr);
+      out.pairs = subject != str;
     }
     if (
       !str_buf_append(&out.buf, &out.len, &out.cap, scan.str_ptr + next_src_pos, start - next_src_pos) ||
@@ -224,31 +239,20 @@ static __attribute__((always_inline)) inline ant_value_t regexp_replace_fast_str
   return regexp_out_finish(js, &out, scan.str_ptr + next_src_pos, (size_t)scan.str_len - next_src_pos);
 }
 
-static __attribute__((noinline)) ant_value_t regexp_replace_fast_string_units(
-  ant_t *js, const regexp_fast_t *fast, ant_value_t str,
-  const char *repl_ptr, ant_offset_t repl_len, bool literal
-) {
-  ant_value_t subject = regexp_subject_units(js, str);
-  if (is_err(subject)) return subject;
-  return regexp_replace_fast_string_scan(
-    js, fast, subject, str, repl_ptr, repl_len, literal, literal && fast->compiled->plain_literal
-  );
-}
-
 ant_value_t regexp_replace_fast_string(
   ant_t *js, const regexp_fast_t *fast, ant_value_t str, ant_value_t replace_str
 ) {
   ant_offset_t repl_len, repl_off = regexp_vstr(js, replace_str, &repl_len);
   const char *repl_ptr = (const char *)(uintptr_t)repl_off;
   bool literal = repl_len == 0 || !memchr(repl_ptr, '$', (size_t)repl_len);
-  if (__builtin_expect(regexp_needs_units(fast->compiled, str), 0))
-    return regexp_replace_fast_string_units(js, fast, str, repl_ptr, repl_len, literal);
+  ant_value_t subject;
+  if (!regexp_subject_select(js, fast->compiled, str, &subject)) return subject;
   return literal && fast->compiled->plain_literal
-    ? regexp_replace_fast_string_scan(js, fast, str, str, repl_ptr, repl_len, true, true)
-    : regexp_replace_fast_string_scan(js, fast, str, str, repl_ptr, repl_len, literal, false);
+    ? regexp_replace_fast_string_scan(js, fast, subject, str, repl_ptr, repl_len, true, true)
+    : regexp_replace_fast_string_scan(js, fast, subject, str, repl_ptr, repl_len, literal, false);
 }
 
-static __attribute__((always_inline)) inline ant_value_t regexp_replace_fast_function_on(
+static ant_value_t regexp_replace_fast_function_on(
   ant_t *js, const regexp_fast_t *fast, ant_value_t subject, ant_value_t str, ant_value_t replace_fn
 ) {
   regexp_fast_scan_t scan;
@@ -332,6 +336,7 @@ static __attribute__((always_inline)) inline ant_value_t regexp_replace_fast_fun
         goto done;
       }
       out.ascii = regexp_bytes_known_ascii(str_ptr);
+      out.pairs = subject != str;
     }
     out.ascii = out.ascii && regexp_bytes_known_ascii((const char *)(uintptr_t)rep_off);
     if (
@@ -354,24 +359,18 @@ done:
   return result;
 }
 
-static __attribute__((noinline)) ant_value_t regexp_replace_fast_function_units(
+ant_value_t regexp_replace_fast_function(
   ant_t *js, const regexp_fast_t *fast, ant_value_t str, ant_value_t replace_fn
 ) {
-  ant_value_t subject = regexp_subject_units(js, str);
-  if (is_err(subject)) return subject;
+  ant_value_t subject;
+  if (!regexp_subject_select(js, fast->compiled, str, &subject)) return subject;
+  if (__builtin_expect(subject == str, 1)) return regexp_replace_fast_function_on(js, fast, str, str, replace_fn);
+
   GC_ROOT_SAVE(root_mark, js);
   GC_ROOT_PIN(js, subject);
   ant_value_t result = regexp_replace_fast_function_on(js, fast, subject, str, replace_fn);
   GC_ROOT_RESTORE(js, root_mark);
   return result;
-}
-
-ant_value_t regexp_replace_fast_function(
-  ant_t *js, const regexp_fast_t *fast, ant_value_t str, ant_value_t replace_fn
-) {
-  if (__builtin_expect(regexp_needs_units(fast->compiled, str), 0))
-    return regexp_replace_fast_function_units(js, fast, str, replace_fn);
-  return regexp_replace_fast_function_on(js, fast, str, str, replace_fn);
 }
 
 typedef struct {

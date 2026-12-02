@@ -313,14 +313,6 @@ ant_value_t regexp_exec_result(
   });
 }
 
-__attribute__((noinline)) ant_value_t regexp_exec_run_units(
-  ant_t *js, ant_value_t regexp, regexp_fast_t fast,
-  double last_index, ant_value_t subject, ant_value_t str_arg, bool truthy_only
-) {
-  if (is_err(subject)) return subject;
-  return regexp_exec_run_on(js, regexp, &fast, last_index, subject, ant_str_flat_ptr(subject), str_arg, truthy_only);
-}
-
 static __attribute__((noinline))
 ant_value_t regexp_exec_general(ant_t *js, ant_value_t regexp, ant_value_t str_arg, bool truthy_only) {
   compiled_regex_cache_entry_t *compiled_hint;
