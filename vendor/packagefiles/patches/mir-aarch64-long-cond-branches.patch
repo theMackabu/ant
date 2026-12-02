@@ -1,28 +1,27 @@
 --- a/mir-gen-aarch64.c
 +++ b/mir-gen-aarch64.c
-@@ -698,7 +698,7 @@
- DEF_VARR (label_ref_t);
+@@ -707,6 +707,7 @@
+   VARR (insn_pattern_info_t) * insn_pattern_info;
+   VARR (uint8_t) * result_code;
+   VARR (label_ref_t) * label_refs;
++  bitmap_t long_branch_refs;
+   VARR (uint64_t) * abs_address_locs;
+   VARR (MIR_code_reloc_t) * relocs;
+ };
+@@ -724,6 +725,7 @@
+ #define insn_pattern_info gen_ctx->target_ctx->insn_pattern_info
+ #define result_code gen_ctx->target_ctx->result_code
+ #define label_refs gen_ctx->target_ctx->label_refs
++#define long_branch_refs gen_ctx->target_ctx->long_branch_refs
+ #define abs_address_locs gen_ctx->target_ctx->abs_address_locs
+ #define relocs gen_ctx->target_ctx->relocs
  
- struct target_ctx {
--  unsigned char alloca_p, block_arg_func_p, leaf_p, short_bb_branch_p;
-+  unsigned char alloca_p, block_arg_func_p, leaf_p, short_bb_branch_p, long_cond_branches_p;
-   unsigned char named_int_arg_regs_num, named_fp_arg_regs_num;
-   size_t small_aggregate_save_area;
-   MIR_insn_t temp_jump;
-@@ -715,6 +715,7 @@
- #define block_arg_func_p gen_ctx->target_ctx->block_arg_func_p
- #define leaf_p gen_ctx->target_ctx->leaf_p
- #define short_bb_branch_p gen_ctx->target_ctx->short_bb_branch_p
-+#define long_cond_branches_p gen_ctx->target_ctx->long_cond_branches_p
- #define named_int_arg_regs_num gen_ctx->target_ctx->named_int_arg_regs_num
- #define named_fp_arg_regs_num gen_ctx->target_ctx->named_fp_arg_regs_num
- #define small_aggregate_save_area gen_ctx->target_ctx->small_aggregate_save_area
-@@ -2506,6 +2507,13 @@
+@@ -2506,6 +2508,13 @@
        opcode |= imm12_shift << 22;
        opcode_mask = check_and_set_mask (opcode_mask, 0x3 << 22);
      }
-+    if (label_ref_num >= 0 && long_cond_branches_p && insn->code != MIR_LADDR
-+        && VARR_ADDR (label_ref_t, label_refs)[label_ref_num].short_p) {
++    if (label_ref_num >= 0 && jump_addrs == NULL
++        && bitmap_bit_p (long_branch_refs, (size_t) label_ref_num)) {
 +      uint32_t inverted = opcode ^ ((opcode & 0xff000000) == 0x54000000 ? 1 : 1 << 24);
 +      put_uint64 (gen_ctx, inverted | (2 << 5), 4);
 +      VARR_ADDR (label_ref_t, label_refs)[label_ref_num].short_p = FALSE;
@@ -31,29 +30,52 @@
      if (label_ref_num >= 0) VARR_ADDR (label_ref_t, label_refs)
      [label_ref_num].label_val_disp = VARR_LENGTH (uint8_t, result_code);
  
-@@ -2593,6 +2601,17 @@
+@@ -2557,6 +2566,7 @@
+ static uint8_t *target_translate (gen_ctx_t gen_ctx, size_t *len) {
+   MIR_context_t ctx = gen_ctx->ctx;
+   size_t i;
++  int relax_p = FALSE;
+   MIR_insn_t insn;
+   const char *replacement;
+ 
+@@ -2593,6 +2603,15 @@
        int64_t offset = (int64_t) get_label_disp (gen_ctx, lr.u.label)
                         - (int64_t) lr.label_val_disp; /* pc offset */
        gen_assert ((offset & 0x3) == 0);
 +      if (lr.short_p && !(-(1 << 20) <= offset && offset < (1 << 20))) {
-+        uint8_t *code;
-+        if (long_cond_branches_p) {
-+          fprintf (stderr, "too big offset (%lld) of a short label reference", (long long) offset);
++        uint32_t code = *(uint32_t *) (VARR_ADDR (uint8_t, result_code) + lr.label_val_disp);
++        if ((code & 0x9f000000) == 0x10000000) {
++          fprintf (stderr, "too big offset (%lld) of adr", (long long) offset);
 +          exit (1);
 +        }
-+        long_cond_branches_p = TRUE;
-+        code = target_translate (gen_ctx, len);
-+        long_cond_branches_p = FALSE;
-+        return code;
++        bitmap_set_bit_p (long_branch_refs, i);
++        relax_p = TRUE;
 +      }
        if (lr.short_p)
          *(uint32_t *) (VARR_ADDR (uint8_t, result_code) + lr.label_val_disp)
            |= ((offset / 4) & 0x7ffff) << 5; /* 19-bit */
-@@ -2751,6 +2770,7 @@
-   MIR_context_t ctx = gen_ctx->ctx;
- 
+@@ -2605,6 +2624,8 @@
+       VARR_PUSH (uint64_t, abs_address_locs, lr.label_val_disp);
+     }
+   }
++  if (relax_p) return target_translate (gen_ctx, len);
++  bitmap_clear (long_branch_refs);
+   while (VARR_LENGTH (uint8_t, result_code) % 16 != 0) /* Align the pool */
+     VARR_PUSH (uint8_t, result_code, 0);
+   *len = VARR_LENGTH (uint8_t, result_code);
+@@ -2753,6 +2774,7 @@
    gen_ctx->target_ctx = gen_malloc (gen_ctx, sizeof (struct target_ctx));
-+  long_cond_branches_p = FALSE;
    VARR_CREATE (uint8_t, result_code, alloc, 0);
    VARR_CREATE (label_ref_t, label_refs, alloc, 0);
++  long_branch_refs = bitmap_create2 (alloc, 256);
    VARR_CREATE (uint64_t, abs_address_locs, alloc, 0);
+   VARR_CREATE (MIR_code_reloc_t, relocs, alloc, 0);
+   patterns_init (gen_ctx);
+@@ -2766,6 +2788,7 @@
+   _MIR_free_insn (gen_ctx->ctx, temp_jump);
+   VARR_DESTROY (uint8_t, result_code);
+   VARR_DESTROY (label_ref_t, label_refs);
++  bitmap_destroy (long_branch_refs);
+   VARR_DESTROY (uint64_t, abs_address_locs);
+   VARR_DESTROY (MIR_code_reloc_t, relocs);
+   MIR_free (alloc, gen_ctx->target_ctx);
