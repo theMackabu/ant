@@ -1,0 +1,280 @@
+--- a/mir-gen.c
++++ b/mir-gen.c
+@@ -94,6 +94,7 @@
+ #include <inttypes.h>
+ 
+ #include <assert.h>
++#include <limits.h>
+ #include "mir-alloc.h"
+ 
+ #define gen_assert(cond) assert (cond)
+@@ -6555,7 +6556,7 @@
+   if (!bitmap_set_bit_p (live_vars, scan_var)) return FALSE;
+   /* Always start new live range for starting living at bb end or if
+      the last live range is covering a whole bb: */
+-  if (!insn_p || lr == NULL || lr->lr_bb != NULL
++  if ((!insn_p && optimize_level >= 2) || lr == NULL || lr->lr_bb != NULL
+       || (lr->finish != point && lr->finish + 1 != point)) {
+     VARR_SET (live_range_t, var_live_ranges, var, create_live_range (gen_ctx, point, -1, lr));
+   }
+@@ -6756,7 +6757,7 @@
+   gen_assert (bitmap_equal_p (bb->live_in, live_vars));
+   FOREACH_BITMAP_BIT (bi, bb->live_in, nel) {
+     make_var_dead (gen_ctx, scan_var_to_var (gen_ctx, (int) nel), (int) nel, curr_point, FALSE);
+-    if (scan_vars_num == 0 && !bitmap_bit_p (referenced_vars, nel))
++    if (scan_vars_num == 0 && optimize_level >= 2 && !bitmap_bit_p (referenced_vars, nel))
+       add_lr_bb (gen_ctx, (MIR_reg_t) nel, bb);
+   }
+   if (scan_vars_num == 0) { /* setup spill info for RA */
+@@ -7415,6 +7416,25 @@
+ 
+ DEF_VARR (spill_cache_el_t);
+ 
++typedef struct slot_span {
++  int start, finish;
++} slot_span_t;
++
++DEF_VARR (slot_span_t);
++
++typedef VARR (slot_span_t) * slot_spans_t;
++
++DEF_VARR (slot_spans_t);
++
++#define SLOT_BLOCK_SIZE 64
++
++typedef struct slot_block {
++  int used_slots;
++  int max_start, min_finish;
++} slot_block_t;
++
++DEF_VARR (slot_block_t);
++
+ DEF_VARR (bitmap_t);
+ 
+ typedef struct lr_gap {
+@@ -7456,6 +7476,8 @@
+   VARR (spill_el_t) * spill_els;
+   VARR (spill_cache_el_t) * spill_cache;
+   uint32_t spill_cache_age;
++  VARR (slot_spans_t) * slot_uses;
++  VARR (slot_block_t) * slot_blocks;
+   bitmap_t conflict_locs1;
+   reg_info_t *curr_reg_infos;
+   int in_reloads_num, out_reloads_num;
+@@ -7475,6 +7497,8 @@
+ #define spill_els gen_ctx->ra_ctx->spill_els
+ #define spill_cache gen_ctx->ra_ctx->spill_cache
+ #define spill_cache_age gen_ctx->ra_ctx->spill_cache_age
++#define slot_uses gen_ctx->ra_ctx->slot_uses
++#define slot_blocks gen_ctx->ra_ctx->slot_blocks
+ #define conflict_locs1 gen_ctx->ra_ctx->conflict_locs1
+ #define curr_reg_infos gen_ctx->ra_ctx->curr_reg_infos
+ #define in_reloads_num gen_ctx->ra_ctx->in_reloads_num
+@@ -7751,23 +7775,106 @@
+   return best_loc;
+ }
+ 
++static slot_spans_t get_slot_spans (gen_ctx_t gen_ctx, MIR_reg_t loc) {
++  size_t slot = loc - MAX_HARD_REG - 1;
++  while (VARR_LENGTH (slot_spans_t, slot_uses) <= slot) {
++    slot_spans_t spans;
++    VARR_CREATE (slot_span_t, spans, gen_alloc (gen_ctx), 0);
++    VARR_PUSH (slot_spans_t, slot_uses, spans);
++  }
++  return VARR_GET (slot_spans_t, slot_uses, slot);
++}
++
++static size_t slot_span_from (slot_spans_t spans, int point) {
++  slot_span_t *addr = VARR_ADDR (slot_span_t, spans);
++  size_t lo = 0, hi = VARR_LENGTH (slot_span_t, spans);
++  while (lo < hi) {
++    size_t mid = lo + (hi - lo) / 2;
++    if (addr[mid].finish < point)
++      lo = mid + 1;
++    else
++      hi = mid;
++  }
++  return lo;
++}
++
++static int stack_loc_free_p (gen_ctx_t gen_ctx, MIR_reg_t loc, live_range_t ranges, int min_start,
++                             int max_finish) {
++  slot_spans_t spans = get_slot_spans (gen_ctx, loc);
++  slot_span_t *addr = VARR_ADDR (slot_span_t, spans);
++  size_t i, n = VARR_LENGTH (slot_span_t, spans);
++  if (n == 0 || addr[n - 1].finish < min_start || max_finish < addr[0].start) return TRUE;
++  for (live_range_t lr = ranges; lr != NULL; lr = lr->next)
++    if ((i = slot_span_from (spans, lr->start)) < n && addr[i].start <= lr->finish) return FALSE;
++  return TRUE;
++}
++
++static slot_block_t *get_slot_block (gen_ctx_t gen_ctx, MIR_reg_t loc) {
++  static const slot_block_t empty = {0, -1, INT_MAX};
++  size_t block = (loc - MAX_HARD_REG - 1) / SLOT_BLOCK_SIZE;
++  while (VARR_LENGTH (slot_block_t, slot_blocks) <= block)
++    VARR_PUSH (slot_block_t, slot_blocks, empty);
++  return &VARR_ADDR (slot_block_t, slot_blocks)[block];
++}
++
++static int stack_block_busy_p (gen_ctx_t gen_ctx, MIR_reg_t loc, live_range_t ranges) {
++  slot_block_t *block = get_slot_block (gen_ctx, loc);
++  if (block->used_slots != SLOT_BLOCK_SIZE) return FALSE;
++  for (live_range_t lr = ranges; lr != NULL; lr = lr->next)
++    if (lr->start <= block->min_finish && block->max_start <= lr->finish) return TRUE;
++  return FALSE;
++}
++
++static void occupy_stack_loc (gen_ctx_t gen_ctx, MIR_reg_t loc, live_range_t ranges) {
++  slot_block_t *block = get_slot_block (gen_ctx, loc);
++  slot_spans_t spans = get_slot_spans (gen_ctx, loc);
++  if (VARR_LENGTH (slot_span_t, spans) == 0 && ranges != NULL) {
++    live_range_t longest = ranges;
++    for (live_range_t lr = ranges->next; lr != NULL; lr = lr->next)
++      if (lr->finish - lr->start > longest->finish - longest->start) longest = lr;
++    block->used_slots++;
++    if (longest->start > block->max_start) block->max_start = longest->start;
++    if (longest->finish < block->min_finish) block->min_finish = longest->finish;
++  }
++  for (live_range_t lr = ranges; lr != NULL; lr = lr->next) {
++    slot_span_t span = {lr->start, lr->finish}, *addr;
++    size_t at = slot_span_from (spans, lr->start), n = VARR_LENGTH (slot_span_t, spans);
++    VARR_PUSH (slot_span_t, spans, span);
++    addr = VARR_ADDR (slot_span_t, spans);
++    memmove (addr + at + 1, addr + at, (n - at) * sizeof (slot_span_t));
++    addr[at] = span;
++  }
++}
++
+ static MIR_reg_t get_stack_loc (gen_ctx_t gen_ctx, MIR_reg_t start_loc, MIR_type_t type,
+-                                bitmap_t conflict_locs, int *slots_num_ref) {
++                                live_range_t ranges, int *slots_num_ref) {
+   MIR_reg_t loc, curr_loc, best_loc = MIR_NON_VAR;
+-  int k, slots_num = 1;
++  int k, slots_num = 1, min_start = INT_MAX, max_finish = -1;
++  for (live_range_t lr = ranges; lr != NULL; lr = lr->next) {
++    if (lr->start < min_start) min_start = lr->start;
++    if (lr->finish > max_finish) max_finish = lr->finish;
++  }
+   for (loc = start_loc; loc <= func_stack_slots_num + MAX_HARD_REG; loc++) {
++    if ((loc - MAX_HARD_REG - 1) % SLOT_BLOCK_SIZE == 0
++        && stack_block_busy_p (gen_ctx, loc, ranges)) {
++      loc += SLOT_BLOCK_SIZE - 1;
++      continue;
++    }
+     slots_num = target_locs_num (loc, type);
+     if (target_nth_loc (loc, type, slots_num - 1) > func_stack_slots_num + MAX_HARD_REG) break;
++    if ((loc - MAX_HARD_REG - 1) % slots_num != 0)
++      continue; /* we align stack slots according to the type size */
+     for (k = 0; k < slots_num; k++) {
+       curr_loc = target_nth_loc (loc, type, k);
+-      if (bitmap_bit_p (conflict_locs, curr_loc)) break;
++      if (!stack_loc_free_p (gen_ctx, curr_loc, ranges, min_start, max_finish)) break;
+     }
+     if (k < slots_num) continue;
+-    if ((loc - MAX_HARD_REG - 1) % slots_num != 0)
+-      continue; /* we align stack slots according to the type size */
+-    if (best_loc == MIR_NON_VAR) best_loc = loc;
++    best_loc = loc;
++    break;
+   }
+   if (best_loc == MIR_NON_VAR) best_loc = get_new_stack_slot (gen_ctx, type, &slots_num);
++  for (k = 0; k < slots_num; k++)
++    occupy_stack_loc (gen_ctx, target_nth_loc (best_loc, type, k), ranges);
+   *slots_num_ref = slots_num;
+   return best_loc;
+ }
+@@ -7793,6 +7900,9 @@
+   bitmap_t conflict_locs = conflict_locs1, spill_lr_starts = temp_bitmap2;
+ 
+   func_stack_slots_num = 0;
++  for (size_t slot = 0; slot < VARR_LENGTH (slot_spans_t, slot_uses); slot++)
++    VARR_TRUNC (slot_span_t, VARR_GET (slot_spans_t, slot_uses, slot), 0);
++  VARR_TRUNC (slot_block_t, slot_blocks, 0);
+   curr_reg_infos = VARR_ADDR (reg_info_t, curr_cfg->reg_info);
+   VARR_TRUNC (MIR_reg_t, reg_renumber, 0);
+   for (i = 0; i <= max_var; i++) {
+@@ -7881,9 +7991,12 @@
+     var = reg;
+     if ((start_lr = VARR_GET (live_range_t, var_live_ranges, var)) == NULL) continue;
+     bitmap_clear (conflict_locs);
+-    for (lr = start_lr; lr != NULL; lr = lr->next) {
+-      for (j = lr->start; j <= lr->finish; j++)
++    for (lr = start_lr, k = 0; lr != NULL; lr = lr->next) {
++      for (j = lr->start; j <= lr->finish; j++) {
+         bitmap_ior (conflict_locs, conflict_locs, used_locs_addr[j]);
++        if (++k % 64 == 0 && get_hard_reg (gen_ctx, type, conflict_locs) == MIR_NON_VAR) break;
++      }
++      if (j <= lr->finish) break;
+     }
+     msg = "";
+     VARR_TRUNC (lr_gap_t, spill_gaps, 0);
+@@ -7896,7 +8009,7 @@
+       setup_used_hard_regs (gen_ctx, type, best_loc);
+       msg = "(with splitting live ranges)";
+     } else {
+-      best_loc = get_stack_loc (gen_ctx, start_mem_loc, type, conflict_locs, &slots_num);
++      best_loc = get_stack_loc (gen_ctx, start_mem_loc, type, start_lr, &slots_num);
+     }
+     DEBUG (2, {
+       fprintf (debug_file, " Assigning %s to %s:reg=%3u (freq %-3ld) -- %lu\n", msg,
+@@ -7927,8 +8040,9 @@
+       }
+     }
+     VARR_SET (MIR_reg_t, reg_renumber, reg, best_loc);
++    if (best_loc > MAX_HARD_REG) continue;
+     slots_num = target_locs_num (best_loc, type);
+-    simple_loc_update_p = simplified_p || best_loc > MAX_HARD_REG;
++    simple_loc_update_p = simplified_p;
+     for (lr = VARR_GET (live_range_t, var_live_ranges, var); lr != NULL; lr = lr->next) {
+       if ((reserve_p = simple_loc_update_p || !bitmap_bit_p (spill_lr_starts, lr->start))) {
+         for (j = lr->start; j <= lr->finish; j++)
+@@ -8091,25 +8205,15 @@
+   int slots_num;
+   MIR_type_t type;
+   MIR_reg_t var, slot;
+-  live_range_t lr;
+-  bitmap_t conflict_locs = conflict_locs1;
+-  bitmap_t *used_locs_addr = VARR_ADDR (bitmap_t, used_locs);
+   spill_cache_el_t *spill_cache_addr = VARR_ADDR (spill_cache_el_t, spill_cache);
+   gen_assert (reg != MIR_NON_VAR && reg < VARR_LENGTH (spill_cache_el_t, spill_cache));
+   if (spill_cache_addr[reg].age == spill_cache_age) return spill_cache_addr[reg].slot;
+-  bitmap_clear (conflict_locs);
+   var = reg;
+-  for (lr = VARR_GET (live_range_t, var_live_ranges, var); lr != NULL; lr = lr->next)
+-    for (int j = lr->start; j <= lr->finish; j++)
+-      bitmap_ior (conflict_locs, conflict_locs, used_locs_addr[j]);
+   type = MIR_reg_type (ctx, reg - MAX_HARD_REG, curr_func_item->u.func);
+   spill_cache_addr[reg].slot = slot
+-    = get_stack_loc (gen_ctx, start_mem_loc, type, conflict_locs, &slots_num);
++    = get_stack_loc (gen_ctx, start_mem_loc, type, VARR_GET (live_range_t, var_live_ranges, var),
++                     &slots_num);
+   spill_cache_addr[reg].age = spill_cache_age;
+-  for (lr = VARR_GET (live_range_t, var_live_ranges, var); lr != NULL; lr = lr->next)
+-    for (int j = lr->start; j <= lr->finish; j++)
+-      for (int k = 0; k < slots_num; k++)
+-        bitmap_set_bit_p (used_locs_addr[j], target_nth_loc (slot, type, k));
+   return slot;
+ }
+ 
+@@ -8788,6 +8892,8 @@
+   init_lr_gap_tab (gen_ctx);
+   VARR_CREATE (spill_cache_el_t, spill_cache, alloc, 0);
+   spill_cache_age = 0;
++  VARR_CREATE (slot_spans_t, slot_uses, alloc, 0);
++  VARR_CREATE (slot_block_t, slot_blocks, alloc, 0);
+   conflict_locs1 = bitmap_create2 (alloc, 3 * MAX_HARD_REG / 2);
+ }
+ 
+@@ -8806,6 +8912,12 @@
+   VARR_DESTROY (spill_el_t, spill_els);
+   finish_lr_gap_tab (gen_ctx);
+   VARR_DESTROY (spill_cache_el_t, spill_cache);
++  while (VARR_LENGTH (slot_spans_t, slot_uses) != 0) {
++    slot_spans_t spans = VARR_POP (slot_spans_t, slot_uses);
++    VARR_DESTROY (slot_span_t, spans);
++  }
++  VARR_DESTROY (slot_spans_t, slot_uses);
++  VARR_DESTROY (slot_block_t, slot_blocks);
+   bitmap_destroy (conflict_locs1);
+   gen_free (gen_ctx, gen_ctx->ra_ctx);
+   gen_ctx->ra_ctx = NULL;

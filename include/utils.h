@@ -12,6 +12,21 @@ typedef struct {
 } cstr_buf_t;
 
 typedef struct {
+  const char *ptr;
+  size_t len;
+} repl_capture_t;
+
+typedef struct {
+  bool (*lookup)(
+    void *ctx, 
+    const char *name, 
+    size_t name_len, 
+    repl_capture_t *out
+  );
+  void *ctx;
+} repl_named_t;
+
+typedef struct {
   const char *repl;
   size_t repl_len;
   const char *matched;
@@ -72,21 +87,6 @@ char *cstr_init(cstr_buf_t *buf, char *stack, size_t stack_size, const char *src
 
 #define CSTR_INIT(buf, src, len) \
   cstr_init(&(buf), buf##_stack, sizeof(buf##_stack), (src), (len))
-
-typedef struct {
-  const char *ptr;
-  size_t len;
-} repl_capture_t;
-
-typedef struct {
-  bool (*lookup)(
-    void *ctx, 
-    const char *name, 
-    size_t name_len, 
-    repl_capture_t *out
-  );
-  void *ctx;
-} repl_named_t;
 
 static inline void *vec_grow(void *items, size_t *cap, size_t need, size_t elem, size_t first) {
   if (need <= *cap) return items;

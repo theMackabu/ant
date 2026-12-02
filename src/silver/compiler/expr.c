@@ -250,6 +250,27 @@ bool compile_stack_overflow(sv_compiler_t *c) {
   return true;
 }
 
+static __attribute__((noinline)) void compile_sequence(sv_compiler_t *c, sv_ast_t *node) {
+  size_t depth = 0;
+  for (sv_ast_t *at = node; at && at->type == N_SEQUENCE; at = ast_left(at)) depth++;
+
+  sv_ast_t **spine = malloc(depth * sizeof(*spine));
+  if (!spine) {
+    js_mkerr(c->js, "out of memory compiling a sequence expression");
+    emit_op(c, OP_UNDEF);
+    return;
+  }
+
+  sv_ast_t *first = node;
+  for (size_t i = depth; i > 0; i--, first = ast_left(first)) spine[i - 1] = first;
+  compile_expr(c, first);
+  for (size_t i = 0; i < depth; i++) {
+    emit_op(c, OP_POP);
+    compile_expr(c, ast_right(spine[i]));
+  }
+  free(spine);
+}
+
 void compile_expr(sv_compiler_t *c, sv_ast_t *node) {
   if (!node || compile_stack_overflow(c)) { emit_op(c, OP_UNDEF); return; }
   emit_srcpos(c, node);
@@ -364,9 +385,7 @@ void compile_expr(sv_compiler_t *c, sv_ast_t *node) {
       break;
 
     case N_SEQUENCE:
-      compile_expr(c, ast_left(node));
-      emit_op(c, OP_POP);
-      compile_expr(c, ast_right(node));
+      compile_sequence(c, node);
       break;
 
     case N_TYPEOF:

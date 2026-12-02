@@ -128,43 +128,44 @@ ant_value_t regexp_subject_input(ant_t *js, ant_value_t subject) {
   return js_mkstr(js, flat->bytes, (size_t)flat->len);
 }
 
-__attribute__((noinline)) ant_value_t regexp_subject_view(ant_t *js, ant_value_t str) {
-  if (str == js->mutable_roots.regexp_view_source) return js->mutable_roots.regexp_view;
-
+static __attribute__((noinline)) ant_value_t regexp_subject_split(ant_t *js, ant_value_t str) {
   ant_offset_t len, off = regexp_vstr(js, str, &len);
   const char *bytes = (const char *)(uintptr_t)off;
-  ant_value_t view = str;
+  
   ant_flat_string_t *source = str_flat_from_bytes(bytes);
-  size_t supplementary = 0;
-  if (
-    !str_is_ascii(bytes) &&
-    (source->meta & (STR_META_SUPPLEMENTARY_CHECKED | STR_META_SUPPLEMENTARY)) != STR_META_SUPPLEMENTARY_CHECKED
-  ) {
-    supplementary = wtf8_count_supplementary(bytes, (size_t)len);
-    source->meta |= STR_META_SUPPLEMENTARY_CHECKED | (supplementary ? STR_META_SUPPLEMENTARY : 0);
-  }
-  if (supplementary) {
-    char *out;
-    view = js_mkstr_utf8_reserve(js, (size_t)len + supplementary * 2, &out);
-    if (is_err(view)) return view;
-    wtf8_split_pairs_into(bytes, (size_t)len, out);
-    ant_flat_string_t *flat = ant_str_flat_ptr(view);
-    str_flat_set_ascii_state(flat, STR_ASCII_NO);
-    flat->meta |= STR_META_WTF8_CHECKED | STR_META_WTF8_VALID | STR_META_CODE_UNIT_VIEW;
-  }
+  if ((source->meta & (STR_META_SUPPLEMENTARY_CHECKED | STR_META_SUPPLEMENTARY)) == STR_META_SUPPLEMENTARY_CHECKED) return str;
+
+  size_t supplementary = wtf8_count_supplementary(bytes, (size_t)len);
+  source->meta |= STR_META_SUPPLEMENTARY_CHECKED | (supplementary ? STR_META_SUPPLEMENTARY : 0);
+  if (!supplementary) return str;
+
+  char *out;
+  ant_value_t view = js_mkstr_utf8_reserve(js, (size_t)len + supplementary * 2, &out);
+  if (is_err(view)) return view;
+  
+  wtf8_split_pairs_into(bytes, (size_t)len, out);
+  ant_flat_string_t *flat = ant_str_flat_ptr(view);
+  str_flat_set_ascii_state(flat, STR_ASCII_NO);
+  flat->meta |= STR_META_WTF8_CHECKED | STR_META_WTF8_VALID | STR_META_CODE_UNIT_VIEW;
 
   js->mutable_roots.regexp_view_source = str;
   js->mutable_roots.regexp_view = view;
+  
   return view;
 }
 
-static uint64_t compiled_regex_key_hash(
-  const char *pattern, size_t pattern_len, uint8_t flags_mask
-) {
-  return ant_hash_mix(
-    hash_key(pattern, pattern_len) ^ ant_hash_secret[0],
-    ((uint64_t)flags_mask << 32) ^ ant_hash_secret[4]
-  );
+__attribute__((noinline)) ant_value_t regexp_subject_view(ant_t *js, ant_value_t str) {
+  if (str == js->mutable_roots.regexp_view_source) return js->mutable_roots.regexp_view;
+
+  ant_flat_string_t *flat = ant_str_flat_ptr(str);
+  if (!flat || (flat->meta & STR_META_SUPPLEMENTARY) || wtf8_has_supplementary(flat->bytes, (size_t)flat->len))
+    return regexp_subject_split(js, str);
+  flat->meta |= STR_META_SUPPLEMENTARY_CHECKED;
+  return str;
+}
+
+static uint64_t compiled_regex_key_hash(const char *pattern, size_t pattern_len, uint8_t flags_mask) {
+  return ant_hash_mix(hash_key(pattern, pattern_len) ^ ant_hash_secret[0], ((uint64_t)flags_mask << 32) ^ ant_hash_secret[4]);
 }
 
 static bool compiled_regex_key_matches(
@@ -455,18 +456,16 @@ unsupported:
 
 static bool regexp_pattern_sees_code_units(const compiled_regex_cache_entry_t *entry) {
   if (entry->flags_mask & (REGEXP_FLAG_UNICODE | REGEXP_FLAG_UNICODE_SET)) return false;
-  uint32_t match_empty = 0;
-  pcre2_pattern_info(entry->code, PCRE2_INFO_MATCHEMPTY, &match_empty);
-  if (match_empty) return true;
 
   const unsigned char *pattern = (const unsigned char *)entry->pattern;
   size_t length = entry->pattern_len;
   bool in_class = false;
+  
   for (size_t i = 0; i < length; i++) {
     unsigned char c = pattern[i];
     if (c >= 0xED) return true;
     if (c == '\\') {
-      if (++i == length) return false;
+      if (++i == length) break;
       c = pattern[i];
       if (c == 'S' || c == 'W' || c == 'D' || c >= 0xED) return true;
       if (c == 'u' && (i + 1 == length || !strchr("0123456789abcABC", pattern[i + 1]))) return true;
@@ -478,7 +477,11 @@ static bool regexp_pattern_sees_code_units(const compiled_regex_cache_entry_t *e
       in_class = true;
     }
   }
-  return false;
+  
+  uint32_t match_empty = 0;
+  pcre2_pattern_info(entry->code, PCRE2_INFO_MATCHEMPTY, &match_empty);
+  
+  return match_empty != 0;
 }
 
 static pcre2_code *regexp_compile_code(
