@@ -524,6 +524,8 @@ sv_func_t *sv_compile_function_with_params(
 sv_func_t *sv_compile_function(ant_t *js, const sv_function_parts_t *parts);
 sv_func_t *compile_function_body(sv_compiler_t *enclosing, sv_ast_t *node, sv_compile_mode_t mode);
 
+_Pragma("clang attribute push(__attribute__((noinline)), apply_to = function)")
+
 void compile_array(sv_compiler_t *c, sv_ast_t *node);
 void compile_array_destructure(sv_compiler_t *c, sv_ast_t *pat, bool keep);
 void compile_assign(sv_compiler_t *c, sv_ast_t *node);
@@ -563,3 +565,5 @@ void compile_unary(sv_compiler_t *c, sv_ast_t *node);
 void compile_update(sv_compiler_t *c, sv_ast_t *node);
 void compile_var_decl(sv_compiler_t *c, sv_ast_t *node);
 void compile_while(sv_compiler_t *c, sv_ast_t *node);
+
+#pragma clang attribute pop

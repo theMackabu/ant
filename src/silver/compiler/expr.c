@@ -187,7 +187,7 @@ static void emit_strict_leave(sv_compiler_t *c) {
   emit_op(c, OP_POP);
 }
 
-static void compile_strict_expr(sv_compiler_t *c, sv_ast_t *node) {
+static __attribute__((noinline)) void compile_strict_expr(sv_compiler_t *c, sv_ast_t *node) {
   if (c->in_strict_region) {
     compile_expr(c, ast_right(node));
     return;
@@ -250,6 +250,124 @@ bool compile_stack_overflow(sv_compiler_t *c) {
   return true;
 }
 
+static __attribute__((noinline)) void compile_bigint(sv_compiler_t *c, sv_ast_t *node) {
+  bool neg = false;
+  const char *digits = ast_str(node);
+  uint32_t dlen = ast_len(node);
+  if (dlen > 0 && digits[0] == '-') { neg = true; digits++; dlen--; }
+  if (dlen > 0 && digits[dlen - 1] == 'n') dlen--;
+  ant_value_t bi = sv_const_bigint(c, digits, dlen, neg);
+  emit_constant(c, bi);
+}
+
+static __attribute__((noinline)) void compile_await(sv_compiler_t *c, sv_ast_t *node) {
+  if (!await_allowed(c)) js_mkerr_typed(c->js, JS_ERR_SYNTAX,
+    "await is only valid in async functions and the top level bodies of modules");
+  compile_expr(c, ast_right(node));
+  if (c->in_strict_region) emit_strict_leave(c);
+  emit_op(c, OP_AWAIT);
+  if (c->in_strict_region) emit_strict_enter(c);
+  if (c->enclosing && !c->enclosing->enclosing)
+    c->is_tla = true;
+}
+
+static __attribute__((noinline)) void compile_yield(sv_compiler_t *c, sv_ast_t *node) {
+  if (ast_right(node)) compile_expr(c, ast_right(node));
+  else emit_op(c, OP_UNDEF);
+  if (c->in_strict_region) emit_strict_leave(c);
+  if (node->flags & FN_YIELD_STAR) compile_yield_star_expr(c);
+  else {
+    if (c->is_async_generator) emit_op(c, OP_ASYNC_YIELD);
+    emit_op(c, OP_YIELD);
+  }
+  if (c->in_strict_region) emit_strict_enter(c);
+}
+
+static __attribute__((noinline)) void compile_tagged_template(sv_compiler_t *c, sv_ast_t *node) {
+  sv_call_kind_t tag_kind = compile_tag_setup(c, ast_left(node));
+  sv_ast_t *tpl = ast_right(node);
+  int n = ast_argc(tpl);
+  int n_strings = 0, n_exprs = 0;
+  for (int i = 0; i < n; i++) {
+    if (is_template_segment(ast_arg(tpl, i))) n_strings++;
+    else n_exprs++;
+  }
+  if (n_strings > UINT16_MAX || n_exprs >= UINT16_MAX) {
+    static const char message[] = "Maximum call stack size exceeded";
+    emit_op(c, OP_POP);
+    if (tag_kind == SV_CALL_METHOD) emit_op(c, OP_POP);
+    emit_throw_error(c, JS_ERR_RANGE, message, sizeof(message) - 1);
+    emit_op(c, OP_UNDEF);
+    return;
+  }
+  int cache_idx = add_constant(c, Ant_Value_Undefined);
+  emit_op(c, OP_CONST);
+  emit_u32(c, (uint32_t)cache_idx);
+  int skip_jump = emit_jump(c, OP_JMP_TRUE_PEEK);
+  emit_op(c, OP_POP);
+  for (int i = 0; i < n; i++) {
+    sv_ast_t *item = ast_arg(tpl, i);
+    if (!is_template_segment(item)) continue;
+    if (is_invalid_cooked_string(item))
+      emit_op(c, OP_UNDEF);
+    else emit_constant(c, ast_string_const(c, item));
+  }
+  emit_op(c, OP_ARRAY);
+  emit_u16(c, (uint16_t)n_strings);
+  for (int i = 0; i < n; i++) {
+    sv_ast_t *item = ast_arg(tpl, i);
+    if (!is_template_segment(item)) continue;
+    const char *raw = ast_aux(item)->str ? ast_aux(item)->str : ast_str(item);
+    uint32_t raw_len = ast_aux(item)->str ? ast_aux(item)->len : ast_len(item);
+    emit_constant(c, sv_const_str(c, raw ? raw : "", raw_len));
+  }
+  emit_op(c, OP_ARRAY);
+  emit_u16(c, (uint16_t)n_strings);
+  emit_atom_op(c, OP_GET_GLOBAL, "Object", 6);
+  emit_atom_op(c, OP_GET_FIELD2, "freeze", 6);
+  emit_op(c, OP_ROT3L);
+  emit_op(c, OP_CALL_METHOD);
+  emit_u16(c, 1);
+  emit_atom_op(c, OP_DEFINE_FIELD, "raw", 3);
+  emit_atom_op(c, OP_GET_GLOBAL, "Object", 6);
+  emit_atom_op(c, OP_GET_FIELD2, "freeze", 6);
+  emit_op(c, OP_ROT3L);
+  emit_op(c, OP_CALL_METHOD);
+  emit_u16(c, 1);
+  emit_op(c, OP_SET_BRAND);
+  emit(c, BRAND_TEMPLATE_OBJECT);
+  emit_op(c, OP_DUP);
+  emit_op(c, OP_PUT_CONST);
+  emit_u32(c, (uint32_t)cache_idx);
+  patch_jump(c, skip_jump);
+  for (int i = 0; i < n; i++) {
+    sv_ast_t *item = ast_arg(tpl, i);
+    if (is_template_segment(item)) continue;
+    compile_expr(c, item);
+  }
+  emit_op(c, tag_kind == SV_CALL_METHOD ? OP_CALL_METHOD : OP_CALL);
+  emit_u16(c, (uint16_t)(1 + n_exprs));
+}
+
+static __attribute__((noinline)) void compile_dynamic_import(sv_compiler_t *c, sv_ast_t *node) {
+  bool module_binding = has_module_import_binding(c);
+  if (module_binding) emit_get_module_import_binding(c);
+  compile_expr(c, ast_right(node));
+  if (node->flags & 1) emit_constant(c, sv_const_str(c, SV_IMPORT_SOURCE_PHASE, SV_IMPORT_SOURCE_PHASE_LEN));
+  else if (ast_left(node)) compile_expr(c, ast_left(node));
+  else emit_op(c, OP_UNDEF);
+  if (module_binding) {
+    emit_op(c, OP_CALL);
+    emit_u16(c, 2);
+  } else emit_op(c, OP_IMPORT);
+}
+
+static __attribute__((noinline)) void compile_regexp(sv_compiler_t *c, sv_ast_t *node) {
+  emit_constant(c, sv_const_str(c, ast_str(node) ? ast_str(node) : "", ast_len(node)));
+  emit_constant(c, sv_const_str(c, ast_aux(node)->str ? ast_aux(node)->str : "", ast_aux(node)->len));
+  emit_op(c, OP_REGEXP);
+}
+
 static __attribute__((noinline)) void compile_sequence(sv_compiler_t *c, sv_ast_t *node) {
   size_t depth = 0;
   for (sv_ast_t *at = node; at && at->type == N_SEQUENCE; at = ast_left(at)) depth++;
@@ -285,16 +403,9 @@ void compile_expr(sv_compiler_t *c, sv_ast_t *node) {
       break;
     }
 
-    case N_BIGINT: {
-      bool neg = false;
-      const char *digits = ast_str(node);
-      uint32_t dlen = ast_len(node);
-      if (dlen > 0 && digits[0] == '-') { neg = true; digits++; dlen--; }
-      if (dlen > 0 && digits[dlen - 1] == 'n') dlen--;
-      ant_value_t bi = sv_const_bigint(c, digits, dlen, neg);
-      emit_constant(c, bi);
+    case N_BIGINT:
+      compile_bigint(c, node);
       break;
-    }
 
     case N_BOOL:
       emit_op(c, ast_numeric(node)->value != 0.0 ? OP_TRUE : OP_FALSE);
@@ -410,26 +521,11 @@ void compile_expr(sv_compiler_t *c, sv_ast_t *node) {
       break;
 
     case N_AWAIT:
-      if (!await_allowed(c)) js_mkerr_typed(c->js, JS_ERR_SYNTAX,
-        "await is only valid in async functions and the top level bodies of modules");
-      compile_expr(c, ast_right(node));
-      if (c->in_strict_region) emit_strict_leave(c);
-      emit_op(c, OP_AWAIT);
-      if (c->in_strict_region) emit_strict_enter(c);
-      if (c->enclosing && !c->enclosing->enclosing)
-        c->is_tla = true;
+      compile_await(c, node);
       break;
 
     case N_YIELD:
-      if (ast_right(node)) compile_expr(c, ast_right(node));
-      else emit_op(c, OP_UNDEF);
-      if (c->in_strict_region) emit_strict_leave(c);
-      if (node->flags & FN_YIELD_STAR) compile_yield_star_expr(c);
-      else {
-        if (c->is_async_generator) emit_op(c, OP_ASYNC_YIELD);
-        emit_op(c, OP_YIELD);
-      }
-      if (c->in_strict_region) emit_strict_enter(c);
+      compile_yield(c, node);
       break;
 
     case N_STRICT_EXPR:
@@ -441,91 +537,16 @@ void compile_expr(sv_compiler_t *c, sv_ast_t *node) {
       emit_op(c, OP_THROW);
       break;
 
-    case N_TAGGED_TEMPLATE: {
-      sv_call_kind_t tag_kind = compile_tag_setup(c, ast_left(node));
-      sv_ast_t *tpl = ast_right(node);
-      int n = ast_argc(tpl);
-      int n_strings = 0, n_exprs = 0;
-      for (int i = 0; i < n; i++) {
-        if (is_template_segment(ast_arg(tpl, i))) n_strings++;
-        else n_exprs++;
-      }
-      if (n_strings > UINT16_MAX || n_exprs >= UINT16_MAX) {
-        static const char message[] = "Maximum call stack size exceeded";
-        emit_op(c, OP_POP);
-        if (tag_kind == SV_CALL_METHOD) emit_op(c, OP_POP);
-        emit_throw_error(c, JS_ERR_RANGE, message, sizeof(message) - 1);
-        emit_op(c, OP_UNDEF);
-        break;
-      }
-      int cache_idx = add_constant(c, Ant_Value_Undefined);
-      emit_op(c, OP_CONST);
-      emit_u32(c, (uint32_t)cache_idx);
-      int skip_jump = emit_jump(c, OP_JMP_TRUE_PEEK);
-      emit_op(c, OP_POP);
-      for (int i = 0; i < n; i++) {
-        sv_ast_t *item = ast_arg(tpl, i);
-        if (!is_template_segment(item)) continue;
-        if (is_invalid_cooked_string(item))
-          emit_op(c, OP_UNDEF);
-        else emit_constant(c, ast_string_const(c, item));
-      }
-      emit_op(c, OP_ARRAY);
-      emit_u16(c, (uint16_t)n_strings);
-      for (int i = 0; i < n; i++) {
-        sv_ast_t *item = ast_arg(tpl, i);
-        if (!is_template_segment(item)) continue;
-        const char *raw = ast_aux(item)->str ? ast_aux(item)->str : ast_str(item);
-        uint32_t raw_len = ast_aux(item)->str ? ast_aux(item)->len : ast_len(item);
-        emit_constant(c, sv_const_str(c, raw ? raw : "", raw_len));
-      }
-      emit_op(c, OP_ARRAY);
-      emit_u16(c, (uint16_t)n_strings);
-      emit_atom_op(c, OP_GET_GLOBAL, "Object", 6);
-      emit_atom_op(c, OP_GET_FIELD2, "freeze", 6);
-      emit_op(c, OP_ROT3L);
-      emit_op(c, OP_CALL_METHOD);
-      emit_u16(c, 1);
-      emit_atom_op(c, OP_DEFINE_FIELD, "raw", 3);
-      emit_atom_op(c, OP_GET_GLOBAL, "Object", 6);
-      emit_atom_op(c, OP_GET_FIELD2, "freeze", 6);
-      emit_op(c, OP_ROT3L);
-      emit_op(c, OP_CALL_METHOD);
-      emit_u16(c, 1);
-      emit_op(c, OP_SET_BRAND);
-      emit(c, BRAND_TEMPLATE_OBJECT);
-      emit_op(c, OP_DUP);
-      emit_op(c, OP_PUT_CONST);
-      emit_u32(c, (uint32_t)cache_idx);
-      patch_jump(c, skip_jump);
-      for (int i = 0; i < n; i++) {
-        sv_ast_t *item = ast_arg(tpl, i);
-        if (is_template_segment(item)) continue;
-        compile_expr(c, item);
-      }
-      emit_op(c, tag_kind == SV_CALL_METHOD ? OP_CALL_METHOD : OP_CALL);
-      emit_u16(c, (uint16_t)(1 + n_exprs));
+    case N_TAGGED_TEMPLATE:
+      compile_tagged_template(c, node);
       break;
-    }
 
-    case N_IMPORT: {
-      bool module_binding = has_module_import_binding(c);
-      if (module_binding) emit_get_module_import_binding(c);
-      compile_expr(c, ast_right(node));
-      if (node->flags & 1) emit_constant(c, sv_const_str(c, SV_IMPORT_SOURCE_PHASE, SV_IMPORT_SOURCE_PHASE_LEN));
-      else if (ast_left(node)) compile_expr(c, ast_left(node));
-      else emit_op(c, OP_UNDEF);
-      if (module_binding) {
-        emit_op(c, OP_CALL);
-        emit_u16(c, 2);
-      } else emit_op(c, OP_IMPORT);
+    case N_IMPORT:
+      compile_dynamic_import(c, node);
       break;
-    }
 
     case N_REGEXP:
-      emit_constant(c, sv_const_str(c, ast_str(node) ? ast_str(node) : "", ast_len(node)));
-      emit_constant(c, sv_const_str(c, ast_aux(node)->str ? ast_aux(node)->str : "", ast_aux(node)->len));
-      emit_op(c, OP_REGEXP);
+      compile_regexp(c, node);
       break;
 
     default:

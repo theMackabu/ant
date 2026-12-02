@@ -304,7 +304,7 @@ void push_using_cleanup(
   };
 }
 
-static void compile_block_with_using(sv_compiler_t *c, sv_ast_t *node) {
+static __attribute__((noinline)) void compile_block_with_using(sv_compiler_t *c, sv_ast_t *node) {
   bool has_await_using = false;
   bool has_using = stmt_list_has_using_decl(ast_args(node), &has_await_using);
 
@@ -359,6 +359,42 @@ static void compile_block_with_using(sv_compiler_t *c, sv_ast_t *node) {
   c->using_stack_async = old_using_async;
   
   pop_using_cleanup(c);
+  end_scope(c);
+}
+
+static __attribute__((noinline)) void compile_return(sv_compiler_t *c, sv_ast_t *node) {
+  if (derived_return_needs_check(c)) {
+    if (ast_right(node)) compile_expr(c, ast_right(node));
+    else emit_op(c, OP_UNDEF);
+    if (c->derived_return_local >= 0 && unwinding_runs_finally(c)) {
+      emit_put_local(c, c->derived_return_local);
+      emit_break_to_loop(c, 0);
+    } else {
+      emit_derived_return_check(c);
+      emit_return_from_stack(c);
+    }
+  } else if (ast_right(node)) {
+    compile_tail_return_expr(c, ast_right(node));
+  } else {
+    emit_op(c, OP_UNDEF);
+    emit_return_from_stack(c);
+  }
+}
+
+static __attribute__((noinline)) void compile_with(sv_compiler_t *c, sv_ast_t *node) {
+  emit_set_completion_undefined(c);
+  compile_expr(c, ast_left(node));
+  emit_op(c, OP_TO_OBJECT);
+  
+  begin_scope(c);
+  int local = add_hidden_local(c);
+  emit_put_local(c, local);
+  
+  bool pushed = push_with_scope(c, (sv_with_scope_t){ .local = local, .depth = c->scope_depth, .block_depth = c->scope_depth });
+  
+  compile_stmt(c, ast_body(node));
+  if (pushed) c->with_depth--;
+  c->eval_scope_shareable = false;
   end_scope(c);
 }
 
@@ -417,22 +453,7 @@ void compile_stmt(sv_compiler_t *c, sv_ast_t *node) {
       break;
 
     case N_RETURN:
-      if (derived_return_needs_check(c)) {
-        if (ast_right(node)) compile_expr(c, ast_right(node));
-        else emit_op(c, OP_UNDEF);
-        if (c->derived_return_local >= 0 && unwinding_runs_finally(c)) {
-          emit_put_local(c, c->derived_return_local);
-          emit_break_to_loop(c, 0);
-        } else {
-          emit_derived_return_check(c);
-          emit_return_from_stack(c);
-        }
-      } else if (ast_right(node)) {
-        compile_tail_return_expr(c, ast_right(node));
-      } else {
-        emit_op(c, OP_UNDEF);
-        emit_return_from_stack(c);
-      }
+      compile_return(c, node);
       break;
 
     case N_THROW:
@@ -478,23 +499,9 @@ void compile_stmt(sv_compiler_t *c, sv_ast_t *node) {
       else emit_op(c, OP_POP);
       break;
 
-    case N_WITH: {
-      emit_set_completion_undefined(c);
-      compile_expr(c, ast_left(node));
-      emit_op(c, OP_TO_OBJECT);
-      
-      begin_scope(c);
-      int local = add_hidden_local(c);
-      emit_put_local(c, local);
-      
-      bool pushed = push_with_scope(c, (sv_with_scope_t){ .local = local, .depth = c->scope_depth, .block_depth = c->scope_depth });
-      
-      compile_stmt(c, ast_body(node));
-      if (pushed) c->with_depth--;
-      c->eval_scope_shareable = false;
-      end_scope(c);
+    case N_WITH:
+      compile_with(c, node);
       break;
-    }
 
     default:
       if (!has_completion_accumulator(c) &&

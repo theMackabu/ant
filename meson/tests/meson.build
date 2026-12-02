@@ -51,6 +51,7 @@ libant_tests = [
   'jit-inline-eligibility',
   'jit-property-ic',
   'jit-address-modes',
+  'jit-long-label-address',
 ]
 
 if host_machine.system() != 'windows'
