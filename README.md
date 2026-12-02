@@ -2,15 +2,19 @@
 
 _An ant carries 50× its weight. So does this one._
 
-Ant is a lightweight, high-performance JavaScript runtime built from scratch. <br>
-Built to carry more than it weighs without compromising performance.
+Ant is a lightweight, high-performance JavaScript runtime built from scratch, <br>
+made to carry more than it weighs without compromising performance.
 
-```bash
-$ ls -lh ant
--rwxr-xr-x⠀10.32M⠀ant*
+```js
+import { statSync } from "fs";
 
-# built with -Os
--rwxr-xr-x⠀6.1M⠀ant*
+const { size } = statSync(process.execPath);
+console.log(`${(size / 2 ** 20).toFixed(2)} MB`);
+```
+
+```console
+$ ant size.js
+10.44 MB
 ```
 
 ## Table of contents

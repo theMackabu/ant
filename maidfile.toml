@@ -6,10 +6,6 @@ script = "meson compile"
 path = "build"
 script = "meson setup --reconfigure"
 
-[tasks.strip]
-path = "build"
-script = "strip ant"
-
 [tasks.download]
 script = ['.github/download.sh "%{arg.1}"', "open .github/artifacts"]
 
@@ -68,4 +64,23 @@ else
   cp ./build/ant ~/.ant/bin/
   ln -sf ~/.ant/bin/ant ~/.ant/bin/antx
 fi
+''']
+
+[tasks.size]
+script = ['''
+#!/usr/bin/env bash
+set -euo pipefail
+
+strip -x build/ant
+
+bytes=$(wc -c < build/ant | tr -d ' ')
+size=$(awk -v b="$bytes" 'BEGIN { printf "%.2f", b / 1048576 }')
+rounded=$(awk -v b="$bytes" 'BEGIN { printf "%.0f", b / 1048576 }')
+
+SIZE="$size" ROUNDED="$rounded" perl -0pi -e '
+  s/(\$ ant size\.js\n)[\d.]+/$1$ENV{SIZE}/;
+  s/(\| Binary size\s+\| \*\*~)[\d.]+( MB\*\*)/$1$ENV{ROUNDED}$2/;
+' README.md
+
+echo "$size MB"
 ''']
