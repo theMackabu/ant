@@ -34,7 +34,7 @@ $ ant size.js
 |                     | Ant        | Node    | Bun    | Deno   |
 | ------------------- | ---------- | ------- | ------ | ------ |
 | Binary size         | **~10 MB** | ~140 MB | ~61 MB | ~77 MB |
-| Cold start          | **~4 ms**  | ~30 ms  | ~10 ms | ~18 ms |
+| Cold start          | **~5 ms**  | ~45 ms  | ~10 ms | ~17 ms |
 | Engine              | Ant Silver | V8      | JSC    | V8     |
 | JIT                 | ✓          | ✓       | ✓      | ✓      |
 | WinterTC conformant | ✓          | partial | ✓      | ✓      |
@@ -75,12 +75,12 @@ hyperfine --warmup 10 --runs 100 \
   'deno run --allow-read --allow-env examples/npm/hono/bench-coldstart.js'
 ```
 
-| Runtime | Mean       | Min     | Max     | Relative     |
-| ------- | ---------- | ------- | ------- | ------------ |
-| **Ant** | **3.9 ms** | 2.1 ms  | 5.3 ms  | **1.00**     |
-| Bun     | 8.8 ms     | 6.7 ms  | 10.7 ms | 2.26× slower |
-| Deno    | 18.6 ms    | 16.2 ms | 20.8ms  | 4.74× slower |
-| Node    | 29.4 ms    | 27.3 ms | 32.6 ms | 7.50× slower |
+| Runtime | Mean       | Min     | Max     | Memory      | Relative    |
+| ------- | ---------- | ------- | ------- | ----------- | ----------- |
+| **Ant** | **4.6 ms** | 4.1 ms  | 5.5 ms  | **6.8 MiB** | **1.0**     |
+| Bun     | 10.2 ms    | 8.1 ms  | 17.9 ms | 18.1 MiB    | 2.2× slower |
+| Deno    | 17.4 ms    | 15.4 ms | 31.2 ms | 31.2 MiB    | 3.8× slower |
+| Node    | 44.5 ms    | 42.7 ms | 48.0 ms | 47.6 MiB    | 9.7× slower |
 
 <details>
 <summary>Environment</summary>
@@ -88,11 +88,11 @@ hyperfine --warmup 10 --runs 100 \
 | Detail   | Value                             |
 | -------- | --------------------------------- |
 | Hardware | Apple M5 Pro, 64 GB RAM, 18 cores |
-| OS       | macOS 27.0 Golden Gate (26A5406e) |
-| Ant      | 14.1.aa53d9d1.0                   |
-| Node     | 26.5.1                            |
-| Bun      | 1.4.0                             |
-| Deno     | 2.9.5                             |
+| OS       | macOS 27.0.1 Golden Gate (26A434) |
+| Ant      | 17.1.b9523ae1.0                   |
+| Node     | 26.13.0                           |
+| Bun      | 1.4.3                             |
+| Deno     | 2.9.6                             |
 
 </details>
 
