@@ -88,106 +88,82 @@ uint16_t double_to_half(double value) {
   return out;
 }
 
-typedef struct {
-  const char *repl;
-  size_t repl_len;
-  size_t *ri;
-  const char *matched;
-  size_t matched_len;
-  const char *str;
-  size_t str_len;
-  size_t position;
-  const repl_capture_t *caps;
-  int ncaptures;
-  const repl_named_t *named;
-  char **buf;
-  size_t *buf_len;
-  size_t *buf_cap;
-} rt_ctx_t;
-
-static bool rt_append(rt_ctx_t *c, const char *data, size_t dlen) {
+static bool rt_append(const repl_template_t *t, const char *data, size_t dlen) {
   if (dlen == 0) return true;
-  if (*c->buf_len > SIZE_MAX - dlen - 1) return false;
+  if (*t->buf_len > SIZE_MAX - dlen - 1) return false;
 
-  if (*c->buf_len + dlen >= *c->buf_cap) {
-    size_t needed = *c->buf_len + dlen + 1;
+  if (*t->buf_len + dlen >= *t->buf_cap) {
+    size_t needed = *t->buf_len + dlen + 1;
     size_t new_cap = needed * 2;
     if (new_cap < needed) new_cap = needed;
     
-    char *next = realloc(*c->buf, new_cap);
+    char *next = realloc(*t->buf, new_cap);
     if (!next) return false;
-    *c->buf = next;
-    *c->buf_cap = new_cap;
+    *t->buf = next;
+    *t->buf_cap = new_cap;
   }
 
-  memcpy(*c->buf + *c->buf_len, data, dlen);
-  *c->buf_len += dlen;
+  memcpy(*t->buf + *t->buf_len, data, dlen);
+  *t->buf_len += dlen;
   return true;
 }
 
-static bool rt_dollar(rt_ctx_t *c) {
-  *c->ri += 2;
-  return rt_append(c, "$", 1);
+static bool rt_dollar(const repl_template_t *t, size_t *ri) {
+  *ri += 2;
+  return rt_append(t, "$", 1);
 }
 
-static bool rt_match(rt_ctx_t *c) { 
-  *c->ri += 2;
-  return rt_append(c, c->matched, c->matched_len);
+static bool rt_match(const repl_template_t *t, size_t *ri) {
+  *ri += 2;
+  return rt_append(t, t->matched, t->matched_len);
 }
 
-static bool rt_prefix(rt_ctx_t *c) { 
-  *c->ri += 2;
-  return rt_append(c, c->str, c->position);
+static bool rt_prefix(const repl_template_t *t, size_t *ri) {
+  *ri += 2;
+  return rt_append(t, t->str, t->position);
 }
 
-static bool rt_suffix(rt_ctx_t *c) {
-  size_t after = c->position + c->matched_len;
-  bool ok = true;
-  if (after < c->str_len)
-    ok = rt_append(c, c->str + after, c->str_len - after);
-  *c->ri += 2;
-  return ok;
+static bool rt_suffix(const repl_template_t *t, size_t *ri) {
+  *ri += 2;
+  if (t->tail >= t->str_len) return true;
+  return rt_append(t, t->str + t->tail, t->str_len - t->tail);
 }
 
-static bool rt_capture(rt_ctx_t *c) {
-  char nc = c->repl[*c->ri + 1];
-  int gn = nc - '0';
-  *c->ri += 2;
+static bool rt_capture(const repl_template_t *t, size_t *ri) {
+  size_t start = *ri;
+  int gn = t->repl[start + 1] - '0';
+  *ri += 2;
   
-  if (*c->ri < c->repl_len && c->repl[*c->ri] >= '0' && c->repl[*c->ri] <= '9') {
-    int two = gn * 10 + (c->repl[*c->ri] - '0');
-    if (two <= c->ncaptures) { gn = two; (*c->ri)++; }
+  if (*ri < t->repl_len && t->repl[*ri] >= '0' && t->repl[*ri] <= '9') {
+    int two = gn * 10 + (t->repl[*ri] - '0');
+    if (two <= t->ncaptures) { gn = two; (*ri)++; }
   }
   
-  if (gn > 0 && gn <= c->ncaptures && c->caps[gn - 1].ptr)
-    return rt_append(c, c->caps[gn - 1].ptr, c->caps[gn - 1].len);
-    
-  if (gn == 0 || gn > c->ncaptures)
-    return rt_append(c, "$", 1) && rt_append(c, &nc, 1);
-    
-  return true;
+  if (gn == 0 || gn > t->ncaptures) return rt_append(t, t->repl + start, *ri - start);
+  if (!t->caps[gn - 1].ptr) return true;
+  return rt_append(t, t->caps[gn - 1].ptr, t->caps[gn - 1].len);
 }
 
-static bool rt_named(rt_ctx_t *c) {
-  size_t start = *c->ri + 2;
-  const char *close = c->named
-    ? memchr(c->repl + start, '>', c->repl_len - start)
+static bool rt_named(const repl_template_t *t, size_t *ri) {
+  size_t start = *ri + 2;
+  const char *close = t->named
+    ? memchr(t->repl + start, '>', t->repl_len - start)
     : NULL;
   if (!close) {
-    *c->ri += 2;
-    return rt_append(c, "$<", 2);
+    *ri += 2;
+    return rt_append(t, "$<", 2);
   }
 
-  size_t name_len = (size_t)(close - (c->repl + start));
+  size_t name_len = (size_t)(close - (t->repl + start));
   repl_capture_t cap = { NULL, 0 };
   
-  if (!c->named->lookup(c->named->ctx, c->repl + start, name_len, &cap)) return false;
-  *c->ri = start + name_len + 1;
+  if (!t->named->lookup(t->named->ctx, t->repl + start, name_len, &cap)) return false;
+  *ri = start + name_len + 1;
   
-  return rt_append(c, cap.ptr, cap.len);
+  return rt_append(t, cap.ptr, cap.len);
 }
 
-typedef bool (*rt_handler_t)(rt_ctx_t *);
+typedef bool (*rt_handler_t)(const repl_template_t *, size_t *);
 static const rt_handler_t rt_dispatch[128] = {
   ['$'] = rt_dollar,
   ['&'] = rt_match,
@@ -197,30 +173,23 @@ static const rt_handler_t rt_dispatch[128] = {
   ['<'] = rt_named,
 };
 
-bool repl_template(
-  const char *repl, size_t repl_len,
-  const char *matched, size_t matched_len,
-  const char *str, size_t str_len, size_t position,
-  const repl_capture_t *caps, int ncaptures,
-  const repl_named_t *named,
-  char **buf, size_t *buf_len, size_t *buf_cap
-) {
-  rt_ctx_t c = {
-    repl, repl_len, NULL,
-    matched, matched_len,
-    str, str_len, position,
-    caps, ncaptures, named,
-    buf, buf_len, buf_cap,
-  };
-  
+bool repl_template(const repl_template_t *tmpl) {
+  const char *repl = tmpl->repl;
+  size_t repl_len = tmpl->repl_len;
+
   for (size_t ri = 0; ri < repl_len; ) {
-    if (repl[ri] == '$' && ri + 1 < repl_len) {
-      unsigned char nc = (unsigned char)repl[ri + 1];
-      c.ri = &ri;
-      rt_handler_t h = nc < 128 ? rt_dispatch[nc] : NULL;
-      if (h) { if (!h(&c)) return false; continue; }
+    if (repl[ri] != '$') {
+      const char *dollar = memchr(repl + ri, '$', repl_len - ri);
+      size_t run = dollar ? (size_t)(dollar - (repl + ri)) : repl_len - ri;
+      if (!rt_append(tmpl, repl + ri, run)) return false;
+      ri += run;
+      continue;
     }
-    if (!rt_append(&c, &repl[ri], 1)) return false;
+
+    unsigned char nc = ri + 1 < repl_len ? (unsigned char)repl[ri + 1] : 0;
+    rt_handler_t h = nc < 128 ? rt_dispatch[nc] : NULL;
+    if (h) { if (!h(tmpl, &ri)) return false; continue; }
+    if (!rt_append(tmpl, "$", 1)) return false;
     ri++;
   }
 

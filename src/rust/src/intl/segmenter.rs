@@ -1,12 +1,13 @@
+use super::bits::coded;
 use super::ffi::export;
 use super::IntlData;
 use icu_segmenter::options::{SentenceBreakOptions, WordBreakOptions};
 use icu_segmenter::{GraphemeClusterSegmenter, SentenceSegmenter, WordSegmenter};
 use std::cell::OnceCell;
 
-pub(crate) const GRANULARITY_GRAPHEME: u8 = 0;
-pub(crate) const GRANULARITY_WORD: u8 = 1;
-pub(crate) const GRANULARITY_SENTENCE: u8 = 2;
+coded! {
+  enum Granularity { Grapheme, Word, Sentence }
+}
 
 thread_local! {
   static GRAPHEMES: OnceCell<Option<GraphemeClusterSegmenter>> = const { OnceCell::new() };
@@ -52,19 +53,19 @@ fn scan(text: &[u8], target: u64, words: bool, mut next_break: impl FnMut() -> O
   None
 }
 
-pub(crate) fn seek(granularity: u8, text: &[u8], target: u64) -> Option<Found> {
+pub(crate) fn seek(granularity: Granularity, text: &[u8], target: u64) -> Option<Found> {
   match granularity {
-    GRANULARITY_WORD => WORDS.with(|cell| {
+    Granularity::Word => WORDS.with(|cell| {
       let segmenter = cell.get_or_init(|| WordSegmenter::try_new_for_non_complex_scripts_unstable(&IntlData, WordBreakOptions::default()).ok());
       let mut breaks = segmenter.as_ref()?.as_borrowed().segment_utf8(text);
       scan(text, target, true, || breaks.next())
     }),
-    GRANULARITY_SENTENCE => SENTENCES.with(|cell| {
+    Granularity::Sentence => SENTENCES.with(|cell| {
       let segmenter = cell.get_or_init(|| SentenceSegmenter::try_new_unstable(&IntlData, SentenceBreakOptions::default()).ok());
       let mut breaks = segmenter.as_ref()?.as_borrowed().segment_utf8(text);
       scan(text, target, false, || breaks.next())
     }),
-    _ => GRAPHEMES.with(|cell| {
+    Granularity::Grapheme => GRAPHEMES.with(|cell| {
       let segmenter = cell.get_or_init(|| GraphemeClusterSegmenter::try_new_unstable(&IntlData).ok());
       let mut breaks = segmenter.as_ref()?.as_borrowed().segment_utf8(text);
       scan(text, target, false, || breaks.next())
@@ -81,7 +82,7 @@ pub(crate) const SEEK_FIELDS: usize = 5;
 
 export! {
   fn ant_intl_segment_seek(granularity: u8, text: &[u8], target: u64, out: *mut u64) -> bool {
-    let Some(found) = seek(granularity, text, target) else {
+    let Some(found) = seek(Granularity::from_code(granularity), text, target) else {
       return false;
     };
     let out = core::slice::from_raw_parts_mut(out, SEEK_FIELDS);

@@ -70,6 +70,8 @@ bool wtf8_has_surrogate(const char *str, size_t byte_len);
 bool wtf8_has_lone_surrogate(const char *str, size_t byte_len);
 bool wtf8_needle_splits_pairs(const char *needle, size_t byte_len);
 bool wtf8_has_supplementary(const char *str, size_t byte_len);
+size_t wtf8_count_supplementary(const char *str, size_t byte_len);
+size_t wtf8_split_pairs_into(const char *str, size_t byte_len, char *out);
 
 uint8_t *utf8_to_latin1(const char *src, size_t len, size_t *out_len, bool *is_latin1);
 uint32_t utf16_code_unit_at(const char *str, size_t byte_len, size_t utf16_idx);

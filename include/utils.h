@@ -11,6 +11,23 @@ typedef struct {
   char *heap;
 } cstr_buf_t;
 
+typedef struct {
+  const char *repl;
+  size_t repl_len;
+  const char *matched;
+  size_t matched_len;
+  const char *str;
+  size_t str_len;
+  size_t position;
+  size_t tail;
+  const repl_capture_t *caps;
+  int ncaptures;
+  const repl_named_t *named;
+  char **buf;
+  size_t *buf_len;
+  size_t *buf_cap;
+} repl_template_t;
+
 extern const char *const module_resolve_extensions[];
 
 double half_to_double(uint16_t bits16);
@@ -39,35 +56,15 @@ int ant_get_exe_path(char *out, size_t out_len, int argc, char **argv);
 int ant_xdg_cache_path(char *out, size_t out_size, const char *suffix);
 int ant_xdg_state_path(char *out, size_t out_size, const char *suffix);
 
+bool repl_template(const repl_template_t *tmpl);
 bool ant_env_bool(const char *value, bool default_value);
 
-int strip_typescript_inplace(
-  char **buffer,
-  size_t len,
-  const char *filename,
-  size_t *out_len,
-  const char **error_detail
-);
-
-int transform_typescript(
-  char **buffer,
-  size_t len,
-  const char *filename,
-  ant_ts_source_mode_t source_mode,
-  size_t *out_len,
-  const char **error_detail
-);
+int strip_typescript_inplace(char **buffer, size_t len, const char *filename, size_t *out_len, const char **error_detail);
+int transform_typescript(char **buffer, size_t len, const char *filename, ant_ts_source_mode_t source_mode, size_t *out_len, const char **error_detail);
 
 void *try_oom(size_t size);
 void cstr_free(cstr_buf_t *buf);
-
-char *cstr_init(
-  cstr_buf_t *buf,
-  char *stack,
-  size_t stack_size,
-  const char *src,
-  size_t len
-);
+char *cstr_init(cstr_buf_t *buf, char *stack, size_t stack_size, const char *src, size_t len);
 
 #define CSTR_BUF(name, size) \
   char name##_stack[size];   \
@@ -90,15 +87,6 @@ typedef struct {
   );
   void *ctx;
 } repl_named_t;
-
-bool repl_template(
-  const char *repl, size_t repl_len,
-  const char *matched, size_t matched_len,
-  const char *str, size_t str_len, size_t position,
-  const repl_capture_t *caps, int ncaptures,
-  const repl_named_t *named,
-  char **buf, size_t *buf_len, size_t *buf_cap
-);
 
 static inline void *vec_grow(void *items, size_t *cap, size_t need, size_t elem, size_t first) {
   if (need <= *cap) return items;

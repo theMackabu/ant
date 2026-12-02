@@ -49,6 +49,15 @@ if [ -z "$LLVM_PROFDATA" ]; then
   exit 1
 fi
 
+remove_build_dir() {
+  [ -e "$BUILD_DIR" ] || return 0
+  local stale="$ROOT/.cache/pgo-stale-build.$$"
+  mkdir -p "$ROOT/.cache"
+  rm -rf "$stale"
+  mv "$BUILD_DIR" "$stale"
+  rm -rf "$stale"
+}
+
 SKIP_TRAIN=0
 for arg in "$@"; do
   case "$arg" in
@@ -65,7 +74,7 @@ done
 
 if [ "$SKIP_TRAIN" -eq 0 ]; then
   echo "==> [1/3] Configuring instrumented build at $BUILD_DIR"
-  rm -rf "$BUILD_DIR"
+  remove_build_dir
   mkdir -p "$PROFILE_DIR"
   (cd "$ROOT" && meson subprojects download >/dev/null 2>&1 || true)
   meson setup "$BUILD_DIR" \
@@ -215,7 +224,7 @@ else
 fi
 
 echo "==> [3/3] Final PGO build at $BUILD_DIR"
-rm -rf "$BUILD_DIR"
+remove_build_dir
 meson setup "$BUILD_DIR" \
   --buildtype=release \
   -Dpgo=enabled \

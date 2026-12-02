@@ -34,11 +34,13 @@ static inline ant_value_t emit_str_replacement(
   char **buf, size_t *buf_len, size_t *buf_cap
 ) {
   if (!is_func && repl_template_needed) {
-    if (!repl_template(
-      repl_ptr, repl_len, str_ptr + pos, match_len,
-      str_ptr, str_len, pos, NULL, 0, NULL,
-      buf, buf_len, buf_cap
-    )) return js_mkerr(js, "oom");
+    if (!repl_template(&(repl_template_t){
+      .repl = repl_ptr, .repl_len = (size_t)repl_len,
+      .matched = str_ptr + pos, .matched_len = (size_t)match_len,
+      .str = str_ptr, .str_len = (size_t)str_len,
+      .position = (size_t)pos, .tail = (size_t)(pos + match_len),
+      .buf = buf, .buf_len = buf_len, .buf_cap = buf_cap,
+    })) return js_mkerr(js, "oom");
   } else if (is_func) {
     ant_value_t matched = detached
       ? js_mkstr(js, str_ptr + pos, (size_t)match_len)

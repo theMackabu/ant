@@ -4,7 +4,7 @@ static ant_value_t regexp_static_compute(
   ant_t *js, size_t idx, ant_value_t subject,
   const PCRE2_SIZE *ovector, uint32_t last_group, const PCRE2_SIZE *paren
 ) {
-  if (idx == REGEXP_STATIC_INDEX_INPUT) return subject;
+  if (idx == REGEXP_STATIC_INDEX_INPUT) return regexp_subject_input(js, subject);
 
   ant_offset_t subject_len;
   const char *subject_ptr = (const char *)(uintptr_t)vstr(js, subject, &subject_len);

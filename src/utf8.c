@@ -1766,17 +1766,33 @@ bool wtf8_needle_splits_pairs(const char *needle, size_t len) {
   return s[len - 3] == 0xED && (s[len - 2] & 0xF0) == 0xA0;
 }
 
+size_t wtf8_count_supplementary(const char *str, size_t len) {
+  const unsigned char *s = (const unsigned char *)str;
+  size_t i = 0, count = 0;
+  for (; i + 8 <= len; i += 8) {
+    uint64_t word;
+    memcpy(&word, s + i, 8);
+    uint64_t lead = word & (word << 1) & (word << 2) & (word << 3) & UINT64_C(0x8080808080808080);
+    count += (size_t)__builtin_popcountll(lead);
+  }
+  for (; i < len; i++) count += s[i] >= 0xF0;
+  return count;
+}
+
 bool wtf8_has_supplementary(const char *str, size_t len) {
   const unsigned char *s = (const unsigned char *)str;
-  for (size_t i = 0; i < len; i++) if (s[i] >= 0xF0) return true;
+  size_t i = 0;
+  for (; i + 8 <= len; i += 8) {
+    uint64_t word;
+    memcpy(&word, s + i, 8);
+    if (word & (word << 1) & (word << 2) & (word << 3) & UINT64_C(0x8080808080808080)) return true;
+  }
+  for (; i < len; i++) if (s[i] >= 0xF0) return true;
   return false;
 }
 
-char *wtf8_split_pairs_dup(const char *str, size_t len, size_t *out_len) {
+size_t wtf8_split_pairs_into(const char *str, size_t len, char *out) {
   const unsigned char *s = (const unsigned char *)str;
-  char *out = malloc(len + len / 2 + 1);
-  if (!out) return NULL;
-
   size_t w = 0;
   for (size_t r = 0; r < len;) {
     if (s[r] < 0xF0 || r + 4 > len) {
@@ -1793,7 +1809,13 @@ char *wtf8_split_pairs_dup(const char *str, size_t len, size_t *out_len) {
     }
     r += 4;
   }
+  return w;
+}
 
+char *wtf8_split_pairs_dup(const char *str, size_t len, size_t *out_len) {
+  char *out = malloc(len + len / 2 + 1);
+  if (!out) return NULL;
+  size_t w = wtf8_split_pairs_into(str, len, out);
   out[w] = '\0';
   *out_len = w;
   return out;

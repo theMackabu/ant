@@ -165,21 +165,25 @@ static __attribute__((noinline)) bool regexp_replace_append_template(
   PCRE2_SIZE start = ovector[0];
   regexp_named_ctx_t named_ctx = { fast->compiled, scan->str_ptr, ovector, ovcount };
   repl_named_t named = { regexp_named_capture, &named_ctx };
-  bool ok = repl_template(
-    repl_ptr, repl_len, scan->str_ptr + start, ovector[1] - start,
-    scan->str_ptr, (size_t)scan->str_len, start, captures, capture_count,
-    fast->compiled->namecount ? &named : NULL, &out->buf, &out->len, &out->cap
-  );
+  bool ok = repl_template(&(repl_template_t){
+    .repl = repl_ptr, .repl_len = repl_len,
+    .matched = scan->str_ptr + start, .matched_len = ovector[1] - start,
+    .str = scan->str_ptr, .str_len = (size_t)scan->str_len,
+    .position = start, .tail = ovector[1],
+    .caps = captures, .ncaptures = capture_count,
+    .named = fast->compiled->namecount ? &named : NULL,
+    .buf = &out->buf, .buf_len = &out->len, .buf_cap = &out->cap,
+  });
   if (captures != captures_inline) free(captures);
   return ok;
 }
 
 static __attribute__((always_inline)) inline ant_value_t regexp_replace_fast_string_scan(
-  ant_t *js, const regexp_fast_t *fast, ant_value_t str,
+  ant_t *js, const regexp_fast_t *fast, ant_value_t subject, ant_value_t str,
   const char *repl_ptr, ant_offset_t repl_len, bool literal, bool literal_pattern
 ) {
   regexp_fast_scan_t scan;
-  regexp_fast_scan_begin(js, &scan, fast, str);
+  regexp_fast_scan_begin(js, &scan, fast, subject);
 
   regexp_out_t out = {0};
   PCRE2_SIZE next_src_pos = 0;
@@ -189,8 +193,7 @@ static __attribute__((always_inline)) inline ant_value_t regexp_replace_fast_str
     PCRE2_SIZE *ovector;
     uint32_t ovcount;
     int rc = regexp_fast_scan_next(js, &scan, &ovector, &ovcount, literal_pattern);
-    if (rc == PCRE2_ERROR_NOMEMORY) { error = js_mkerr(js, "oom"); break; }
-    if (rc < 0) break;
+    if (rc < 0) { error = regexp_scan_error(js, rc); break; }
 
     PCRE2_SIZE start = ovector[0];
     if (!out.buf) {
@@ -221,22 +224,35 @@ static __attribute__((always_inline)) inline ant_value_t regexp_replace_fast_str
   return regexp_out_finish(js, &out, scan.str_ptr + next_src_pos, (size_t)scan.str_len - next_src_pos);
 }
 
+static __attribute__((noinline)) ant_value_t regexp_replace_fast_string_units(
+  ant_t *js, const regexp_fast_t *fast, ant_value_t str,
+  const char *repl_ptr, ant_offset_t repl_len, bool literal
+) {
+  ant_value_t subject = regexp_subject_units(js, str);
+  if (is_err(subject)) return subject;
+  return regexp_replace_fast_string_scan(
+    js, fast, subject, str, repl_ptr, repl_len, literal, literal && fast->compiled->plain_literal
+  );
+}
+
 ant_value_t regexp_replace_fast_string(
   ant_t *js, const regexp_fast_t *fast, ant_value_t str, ant_value_t replace_str
 ) {
   ant_offset_t repl_len, repl_off = regexp_vstr(js, replace_str, &repl_len);
   const char *repl_ptr = (const char *)(uintptr_t)repl_off;
   bool literal = repl_len == 0 || !memchr(repl_ptr, '$', (size_t)repl_len);
+  if (__builtin_expect(regexp_needs_units(fast->compiled, str), 0))
+    return regexp_replace_fast_string_units(js, fast, str, repl_ptr, repl_len, literal);
   return literal && fast->compiled->plain_literal
-    ? regexp_replace_fast_string_scan(js, fast, str, repl_ptr, repl_len, true, true)
-    : regexp_replace_fast_string_scan(js, fast, str, repl_ptr, repl_len, literal, false);
+    ? regexp_replace_fast_string_scan(js, fast, str, str, repl_ptr, repl_len, true, true)
+    : regexp_replace_fast_string_scan(js, fast, str, str, repl_ptr, repl_len, literal, false);
 }
 
-ant_value_t regexp_replace_fast_function(
-  ant_t *js, const regexp_fast_t *fast, ant_value_t str, ant_value_t replace_fn
+static __attribute__((always_inline)) inline ant_value_t regexp_replace_fast_function_on(
+  ant_t *js, const regexp_fast_t *fast, ant_value_t subject, ant_value_t str, ant_value_t replace_fn
 ) {
   regexp_fast_scan_t scan;
-  regexp_fast_scan_begin(js, &scan, fast, str);
+  regexp_fast_scan_begin(js, &scan, fast, subject);
 
   utf16_pos_t pos;
   utf16_pos_init(&pos, scan.str_ptr, scan.str_len);
@@ -247,8 +263,7 @@ ant_value_t regexp_replace_fast_function(
     PCRE2_SIZE *ovector;
     uint32_t ovcount;
     int rc = regexp_fast_scan_next(js, &scan, &ovector, &ovcount, false);
-    if (rc == PCRE2_ERROR_NOMEMORY) { error = js_mkerr(js, "oom"); break; }
-    if (rc < 0) break;
+    if (rc < 0) { error = regexp_scan_error(js, rc); break; }
     stride = ovcount * 2 + 1;
     PCRE2_SIZE index = utf16_pos_units(&pos, ovector[0]);
     if (
@@ -283,7 +298,7 @@ ant_value_t regexp_replace_fast_function(
 
   for (size_t m = 0; m < scan.count; m++) {
     const PCRE2_SIZE *ovector = matches.items + m * stride;
-    ant_offset_t str_len, str_off = regexp_vstr(js, str, &str_len);
+    ant_offset_t str_len, str_off = regexp_vstr(js, subject, &str_len);
     const char *str_ptr = (const char *)(uintptr_t)str_off;
     int ca = 0;
     for (uint32_t i = 0; i < ovcount; i++) {
@@ -308,7 +323,7 @@ ant_value_t regexp_replace_fast_function(
     ant_value_t rep_str = js_template_to_string(js, replacement);
     if (is_err(rep_str)) { result = rep_str; goto done; }
 
-    str_off = regexp_vstr(js, str, &str_len);
+    str_off = regexp_vstr(js, subject, &str_len);
     str_ptr = (const char *)(uintptr_t)str_off;
     ant_offset_t rep_len, rep_off = vstr(js, rep_str, &rep_len);
     if (!out.buf) {
@@ -327,7 +342,7 @@ ant_value_t regexp_replace_fast_function(
   }
 
   {
-    ant_offset_t str_len, str_off = regexp_vstr(js, str, &str_len);
+    ant_offset_t str_len, str_off = regexp_vstr(js, subject, &str_len);
     result = regexp_out_finish(js, &out, (const char *)(uintptr_t)str_off + next_src_pos, (size_t)str_len - next_src_pos);
   }
 
@@ -337,6 +352,26 @@ done:
   free(matches.items);
   compiled_regex_cache_release(compiled);
   return result;
+}
+
+static __attribute__((noinline)) ant_value_t regexp_replace_fast_function_units(
+  ant_t *js, const regexp_fast_t *fast, ant_value_t str, ant_value_t replace_fn
+) {
+  ant_value_t subject = regexp_subject_units(js, str);
+  if (is_err(subject)) return subject;
+  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_PIN(js, subject);
+  ant_value_t result = regexp_replace_fast_function_on(js, fast, subject, str, replace_fn);
+  GC_ROOT_RESTORE(js, root_mark);
+  return result;
+}
+
+ant_value_t regexp_replace_fast_function(
+  ant_t *js, const regexp_fast_t *fast, ant_value_t str, ant_value_t replace_fn
+) {
+  if (__builtin_expect(regexp_needs_units(fast->compiled, str), 0))
+    return regexp_replace_fast_function_units(js, fast, str, replace_fn);
+  return regexp_replace_fast_function_on(js, fast, str, str, replace_fn);
 }
 
 typedef struct {
@@ -413,7 +448,7 @@ ant_value_t regexp_symbol_replace_impl(
     }
   }
 
-  ant_offset_t str_len, str_off = vstr(js, str, &str_len);
+  ant_offset_t str_len, str_off = regexp_units_vstr(js, str, &str_len);
   ant_offset_t str_units_len = str_utf16_len(js, str);
   size_t buf_cap = str_len + 256;
   char *buf = malloc(buf_cap);
@@ -455,7 +490,7 @@ ant_value_t regexp_symbol_replace_impl(
     if (position_units > (double)str_units_len)
       position_units = (double)str_units_len;
 
-    str_off = vstr(js, str, &str_len);
+    str_off = regexp_units_vstr(js, str, &str_len);
     int position_bytes = utf16_index_to_byte_offset(
       (const char *)(uintptr_t)str_off, (size_t)str_len,
       (size_t)position_units, NULL
@@ -500,7 +535,15 @@ ant_value_t regexp_symbol_replace_impl(
     if (is_err(rep_str)) { free(buf); return rep_str; }
 
     if (position >= next_src_pos) {
-      str_off = vstr(js, str, &str_len);
+      double match_end_units = position_units + (double)str_utf16_len(js, matched);
+      if (match_end_units > (double)str_units_len)
+        match_end_units = (double)str_units_len;
+      str_off = regexp_units_vstr(js, str, &str_len);
+      int match_end_bytes = utf16_index_to_byte_offset(
+        (const char *)(uintptr_t)str_off, (size_t)str_len,
+        (size_t)match_end_units, NULL
+      );
+      ant_offset_t match_end = match_end_bytes < 0 ? str_len : (ant_offset_t)match_end_bytes;
       if (position > next_src_pos)
         SB_APPEND((const char *)(uintptr_t)(str_off + next_src_pos), position - next_src_pos);
       ant_offset_t rep_len, rep_off = vstr(js, rep_str, &rep_len);
@@ -520,7 +563,7 @@ ant_value_t regexp_symbol_replace_impl(
           else caps[ci] = (repl_capture_t){ NULL, 0 };
         }
         ant_offset_t mlen, moff = vstr(js, matched, &mlen);
-        str_off = vstr(js, str, &str_len);
+        str_off = regexp_units_vstr(js, str, &str_len);
         if (has_named && vtype(named_captures) == kTypeNull) {
           if (caps != caps_buf) free(caps);
           free(buf);
@@ -528,33 +571,26 @@ ant_value_t regexp_symbol_replace_impl(
         }
         regexp_named_object_ctx_t named_ctx = { js, named_captures, Ant_Value_Undefined };
         repl_named_t named = { regexp_named_object_capture, &named_ctx };
-        bool ok = repl_template(
-          (const char *)(uintptr_t)(rep_off), rep_len,
-          (const char *)(uintptr_t)(moff), mlen,
-          (const char *)(uintptr_t)(str_off), str_len, position,
-          caps, num_caps, has_named ? &named : NULL, &buf, &buf_len, &buf_cap
-        );
+        bool ok = repl_template(&(repl_template_t){
+          .repl = (const char *)(uintptr_t)rep_off, .repl_len = (size_t)rep_len,
+          .matched = (const char *)(uintptr_t)moff, .matched_len = (size_t)mlen,
+          .str = (const char *)(uintptr_t)str_off, .str_len = (size_t)str_len,
+          .position = (size_t)position, .tail = (size_t)match_end,
+          .caps = caps, .ncaptures = num_caps,
+          .named = has_named ? &named : NULL,
+          .buf = &buf, .buf_len = &buf_len, .buf_cap = &buf_cap,
+        });
         if (caps != caps_buf) free(caps);
         if (!ok) {
           free(buf);
           return is_err(named_ctx.error) ? named_ctx.error : js_mkerr(js, "oom");
         }
       }
-      double match_end_units = position_units + (double)str_utf16_len(js, matched);
-      if (match_end_units > (double)str_units_len)
-        match_end_units = (double)str_units_len;
-      str_off = vstr(js, str, &str_len);
-      int match_end_bytes = utf16_index_to_byte_offset(
-        (const char *)(uintptr_t)str_off, (size_t)str_len,
-        (size_t)match_end_units, NULL
-      );
-      next_src_pos = match_end_bytes < 0
-        ? str_len
-        : (ant_offset_t)match_end_bytes;
+      next_src_pos = match_end;
     }
   }
 
-  str_off = vstr(js, str, &str_len);
+  str_off = regexp_units_vstr(js, str, &str_len);
   if (next_src_pos < str_len)
     SB_APPEND((const char *)(uintptr_t)(str_off + next_src_pos), str_len - next_src_pos);
 

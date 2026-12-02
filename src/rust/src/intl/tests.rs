@@ -1,7 +1,7 @@
 use super::collator::{ascii_ranks, build, ASCII};
 use super::datetime::{Fields, Formatter};
 use super::out::Out;
-use super::segmenter::{seek, Found, GRANULARITY_GRAPHEME, GRANULARITY_SENTENCE, GRANULARITY_WORD};
+use super::segmenter::{seek, Found, Granularity};
 use super::IntlData;
 use icu_segmenter::options::{SentenceBreakOptions, WordBreakOptions};
 use icu_segmenter::{GraphemeClusterSegmenter, SentenceSegmenter, WordSegmenter};
@@ -131,17 +131,17 @@ fn utf16_of_wtf8(text: &[u8]) -> Vec<u16> {
   units
 }
 
-fn whole_pass(granularity: u8, units: &[u16]) -> Vec<(u64, u64)> {
+fn whole_pass(granularity: Granularity, units: &[u16]) -> Vec<(u64, u64)> {
   let breaks: Vec<usize> = match granularity {
-    GRANULARITY_WORD => {
+    Granularity::Word => {
       let segmenter = WordSegmenter::try_new_for_non_complex_scripts_unstable(&IntlData, WordBreakOptions::default()).unwrap();
       segmenter.as_borrowed().segment_utf16(units).collect()
     }
-    GRANULARITY_SENTENCE => {
+    Granularity::Sentence => {
       let segmenter = SentenceSegmenter::try_new_unstable(&IntlData, SentenceBreakOptions::default()).unwrap();
       segmenter.as_borrowed().segment_utf16(units).collect()
     }
-    _ => {
+    Granularity::Grapheme => {
       let segmenter = GraphemeClusterSegmenter::try_new_unstable(&IntlData).unwrap();
       segmenter.as_borrowed().segment_utf16(units).collect()
     }
@@ -149,7 +149,7 @@ fn whole_pass(granularity: u8, units: &[u16]) -> Vec<(u64, u64)> {
   breaks.windows(2).filter(|pair| pair[1] > pair[0]).map(|pair| (pair[0] as u64, (pair[1] - pair[0]) as u64)).collect()
 }
 
-fn stepwise(granularity: u8, text: &[u8]) -> Vec<(u64, u64)> {
+fn stepwise(granularity: Granularity, text: &[u8]) -> Vec<(u64, u64)> {
   let mut segments = Vec::new();
   let (mut byte, mut unit) = (0, 0);
   while let Some(found) = seek(granularity, &text[byte..], 0) {
@@ -176,9 +176,9 @@ fn stepwise_segments_match_whole_pass() {
       text.extend_from_slice(piece);
     }
     let units = utf16_of_wtf8(&text);
-    for granularity in [GRANULARITY_GRAPHEME, GRANULARITY_WORD, GRANULARITY_SENTENCE] {
+    for granularity in [Granularity::Grapheme, Granularity::Word, Granularity::Sentence] {
       let expected = whole_pass(granularity, &units);
-      assert_eq!(stepwise(granularity, &text), expected, "round {round} granularity {granularity} {text:x?}");
+      assert_eq!(stepwise(granularity, &text), expected, "round {round} granularity {granularity:?} {text:x?}");
       for target in 0..=units.len() as u64 {
         let found: Option<Found> = seek(granularity, &text, target);
         let wanted = expected.iter().find(|(start, len)| *start <= target && target < start + len);

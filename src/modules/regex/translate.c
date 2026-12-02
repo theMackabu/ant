@@ -532,7 +532,25 @@ static void js_to_pcre2_pattern_append(
     }
 
     if (src[si] != '\\' || si + 1 >= src_len) {
-      OUT(src[si]);
+      unsigned char lead = (unsigned char)src[si];
+      bool surrogate = lead == 0xED && si + 2 < src_len && (unsigned char)src[si + 1] >= 0xA0;
+      bool split = lead >= 0xF0 && !unicode_mode && si + 3 < src_len;
+      if (__builtin_expect(!surrogate && !split, 1)) {
+        OUT(src[si]);
+        continue;
+      }
+
+      char units[6];
+      size_t unit_bytes = 3;
+      if (split) unit_bytes = wtf8_split_pairs_into(src + si, 4, units);
+      else memcpy(units, src + si, 3);
+      for (size_t k = 0; k < unit_bytes; k += 3) {
+        unsigned unit = 0xD000u | (((unsigned)units[k + 1] & 0x3F) << 6) | ((unsigned)units[k + 2] & 0x3F);
+        char escape[12];
+        int escape_len = snprintf(escape, sizeof(escape), "\\x{%x}", unit);
+        for (int e = 0; e < escape_len; e++) OUT(escape[e]);
+      }
+      si += split ? 3 : 2;
       continue;
     }
 
@@ -544,7 +562,7 @@ static void js_to_pcre2_pattern_append(
       continue;
     }
 
-    if (next == 'u' && si + 2 < src_len && src[si + 2] == '{') {
+    if (next == 'u' && unicode_mode && si + 2 < src_len && src[si + 2] == '{') {
       size_t brace_start = si + 3;
       size_t brace_end = brace_start;
       while (brace_end < src_len && src[brace_end] != '}' && ant_ascii_is_xdigit(src[brace_end])) brace_end++;
@@ -560,6 +578,20 @@ static void js_to_pcre2_pattern_append(
     if (next == 'u' && si + 5 < src_len &&
         ant_ascii_is_xdigit(src[si+2]) && ant_ascii_is_xdigit(src[si+3]) &&
         ant_ascii_is_xdigit(src[si+4]) && ant_ascii_is_xdigit(src[si+5])) {
+      uint32_t high = 0, low = 0;
+      if (
+        unicode_mode && regexp_hex_value(src, src_len, si + 2, 4, &high) && high >= 0xD800 && high <= 0xDBFF &&
+        si + 11 < src_len && src[si + 6] == '\\' && src[si + 7] == 'u' &&
+        regexp_hex_value(src, src_len, si + 8, 4, &low) && low >= 0xDC00 && low <= 0xDFFF
+      ) {
+        char escape[16];
+        int escape_len = snprintf(
+          escape, sizeof(escape), "\\x{%x}", 0x10000u + ((high - 0xD800) << 10) + (low - 0xDC00)
+        );
+        for (int e = 0; e < escape_len; e++) OUT(escape[e]);
+        si += 11;
+        continue;
+      }
       OUT('\\'); OUT('x'); OUT('{');
       OUT(src[si+2]); OUT(src[si+3]); OUT(src[si+4]); OUT(src[si+5]);
       OUT('}');
@@ -623,6 +655,12 @@ static void js_to_pcre2_pattern_append(
     if (next == 'c') {
       OUT('\\'); OUT('\\'); OUT('c');
       si++;
+      continue;
+    }
+
+    if ((next == 'p' || next == 'P') && !unicode_mode) {
+      si++;
+      OUT(next);
       continue;
     }
 

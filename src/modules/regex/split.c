@@ -1,10 +1,12 @@
 #include "regex_internal.h"
 
-static ant_value_t regexp_split_fast(ant_t *js, const regexp_fast_t *fast, ant_value_t str, uint32_t limit) {
+static __attribute__((always_inline)) inline ant_value_t regexp_split_fast_on(
+  ant_t *js, const regexp_fast_t *fast, ant_value_t subject, ant_value_t str, uint32_t limit
+) {
   ant_value_t result = Ant_Array_Create(js);
   if (is_err(result) || limit == 0) return result;
 
-  ant_offset_t str_len, str_off = regexp_vstr(js, str, &str_len);
+  ant_offset_t str_len, str_off = regexp_vstr(js, subject, &str_len);
   const char *str_ptr = (const char *)(uintptr_t)str_off;
   compiled_regex_cache_entry_t *compiled = fast->compiled;
   regex_match_scope_t scope = {0};
@@ -14,23 +16,28 @@ static ant_value_t regexp_split_fast(ant_t *js, const regexp_fast_t *fast, ant_v
   PCRE2_SIZE size = (PCRE2_SIZE)str_len;
   if (size == 0) {
     int rc = regexp_match(js, compiled, str_ptr, str_len, 0, true, &scope, &ovector, &ovcount);
-    if (rc >= 0) update_regexp_statics(js, str, ovector, ovcount);
-    else js_arr_push(js, result, str);
+    ant_value_t error = Ant_Value_Undefined;
+    if (rc >= 0) update_regexp_statics(js, subject, ovector, ovcount);
+    else if (!is_err(error = regexp_scan_error(js, rc))) js_arr_push(js, result, str);
     regex_match_scope_end(&scope);
-    return result;
+    return is_err(error) ? error : result;
   }
 
   PCRE2_SIZE p = 0, q = 0, last_index = 0;
   uint32_t result_len = 0;
   while (q < size) {
     int rc = regexp_match(js, compiled, str_ptr, str_len, q, false, &scope, &ovector, &ovcount);
+    if (rc < 0) {
+      ant_value_t error = regexp_scan_error(js, rc);
+      if (is_err(error)) { result = error; goto done; }
+    }
     if (rc < 0 || ovector[0] >= size) {
       last_index = 0;
       break;
     }
 
     PCRE2_SIZE start = ovector[0], end = ovector[1];
-    update_regexp_statics(js, str, ovector, ovcount);
+    update_regexp_statics(js, subject, ovector, ovcount);
     last_index = end;
     if (end == p) {
       q = regexp_advance_empty_match(str_ptr, str_len, start);
@@ -63,10 +70,23 @@ static ant_value_t regexp_split_fast(ant_t *js, const regexp_fast_t *fast, ant_v
 done:
   regex_match_scope_end(&scope);
   if (fast->obj && !is_err(result)) {
-    str_off = regexp_vstr(js, str, &str_len);
+    str_off = regexp_vstr(js, subject, &str_len);
     regexp_fast_set_last_index(js, Ant_Value_Undefined, fast, (double)byte_offset_to_utf16((const char *)(uintptr_t)str_off, last_index));
   }
   return result;
+}
+
+static __attribute__((noinline)) ant_value_t regexp_split_fast_units(
+  ant_t *js, const regexp_fast_t *fast, ant_value_t str, uint32_t limit
+) {
+  ant_value_t subject = regexp_subject_units(js, str);
+  if (is_err(subject)) return subject;
+  return regexp_split_fast_on(js, fast, subject, str, limit);
+}
+
+static ant_value_t regexp_split_fast(ant_t *js, const regexp_fast_t *fast, ant_value_t str, uint32_t limit) {
+  if (__builtin_expect(regexp_needs_units(fast->compiled, str), 0)) return regexp_split_fast_units(js, fast, str, limit);
+  return regexp_split_fast_on(js, fast, str, str, limit);
 }
 
 ant_value_t regexp_split_limit(ant_t *js, ant_value_t limit, uint32_t *out) {
@@ -191,7 +211,7 @@ ant_value_t builtin_regexp_symbol_split(ant_params_t) {
       continue;
     }
 
-    str_off = vstr(js, str, &str_len);
+    str_off = regexp_units_vstr(js, str, &str_len);
     utf16_pos_t pos;
     utf16_pos_init(&pos, (const char *)(uintptr_t)str_off, str_len);
     PCRE2_SIZE piece_start = utf16_pos_seek(&pos, (size_t)p);
@@ -214,7 +234,7 @@ ant_value_t builtin_regexp_symbol_split(ant_params_t) {
     q = p;
   }
 
-  str_off = vstr(js, str, &str_len);
+  str_off = regexp_units_vstr(js, str, &str_len);
   utf16_pos_t pos;
   utf16_pos_init(&pos, (const char *)(uintptr_t)str_off, str_len);
   PCRE2_SIZE trailing_start = utf16_pos_seek(&pos, (size_t)p);

@@ -58,6 +58,16 @@ ant_value_t regexp_build_named_groups_meta(ant_t *js, const compiled_regex_cache
   return meta;
 }
 
+static constexpr size_t REGEXP_DEEP_STACK_MAX = (size_t)256 * 1024 * 1024;
+static constexpr uint32_t REGEXP_HEAP_LIMIT_KIB = 128 * 1024;
+static constexpr size_t REGEXP_SCRATCH_HEAP_KEEP = 1024 * 1024;
+
+static void regexp_match_context_limits(pcre2_match_context *match_ctx) {
+  pcre2_set_match_limit(match_ctx, UINT32_MAX);
+  pcre2_set_depth_limit(match_ctx, UINT32_MAX);
+  pcre2_set_heap_limit(match_ctx, REGEXP_HEAP_LIMIT_KIB);
+}
+
 __attribute__((aligned(16)))
 pcre2_match_context *regex_get_match_context(ant_t *js) {
   ant_regex_state_t *state = js->regex_state;
@@ -67,12 +77,85 @@ pcre2_match_context *regex_get_match_context(ant_t *js) {
   state->match_ctx = pcre2_match_context_create(NULL);
   if (!state->match_ctx) return NULL;
 
+  regexp_match_context_limits(state->match_ctx);
   state->jit_stack = pcre2_jit_stack_create(32 * 1024, 512 * 1024, NULL);
   if (state->jit_stack) {
     pcre2_jit_stack_assign(state->match_ctx, NULL, state->jit_stack);
   }
 
   return state->match_ctx;
+}
+
+__attribute__((noinline, cold)) int regexp_match_deep(
+  compiled_regex_cache_entry_t *compiled, pcre2_code *code,
+  const char *str_ptr, ant_offset_t str_len, PCRE2_SIZE start_offset,
+  uint32_t match_options, pcre2_match_data *match_data
+) {
+  pcre2_match_context *match_ctx = pcre2_match_context_create(NULL);
+  pcre2_jit_stack *stack = match_ctx ? pcre2_jit_stack_create(1024 * 1024, REGEXP_DEEP_STACK_MAX, NULL) : NULL;
+  int rc = PCRE2_ERROR_NOMEMORY;
+  if (stack) {
+    regexp_match_context_limits(match_ctx);
+    pcre2_jit_stack_assign(match_ctx, NULL, stack);
+    if (compiled->legacy_backrefs) pcre2_set_callout(match_ctx, regexp_legacy_backref_callout, compiled);
+    rc = pcre2_jit_match(
+      code, (PCRE2_SPTR)str_ptr, str_len, start_offset, match_options, match_data, match_ctx
+    );
+  }
+  pcre2_jit_stack_free(stack);
+  pcre2_match_context_free(match_ctx);
+  return rc;
+}
+
+__attribute__((noinline, cold)) ant_value_t regexp_match_error(ant_t *js, int rc) {
+  switch (rc) {
+    case PCRE2_ERROR_NOMEMORY:
+      return js_mkerr(js, "oom");
+    case PCRE2_ERROR_JIT_STACKLIMIT:
+    case PCRE2_ERROR_MATCHLIMIT:
+    case PCRE2_ERROR_DEPTHLIMIT:
+    case PCRE2_ERROR_HEAPLIMIT:
+      return js_mkerr_typed(js, JS_ERR_RANGE, "Maximum call stack size exceeded");
+    default:
+      return Ant_Value_Undefined;
+  }
+}
+
+ant_value_t regexp_subject_input(ant_t *js, ant_value_t subject) {
+  ant_flat_string_t *flat = ant_str_flat_ptr(subject);
+  if (!flat || !(flat->meta & STR_META_CODE_UNIT_VIEW)) return subject;
+  if (subject == js->mutable_roots.regexp_view) return js->mutable_roots.regexp_view_source;
+  return js_mkstr(js, flat->bytes, (size_t)flat->len);
+}
+
+__attribute__((noinline)) ant_value_t regexp_subject_view(ant_t *js, ant_value_t str) {
+  if (str == js->mutable_roots.regexp_view_source) return js->mutable_roots.regexp_view;
+
+  ant_offset_t len, off = regexp_vstr(js, str, &len);
+  const char *bytes = (const char *)(uintptr_t)off;
+  ant_value_t view = str;
+  ant_flat_string_t *source = str_flat_from_bytes(bytes);
+  size_t supplementary = 0;
+  if (
+    !str_is_ascii(bytes) &&
+    (source->meta & (STR_META_SUPPLEMENTARY_CHECKED | STR_META_SUPPLEMENTARY)) != STR_META_SUPPLEMENTARY_CHECKED
+  ) {
+    supplementary = wtf8_count_supplementary(bytes, (size_t)len);
+    source->meta |= STR_META_SUPPLEMENTARY_CHECKED | (supplementary ? STR_META_SUPPLEMENTARY : 0);
+  }
+  if (supplementary) {
+    char *out;
+    view = js_mkstr_utf8_reserve(js, (size_t)len + supplementary * 2, &out);
+    if (is_err(view)) return view;
+    wtf8_split_pairs_into(bytes, (size_t)len, out);
+    ant_flat_string_t *flat = ant_str_flat_ptr(view);
+    str_flat_set_ascii_state(flat, STR_ASCII_NO);
+    flat->meta |= STR_META_WTF8_CHECKED | STR_META_WTF8_VALID | STR_META_CODE_UNIT_VIEW;
+  }
+
+  js->mutable_roots.regexp_view_source = str;
+  js->mutable_roots.regexp_view = view;
+  return view;
 }
 
 static uint64_t compiled_regex_key_hash(
@@ -370,6 +453,34 @@ unsupported:
   entry->required_literal_len = 0;
 }
 
+static bool regexp_pattern_sees_code_units(const compiled_regex_cache_entry_t *entry) {
+  if (entry->flags_mask & (REGEXP_FLAG_UNICODE | REGEXP_FLAG_UNICODE_SET)) return false;
+  uint32_t match_empty = 0;
+  pcre2_pattern_info(entry->code, PCRE2_INFO_MATCHEMPTY, &match_empty);
+  if (match_empty) return true;
+
+  const unsigned char *pattern = (const unsigned char *)entry->pattern;
+  size_t length = entry->pattern_len;
+  bool in_class = false;
+  for (size_t i = 0; i < length; i++) {
+    unsigned char c = pattern[i];
+    if (c >= 0xED) return true;
+    if (c == '\\') {
+      if (++i == length) return false;
+      c = pattern[i];
+      if (c == 'S' || c == 'W' || c == 'D' || c >= 0xED) return true;
+      if (c == 'u' && (i + 1 == length || !strchr("0123456789abcABC", pattern[i + 1]))) return true;
+    } else if (in_class) {
+      if (c == ']') in_class = false;
+    } else if (c == '.') return true;
+    else if (c == '[') {
+      if (i + 1 < length && pattern[i + 1] == '^') return true;
+      in_class = true;
+    }
+  }
+  return false;
+}
+
 static pcre2_code *regexp_compile_code(
   const char *pattern, size_t pattern_len, uint8_t flags_mask,
   bool plain_line_anchors, regexp_pattern_traits_t *traits
@@ -398,7 +509,10 @@ static pcre2_code *regexp_compile_code(
     return NULL;
   }
   pcre2_set_newline(compile_ctx, PCRE2_NEWLINE_LF);
-  if (found.legacy_caseless) pcre2_set_compile_extra_options(compile_ctx, PCRE2_EXTRA_CASELESS_RESTRICT);
+  pcre2_set_compile_extra_options(
+    compile_ctx,
+    PCRE2_EXTRA_ALLOW_SURROGATE_ESCAPES | (found.legacy_caseless ? PCRE2_EXTRA_CASELESS_RESTRICT : 0)
+  );
   pcre2_code *re = pcre2_compile(
     (PCRE2_SPTR)pcre2_pattern.ptr, pcre2_pattern.len,
     options, &errcode, &erroffset, compile_ctx
@@ -486,9 +600,14 @@ static compiled_regex_cache_entry_t *compiled_regex_cache_get_or_compile(
       entry->anchored_literal = !(flags_mask & REGEXP_FLAG_MULTILINE) &&
         regex_source_literal(pattern + 1, pattern_len - 1, entry->literal, &entry->literal_len);
     else entry->plain_literal = regex_source_literal(pattern, pattern_len, entry->literal, &entry->literal_len);
+    if (
+      !(flags_mask & REGEXP_FLAG_UNICODE) &&
+      wtf8_has_supplementary(entry->literal, entry->literal_len)
+    ) entry->plain_literal = entry->anchored_literal = false;
   }
   
   entry->code = re;
+  entry->code_units = regexp_pattern_sees_code_units(entry);
   entry->line_state = traits.line_anchors ? REGEXP_LINE_PENDING : REGEXP_LINE_NONE;
   
   pcre2_pattern_info(re, PCRE2_INFO_NAMECOUNT, &entry->namecount);
@@ -549,7 +668,10 @@ void regex_match_scope_end(regex_match_scope_t *scope) {
   if (scope->borrowed) {
     compiled_regex_cache_entry_t *entry = scope->compiled;
     entry->scratch_in_use = false;
-    if (scope->interpreted && entry->interpreted_matches == 1) {
+    if (scope->interpreted && (
+      entry->interpreted_matches == 1 ||
+      pcre2_get_match_data_heapframes_size(entry->scratch_match_data) > REGEXP_SCRATCH_HEAP_KEEP
+    )) {
       pcre2_match_data_free(entry->scratch_match_data);
       entry->scratch_match_data = NULL;
     }
