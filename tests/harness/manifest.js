@@ -396,6 +396,7 @@ export function targets() {
     'test_jit_element_barrier.cjs',
     'test_jit_for_of.cjs',
     'test_jit_global_snapshot.cjs',
+    'test_jit_long_branches.cjs',
     'test_jit_induction_locals.cjs',
     'test_jit_induction_locals_codegen.cjs',
     'test_jit_inline_call_errors.cjs',
