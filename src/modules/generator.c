@@ -36,19 +36,18 @@ typedef struct generator_data {
   generator_request_t *queue_head;
   generator_request_t *queue_tail;
   bool is_async;
+  bool awaiting_return;
 } generator_data_t;
+
+static void generator_process_queue(ant_t *js, ant_value_t gen);
 
 static ant_value_t generator_resume_kind(
   ant_t *js, ant_value_t gen,
   ant_value_t resume_value, sv_resume_kind_t resume_kind
 );
 
-static ant_value_t generator_result(ant_t *js, bool done, ant_value_t value) {
-  return Ant_Iterator_CreateResult(js, value, done);
-}
-
 static inline ant_value_t generator_out(ant_t *js, bool *raw_done, bool done, ant_value_t value) {
-  if (!raw_done) return generator_result(js, done, value);
+  if (!raw_done) return Ant_Iterator_CreateResult(js, value, done);
   *raw_done = done;
   return value;
 }
@@ -161,6 +160,85 @@ static void generator_settle_request_promise(ant_t *js, ant_value_t promise, ant
   } else js_resolve_promise(js, promise, result);
 }
 
+
+static bool generator_awaiting_return(ant_value_t gen) {
+  generator_data_t *data = generator_data(gen);
+  return data && data->awaiting_return;
+}
+
+static ant_value_t generator_await_return_settle(
+  ant_t *js, ant_value_t state, ant_value_t settled, sv_resume_kind_t kind
+) {
+  ant_value_t gen = js_get_slot(state, SLOT_DATA);
+  ant_value_t promise = js_get_slot(state, SLOT_CTOR);
+
+  generator_data_t *data = generator_data(gen);
+  if (!data) return Ant_Value_Undefined;
+  data->awaiting_return = false;
+
+  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_PIN(js, gen);
+  GC_ROOT_PIN(js, promise);
+
+  if (data->coro) data->coro->async_promise = promise;
+  ant_value_t result = generator_resume_kind(js, gen, settled, kind);
+  GC_ROOT_PIN(js, result);
+
+  if (vtype(result) != kTypePromise || result != promise) {
+    generator_settle_request_promise(js, promise, result);
+    js_maybe_drain_microtasks_after_async_settle(js);
+  }
+
+  generator_process_queue(js, gen);
+  GC_ROOT_RESTORE(js, root_mark);
+  
+  return Ant_Value_Undefined;
+}
+
+static ant_value_t generator_await_return_fulfilled(ant_params_t) {
+  return generator_await_return_settle(js, js_get_slot(call_func, SLOT_DATA), nargs > 0 ? args[0] : Ant_Value_Undefined, SV_RESUME_RETURN);
+}
+
+static ant_value_t generator_await_return_rejected(ant_params_t) {
+  return generator_await_return_settle(js, js_get_slot(call_func, SLOT_DATA), nargs > 0 ? args[0] : Ant_Value_Undefined, SV_RESUME_THROW);
+}
+
+static ant_value_t generator_await_return(ant_t *js, ant_value_t gen, ant_value_t value, ant_value_t promise) {
+  generator_data_t *data = generator_data(gen);
+  if (!data || !data->is_async) return Ant_Value_Undefined;
+
+  ant_value_t awaited = js_promise_adopt_thenable(js, value);
+  if (vtype(awaited) != kTypePromise) return Ant_Value_Undefined;
+
+  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_PIN(js, gen);
+  GC_ROOT_PIN(js, awaited);
+
+  if (vtype(promise) != kTypePromise) promise = js_mkpromise(js);
+  GC_ROOT_PIN(js, promise);
+  if (is_err(promise)) {
+    GC_ROOT_RESTORE(js, root_mark);
+    return promise;
+  }
+
+  ant_value_t state = Ant_Object_CreateBare(js);
+  GC_ROOT_PIN(js, state);
+  js_set_slot_wb(js, state, SLOT_DATA, gen);
+  js_set_slot_wb(js, state, SLOT_CTOR, promise);
+
+  ant_value_t on_fulfilled = js_heavy_mkfun(js, generator_await_return_fulfilled, state);
+  GC_ROOT_PIN(js, on_fulfilled);
+  
+  ant_value_t on_rejected = js_heavy_mkfun(js, generator_await_return_rejected, state);
+  GC_ROOT_PIN(js, on_rejected);
+
+  data->awaiting_return = true;
+  Ant_Promise_Observe(js, awaited, on_fulfilled, on_rejected);
+  GC_ROOT_RESTORE(js, root_mark);
+
+  return promise;
+}
+
 static void generator_process_queue(ant_t *js, ant_value_t gen) {
   generator_data_t *data = generator_data(gen);
   if (!data || !data->is_async) return;
@@ -168,12 +246,17 @@ static void generator_process_queue(ant_t *js, ant_value_t gen) {
   GC_ROOT_SAVE(root_mark, js);
   GC_ROOT_PIN(js, gen);
 
-  while (data->state != GEN_EXECUTING && data->queue_head) {
+  while (data->state != GEN_EXECUTING && !data->awaiting_return && data->queue_head) {
     generator_request_t *req = generator_dequeue_request(data);
     if (!req) break;
     
     GC_ROOT_PIN(js, req->value);
     GC_ROOT_PIN(js, req->promise);
+
+    if (req->kind == SV_RESUME_RETURN && generator_await_return(js, gen, req->value, req->promise) != Ant_Value_Undefined) {
+      free(req);
+      break;
+    }
     
     coroutine_t *coro = data->coro;
     if (coro) coro->async_promise = req->promise;
@@ -234,7 +317,8 @@ void Ant_Generator_SettleYield(ant_t *js, ant_value_t gen, ant_value_t value) {
   GC_ROOT_PIN(js, gen);
   ant_value_t pending = coro->async_promise;
   GC_ROOT_PIN(js, pending);
-  ant_value_t out = generator_result(js, false, value);
+  
+  ant_value_t out = Ant_Iterator_CreateResult(js, value, false);
   GC_ROOT_PIN(js, out);
 
   coro->async_promise = Ant_Value_Undefined;
@@ -295,7 +379,7 @@ bool generator_resume_pending_request(ant_t *js, coroutine_t *coro, ant_value_t 
       return true;
     }
 
-    ant_value_t out = generator_result(js, false, result);
+    ant_value_t out = Ant_Iterator_CreateResult(js, result, false);
     GC_ROOT_PIN(js, out);
     coro->async_promise = Ant_Value_Undefined;
     generator_set_state(gen, GEN_SUSPENDED_YIELD);
@@ -308,7 +392,7 @@ bool generator_resume_pending_request(ant_t *js, coroutine_t *coro, ant_value_t 
     return true;
   }
 
-  ant_value_t out = generator_result(js, true, result);
+  ant_value_t out = Ant_Iterator_CreateResult(js, result, true);
   GC_ROOT_PIN(js, out);
   coro->async_promise = Ant_Value_Undefined;
   
@@ -343,10 +427,11 @@ static ant_value_t generator_resume_kind_inner(
   GC_ROOT_PIN(js, gen);
   GC_ROOT_PIN(js, resume_value);
   
-  coroutine_t *coro = generator_coro(gen);
-  generator_state_t state = generator_state(gen);
+  generator_data_t *data = generator_data(gen);
+  coroutine_t *coro = data ? data->coro : NULL;
+  generator_state_t state = data ? data->state : GEN_COMPLETED;
   
-  if (coro && state == GEN_EXECUTING) {
+  if ((coro && state == GEN_EXECUTING) || (data && data->awaiting_return)) {
     ant_value_t queued = generator_enqueue_request(js, gen, resume_kind, resume_value);
     GC_ROOT_RESTORE(js, root_mark);
     return queued;
@@ -542,8 +627,15 @@ static ant_value_t generator_return(ant_params_t) {
   generator_state_t state = generator_state(call_this);
   if (state == GEN_EXECUTING && !generator_is_async(call_this))
     return js_mkerr_typed(js, JS_ERR_TYPE, "Generator is already running");
-    
+  
   ant_value_t value = nargs > 0 ? args[0] : Ant_Value_Undefined;
+  bool awaitable = is_object_type(value) || vtype(value) == kTypeBuiltin;
+  
+  if (awaitable && generator_is_async(call_this) && state != GEN_EXECUTING && !generator_awaiting_return(call_this)) {
+    ant_value_t awaiting = generator_await_return(js, call_this, value, Ant_Value_Undefined);
+    if (awaiting != Ant_Value_Undefined) return awaiting;
+  }
+
   ant_value_t result = generator_resume_kind(js, call_this, value, SV_RESUME_RETURN);
   
   if (generator_is_async(call_this) && vtype(result) == kTypePromise) return result;

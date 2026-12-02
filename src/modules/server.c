@@ -1314,6 +1314,7 @@ static void server_handle_fetch_result(server_request_t *req, ant_value_t result
     return;
   }
 
+  result = js_promise_adopt_thenable(js, result);
   if (vtype(result) == kTypePromise) {
     ant_value_t fulfill = server_mkreqfun(js, server_on_response_fulfill, req);
     ant_value_t reject = server_mkreqfun(js, server_on_response_reject, req);

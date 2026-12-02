@@ -376,6 +376,7 @@ ant_value_t sv_async_dispose_continue(
       continue;
     }
     
+    result = js_promise_adopt_thenable(js, result);
     if (vtype(result) == kTypePromise) {
       ant_value_t on_fulfilled = js_heavy_mkfun(js, sv_async_dispose_on_fulfilled, state);
       GC_ROOT_PIN(js, on_fulfilled);

@@ -19,12 +19,14 @@
 #include "cfunc.h"
 #include "errors.h"
 #include "internal.h"
-#include "silver/call.h"
+#include "silver/vm.h"
+#include "gc/modules.h"
+#include "silver/engine.h"
+
 #include "modules/abort.h"
 #include "modules/domexception.h"
 #include "modules/navigator.h"
 #include "modules/worker_threads.h"
-#include "gc/modules.h"
 
 typedef enum {
   LOCK_MODE_EXCLUSIVE,
@@ -391,6 +393,7 @@ static void lock_await_callback(ant_t *js, lock_request_t *req, ant_value_t resu
 static void lock_run_callback(ant_t *js, lock_request_t *req, ant_value_t callback, ant_value_t arg, ant_value_t outer_promise) {
   ant_value_t result = sv_vm_call(js->vm, js, callback, Ant_Value_Undefined, &arg, 1, NULL, Ant_Value_Undefined);
 
+  result = js_promise_adopt_thenable(js, result);
   if (is_err(result)) lock_reject_callback(js, req, outer_promise, result);
   else if (vtype(result) == kTypePromise) lock_await_callback(js, req, result, outer_promise);
   else {

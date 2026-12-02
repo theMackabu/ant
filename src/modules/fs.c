@@ -6476,6 +6476,7 @@ static ant_value_t fs_callback_wrapper_call(ant_params_t) {
     return Ant_Value_Undefined;
   }
 
+  result = js_promise_adopt_thenable(js, result);
   if (vtype(result) != kTypePromise) {
     fs_callback_emit_success(js, callback, exists_style, result);
     GC_ROOT_RESTORE(js, root_mark);
@@ -6484,6 +6485,7 @@ static ant_value_t fs_callback_wrapper_call(ant_params_t) {
 
   ant_value_t attach_result = fs_callback_attach_promise(js, result, callback, exists_style);
   GC_ROOT_RESTORE(js, root_mark);
+  
   return attach_result;
 }
 

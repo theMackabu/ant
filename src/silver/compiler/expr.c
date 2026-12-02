@@ -271,6 +271,12 @@ static __attribute__((noinline)) void compile_await(sv_compiler_t *c, sv_ast_t *
     c->is_tla = true;
 }
 
+void emit_async_generator_await(sv_compiler_t *c) {
+  if (c->in_strict_region) emit_strict_leave(c);
+  emit_op(c, OP_ASYNC_YIELD);
+  if (c->in_strict_region) emit_strict_enter(c);
+}
+
 static __attribute__((noinline)) void compile_yield(sv_compiler_t *c, sv_ast_t *node) {
   if (ast_right(node)) compile_expr(c, ast_right(node));
   else emit_op(c, OP_UNDEF);

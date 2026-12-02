@@ -557,6 +557,7 @@ void compile_stmt(sv_compiler_t *c, sv_ast_t *node);
 void compile_stmts(sv_compiler_t *c, const sv_ast_list_t *list);
 void compile_switch(sv_compiler_t *c, sv_ast_t *node);
 void compile_tail_return_expr(sv_compiler_t *c, sv_ast_t *expr);
+void emit_async_generator_await(sv_compiler_t *c);
 void compile_template(sv_compiler_t *c, sv_ast_t *node);
 void compile_ternary(sv_compiler_t *c, sv_ast_t *node);
 void compile_try(sv_compiler_t *c, sv_ast_t *node);

@@ -17,7 +17,8 @@
 #include "internal.h"
 #include "numbers.h"
 #include "esm/library.h"
-#include "silver/call.h"
+#include "silver/vm.h"
+#include "silver/engine.h"
 
 #include "modules/buffer.h"
 #include "modules/date.h"
@@ -1346,6 +1347,7 @@ static ant_value_t util_callbackified_call(ant_params_t) {
     return is_err(cb_result) ? cb_result : Ant_Value_Undefined;
   }
 
+  result = js_promise_adopt_thenable(js, result);
   if (vtype(result) != kTypePromise) {
     ant_value_t cb_args[2] = { Ant_Value_Null, result };
     ant_value_t cb_result = sv_vm_call(js->vm, js, callback, Ant_Value_Undefined, cb_args, 2, NULL, Ant_Value_Undefined);

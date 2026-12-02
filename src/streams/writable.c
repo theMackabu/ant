@@ -1085,6 +1085,7 @@ static ant_value_t js_ws_ctor(ant_params_t) {
     ant_value_t start_result = sv_vm_call(js->vm, js, start_fn, underlying_sink, start_args, 1, NULL, Ant_Value_Undefined);
     if (is_err(start_result)) return start_result;
 
+    start_result = js_promise_adopt_thenable(js, start_result);
     if (vtype(start_result) == kTypePromise) {
       ant_value_t resolve_fn = js_heavy_mkfun(js, ws_start_resolve_handler, ctrl_obj);
       ant_value_t reject_fn = js_heavy_mkfun(js, ws_start_reject_handler, ctrl_obj);

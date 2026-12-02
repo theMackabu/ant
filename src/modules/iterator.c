@@ -1106,6 +1106,7 @@ static inline ant_value_t rejected_promise(ant_t *js, ant_value_t reason) {
 }
 
 static inline ant_value_t promise_from_call_result(ant_t *js, ant_value_t result) {
+  result = js_promise_adopt_thenable(js, result);
   if (vtype(result) == kTypePromise) return result;
   if (is_err(result)) return rejected_promise(js, result);
   return fulfilled_promise(js, result);
@@ -1207,6 +1208,7 @@ static void async_wrap_close(ant_t *js, ant_value_t source, ant_value_t promise,
 
   bool missing = false;
   ant_value_t result = async_iter_call_method(js, source, "return", NULL, 0, &missing);
+  result = js_promise_adopt_thenable(js, result);
 
   if (!missing && is_err(result)) {
     if (!failed) {
@@ -1289,6 +1291,7 @@ static bool async_wrap_chain_step(ant_t *js, ant_value_t iter, ant_value_t promi
     return true;
   }
 
+  next_result = js_promise_adopt_thenable(js, next_result);
   if (vtype(next_result) != kTypePromise) {
     async_wrap_handle_step(js, iter, promise, next_result);
     return true;
@@ -1298,11 +1301,14 @@ static bool async_wrap_chain_step(ant_t *js, ant_value_t iter, ant_value_t promi
   obj_extra_reserve(js_obj_ptr(state), 1);
   js_set_slot_wb(js, state, SLOT_DATA, iter);
   js_set_slot_wb(js, state, SLOT_CTOR, promise);
+  
   ant_value_t on_resolve = js_heavy_mkfun(js, async_wrap_on_step, state);
   ant_value_t on_reject = js_heavy_mkfun(js, async_wrap_on_reject, state);
   ant_value_t then_result = js_promise_then(js, next_result, on_resolve, on_reject);
+  
   if (is_err(then_result)) async_iter_reject(js, promise, then_result);
   else promise_mark_handled(then_result);
+  
   return true;
 }
 
@@ -1359,16 +1365,20 @@ static ant_value_t async_wrap_advance_inner(ant_t *js, ant_value_t iter, ant_val
     return Ant_Value_Undefined;
   }
 
+  next_result = js_promise_adopt_thenable(js, next_result);
   if (vtype(next_result) == kTypePromise) {
     ant_value_t state = Ant_Object_CreateBare(js);
     obj_extra_reserve(js_obj_ptr(state), 1);
     js_set_slot_wb(js, state, SLOT_DATA, iter);
     js_set_slot_wb(js, state, SLOT_CTOR, promise);
+    
     ant_value_t on_resolve = js_heavy_mkfun(js, async_wrap_on_inner_step, state);
     ant_value_t on_reject = js_heavy_mkfun(js, async_wrap_on_abort, state);
     ant_value_t then_result = js_promise_then(js, next_result, on_resolve, on_reject);
+    
     if (is_err(then_result)) async_iter_reject(js, promise, then_result);
     else promise_mark_handled(then_result);
+    
     return Ant_Value_Undefined;
   }
 
@@ -1412,6 +1422,8 @@ static ant_value_t async_wrap_handle_step(
     return Ant_Value_Undefined;
   }
 
+  if (kind == WRAP_FROM_SYNC) value = js_promise_adopt_thenable(js, value);
+  
   if (kind == WRAP_FROM_SYNC && vtype(value) == kTypePromise) {
     ant_value_t state_obj = Ant_Object_CreateBare(js);
     obj_extra_reserve(js_obj_ptr(state_obj), 2);
@@ -1424,6 +1436,7 @@ static ant_value_t async_wrap_handle_step(
     
     if (is_err(then_result)) async_iter_reject(js, promise, then_result);
     else promise_mark_handled(then_result);
+    
     return Ant_Value_Undefined;
   }
 
@@ -1492,18 +1505,23 @@ static ant_value_t async_wrap_handle_callback_result(
   ant_value_t value,
   ant_value_t result
 ) {
+  result = js_promise_adopt_thenable(js, result);
   if (vtype(result) == kTypePromise) {
     ant_value_t state = Ant_Object_CreateBare(js);
     obj_extra_reserve(js_obj_ptr(state), 3);
+    
     js_set_slot_wb(js, state, SLOT_DATA, iter);
     js_set_slot_wb(js, state, SLOT_CTOR, promise);
     js_set_slot_wb(js, state, SLOT_ITER_STATE, Ant_Value_FromNumber((double)kind));
     js_set_slot_wb(js, state, SLOT_AUX, value);
+    
     ant_value_t on_resolve = js_heavy_mkfun(js, async_wrap_on_callback, state);
     ant_value_t on_reject = js_heavy_mkfun(js, async_wrap_on_abort, state);
     ant_value_t then_result = js_promise_then(js, result, on_resolve, on_reject);
+    
     if (is_err(then_result)) async_iter_reject(js, promise, then_result);
     else promise_mark_handled(then_result);
+    
     return Ant_Value_Undefined;
   }
 
@@ -1603,6 +1621,7 @@ static ant_value_t async_wrap_helper_return(ant_t *js, ant_value_t iter) {
     return promise;
   }
 
+  result = js_promise_adopt_thenable(js, result);
   if (!missing && vtype(result) == kTypePromise) {
     ant_value_t state = Ant_Object_CreateBare(js);
     js_set_slot_wb(js, state, SLOT_CTOR, promise);
@@ -1614,6 +1633,7 @@ static ant_value_t async_wrap_helper_return(ant_t *js, ant_value_t iter) {
     
     if (is_err(then_result)) async_iter_reject(js, promise, then_result);
     else promise_mark_handled(then_result);
+    
     return promise;
   }
 
@@ -1682,6 +1702,25 @@ static ant_value_t async_iter_from(ant_params_t) {
   if (is_callable(next)) return make_async_wrap_iter(js, obj, WRAP_FROM_SYNC, Ant_Value_Undefined);
 
   return js_mkerr_typed(js, JS_ERR_TYPE, "object is not async iterable");
+}
+
+ant_value_t js_get_async_iterator(ant_t *js, ant_value_t iterable) {
+  ant_value_t iter_fn = js_get_sym(js, iterable, js->sym.asyncIterator_sym);
+  if (is_err(iter_fn)) return iter_fn;
+
+  bool sync = vtype(iter_fn) == kTypeUndefined || vtype(iter_fn) == kTypeNull;
+  if (sync) {
+    iter_fn = js_get_sym(js, iterable, js->sym.iterator_sym);
+    if (is_err(iter_fn)) return iter_fn;
+  }
+
+  if (!is_callable(iter_fn)) return js_mkerr_typed(js, JS_ERR_TYPE, "object is not async iterable");
+
+  ant_value_t iterator = sv_vm_call(js->vm, js, iter_fn, iterable, NULL, 0, NULL, Ant_Value_Undefined);
+  if (is_err(iterator)) return iterator;
+  if (!is_object_type(iterator)) return js_mkerr_typed(js, JS_ERR_TYPE, "Result of the iterator method is not an object");
+
+  return sync ? make_async_wrap_iter(js, iterator, WRAP_FROM_SYNC, Ant_Value_Undefined) : iterator;
 }
 
 static ant_value_t get_async_source_iter(ant_t *js, ant_value_t call_this) {
@@ -1821,12 +1860,15 @@ static void async_terminal_close_and_resolve(ant_t *js, ant_value_t state, ant_v
     return;
   }
   
+  result = js_promise_adopt_thenable(js, result);
   if (vtype(result) == kTypePromise) {
     ant_value_t on_resolve = js_heavy_mkfun(js, async_terminal_on_close, state);
     ant_value_t on_reject = js_heavy_mkfun(js, async_terminal_on_reject, state);
     ant_value_t then_result = js_promise_then(js, result, on_resolve, on_reject);
+    
     if (is_err(then_result)) async_iter_reject(js, promise, then_result);
     else promise_mark_handled(then_result);
+    
     return;
   }
 
@@ -1851,12 +1893,15 @@ static void async_terminal_close_and_reject(ant_t *js, ant_value_t state, ant_va
     return;
   }
   
+  result = js_promise_adopt_thenable(js, result);
   if (vtype(result) == kTypePromise) {
     ant_value_t on_resolve = js_heavy_mkfun(js, async_terminal_on_close_reject, state);
     ant_value_t on_reject = js_heavy_mkfun(js, async_terminal_on_reject, state);
     ant_value_t then_result = js_promise_then(js, result, on_resolve, on_reject);
+    
     if (is_err(then_result)) async_iter_reject(js, promise, then_result);
     else promise_mark_handled(then_result);
+    
     return;
   }
 
@@ -1969,14 +2014,18 @@ static bool async_terminal_handle_step(ant_t *js, ant_value_t state, ant_value_t
       return false;
     }
     
+    next_acc = js_promise_adopt_thenable(js, next_acc);
     if (vtype(next_acc) == kTypePromise) {
       ant_value_t on_resolve = js_heavy_mkfun(js, async_terminal_on_callback, state);
       ant_value_t on_reject = js_heavy_mkfun(js, async_terminal_on_callback_reject, state);
       ant_value_t then_result = js_promise_then(js, next_acc, on_resolve, on_reject);
+      
       if (is_err(then_result)) async_terminal_close_and_reject(js, state, then_result);
       else promise_mark_handled(then_result);
+      
       return false;
     }
+    
     return async_terminal_apply_callback_result(js, state, next_acc);
   }
 
@@ -1987,6 +2036,7 @@ static bool async_terminal_handle_step(ant_t *js, ant_value_t state, ant_value_t
   }
   
   js_set_slot_wb(js, state, SLOT_AUX, value);
+  result = js_promise_adopt_thenable(js, result);
   if (vtype(result) == kTypePromise) {
     ant_value_t on_resolve = js_heavy_mkfun(js, async_terminal_on_callback, state);
     ant_value_t on_reject = js_heavy_mkfun(js, async_terminal_on_callback_reject, state);
@@ -2006,17 +2056,16 @@ static ant_value_t async_terminal_on_step(ant_params_t) {
   return Ant_Value_Undefined;
 }
 
-static ant_value_t async_terminal_finish_callback(
-  ant_t *js,
-  ant_value_t state,
-  ant_value_t result
-) {
+static ant_value_t async_terminal_finish_callback(ant_t *js, ant_value_t state, ant_value_t result) {
+  result = js_promise_adopt_thenable(js, result);
   if (vtype(result) == kTypePromise) {
     ant_value_t on_resolve = js_heavy_mkfun(js, async_terminal_on_callback, state);
     ant_value_t on_reject = js_heavy_mkfun(js, async_terminal_on_callback_reject, state);
     ant_value_t then_result = js_promise_then(js, result, on_resolve, on_reject);
+    
     if (is_err(then_result)) async_terminal_close_and_reject(js, state, then_result);
     else promise_mark_handled(then_result);
+    
     return Ant_Value_Undefined;
   }
 
@@ -2041,12 +2090,15 @@ for (;;) {
     return Ant_Value_Undefined;
   }
   
+  next_result = js_promise_adopt_thenable(js, next_result);
   if (vtype(next_result) == kTypePromise) {
     ant_value_t on_resolve = js_heavy_mkfun(js, async_terminal_on_step, state);
     ant_value_t on_reject = js_heavy_mkfun(js, async_terminal_on_reject, state);
     ant_value_t then_result = js_promise_then(js, next_result, on_resolve, on_reject);
+    
     if (is_err(then_result)) async_iter_reject(js, promise, then_result);
     else promise_mark_handled(then_result);
+    
     return Ant_Value_Undefined;
   }
   

@@ -2,15 +2,18 @@
 
 #include "ant.h"     // IWYU pragma: export
 #include "value.h"   // IWYU pragma: export
+#include "masks.h"   // IWYU pragma: export
 #include "object.h"  // IWYU pragma: export
 #include "errors.h"  // IWYU pragma: export
 #include "isolate.h" // IWYU pragma: export
+#include "hash.h"    // IWYU pragma: export
 
 #include "gc/strings.h"  // IWYU pragma: export
 #include "gc/roots.h"    // IWYU pragma: export
 #include "silver/ast.h"  // IWYU pragma: export
 #include "descriptors.h" // IWYU pragma: export
 #include "esm/loader.h"  // IWYU pragma: export
+#include "protectors.h"  // IWYU pragma: export
 
 #include <assert.h>
 #include <string.h>
@@ -42,69 +45,15 @@ static inline bool ant_value_stack_push_with_spill(
   return true;
 }
 
-#define T_FLAG_FIND(t) (1u << (t))
-#define T_MASK_HOLD ()
-#define T_MASK_EXPAND(...) T_MASK_E1(T_MASK_E1(T_MASK_E1(T_MASK_E1(__VA_ARGS__))))
-#define T_MASK_E1(...)     T_MASK_E2(T_MASK_E2(T_MASK_E2(T_MASK_E2(__VA_ARGS__))))
-#define T_MASK_E2(...)     __VA_ARGS__
-#define T_MASK_STEP(a, ...) \
-  T_FLAG_FIND(a) __VA_OPT__(| T_MASK_AGAIN T_MASK_HOLD (__VA_ARGS__))
-#define T_MASK_AGAIN() T_MASK_STEP
-#define T_MASK(...) (T_MASK_EXPAND(T_MASK_STEP(__VA_ARGS__)))
-
-static_assert(T_MASK(kTypeObject) == T_FLAG_FIND(kTypeObject));
-
-#define is_non_numeric(v)    ((1u << vtype(v)) & T_NON_NUMERIC_MASK)
-#define is_object_type(v)    ((1u << vtype(v)) & T_OBJECT_MASK)
-#define is_special_object(v) ((1u << vtype(v)) & T_SPECIAL_OBJECT_MASK)
-#define is_clone_identity(v) ((1u << vtype(v)) & T_CLONE_IDENTITY_MASK)
-
-static constexpr uint32_t T_SPECIAL_OBJECT_MASK =
-  T_MASK(kTypeObject, kTypeArray);
-
-static constexpr uint32_t T_BOXABLE_PRIMITIVE_MASK =
-  T_MASK(kTypeString, kTypeNumber, kTypeBool, kTypeBigInt, kTypeSymbol);
-
-static constexpr uint32_t T_CLONE_IDENTITY_MASK =
-  T_MASK(kTypeUndefined, kTypeNull, kTypeBool, kTypeNumber, kTypeBigInt, kTypeString);
-
-static constexpr uint32_t T_NEEDS_PROTO_FALLBACK =
-  T_MASK(kTypeFunction, kTypeArray, kTypePromise, kTypeGenerator);
-
-static constexpr uint32_t T_OBJECT_MASK =
-  T_MASK(kTypeObject, kTypeArray, kTypeFunction, kTypePromise, kTypeGenerator);
-
-static constexpr uint32_t T_NON_NUMERIC_MASK =
-  T_MASK(kTypeString, kTypeArray, kTypeFunction, kTypeBuiltin, kTypeObject, kTypeGenerator);
-  
-static constexpr uint32_t T_TYPEOF_OBJECT_MASK =
-  T_MASK(kTypeNull, kTypeObject, kTypeArray, kTypePromise, kTypeGenerator);
-  
-static constexpr uint32_t T_LITERAL_PROTO_MASK =
-  T_MASK(kTypeNull, kTypeObject, kTypeArray, kTypeFunction);
-
-static_assert(
-  T_NON_NUMERIC_MASK == (
-    T_FLAG_FIND(kTypeString)   |
-    T_FLAG_FIND(kTypeArray)    |
-    T_FLAG_FIND(kTypeFunction) |
-    T_FLAG_FIND(kTypeBuiltin)  |
-    T_FLAG_FIND(kTypeObject)   |
-    T_FLAG_FIND(kTypeGenerator)),
-  "T_MASK variadic expansion"
-);
-
 enum: ant_value_t {
   T_EMPTY              = Ant_SentinelTag("EMPT"),
-  SV_LITERAL_CHILD_TAG = ANT_SENTINEL_TAG | (0x517ULL << 32),
   SV_JIT_BAILOUT       = Ant_SentinelTag("BAIL"),
   SV_JIT_AWAIT_PARKED  = Ant_SentinelTag("PARK"),
-  SV_AITER_ARRAY_TAG   = Ant_SentinelTag("AIAR"),
-  SV_AITER_AWAIT_MARK  = Ant_SentinelTag("AIAW"),
-  SV_AITER_STEP_MARK   = Ant_SentinelTag("AIST"),
   SV_AITER_CLOSE_SKIP  = Ant_SentinelTag("AICS"),
+  SV_YS_SYNC_AWAIT     = Ant_SentinelTag("YSSA"),
   PROMISE_ALL_ELEMENT  = Ant_SentinelTag("PALL"),
   PROMISE_AWAIT_DEFER  = Ant_SentinelTag("PDEF"),
+  SV_LITERAL_CHILD_TAG = ANT_SENTINEL_TAG | (0x517ULL << 32),
 };
 
 static constexpr ant_value_t SV_LITERAL_CHILD_MASK = ~(ant_value_t)UINT32_MAX;
@@ -453,6 +402,18 @@ ant_value_t do_string_num_concat(ant_t *js, ant_value_t str, ant_value_t num, bo
 ant_value_t js_to_primitive(ant_t *js, ant_value_t value, int hint);
 ant_value_t js_to_property_key(ant_t *js, ant_value_t value);
 ant_value_t js_get_then_property(ant_t *js, ant_value_t value);
+
+static inline ant_absent_key_cache_t *js_then_absent_entry(ant_t *js, const ant_shape_t *shape) {
+  uint64_t hash = ant_hash_mix((uintptr_t)shape ^ ant_hash_secret[0], ant_hash_secret[1]);
+  return &js->runtime_cache.then_absent[hash & (ANT_THEN_ABSENT_SIZE - 1)];
+}
+
+static inline bool js_then_absent_hit(ant_t *js, const ant_object_t *obj) {
+  const ant_absent_key_cache_t *cache = js_then_absent_entry(js, obj->shape);
+  if (!obj->shape || cache->shape != obj->shape) return false;
+  if (cache->by_protector) return ant_protector_intact(js, ANT_PROTECTOR_OBJECT_THEN);
+  return cache->ic_epoch == js->ic.epoch && cache->proto == ant_object_proto(obj);
+}
 
 typedef struct {
   ant_shape_t *shape;

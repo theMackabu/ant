@@ -2065,10 +2065,11 @@ ant_value_t sv_execute_frame(sv_vm_t *vm, sv_func_t *func, ant_value_t this, ant
   
   if (resuming) {
     bool yield_star_resume = ip && (
-      *ip == OP_YIELD_STAR_NEXT   ||
-      *ip == OP_YIELD_STAR_THROW  ||
-      *ip == OP_YIELD_STAR_RETURN ||
-      *ip == OP_YIELD_STAR_ASYNC_CALL
+      *ip == OP_YIELD_STAR_NEXT       ||
+      *ip == OP_YIELD_STAR_THROW      ||
+      *ip == OP_YIELD_STAR_RETURN     ||
+      *ip == OP_YIELD_STAR_ASYNC_CALL ||
+      *ip == OP_YIELD_STAR_ASYNC_RESULT
     );
     
     if (!yield_star_resume) {

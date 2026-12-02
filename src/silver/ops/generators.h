@@ -3,7 +3,7 @@
 #include "ant.h"
 #include "errors.h"
 #include "gc/roots.h"
-#include "silver/call.h"
+#include "silver/vm.h"
 #include "silver/engine.h"
 #include "iteration.h"
 #include "modules/generator.h"
@@ -267,6 +267,27 @@ static inline ant_value_t sv_yield_star_return(
   GC_ROOT_RESTORE(js, value_mark);
   
   return result;
+}
+
+static inline __attribute__((noinline)) ant_value_t sv_yield_star_close_rejected(
+  sv_vm_t *vm, ant_t *js, ant_value_t *lp, uint16_t base, ant_value_t thrown
+) {
+  ant_value_t value = Ant_Value_Undefined;
+  bool done = false;
+  bool raw = false;
+
+  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_PIN(js, thrown);
+  lp[base + SV_YS_STATE] = Ant_Value_False;
+
+  ant_value_t status = sv_yield_star_return(vm, js, lp, base, Ant_Value_Undefined, &value, &done, &raw);
+  if (is_err(status) && !js_terminating_error(js, status)) {
+    js_take_thrown(js, status);
+    status = Ant_Value_Undefined;
+  }
+
+  GC_ROOT_RESTORE(js, root_mark);
+  return status;
 }
 
 static inline ant_value_t sv_yield_star_init(sv_vm_t *vm, ant_t *js, ant_value_t *lp, uint16_t base) {

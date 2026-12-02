@@ -4388,6 +4388,7 @@ static ant_value_t stream_settle_callback(
     return Ant_Value_Undefined;
   }
 
+  result = js_promise_adopt_thenable(js, result);
   if (vtype(result) != kTypePromise) {
     stream_call_callback(js, callback, &error, fixed ? 1 : 0);
     return Ant_Value_Undefined;

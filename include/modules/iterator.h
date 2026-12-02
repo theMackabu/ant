@@ -51,6 +51,7 @@ bool js_iter_is_array_values(ant_value_t iterator, ant_value_t next, ant_value_t
 ant_value_t js_iter_result(ant_t *js, bool has_value, ant_value_t value);
 ant_value_t js_array_iterator_at(ant_t *js, ant_value_t array, uint32_t index);
 ant_value_t js_string_iterator_at(ant_t *js, ant_value_t str, uint32_t offset);
+ant_value_t js_get_async_iterator(ant_t *js, ant_value_t iterable);
 
 ant_value_t Ant_Iterator_CreateResult(ant_t *js, ant_value_t value, bool done);
 ant_value_t Ant_Iterator_ToList(ant_t *js, ant_value_t iterable, const char *not_iterable);

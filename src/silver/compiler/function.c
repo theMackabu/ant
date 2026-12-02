@@ -181,6 +181,7 @@ static bool sv_func_compute_fusable_leaf(sv_func_t *func) {
       case OP_UNWIND_JMP:
       case OP_AWAIT:
       case OP_AWAIT_ITER_NEXT:
+      case OP_AWAIT_ITER_RESULT:
       case OP_FOR_AWAIT_OF:
       case OP_YIELD:
       case OP_ASYNC_YIELD:

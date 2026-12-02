@@ -1,5 +1,6 @@
 #pragma once
 
+#include "masks.h"
 #include "ant/base.h"
 
 typedef enum: uint8_t {
@@ -23,5 +24,12 @@ void js_process_promise_thenable_job(ant_t *js, ant_value_t promise, ant_value_t
 void Ant_Promise_Observe(ant_t *js, ant_value_t promise, ant_value_t on_fulfilled, ant_value_t on_rejected);
 
 ant_value_t js_promise_assimilate_awaitable(ant_t *js, ant_value_t value);
+ant_value_t js_promise_adopt_thenable_slow(ant_t *js, ant_value_t value);
 ant_value_t js_promise_then(ant_t *js, ant_value_t promise, ant_value_t on_fulfilled, ant_value_t on_rejected);
 js_promise_settlement_t js_promise_get_settlement(ant_t *js, ant_value_t promise,  ant_value_t *value_out);
+
+static inline ant_value_t js_promise_adopt_thenable(ant_t *js, ant_value_t value) {
+  if (vtype(value) == kTypePromise) return value;
+  if (!is_object_type(value) && vtype(value) != kTypeBuiltin) return value;
+  return js_promise_adopt_thenable_slow(js, value);
+}

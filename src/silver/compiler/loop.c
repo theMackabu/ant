@@ -357,7 +357,10 @@ static void compile_for_each(sv_compiler_t *c, sv_ast_t *node, bool is_for_of) {
 
   if (is_for_of) {
     if (is_for_await) {
-      emit_op(c, OP_AWAIT_ITER_NEXT);
+      int settled = emit_jump(c, OP_AWAIT_ITER_NEXT);
+      emit_op(c, OP_AWAIT);
+      emit_op(c, OP_AWAIT_ITER_RESULT);
+      patch_jump(c, settled);
     } else {
       emit_op(c, OP_ITER_NEXT);
       emit(c, iter_hint);

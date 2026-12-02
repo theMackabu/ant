@@ -1612,27 +1612,19 @@ L_ITER_CLOSE_CHECK: {
   NEXT(OP_ITER_CLOSE_CHECK);
 }
 
-L_AWAIT_ITER_NEXT:  {
+L_AWAIT_ITER_NEXT: {
   frame->ip = ip;
-  bool inline_await = sv_async_inline_at(vm, vm->fp);
-  if (inline_await) {
-    ant_value_t ensured = sv_async_inline_ensure_coro(vm, js);
-    if (is_err(ensured)) VM_THROW(ensured);
-  }
-  sv_await_result_t await_result = sv_op_await_iter_next(vm, js);
-  if (await_result.state == SV_AWAIT_ERROR) VM_THROW(await_result.value);
-  if (await_result.state == SV_AWAIT_SUSPENDED) {
-    if (inline_await) {
-      ant_value_t promise = sv_async_inline_settle(vm, js, Ant_Value_Undefined, false, true);
-      if (vm->fp < entry_fp) VM_LEAVE(promise);
-      VM_RELOAD_FRAME();
-      ip = frame->ip;
-      vm->stack[vm->sp++] = promise;
-      DISPATCH();
-    }
-    VM_LEAVE(Ant_Value_Undefined);
-  }
-  NEXT(OP_AWAIT_ITER_NEXT);
+  ant_value_t settled = sv_op_await_iter_next(vm, js);
+  VM_CHECK(settled);
+  ip += sv_op_size[OP_AWAIT_ITER_NEXT];
+  if (settled == Ant_Value_True) ip += sv_get_i32(ip - 4);
+  DISPATCH();
+}
+
+L_AWAIT_ITER_RESULT: {
+  frame->ip = ip;
+  VM_CHECK(sv_op_await_iter_result(vm, js));
+  NEXT(OP_AWAIT_ITER_RESULT);
 }
 
 L_DESTRUCTURE_INIT: {
@@ -1724,6 +1716,7 @@ L_ASYNC_YIELD: {
   ant_value_t yielded = vm->stack[vm->sp - 1];
   coroutine_t *coro = js->active_async_coro;
   if (!coro || !coro->is_generator || !sv_await_type_is_primitive(vtype(yielded))) goto L_AWAIT;
+  if (ip[sv_op_size[OP_ASYNC_YIELD]] != OP_YIELD) NEXT(OP_ASYNC_YIELD);
   vm->sp--;
   coro->yield_tick = true;
   SUSPEND_YIELD(ip + sv_op_size[OP_ASYNC_YIELD] + sv_op_size[OP_YIELD], yielded);
@@ -1758,11 +1751,27 @@ L_YIELD_STAR_ASYNC_CALL: {
 }
 
 L_YIELD_STAR_ASYNC_RESULT: {
+  uint16_t base = sv_get_u16(ip + 1);
+  bool sync_await = lp[base + SV_YS_STATE] == SV_YS_SYNC_AWAIT;
+  
+  sv_resume_kind_t resume_kind = suspended_resume_kind;
+  suspended_resume_kind = SV_RESUME_NEXT;
   frame->ip = ip;
-  sv_ys_step_t step = sv_yield_star_async_result(vm, js, lp, sv_get_u16(ip + 1));
+
+  if (resume_kind == SV_RESUME_THROW) {
+    ant_value_t thrown = vm->stack[--vm->sp];
+    if (sync_await) VM_CHECK(sv_yield_star_close_rejected(vm, js, lp, base, thrown));
+    VM_THROW(js_throw(js, thrown));
+  }
+
+  if (resume_kind == SV_RESUME_RETURN) goto L_RETURN;
+  if (sync_await) NEXT(OP_YIELD_STAR_ASYNC_RESULT);
+  sv_ys_step_t step = sv_yield_star_async_result(vm, js, lp, base);
+  
   if (is_err(step.status)) VM_THROW(step.status);
   if (step.kind == SV_YS_STEP_SUSPEND) SUSPEND_YIELD(ip - SV_YS_ASYNC_RESUME_BACK, vm->stack[--vm->sp]);
   if (step.kind == SV_YS_STEP_RETURN) goto L_RETURN;
+  
   ip += SV_YS_ASYNC_DONE_SKIP;
   DISPATCH();
 }
@@ -1774,6 +1783,11 @@ L_YIELD_STAR_RETURN: {
   if (!coro || !coro->is_generator) VM_THROW(js_mkerr(js, "yield can only be used inside generator functions"));
 
   uint16_t base = sv_get_u16(ip + 1);
+  if (lp[base + SV_YS_STATE] == SV_YS_SYNC_AWAIT) {
+    lp[base + SV_YS_STATE] = Ant_Value_False;
+    SUSPEND_YIELD(ip, vm->stack[--vm->sp]);
+  }
+
   ant_value_t resume_value = vm->stack[--vm->sp];
   ant_value_t yielded = Ant_Value_Undefined;
 
@@ -1810,6 +1824,13 @@ L_YIELD_STAR_RETURN: {
     sv_yield_star_clear_state(js, lp, base);
     vm->stack[vm->sp++] = yielded;
     NEXT(*ip);
+  }
+
+  if (func->is_async && !sv_await_type_is_primitive(vtype(yielded))) {
+    lp[base + SV_YS_STATE] = SV_YS_SYNC_AWAIT;
+    vm->stack[vm->sp++] = yielded;
+    ip -= sv_op_size[OP_YIELD_STAR_ASYNC_RESULT] + sv_op_size[OP_AWAIT];
+    goto L_AWAIT;
   }
 
   coro->yield_raw = ys_raw;

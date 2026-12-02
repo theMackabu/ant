@@ -47,6 +47,8 @@ typedef struct {
   ant_shape_t *shape;
   ant_value_t proto;
   uint32_t ic_epoch;
+  bool by_protector;
+  uint8_t displaced;
 } ant_absent_key_cache_t;
 
 typedef struct {
@@ -55,8 +57,6 @@ typedef struct {
   uint32_t ic_epoch;
   uint32_t prop_count;
 } ant_for_in_cache_t;
-
-static constexpr uint32_t ANT_FOR_IN_CACHE_SIZE = 64;
 
 typedef struct {
   const char *name;
@@ -81,6 +81,10 @@ static constexpr int MAX_DENSE_INITIAL_CAP = 8;
 static constexpr uint32_t MAX_DENSE_PREALLOC_LEN = 65536;
 static constexpr uint32_t INTERN_INDEX_CACHE_SIZE = 1024;
 static constexpr uint32_t ANT_RUNTIME_WEB_COMPAT = 1u << 0;
+
+static constexpr uint32_t ANT_FOR_IN_CACHE_SIZE = 64;
+static constexpr uint32_t ANT_THEN_ABSENT_SIZE = 64;
+static constexpr uint8_t ANT_THEN_ABSENT_DISPLACE_AFTER = 16;
 
 static constexpr uint32_t INTERN_MEMO_SIZE = 64;
 static constexpr uint32_t CJS_BUILTIN_CACHE_SIZE = 8;
@@ -657,7 +661,7 @@ struct ant_isolate_t {
   struct {
     ant_with_unscopables_cache_t with_unscopables_absent;
     ant_to_primitive_cache_t to_primitive_absent;
-    ant_absent_key_cache_t then_absent[8];
+    ant_absent_key_cache_t then_absent[ANT_THEN_ABSENT_SIZE];
     ant_for_in_cache_t for_in[ANT_FOR_IN_CACHE_SIZE];
   } runtime_cache;
 

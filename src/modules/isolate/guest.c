@@ -12,7 +12,8 @@
 #include "interrupt.h"
 #include "realm.h"
 #include "runtime.h"
-#include "silver/call.h"
+#include "silver/vm.h"
+#include "silver/engine.h"
 #include "modules/vm_interrupt.h"
 #include "isolate_internal.h"
 
@@ -411,19 +412,26 @@ static bool guest_finish_value(ant_t *js, ant_guest_t *g, guest_call_t *call, an
     return true;
   }
 
+  if (call->await_promise) value = js_promise_adopt_thenable(js, value);
+  
   if (call->await_promise && vtype(value) == kTypePromise) {
     GC_ROOT_SAVE(mark, js);
     GC_ROOT_PIN(js, value);
+    
     ant_value_t on_ok = js_heavy_mkfun_native(js, guest_promise_fulfilled, call, GUEST_CALL_NATIVE_TAG);
     GC_ROOT_PIN(js, on_ok);
+    
     ant_value_t on_err = js_heavy_mkfun_native(js, guest_promise_rejected, call, GUEST_CALL_NATIVE_TAG);
     GC_ROOT_PIN(js, on_err);
+    
     ant_value_t r = js_promise_then(js, value, on_ok, on_err);
     GC_ROOT_RESTORE(js, mark);
+    
     if (is_err(r)) {
       guest_call_throw(js, call, r);
       return true;
     }
+    
     return false;
   }
 

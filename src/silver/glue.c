@@ -559,7 +559,7 @@ ant_value_t jit_helper_for_of(
   ant_value_t iterable, ant_value_t *iter_buf
 ) {
   ant_value_t out[3];
-  ant_value_t status = sv_for_of_open(vm, js, iterable, out);
+  ant_value_t status = sv_iter_open(vm, js, iterable, out, false);
   if (is_err(status)) return status;
   
   iter_buf[0] = out[0];

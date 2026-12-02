@@ -8,7 +8,7 @@
 #include "internal.h"
 #include "descriptors.h"
 
-#include "silver/call.h"
+#include "silver/vm.h"
 #include "modules/iterator.h"
 #include "modules/assert.h"
 #include "streams/queue.h"
@@ -265,9 +265,9 @@ ant_value_t readable_stream_cancel(ant_t *js, ant_value_t stream_obj, ant_value_
   rs_default_controller_clear_algorithms(ctrl_obj);
   ant_value_t p = js_mkpromise(js);
 
-  if (is_err(result)) {
-    js_reject_promise(js, p, result);
-  } else if (vtype(result) == kTypePromise) {
+  result = js_promise_adopt_thenable(js, result);
+  if (is_err(result)) js_reject_promise(js, p, result);
+  else if (vtype(result) == kTypePromise) {
     ant_value_t res_fn = js_heavy_mkfun(js, rs_cancel_resolve, p);
     ant_value_t rej_fn = js_heavy_mkfun(js, rs_cancel_reject, p);
     Ant_Promise_Observe(js, result, res_fn, rej_fn);
@@ -316,14 +316,14 @@ void rs_default_controller_call_pull_if_needed(ant_t *js, ant_value_t controller
     ant_value_t args[1] = { controller_obj };
     ant_value_t result = sv_vm_call(js->vm, js, pull_fn, Ant_Value_Undefined, args, 1, NULL, Ant_Value_Undefined);
 
+    result = js_promise_adopt_thenable(js, result);
     if (vtype(result) == kTypePromise) {
       ant_value_t resolve_fn = js_heavy_mkfun(js, rs_pull_resolve_handler, controller_obj);
       ant_value_t reject_fn = js_heavy_mkfun(js, rs_pull_reject_handler, controller_obj);
       Ant_Promise_Observe(js, result, resolve_fn, reject_fn);
     } else if (is_err(result)) {
       ant_value_t err = js_take_thrown(js, result);
-      if (stream->state == RS_STATE_READABLE)
-        readable_stream_error(js, stream_obj, err);
+      if (stream->state == RS_STATE_READABLE) readable_stream_error(js, stream_obj, err);
     } else {
       ant_value_t resolved = js_mkpromise(js);
       js_resolve_promise(js, resolved, Ant_Value_Undefined);
@@ -889,6 +889,7 @@ static ant_value_t js_rs_ctor(ant_params_t) {
     ant_value_t start_result = sv_vm_call(js->vm, js, start_fn, underlying_source, start_args, 1, NULL, Ant_Value_Undefined);
     if (is_err(start_result)) return start_result;
 
+    start_result = js_promise_adopt_thenable(js, start_result);
     if (vtype(start_result) == kTypePromise) {
       ant_value_t resolve_fn = js_heavy_mkfun(js, rs_start_resolve_handler, ctrl_obj);
       ant_value_t reject_fn = js_heavy_mkfun(js, rs_start_reject_handler, ctrl_obj);
@@ -936,6 +937,134 @@ ant_value_t rs_create_stream(ant_t *js, ant_value_t pull_fn, ant_value_t cancel_
   Ant_Promise_Observe(js, resolved, res_fn, rej_fn);
 
   return obj;
+}
+
+static ant_value_t rs_from_promise(ant_t *js, ant_value_t value) {
+  value = js_promise_adopt_thenable(js, value);
+  if (vtype(value) == kTypePromise || is_err(value)) return value;
+
+  ant_value_t promise = js_mkpromise(js);
+  if (!is_err(promise)) js_resolve_promise(js, promise, value);
+  return promise;
+}
+
+static ant_value_t rs_from_on_step(ant_params_t) {
+  ant_value_t ctrl_obj = js_get_slot(call_func, SLOT_DATA);
+  ant_value_t result = nargs > 0 ? args[0] : Ant_Value_Undefined;
+  
+  if (!is_object_type(result))
+    return js_mkerr_typed(js, JS_ERR_TYPE, "Iterator result is not an object");
+
+  ant_value_t done = js_getprop_fallback(js, result, "done");
+  if (is_err(done)) return done;
+
+  if (js_truthy(js, done)) {
+    rs_controller_close(js, ctrl_obj);
+    return Ant_Value_Undefined;
+  }
+
+  ant_value_t value = js_getprop_fallback(js, result, "value");
+  if (is_err(value)) return value;
+
+  ant_value_t enqueued = rs_controller_enqueue(js, ctrl_obj, value);
+  return is_err(enqueued) ? enqueued : Ant_Value_Undefined;
+}
+
+static ant_value_t rs_from_on_return(ant_params_t) {
+  if (nargs < 1 || !is_object_type(args[0]))
+    return js_mkerr_typed(js, JS_ERR_TYPE, "Iterator result is not an object");
+  return Ant_Value_Undefined;
+}
+
+static ant_value_t rs_from_pull(ant_params_t) {
+  ant_value_t record = js_get_slot(call_func, SLOT_DATA);
+  ant_value_t iterator = js_get_slot(record, SLOT_DATA);
+  ant_value_t next_fn = js_get_slot(record, SLOT_AUX);
+  ant_value_t ctrl_obj = nargs > 0 ? args[0] : Ant_Value_Undefined;
+
+  if (!is_callable(next_fn))
+    return js_mkerr_typed(js, JS_ERR_TYPE, "iterator.next is not a function");
+
+  GC_ROOT_SAVE(root_mark, js);
+  ant_value_t result = sv_vm_call(js->vm, js, next_fn, iterator, NULL, 0, NULL, Ant_Value_Undefined);
+  GC_ROOT_PIN(js, result);
+
+  ant_value_t promise = is_err(result) ? result : rs_from_promise(js, result);
+  GC_ROOT_PIN(js, promise);
+  
+  if (!is_err(promise)) {
+    ant_value_t on_step = js_heavy_mkfun(js, rs_from_on_step, ctrl_obj);
+    GC_ROOT_PIN(js, on_step);
+    promise = js_promise_then(js, promise, on_step, Ant_Value_Undefined);
+  }
+
+  GC_ROOT_RESTORE(js, root_mark);
+  return promise;
+}
+
+static ant_value_t rs_from_cancel(ant_params_t) {
+  ant_value_t record = js_get_slot(call_func, SLOT_DATA);
+  ant_value_t iterator = js_get_slot(record, SLOT_DATA);
+  ant_value_t reason = nargs > 0 ? args[0] : Ant_Value_Undefined;
+
+  ant_value_t return_fn = js_getprop_fallback(js, iterator, "return");
+  if (is_err(return_fn)) return return_fn;
+  if (vtype(return_fn) == kTypeUndefined || vtype(return_fn) == kTypeNull) return Ant_Value_Undefined;
+  if (!is_callable(return_fn)) return js_mkerr_typed(js, JS_ERR_TYPE, "iterator.return is not a function");
+
+  GC_ROOT_SAVE(root_mark, js);
+  ant_value_t result = sv_vm_call(js->vm, js, return_fn, iterator, &reason, 1, NULL, Ant_Value_Undefined);
+  GC_ROOT_PIN(js, result);
+
+  ant_value_t promise = is_err(result) ? result : rs_from_promise(js, result);
+  GC_ROOT_PIN(js, promise);
+  
+  if (!is_err(promise)) {
+    ant_value_t on_return = js_heavy_mkfun(js, rs_from_on_return, Ant_Value_Undefined);
+    GC_ROOT_PIN(js, on_return);
+    promise = js_promise_then(js, promise, on_return, Ant_Value_Undefined);
+  }
+
+  GC_ROOT_RESTORE(js, root_mark);
+  return promise;
+}
+
+static ant_value_t js_rs_from(ant_params_t) {
+  ant_value_t iterable = nargs > 0 ? args[0] : Ant_Value_Undefined;
+  if (!is_object_type(iterable) && vtype(iterable) != kTypeString)
+    return js_mkerr_typed(js, JS_ERR_TYPE, "ReadableStream.from requires an iterable or async iterable");
+
+  GC_ROOT_SAVE(root_mark, js);
+  ant_value_t iterator = js_get_async_iterator(js, iterable);
+  GC_ROOT_PIN(js, iterator);
+  
+  if (is_err(iterator)) {
+    GC_ROOT_RESTORE(js, root_mark);
+    return iterator;
+  }
+
+  ant_value_t next_fn = js_getprop_fallback(js, iterator, "next");
+  GC_ROOT_PIN(js, next_fn);
+  
+  if (is_err(next_fn)) {
+    GC_ROOT_RESTORE(js, root_mark);
+    return next_fn;
+  }
+
+  ant_value_t record = Ant_Object_CreateBare(js);
+  GC_ROOT_PIN(js, record);
+  js_set_slot_wb(js, record, SLOT_DATA, iterator);
+  js_set_slot_wb(js, record, SLOT_AUX, next_fn);
+
+  ant_value_t pull_fn = js_heavy_mkfun(js, rs_from_pull, record);
+  GC_ROOT_PIN(js, pull_fn);
+  ant_value_t cancel_fn = js_heavy_mkfun(js, rs_from_cancel, record);
+  GC_ROOT_PIN(js, cancel_fn);
+
+  ant_value_t stream = rs_create_stream(js, pull_fn, cancel_fn, 0);
+  GC_ROOT_RESTORE(js, root_mark);
+  
+  return stream;
 }
 
 static ant_value_t js_rs_controller_ctor(ant_params_t) {
@@ -992,6 +1121,7 @@ void init_readable_stream_module(ant_t *js) {
   js_set_tostringtag(js, js->builtins.rs_proto, js_mkstr(js, "ReadableStream", 14));
 
   ant_value_t rs_ctor = Ant_Function_CreateIntrinsicConstructor(js, js_rs_ctor, js->builtins.rs_proto, "ReadableStream", 0);
+  defmethod(js, js_as_obj(rs_ctor), "from", 4, Ant_Function_CreateWithArity(js_rs_from, 1));
   js_set(js, g, "ReadableStream", rs_ctor);
   js_set_descriptor(js, g, "ReadableStream", 14, JS_DESC_W | JS_DESC_C);
 }

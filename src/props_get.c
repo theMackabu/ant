@@ -7,11 +7,12 @@
 #include "convert.h"
 #include "props.h"
 #include "proto.h"
+#include "arguments.h"
 #include "stringify.h"
 #include "protectors.h"
 #include "esm/import.h"
-#include "silver/call.h"
-#include "arguments.h"
+#include "silver/vm.h"
+#include "silver/engine.h"
 #include "modules/proxy.h"
 
 const char *index_key_find(ant_t *js, uint32_t idx, char *buf, size_t *len) {
@@ -286,31 +287,49 @@ void js_get_cache_release(ant_get_cache_t *cache) {
   *cache = (ant_get_cache_t){0};
 }
 
-ant_value_t js_get_then_property(ant_t *js, ant_value_t value) {
-  uint8_t type = vtype(value);
-  ant_object_t *obj = type == kTypeObject || type == kTypeArray ? js_obj_ptr(js_as_obj(value)) : NULL;
-  if (!obj || obj->flags.is_exotic) return js_getprop_fallback(js, value, "then");
-  
-  if (type == kTypeObject && obj->shape && ant_object_proto(obj) == js->sym.object_proto && ant_protector_intact(js, ANT_PROTECTOR_OBJECT_THEN)) {
-    ant_object_t *object_proto = js_obj_ptr(js->sym.object_proto);
-    if (object_proto && !is_object_type(ant_object_proto(object_proto)) && ant_shape_lookup_interned(obj->shape, js->intern.then) < 0)
-      return Ant_Value_Undefined;
-  }
-  
-  ant_absent_key_cache_t *cache = &js->runtime_cache.then_absent[((uintptr_t)obj->shape >> 6) & 7];
-  if (cache->ic_epoch == js->ic.epoch && cache->shape == obj->shape && cache->proto == ant_object_proto(obj) && obj->shape)
-    return Ant_Value_Undefined;
-  
-  ant_value_t then = js_getprop_fallback(js, value, "then");
-  if (!is_undefined(then) || !obj->shape || lkp_proto(js, value, "then", 4).obj) return then;
-  if (!js_guard_proto_chain_absence(js, obj)) return then;
-  
+static void then_absent_store(ant_t *js, ant_object_t *obj, bool by_protector) {
+  if (!by_protector && !js_guard_proto_chain_absence(js, obj)) return;
+  ant_absent_key_cache_t *cache = js_then_absent_entry(js, obj->shape);
+
   ant_shape_retain(obj->shape);
   if (cache->shape) ant_shape_release(cache->shape);
+  
   cache->shape = obj->shape;
   cache->proto = ant_object_proto(obj);
   cache->ic_epoch = js->ic.epoch;
+  cache->by_protector = by_protector;
+  cache->displaced = 0;
+}
+
+static bool then_absent_by_protector(ant_t *js, uint8_t type, const ant_object_t *obj) {
+  if (type != kTypeObject || !obj->shape) return false;
+  if (ant_object_proto(obj) != js->sym.object_proto) return false;
+  if (!ant_protector_intact(js, ANT_PROTECTOR_OBJECT_THEN)) return false;
+
+  const ant_object_t *object_proto = js_obj_ptr(js->sym.object_proto);
+  if (!object_proto || is_object_type(ant_object_proto(object_proto))) return false;
+
+  return ant_shape_lookup_interned(obj->shape, js->intern.then) < 0;
+}
+
+ant_value_t js_get_then_property(ant_t *js, ant_value_t value) {
+  uint8_t type = vtype(value);
+  ant_object_t *obj = type == kTypeObject || type == kTypeArray ? js_obj_ptr(js_as_obj(value)) : NULL;
   
+  if (!obj || obj->flags.is_exotic) return js_getprop_fallback(js, value, "then");
+  if (js_then_absent_hit(js, obj)) return Ant_Value_Undefined;
+  
+  if (then_absent_by_protector(js, type, obj)) {
+    ant_absent_key_cache_t *cache = js_then_absent_entry(js, obj->shape);
+    bool occupied = cache->by_protector && cache->shape;
+    if (!occupied || ++cache->displaced >= ANT_THEN_ABSENT_DISPLACE_AFTER) then_absent_store(js, obj, true);
+    return Ant_Value_Undefined;
+  }
+  
+  ant_value_t then = js_getprop_fallback(js, value, "then");
+  if (!is_undefined(then) || !obj->shape || lkp_proto(js, value, "then", 4).obj) return then;
+  
+  then_absent_store(js, obj, false);
   return then;
 }
 

@@ -223,6 +223,7 @@ static inline ant_value_t js_get_thenable_then(ant_t *js, ant_value_t value) {
     js_get_slot(value, SLOT_PROTO) == js->sym.promise_proto
   ) return js->sym.promise_then;
 
+  if (vtype(value) == kTypeObject && js_then_absent_hit(js, js_obj_ptr(js_as_obj(value)))) return Ant_Value_Undefined;
   return js_get_then_property(js, value);
 }
 
@@ -261,6 +262,29 @@ ant_value_t js_promise_assimilate_awaitable(ant_t *js, ant_value_t value) {
   js_resolve_promise(js, promise, value);
   GC_ROOT_RESTORE(js, root_mark);
 
+  return promise;
+}
+
+ant_value_t js_promise_adopt_thenable_slow(ant_t *js, ant_value_t value) {
+  ant_value_t then_fn = js_get_then_property(js, value);
+  if (!is_err(then_fn) && !is_callable(then_fn)) return value;
+
+  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_PIN(js, value);
+  GC_ROOT_PIN(js, then_fn);
+
+  ant_value_t promise = js_mkpromise(js);
+  GC_ROOT_PIN(js, promise);
+  if (is_err(promise)) {
+    GC_ROOT_RESTORE(js, root_mark);
+    return promise;
+  }
+
+  if (is_err(then_fn)) js_reject_promise(js, promise, then_fn);
+  else if (!queue_promise_thenable_job(js, promise, value, then_fn))
+    js_reject_promise(js, promise, js_mkerr(js, "out of memory queuing Promise job"));
+
+  GC_ROOT_RESTORE(js, root_mark);
   return promise;
 }
 

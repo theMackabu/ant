@@ -41,7 +41,7 @@ extern char **environ;
 #include "modules/cron.h"
 #include "modules/date.h"
 #include "modules/process.h"
-#include "silver/call.h"
+#include "silver/vm.h"
 
 #ifdef ANT_HAVE_TEMPORAL
 #include "temporal/temporal_internal.h"
@@ -926,19 +926,21 @@ handler_failed:
     return;
   }
 
+  result = js_promise_adopt_thenable(js, result);
   if (vtype(result) == kTypePromise) {
     if (!job->stopped && !job->closing) {
       const uint64_t keepalive_interval = UINT64_C(24) * 60 * 60 * 1000;
-      uv_timer_start(
-        &job->timer, cron_timer_callback, keepalive_interval, keepalive_interval
-      );
+      uv_timer_start(&job->timer, cron_timer_callback, keepalive_interval, keepalive_interval);
     }
+    
     ant_value_t state = Ant_Object_CreateBare(js);
     js_set_slot(state, SLOT_DATA, job->object);
     js_set_slot(state, SLOT_AUX, result);
+    
     ant_value_t fulfilled = js_heavy_mkfun(js, cron_handler_fulfilled, state);
     ant_value_t rejected = js_heavy_mkfun(js, cron_handler_rejected, state);
     ant_value_t continuation = js_promise_then(js, result, fulfilled, rejected);
+    
     if (is_err(continuation)) { result = continuation; goto handler_failed; }
     promise_mark_handled(continuation);
   } else {
@@ -2598,24 +2600,28 @@ int cron_run_scheduled_export(
   js_set(js, controller, "cron", js_mkstr(js, expression, strlen(expression)));
   js_set(js, controller, "type", js_mkstr(js, "scheduled", 9));
   js_set(js, controller, "scheduledTime", Ant_Value_FromNumber((double)scheduled_time));
+  
   ant_value_t result = sv_vm_call(
-    js->vm, js, handler, default_export, &controller, 1, NULL, Ant_Value_Undefined
+    js->vm, js, handler, default_export, 
+    &controller, 1, NULL, Ant_Value_Undefined
   );
+  
   if (is_err(result) || Ant_Exception_Pending(js)) {
     if (Ant_Exception_Pending(js)) print_uncaught_throw(js);
     else print_error_value(js, result, Ant_Value_Undefined, NULL);
     return EXIT_FAILURE;
   }
+  
+  result = js_promise_adopt_thenable(js, result);
   if (vtype(result) == kTypePromise) {
     ant_value_t settled = Ant_Value_Undefined;
-    js_reactor_await_status_t status = js_reactor_blocking_await_promise(
-      js, result, &settled, NULL, NULL
-    );
+    js_reactor_await_status_t status = js_reactor_blocking_await_promise(js, result, &settled, NULL, NULL);
     if (status == JS_REACTOR_AWAIT_FULFILLED) return EXIT_SUCCESS;
     if (status == JS_REACTOR_AWAIT_REJECTED)
       print_error_value(js, settled, Ant_Value_Undefined, "Uncaught (in promise) ");
     else fprintf(stderr, "Cron scheduled() promise could not be awaited\n");
     return EXIT_FAILURE;
   }
+  
   return EXIT_SUCCESS;
 }

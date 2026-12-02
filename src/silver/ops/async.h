@@ -24,6 +24,11 @@ static inline bool sv_await_type_is_primitive(ant_value_type_t type) {
     ((T_FLAG_FIND(type) & T_BOXABLE_PRIMITIVE_MASK) != 0);
 }
 
+static inline ant_value_t sv_adopt_thenable(ant_t *js, ant_value_t value) {
+  if (vtype(value) == kTypeObject && js_then_absent_hit(js, js_obj_ptr(js_as_obj(value)))) return value;
+  return js_promise_adopt_thenable(js, value);
+}
+
 static inline void sv_async_link_activation(ant_t *js, coroutine_t *coro) {
   if (!js || !coro) return;
   coro->active_parent = js->active_async_coro;

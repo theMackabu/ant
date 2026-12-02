@@ -4,13 +4,14 @@
 #include <string.h>
 
 #include "ant.h"
+#include "list.h"
 #include "cfunc.h"
-#include "descriptors.h"
 #include "errors.h"
 #include "internal.h"
-#include "list.h"
-#include "silver/call.h"
+#include "descriptors.h"
 #include "gc/modules.h"
+#include "silver/vm.h"
+#include "silver/engine.h"
 #include "modules/isolate.h"
 #include "isolate_internal.h"
 
@@ -392,7 +393,9 @@ void guest_host_run_callback(ant_t *js, ant_guest_t *g, guest_host_call_t *call)
   if (!is_err(result)) result = sv_vm_call(js->vm, js, fn, Ant_Value_Undefined, argv, (int)call->argc, NULL, Ant_Value_Undefined);
   free(argv);
 
+  result = js_promise_adopt_thenable(js, result);
   bool waiting = false;
+  
   if (is_err(result)) isolate_host_call_error(js, call, result);
   else if (vtype(result) == kTypePromise) waiting = isolate_host_await(js, g, call, result);
   else isolate_host_call_value(js, call, result);

@@ -373,6 +373,10 @@ static __attribute__((noinline)) void compile_return(sv_compiler_t *c, sv_ast_t 
       emit_derived_return_check(c);
       emit_return_from_stack(c);
     }
+  } else if (ast_right(node) && c->is_async_generator) {
+    compile_expr(c, ast_right(node));
+    emit_async_generator_await(c);
+    emit_return_from_stack(c);
   } else if (ast_right(node)) {
     compile_tail_return_expr(c, ast_right(node));
   } else {

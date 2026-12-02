@@ -132,11 +132,12 @@ static int jit_await_map_scan(const sv_func_t *func, const int *depth, sv_jit_aw
     if ((op == OP_TRY_PUSH || op == OP_TRY_PUSH_FINALLY) && open_count < SV_TRY_MAX)
       open[open_count++] = (uint32_t)(off + sz + sv_get_i32(func->code + off + 1));
     else if (op == OP_TRY_POP && open_count > 0) open_count--;
-    else if ((op == OP_AWAIT || op == OP_AWAIT_RETURN || op == OP_AWAIT_ITER_NEXT) && depth[off] >= 0) {
+    else if ((op == OP_AWAIT || op == OP_AWAIT_RETURN) && depth[off] >= 0) {
       bool in_try = false;
+      bool iter_step = off + sz < func->code_len && func->code[off + sz] == OP_AWAIT_ITER_RESULT;
       for (int i = 0; i < open_count && !in_try; i++) in_try = open[i] > (uint32_t)off;
       if (map) map->sites[sites] = (sv_jit_await_site_t){
-        .bc_off = (uint32_t)off, .resumable = op == OP_AWAIT, .in_try = in_try,
+        .bc_off = (uint32_t)off, .resumable = op == OP_AWAIT && !iter_step, .in_try = in_try,
       };
       sites++;
     }

@@ -230,7 +230,8 @@ OP_DEF(  ITER_NEXT,         2,   3,   5, u8)        /* advance iterator (u8 hint
 OP_DEF(  ITER_CLOSE,        2,   3,   0, u8)        /* close iterator; u8 suppresses close errors */
 OP_DEF(  ITER_CLOSE_ASYNC,  1,   3,   1, none)      /* close async iterator -> awaitable */
 OP_DEF(  ITER_CLOSE_CHECK,  1,   1,   0, none)      /* validate awaited async close result */
-OP_DEF(  AWAIT_ITER_NEXT,   1,   3,   5, none)      /* async iterator next -> iter next tag value done */
+OP_DEF(  AWAIT_ITER_NEXT,   5,   3,   5, label)     /* iter next tag -> value done + branch, or undef awaitable */
+OP_DEF(  AWAIT_ITER_RESULT, 1,   5,   5, none)      /* iter next tag undef awaited -> iter next tag value done */
 OP_DEF(  DESTRUCTURE_INIT,  1,   1,   3, none)      /* iterable -> iter next tag */
 OP_DEF(  DESTRUCTURE_NEXT,  1,   3,   4, none)      /* iter next tag -> iter next tag value|undef */
 OP_DEF(  DESTRUCTURE_REST,  1,   3,   4, none)      /* iter next tag -> iter next tag array */
@@ -473,7 +474,8 @@ OP_FLAG(RETURN                , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_INLINEABLE | SV
 OP_FLAG(RETURN_UNDEF          , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_INLINEABLE | SV_OPF_TERMINAL | SV_OPF_OPT_NATIVE | SV_OPF_OPT_INLINE_IN_TRY | SV_OPF_JIT_INLINE_AFTER_EFFECT)
 OP_FLAG(AWAIT_RETURN          , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_NEEDS_BAILOUT | SV_OPF_JIT_NEEDS_ARGS_BUF | SV_OPF_TERMINAL)
 OP_FLAG(AWAIT                 , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_NEEDS_BAILOUT | SV_OPF_JIT_NEEDS_ARGS_BUF)
-OP_FLAG(AWAIT_ITER_NEXT       , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_NEEDS_BAILOUT | SV_OPF_JIT_NEEDS_ARGS_BUF)
+OP_FLAG(AWAIT_ITER_NEXT       , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_NEEDS_BAILOUT | SV_OPF_JIT_NEEDS_ARGS_BUF | SV_OPF_OPT_NO_GENERIC)
+OP_FLAG(AWAIT_ITER_RESULT     , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_NEEDS_BAILOUT | SV_OPF_JIT_NEEDS_ARGS_BUF | SV_OPF_OPT_NO_GENERIC)
 OP_FLAG(CHECK_CTOR            , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_INLINEABLE | SV_OPF_JIT_INLINE_GUARD_RESTART)
 OP_FLAG(HALT                  , SV_OPF_JIT_ELIGIBLE | SV_OPF_TERMINAL)
 

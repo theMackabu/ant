@@ -305,7 +305,7 @@ ant_value_t sv_spread_into(sv_vm_t *vm, ant_t *js, ant_value_t arr, ant_value_t 
   GC_ROOT_PIN(js, state[0]);
   GC_ROOT_PIN(js, state[1]);
   
-  ant_value_t status = sv_for_of_open(vm, js, iterable, state);
+  ant_value_t status = sv_iter_open(vm, js, iterable, state, false);
   while (!is_err(status)) {
     ant_value_t value = Ant_Value_Undefined;
     bool done = true;
