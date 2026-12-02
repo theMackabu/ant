@@ -2,7 +2,7 @@
   "type": "module",
   "dependencies": {
     "esbuild": "^0.27.2",
-    "minimatch": "10.2.5"
+    "minimatch": "11.0.10"
   },
   "allowScripts": {
     "esbuild@0.27.2": true
