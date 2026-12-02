@@ -23,7 +23,7 @@
 #include <io.h>
 #include <direct.h>
 
-static inline char *compat_realpath(const char *path, char *resolved) {
+static inline char *compat_realpath_full(const char *path, char *resolved) {
   char *allocated = NULL;
   if (resolved == NULL) {
     resolved = malloc(MAX_PATH);
@@ -43,6 +43,63 @@ static inline char *compat_realpath(const char *path, char *resolved) {
   return resolved;
 }
 
+static inline char *compat_realpath_final(const char *path, char *resolved) {
+  int wide_len = MultiByteToWideChar(CP_ACP, 0, path, -1, NULL, 0);
+  if (wide_len <= 0) return NULL;
+
+  wchar_t *wide_path = malloc((size_t)wide_len * sizeof(wchar_t));
+  if (wide_path == NULL) return NULL;
+  MultiByteToWideChar(CP_ACP, 0, path, -1, wide_path, wide_len);
+
+  HANDLE handle = CreateFileW(
+    wide_path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL
+  );
+  free(wide_path);
+  if (handle == INVALID_HANDLE_VALUE) return NULL;
+
+  char *out = NULL;
+  wchar_t *final_path = NULL;
+  DWORD flags = FILE_NAME_NORMALIZED | VOLUME_NAME_DOS;
+  DWORD final_len = GetFinalPathNameByHandleW(handle, NULL, 0, flags);
+  if (final_len == 0) goto done;
+
+  final_path = malloc(((size_t)final_len + 1) * sizeof(wchar_t));
+  if (final_path == NULL) goto done;
+  DWORD written = GetFinalPathNameByHandleW(handle, final_path, final_len + 1, flags);
+  if (written == 0 || written > final_len) goto done;
+
+  wchar_t *start = final_path;
+  if (wcsncmp(start, L"\\\\?\\UNC\\", 8) == 0) {
+    start += 6;
+    *start = L'\\';
+  } else if (wcsncmp(start, L"\\\\?\\", 4) == 0) start += 4;
+
+  BOOL lossy = FALSE;
+  BOOL *lossy_out = GetACP() == CP_UTF8 ? NULL : &lossy;
+  int out_len = WideCharToMultiByte(CP_ACP, 0, start, -1, NULL, 0, NULL, lossy_out);
+  if (out_len <= 0 || lossy) goto done;
+
+  if (resolved != NULL) {
+    if (out_len > MAX_PATH) goto done;
+    out = resolved;
+  } else {
+    out = malloc((size_t)out_len);
+    if (out == NULL) goto done;
+  }
+  WideCharToMultiByte(CP_ACP, 0, start, -1, out, out_len, NULL, NULL);
+
+done:
+  free(final_path);
+  CloseHandle(handle);
+  return out;
+}
+
+static inline char *compat_realpath(const char *path, char *resolved) {
+  char *out = compat_realpath_final(path, resolved);
+  return out ? out : compat_realpath_full(path, resolved);
+}
+
 static inline time_t compat_timegm(struct tm *tm) { return _mkgmtime(tm); }
 static inline int compat_usleep(unsigned int us) { Sleep((us + 999) / 1000); return 0; }
 static inline unsigned int compat_sleep(unsigned int seconds) { Sleep(seconds * 1000); return 0; }
@@ -54,15 +111,16 @@ static inline unsigned int compat_sleep(unsigned int seconds) { Sleep(seconds * 
 #endif
 
 static inline int compat_gettimeofday(struct timeval *tv, void *tz) {
-  (void)tz;
   FILETIME ft;
   ULARGE_INTEGER ull;
   GetSystemTimeAsFileTime(&ft);
+  
   ull.LowPart = ft.dwLowDateTime;
   ull.HighPart = ft.dwHighDateTime;
   ull.QuadPart -= 116444736000000000ULL;
   tv->tv_sec = (long)(ull.QuadPart / 10000000);
   tv->tv_usec = (long)((ull.QuadPart % 10000000) / 10);
+  
   return 0;
 }
 #define gettimeofday compat_gettimeofday
