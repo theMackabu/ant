@@ -1717,7 +1717,9 @@ ant_value_t js_get_async_iterator(ant_t *js, ant_value_t iterable) {
 
   ant_value_t iterator = sv_vm_call(js->vm, js, iter_fn, iterable, NULL, 0, NULL, Ant_Value_Undefined);
   if (is_err(iterator)) return iterator;
-  if (!is_object_type(iterator)) return js_mkerr_typed(js, JS_ERR_TYPE, "Result of the iterator method is not an object");
+  
+  if (!is_object_type(iterator) && vtype(iterator) != kTypeBuiltin)
+    return js_mkerr_typed(js, JS_ERR_TYPE, "Result of the iterator method is not an object");
 
   return sync ? make_async_wrap_iter(js, iterator, WRAP_FROM_SYNC, Ant_Value_Undefined) : iterator;
 }

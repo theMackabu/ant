@@ -81,6 +81,7 @@ typedef struct {
 } stream_from_extra_t;
 
 typedef struct {
+  ant_get_cache_t read_cache;
   ant_offset_t head;
 } stream_iter_extra_t;
 
@@ -105,9 +106,10 @@ typedef struct {
   bool web_closed: 1;
   bool from_reading: 1;
   bool iter_has_error: 1;
-  bool iter_paused: 1;
+  bool iter_finished: 1;
   bool iter_detached: 1;
   bool iter_ended: 1;
+  bool iter_keep_open: 1;
   bool writer_closed: 1;
   bool settle_fixed: 1;
   bool duplex_reading: 1;
@@ -3923,9 +3925,6 @@ static ant_value_t js_readable_to_web(ant_params_t) {
   return stream_readable_to_web(js, nargs > 0 ? args[0] : Ant_Value_Undefined);
 }
 
-static constexpr double STREAM_ITER_PAUSE_AT = 16;
-static constexpr double STREAM_ITER_RESUME_AT = 4;
-
 static ant_value_t stream_iter_resolved(ant_t *js, ant_value_t value) {
   ant_value_t promise = js_mkpromise(js);
   js_resolve_promise(js, promise, value);
@@ -3938,137 +3937,199 @@ static ant_value_t stream_iter_rejected(ant_t *js, ant_value_t error) {
   return promise;
 }
 
-static double stream_iter_queued(ant_t *js, stream_op_t *op) {
-  return (double)js_arr_len(js, op->iter.queue) - (double)stream_op_extra(op, iter)->head;
-}
-  
-static void stream_iter_clear_queue(ant_t *js, stream_op_t *op) {
-  js_arr_set_dense_length(js, op->iter.queue, 0);
-  stream_op_extra(op, iter)->head = 0;
-}
+typedef enum {
+  STREAM_ITER_FINISH_RETURN,
+  STREAM_ITER_FINISH_END,
+  STREAM_ITER_FINISH_ERROR,
+} stream_iter_finish_t;
+
+typedef enum {
+  STREAM_ITER_WAIT,
+  STREAM_ITER_FULFILL,
+  STREAM_ITER_REJECT,
+} stream_iter_step_t;
 
 static void stream_iter_detach(ant_t *js, stream_op_t *op) {
   if (op->iter_detached) return;
   op->iter_detached = true;
 
   stream_iter_op_t *iter = &op->iter;
-  stream_remove_listener(js, iter->stream, "data", iter->on_data);
+  stream_remove_listener(js, iter->stream, "readable", iter->on_readable);
   stream_remove_listener(js, iter->stream, "end", iter->on_end);
   stream_remove_listener(js, iter->stream, "error", iter->on_error);
-  stream_remove_listener(js, iter->stream, "close", iter->on_end);
+  stream_remove_listener(js, iter->stream, "close", iter->on_close);
 }
 
-static void stream_iter_settle(ant_t *js, stream_op_t *op, ant_value_t result, bool reject) {
-  ant_value_t pending = op->iter.pending;
-  if (vtype(pending) != kTypePromise) return;
-  
-  op->iter.pending = Ant_Value_Undefined;
-  if (reject) js_reject_promise(js, pending, result);
-  else js_resolve_promise(js, pending, result);
+static ant_value_t stream_iter_read(ant_t *js, stream_op_t *op) {
+  ant_value_t stream_obj = op->iter.stream;
+  if (stream_is_destroyed(js, stream_obj)) return Ant_Value_Null;
+
+  ant_value_t read = js_get_cached(js, stream_obj, "read", 4, &stream_op_extra(op, iter)->read_cache);
+  stream_private_state_t *priv = stream_readable_of(stream_obj);
+
+  if (priv && vtype(read) == kTypeBuiltin && js_cfunc_same_entrypoint(read, js_readable_read))
+    return stream_rs_read(js, priv, (double)NAN);
+  return is_callable(read) ? stream_call(js, read, stream_obj, NULL, 0) : Ant_Value_Null;
 }
 
-static ant_value_t stream_iter_on_data(ant_params_t) {
-  stream_op_t *op = stream_op_current(js, call_func);
-  ant_value_t chunk = nargs > 0 ? args[0] : Ant_Value_Undefined;
+static ant_value_t stream_iter_finish(ant_t *js, stream_op_t *op, stream_iter_finish_t how) {
+  op->iter_finished = true;
+  stream_iter_detach(js, op);
 
-  if (vtype(op->iter.pending) == kTypePromise) {
-    stream_iter_settle(js, op, js_iter_result(js, true, chunk), false);
-    return Ant_Value_Undefined;
+  ant_value_t stream_obj = op->iter.stream;
+  stream_private_state_t *priv = stream_readable_of(stream_obj);
+  bool auto_destroy = !priv || priv->readable.auto_destroy;
+
+  bool destroy =
+    how == STREAM_ITER_FINISH_ERROR ? auto_destroy :
+    how == STREAM_ITER_FINISH_END ? auto_destroy && !op->iter_keep_open :
+    !op->iter_keep_open;
+
+  if (!destroy || stream_is_destroyed(js, stream_obj)) return Ant_Value_Undefined;
+  return stream_call_prop(js, stream_obj, "destroy", NULL, 0);
+}
+
+static stream_iter_step_t stream_iter_step(ant_t *js, stream_op_t *op, ant_value_t *out) {
+  if (op->iter_finished) {
+    *out = js_iter_result(js, false, Ant_Value_Undefined);
+    return STREAM_ITER_FULFILL;
   }
 
-  js_arr_push(js, op->iter.queue, chunk);
-  if (stream_iter_queued(js, op) >= STREAM_ITER_PAUSE_AT && !op->iter_paused) {
-    op->iter_paused = true;
-    stream_call_prop(js, op->iter.stream, "pause", NULL, 0);
+  ant_value_t chunk = stream_iter_read(js, op);
+  if (!is_err(chunk) && !is_null(chunk)) {
+    *out = js_iter_result(js, true, chunk);
+    return STREAM_ITER_FULFILL;
   }
-  
+
+  if (!is_err(chunk) && !op->iter_has_error && !op->iter_ended) return STREAM_ITER_WAIT;
+
+  GC_ROOT_SAVE(root_mark, js);
+  bool errored = is_err(chunk) || op->iter_has_error;
+  ant_value_t error = is_err(chunk) ? js_take_thrown(js, chunk) : op->iter.error;
+  GC_ROOT_PIN(js, error);
+
+  ant_value_t destroyed = stream_iter_finish(js, op, errored ? STREAM_ITER_FINISH_ERROR : STREAM_ITER_FINISH_END);
+  if (!errored && is_err(destroyed)) {
+    error = js_take_thrown(js, destroyed);
+    errored = true;
+  }
+
+  *out = errored ? error : js_iter_result(js, false, Ant_Value_Undefined);
+  GC_ROOT_RESTORE(js, root_mark);
+  return errored ? STREAM_ITER_REJECT : STREAM_ITER_FULFILL;
+}
+
+static void stream_iter_settle_return(ant_t *js, stream_op_t *op, ant_value_t request) {
+  ant_value_t promise = js_arr_get(js, request, 0);
+  ant_value_t value = js_arr_get(js, request, 1);
+  ant_value_t destroyed = op->iter_finished ? Ant_Value_Undefined : stream_iter_finish(js, op, STREAM_ITER_FINISH_RETURN);
+
+  if (is_err(destroyed)) js_reject_promise(js, promise, js_take_thrown(js, destroyed));
+  else js_resolve_promise(js, promise, Ant_Iterator_CreateResult(js, value, true));
+}
+
+static void stream_iter_drain(ant_t *js, stream_op_t *op) {
+  ant_value_t requests = op->iter.requests;
+  stream_iter_extra_t *extra = stream_op_extra(op, iter);
+
+  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_PIN(js, requests);
+
+  while (extra->head < js_arr_len(js, requests)) {
+    GC_ROOT_SAVE(step_mark, js);
+    ant_value_t request = js_arr_get(js, requests, extra->head);
+    GC_ROOT_PIN(js, request);
+
+    if (vtype(request) == kTypeArray) stream_iter_settle_return(js, op, request);
+    else {
+      ant_value_t result = Ant_Value_Undefined;
+      stream_iter_step_t step = stream_iter_step(js, op, &result);
+      if (step == STREAM_ITER_WAIT) {
+        GC_ROOT_RESTORE(js, step_mark);
+        break;
+      }
+      GC_ROOT_PIN(js, result);
+      if (step == STREAM_ITER_REJECT) js_reject_promise(js, request, result);
+      else js_resolve_promise(js, request, result);
+    }
+
+    extra->head++;
+    GC_ROOT_RESTORE(js, step_mark);
+  }
+
+  if (extra->head >= js_arr_len(js, requests)) {
+    js_arr_set_dense_length(js, requests, 0);
+    extra->head = 0;
+  }
+
+  GC_ROOT_RESTORE(js, root_mark);
+}
+
+static ant_value_t stream_iter_enqueue(ant_t *js, stream_op_t *op, ant_value_t promise, ant_value_t request) {
+  if (is_err(promise)) return promise;
+  if (is_err(request)) return request;
+
+  js_arr_push(js, op->iter.requests, request);
+  stream_iter_drain(js, op);
+  return promise;
+}
+
+static ant_value_t stream_iter_on_readable(ant_params_t) {
+  stream_iter_drain(js, stream_op_current(js, call_func));
   return Ant_Value_Undefined;
 }
 
 static ant_value_t stream_iter_on_end(ant_params_t) {
   stream_op_t *op = stream_op_current(js, call_func);
   op->iter_ended = true;
-  
-  stream_iter_detach(js, op);
-  stream_iter_settle(js, op, js_iter_result(js, false, Ant_Value_Undefined), false);
-  
+  stream_iter_drain(js, op);
   return Ant_Value_Undefined;
 }
 
 static ant_value_t stream_iter_on_error(ant_params_t) {
   stream_op_t *op = stream_op_current(js, call_func);
-  ant_value_t error = nargs > 0 ? args[0] : Ant_Value_Undefined;
-  stream_iter_detach(js, op);
+  stream_op_store(js, op, &op->iter.error, nargs > 0 ? args[0] : Ant_Value_Undefined);
+  op->iter_has_error = true;
+  stream_iter_drain(js, op);
+  return Ant_Value_Undefined;
+}
 
-  if (vtype(op->iter.pending) == kTypePromise) {
-    op->iter_ended = true;
-    stream_iter_settle(js, op, error, true);
-  } else {
+static ant_value_t stream_iter_on_close(ant_params_t) {
+  stream_op_t *op = stream_op_current(js, call_func);
+  stream_private_state_t *priv = stream_readable_of(op->iter.stream);
+  
+  if (!op->iter_has_error && priv && !priv->readable.end_emitted) {
+    ant_value_t error = stream_coded_error(js, "ERR_STREAM_PREMATURE_CLOSE", "Premature close");
     stream_op_store(js, op, &op->iter.error, error);
     op->iter_has_error = true;
-  }
-  
+  } else op->iter_ended = true;
+
+  stream_iter_drain(js, op);
   return Ant_Value_Undefined;
 }
 
 static ant_value_t stream_iter_next(ant_params_t) {
   stream_op_t *op = stream_op_current(js, call_func);
-
-  if (stream_iter_queued(js, op) > 0) {
-    ant_value_t queue = op->iter.queue;
-    ant_value_t chunk = js_arr_get(js, queue, stream_op_extra(op, iter)->head);
-
-    if (stream_op_extra(op, iter)->head + 1 >= js_arr_len(js, queue)) stream_iter_clear_queue(js, op);
-    else stream_op_extra(op, iter)->head++;
-
-    if (op->iter_paused && stream_iter_queued(js, op) <= STREAM_ITER_RESUME_AT && !op->iter_detached) {
-      op->iter_paused = false;
-      stream_call_prop(js, op->iter.stream, "resume", NULL, 0);
-    }
-    
-    return stream_iter_resolved(js, js_iter_result(js, true, chunk));
-  }
-
-  if (op->iter_has_error) {
-    ant_value_t error = op->iter.error;
-    op->iter_has_error = false;
-    op->iter.error = Ant_Value_Undefined;
-    op->iter_ended = true;
-    return stream_iter_rejected(js, error);
-  }
-
-  if (op->iter_ended) return stream_iter_resolved(js, js_iter_result(js, false, Ant_Value_Undefined));
-  if (vtype(op->iter.pending) == kTypePromise) return op->iter.pending;
-
-  ant_value_t pending = js_mkpromise(js);
-  stream_op_store(js, op, &op->iter.pending, pending);
-  
-  return pending;
+  ant_value_t promise = js_mkpromise(js);
+  return stream_iter_enqueue(js, op, promise, promise);
 }
 
 static ant_value_t stream_iter_return(ant_params_t) {
   stream_op_t *op = stream_op_current(js, call_func);
-  ant_value_t done = js_iter_result(js, false, nargs > 0 ? args[0] : Ant_Value_Undefined);
-  ant_value_t stream_obj = op->iter.stream;
+  ant_value_t promise = js_mkpromise(js);
+  if (is_err(promise)) return promise;
 
-  op->iter_ended = true;
-  stream_iter_clear_queue(js, op);
-  stream_iter_detach(js, op);
-  stream_iter_settle(js, op, js_iter_result(js, false, Ant_Value_Undefined), false);
+  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_PIN(js, promise);
+  const ant_value_t fields[] = { promise, nargs > 0 ? args[0] : Ant_Value_Undefined };
+  ant_value_t result = stream_iter_enqueue(js, op, promise, js_mkarr_dense_literal(js, fields, 2));
+  GC_ROOT_RESTORE(js, root_mark);
 
-  if (!stream_is_destroyed(js, stream_obj)) {
-    ant_value_t result = stream_call_prop(js, stream_obj, "destroy", NULL, 0);
-    if (is_err(result)) return stream_iter_rejected(js, js_take_thrown(js, result));
-  }
-
-  return stream_iter_resolved(js, done);
+  return result;
 }
 
-static ant_value_t js_readable_async_iterator(ant_params_t) {
-  if (!is_object_type(call_this))
-    return js_mkerr_typed(js, JS_ERR_TYPE, "Readable[Symbol.asyncIterator] called on incompatible receiver");
-
-  bool ended = js_truthy(js, js_get(js, call_this, "readableEnded")) || stream_is_destroyed(js, call_this);
+static ant_value_t stream_iter_create(ant_t *js, ant_value_t stream_obj, bool destroy_on_return) {
+  bool ended = js_truthy(js, js_get(js, stream_obj, "readableEnded")) || stream_is_destroyed(js, stream_obj);
 
   ant_value_t state;
   stream_op_t *op = stream_op_new(js, iter, &state);
@@ -4077,20 +4138,17 @@ static ant_value_t js_readable_async_iterator(ant_params_t) {
   GC_ROOT_SAVE(root_mark, js);
   GC_ROOT_PIN(js, state);
 
-  ant_value_t queue = Ant_Array_Create(js);
-  ant_value_t on_data = js_heavy_mkfun(js, stream_iter_on_data, state);
-  ant_value_t on_end = js_heavy_mkfun(js, stream_iter_on_end, state);
-  ant_value_t on_error = js_heavy_mkfun(js, stream_iter_on_error, state);
-
   op->iter_detached = ended;
   op->iter_ended = ended;
-  op->iter.stream = call_this;
-  op->iter.queue = queue;
-  op->iter.on_data = on_data;
-  op->iter.on_end = on_end;
-  op->iter.on_error = on_error;
-  
+  op->iter_keep_open = !destroy_on_return;
+  op->iter.stream = stream_obj;
+  op->iter.requests = Ant_Array_Create(js);
+  op->iter.on_readable = js_heavy_mkfun(js, stream_iter_on_readable, state);
+  op->iter.on_end = js_heavy_mkfun(js, stream_iter_on_end, state);
+  op->iter.on_error = js_heavy_mkfun(js, stream_iter_on_error, state);
+  op->iter.on_close = js_heavy_mkfun(js, stream_iter_on_close, state);
   stream_op_barrier(js, op);
+
   ant_value_t iterator = Ant_Object_CreateBare(js);
   GC_ROOT_PIN(js, iterator);
   js_set_proto_init(iterator, js->sym.async_iterator_proto);
@@ -4099,16 +4157,40 @@ static ant_value_t js_readable_async_iterator(ant_params_t) {
   js_set(js, iterator, "return", js_heavy_mkfun(js, stream_iter_return, state));
 
   if (!ended) {
-    const char *const events[] = { "error", "end", "close", "data" };
-    const ant_value_t listeners[] = { on_error, on_end, on_end, on_data };
+    const char *const events[] = { "readable", "error", "end", "close" };
+    const ant_value_t listeners[] = { op->iter.on_readable, op->iter.on_error, op->iter.on_end, op->iter.on_close };
     for (size_t i = 0; i < countof(events); i++) {
-      ant_value_t added = stream_add_listener(js, call_this, events[i], listeners[i], false);
+      ant_value_t added = stream_add_listener(js, stream_obj, events[i], listeners[i], false);
       if (is_err(added)) { GC_ROOT_RESTORE(js, root_mark); return added; }
     }
   }
 
   GC_ROOT_RESTORE(js, root_mark);
   return iterator;
+}
+
+static ant_value_t js_readable_async_iterator(ant_params_t) {
+  if (!is_object_type(call_this))
+    return js_mkerr_typed(js, JS_ERR_TYPE, "Readable[Symbol.asyncIterator] called on incompatible receiver");
+  return stream_iter_create(js, call_this, true);
+}
+
+static ant_value_t js_readable_iterator(ant_params_t) {
+  if (!is_object_type(call_this))
+    return js_mkerr_typed(js, JS_ERR_TYPE, "Readable.prototype.iterator called on incompatible receiver");
+
+  ant_value_t options = nargs > 0 ? args[0] : Ant_Value_Undefined;
+  bool destroy_on_return = true;
+
+  if (!is_undefined(options)) {
+    if (vtype(options) != kTypeObject || js_is_array(options))
+      return Ant_Error_CreateInvalidArgType(js, "options", "of type object", options);
+    ant_value_t flag = js_get(js, options, "destroyOnReturn");
+    if (is_err(flag)) return flag;
+    destroy_on_return = flag != Ant_Value_False;
+  }
+
+  return stream_iter_create(js, call_this, destroy_on_return);
 }
 
 static ant_value_t js_stream_ctor(ant_params_t) {
@@ -5069,6 +5151,7 @@ void stream_init_constructors(ant_t *js) {
   js_set(js, js->builtins.readable_proto, "removeAllListeners", Ant_Function_CreateWithArity(js_readable_remove_all_listeners, 1));
   stream_define_readable_accessors(js, js->builtins.readable_proto);
   js_set_sym(js, js->builtins.readable_proto, js->sym.asyncIterator_sym, Ant_Function_Create(js_readable_async_iterator));
+  js_set(js, js->builtins.readable_proto, "iterator", Ant_Function_CreateWithArity(js_readable_iterator, 1));
   js_set_sym(js, js->builtins.readable_proto, js->sym.asyncDispose_sym, Ant_Function_Create(js_stream_async_dispose));
   js_set_tostringtag(js, js->builtins.readable_proto, js_mkstr(js, "Readable", 8));
   js->builtins.readable_ctor = Ant_Function_CreateConstructor(js, js_readable_ctor, js->builtins.readable_proto, "Readable", 1);

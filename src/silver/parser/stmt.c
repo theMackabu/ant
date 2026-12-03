@@ -512,8 +512,14 @@ static sv_ast_t *parse_stmt(sv_parser_t *p) {
       }
       expect(p, TOK_COLON);
       while (sv_lexer_next(&p->lx) != TOK_CASE && p->lx.st.tok != TOK_DEFAULT &&
-             p->lx.st.tok != TOK_RBRACE && p->lx.st.tok != TOK_EOF)
-        sv_ast_list_push(p->js, ast_args_mut(c), parse_stmt(p));
+             p->lx.st.tok != TOK_RBRACE && p->lx.st.tok != TOK_EOF) {
+        sv_ast_t *stmt = parse_stmt(p);
+        if (stmt && stmt->type == N_VAR && (stmt->var_kind == SV_VAR_USING || stmt->var_kind == SV_VAR_AWAIT_USING)) {
+          SV_MKERR_TYPED(p->js, JS_ERR_SYNTAX, "Using declarations are not allowed directly in a switch case");
+          return mk(N_EMPTY);
+        }
+        sv_ast_list_push(p->js, ast_args_mut(c), stmt);
+      }
       sv_ast_list_push(p->js, ast_args_mut(n), c);
     }
     expect(p, TOK_RBRACE);

@@ -528,10 +528,7 @@ ant_value_t jit_helper_strict_arguments(
   return result;
 }
 
-ant_value_t jit_helper_define_method_comp(
-  ant_t *js,
-  ant_value_t obj, ant_value_t key, ant_value_t fn, uint8_t flags
-) {
+ant_value_t jit_helper_define_method_comp(ant_t *js, ant_value_t obj, ant_value_t key, ant_value_t fn, uint8_t flags) {
   return sv_define_method_comp(js, flags, obj, &key, fn);
 }
 
@@ -540,7 +537,7 @@ static ant_value_t jit_iter_advance_from_buf(
   ant_value_t *out_value, bool *out_done
 ) {
   ant_value_t state[3] = { iter_buf[0], iter_buf[1], iter_buf[2] };
-  ant_value_t cursor = sv_iter_advance_values(vm, js, state, out_value, out_done);
+  ant_value_t cursor = sv_iter_advance_values(vm, js, state, out_value, out_done, false);
   if (is_err(cursor) || *out_done) iter_buf[2] = Ant_Value_FromNumber(SV_ITER_DONE);
   else iter_buf[1] = cursor;
   return is_err(cursor) ? cursor : Ant_Value_FromNumber(0);

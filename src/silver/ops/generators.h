@@ -78,7 +78,7 @@ static inline ant_value_t sv_yield_star_unpack_result(
   bool want_raw = raw && *raw;
   if (raw) *raw = false;
 
-  if (!is_object_type(result))
+  if (!sv_iter_result_is_object(result))
     return js_mkerr_typed(js, JS_ERR_TYPE, "Iterator result is not an object");
 
   if (want_raw) {
@@ -103,7 +103,7 @@ static inline ant_value_t sv_yield_star_unpack_result(
   GC_ROOT_SAVE(root_mark, js);
   GC_ROOT_PIN(js, result);
   
-  sv_iter_result_unpack(js, result, &done, out_value);
+  sv_iter_result_unpack(js, result, &done, out_value, true);
   GC_ROOT_RESTORE(js, root_mark);
   
   if (is_err(done)) return done;
@@ -340,7 +340,7 @@ static inline __attribute__((noinline)) ant_value_t sv_yield_star_init_async(
   GC_ROOT_RESTORE(js, root_mark);
   
   if (is_err(iterator)) return iterator;
-  if (!is_object_type(iterator))
+  if (!sv_iter_result_is_object(iterator))
     return js_mkerr_typed(js, JS_ERR_TYPE, "Result of the Symbol.asyncIterator method is not an object");
 
   lp[base + SV_YS_ITER] = iterator;
@@ -415,7 +415,7 @@ static inline __attribute__((noinline)) sv_ys_step_t sv_yield_star_async_result(
   bool done = true;
 
   if (mode == SV_YS_ASYNC_THROW_CLOSED) {
-    ant_value_t err = is_object_type(result)
+    ant_value_t err = sv_iter_result_is_object(result)
       ? js_mkerr_typed(js, JS_ERR_TYPE, "The iterator does not provide a 'throw' method")
       : js_mkerr_typed(js, JS_ERR_TYPE, "Iterator result is not an object");
     return (sv_ys_step_t){ .status = err };

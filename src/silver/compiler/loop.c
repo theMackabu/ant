@@ -59,6 +59,17 @@ static void for_collect_var_decl_slots(sv_compiler_t *c, sv_ast_t *init_var, int
   }
 }
 
+static int for_head_rhs_close_slot(sv_compiler_t *c, sv_ast_t *rhs, const int *slots, int count) {
+  int close_slot = -1;
+  for (int i = 0; i < count; i++) {
+    sv_local_t *local = &c->locals[slots[i]];
+    if (!ast_closure_captures_name(rhs, local->name, local->name_len)) continue;
+    int slot = local_to_frame_slot(c, slots[i]);
+    if (close_slot < 0 || slot < close_slot) close_slot = slot;
+  }
+  return close_slot;
+}
+
 static bool loop_head_reads_own_bindings(sv_compiler_t *c, sv_ast_t *var_node, int lb) {
   for (int i = 0; i < ast_argc(var_node); i++) {
     sv_ast_t *decl = ast_arg(var_node, i);
@@ -153,6 +164,13 @@ void compile_for(sv_compiler_t *c, sv_ast_t *node) {
   check_for_head_declarations(c, ast_init(node), ast_body(node));
   begin_scope(c);
 
+  sv_ast_t *init = ast_init(node);
+  bool using_head = init && init->type == N_VAR &&
+    (init->var_kind == SV_VAR_USING || init->var_kind == SV_VAR_AWAIT_USING);
+  
+  sv_using_scope_t using_scope;
+  if (using_head) using_scope_begin(c, &using_scope, init->var_kind == SV_VAR_AWAIT_USING);
+
   int close_slot = compile_for_init(c, node);
   if (close_slot >= 0) emit_slot_op(c, OP_CLOSE_UPVAL, (uint16_t)close_slot);
 
@@ -176,6 +194,8 @@ void compile_for(sv_compiler_t *c, sv_ast_t *node) {
   emit_loop(c, loop_start);
   if (exit_jump >= 0) patch_jump(c, exit_jump);
   pop_loop(c);
+  
+  if (using_head) using_scope_end(c, &using_scope);
   end_scope(c);
 }
 
@@ -324,6 +344,9 @@ static void compile_for_each(sv_compiler_t *c, sv_ast_t *node, bool is_for_of) {
   }
 
   compile_expr(c, ast_right(node));
+  int rhs_close_slot = for_head_rhs_close_slot(c, ast_right(node), iter_slots, iter_count);
+  if (rhs_close_slot >= 0) emit_slot_op(c, OP_CLOSE_UPVAL, (uint16_t)rhs_close_slot);
+
   if (is_for_of) {
     emit_op(c, is_for_await ? OP_FOR_AWAIT_OF : OP_FOR_OF);
     iter_err_local = add_local(c, "", 0, false, c->scope_depth);

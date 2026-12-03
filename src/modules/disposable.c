@@ -224,7 +224,7 @@ static ant_value_t builtin_DisposableStack_dispose(ant_params_t) {
 
   ant_offset_t len = vtype(entries) == kTypeArray ? js_arr_len(js, entries) : 0;
   bool has_completion = false;
-  if (len > 0) completion = sv_dispose_records_sync(js, entries, len, &completion, &has_completion, false);
+  if (len > 0) completion = sv_dispose_records_sync(js, entries, &completion, &has_completion, false);
 
   if (is_err(completion)) {
     GC_ROOT_RESTORE(js, root_mark);

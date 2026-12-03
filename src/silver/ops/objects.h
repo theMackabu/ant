@@ -310,7 +310,7 @@ ant_value_t sv_spread_into(sv_vm_t *vm, ant_t *js, ant_value_t arr, ant_value_t 
     ant_value_t value = Ant_Value_Undefined;
     bool done = true;
     
-    status = sv_iter_advance_values(vm, js, state, &value, &done);
+    status = sv_iter_advance_values(vm, js, state, &value, &done, false);
     if (is_err(status) || done) break;
     state[1] = status;
     

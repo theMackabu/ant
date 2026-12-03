@@ -156,7 +156,7 @@ void compile_destructure_pattern(
     int end_jump = emit_jump(c, OP_JMP);
 
     patch_jump(c, try_jump);
-    int catch_tag = emit_jump(c, OP_CATCH);
+    int catch_tag = emit_jump(c, c->is_generator ? OP_CATCH_CLEANUP : OP_CATCH);
     
     emit_put_local(c, err_local);
     emit_op(c, OP_DESTRUCTURE_CLOSE);
@@ -164,6 +164,15 @@ void compile_destructure_pattern(
     emit_get_local(c, err_local);
     emit_op(c, OP_THROW);
     patch_jump(c, catch_tag);
+
+    if (c->is_generator) {
+      emit_put_local(c, err_local);
+      emit_op(c, OP_DESTRUCTURE_CLOSE);
+      emit(c, 0);
+      emit_get_local(c, err_local);
+      emit_op(c, OP_RETURN);
+    }
+    
     patch_jump(c, end_jump);
     c->try_depth--;
     

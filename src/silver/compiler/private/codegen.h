@@ -22,6 +22,18 @@ void emit_field_inits(sv_compiler_t *c, sv_compiler_t *owner, sv_ast_t **fields,
 void emit_using_dispose_call(sv_compiler_t *c, int stack_local, int completion_local, bool is_async, bool suppressed_completion);
 void emit_using_scope_exit(sv_compiler_t *c, int try_jump, int stack_local, int err_local, bool is_async);
 
+typedef struct {
+  int stack_local;
+  int err_local;
+  int try_jump;
+  int old_stack_local;
+  bool old_stack_async;
+  bool is_async;
+} sv_using_scope_t;
+
+void using_scope_begin(sv_compiler_t *c, sv_using_scope_t *scope, bool is_async);
+void using_scope_end(sv_compiler_t *c, sv_using_scope_t *scope);
+
 bool compile_stack_overflow(sv_compiler_t *c);
 void compile_method_function(sv_compiler_t *c, sv_ast_t *m);
 bool compile_self_append_stmt(sv_compiler_t *c, sv_ast_t *node);

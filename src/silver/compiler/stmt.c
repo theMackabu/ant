@@ -295,6 +295,18 @@ void emit_using_push(sv_compiler_t *c, bool is_async) {
   emit_op(c, is_async ? OP_USING_PUSH_ASYNC : OP_USING_PUSH);
 }
 
+static void emit_using_register(sv_compiler_t *c, bool is_async) {
+  if (c->using_stack_local >= 0) {
+    emit_get_local(c, c->using_stack_local);
+    emit_op(c, OP_SWAP);
+    emit_using_push(c, is_async);
+    return;
+  }
+  emit_op(c, OP_DUP);
+  emit_dispose_resource(c, is_async);
+  emit_op(c, OP_POP);
+}
+
 void pop_using_cleanup(sv_compiler_t *c) {
   if (c->using_lost) c->using_lost--;
   else if (c->using_cleanup_count > 0) c->using_cleanup_count--;
@@ -330,6 +342,37 @@ void push_using_cleanup(
   };
 }
 
+void using_scope_begin(sv_compiler_t *c, sv_using_scope_t *scope, bool is_async) {
+  emit_empty_disposal_stack(c);
+  scope->stack_local = add_local(c, "", 0, false, c->scope_depth);
+  emit_put_local(c, scope->stack_local);
+  scope->err_local = add_local(c, "", 0, false, c->scope_depth);
+
+  scope->is_async = is_async;
+  scope->old_stack_local = c->using_stack_local;
+  scope->old_stack_async = c->using_stack_async;
+
+  c->using_stack_local = scope->stack_local;
+  c->using_stack_async = is_async;
+  push_using_cleanup(c, scope->stack_local, scope->err_local, c->scope_depth, is_async);
+
+  c->try_depth++;
+  scope->try_jump = emit_jump(c, OP_TRY_PUSH);
+  unwind_push(c, UNW_TRY_CATCH);
+}
+
+void using_scope_end(sv_compiler_t *c, sv_using_scope_t *scope) {
+  emit_op(c, OP_TRY_POP);
+  unwind_pop(c);
+  c->try_depth--;
+
+  emit_using_scope_exit(c, scope->try_jump, scope->stack_local, scope->err_local, scope->is_async);
+
+  c->using_stack_local = scope->old_stack_local;
+  c->using_stack_async = scope->old_stack_async;
+  pop_using_cleanup(c);
+}
+
 static __attribute__((noinline)) void compile_block_with_using(sv_compiler_t *c, sv_ast_t *node) {
   bool has_await_using = false;
   bool has_using = stmt_list_has_using_decl(ast_args(node), &has_await_using);
@@ -345,34 +388,10 @@ static __attribute__((noinline)) void compile_block_with_using(sv_compiler_t *c,
     return;
   }
 
-  emit_empty_disposal_stack(c);
-  int stack_local = add_local(c, "", 0, false, c->scope_depth);
-  
-  emit_put_local(c, stack_local);
-  int err_local = add_local(c, "", 0, false, c->scope_depth);
-
-  int old_using_stack = c->using_stack_local;
-  bool old_using_async = c->using_stack_async;
-  
-  c->using_stack_local = stack_local;
-  c->using_stack_async = has_await_using;
-  push_using_cleanup(c, stack_local, err_local, c->scope_depth, has_await_using);
-
-  c->try_depth++;
-  int try_jump = emit_jump(c, OP_TRY_PUSH);
-  unwind_push(c, UNW_TRY_CATCH);
-  
+  sv_using_scope_t scope;
+  using_scope_begin(c, &scope, has_await_using);
   compile_stmts(c, ast_args(node));
-  emit_op(c, OP_TRY_POP);
-  unwind_pop(c);
-  c->try_depth--;
-
-  emit_using_scope_exit(c, try_jump, stack_local, err_local, has_await_using);
-
-  c->using_stack_local = old_using_stack;
-  c->using_stack_async = old_using_async;
-  
-  pop_using_cleanup(c);
+  using_scope_end(c, &scope);
   end_scope(c);
 }
 
@@ -531,6 +550,7 @@ void compile_stmt(sv_compiler_t *c, sv_ast_t *node) {
   }
 }
 
+// TODO: cleanup. ugly
 void compile_var_decl(sv_compiler_t *c, sv_ast_t *node) {
   sv_var_kind_t kind = node->var_kind;
   
@@ -583,21 +603,11 @@ void compile_var_decl(sv_compiler_t *c, sv_ast_t *node) {
           init_type = SV_TI_UNDEF;
         }
         if (ast_right(decl) || !is_const) {
+          if (is_using) emit_using_register(c, is_await_using);
           emit_put_local_typed(c, idx, init_type, dep_base);
           c->types->dep_count = dep_base;
           c->locals[idx].is_tdz = false;
           emit_local_export_writes(c, idx);
-          if (is_using) {
-            if (c->using_stack_local >= 0) {
-              emit_get_local(c, c->using_stack_local);
-              emit_get_local(c, idx);
-              emit_using_push(c, is_await_using);
-            } else {
-              emit_get_local(c, idx);
-              emit_dispose_resource(c, is_await_using);
-            }
-            emit_op(c, OP_POP);
-          }
         }
       } else {
         if (ast_right(decl)) {

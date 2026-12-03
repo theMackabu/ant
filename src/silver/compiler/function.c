@@ -554,25 +554,9 @@ sv_func_t *compile_function_body(
   bool body_has_await_using = false;
   bool body_has_using = ast_body(node) && ast_body(node)->type == N_BLOCK &&
     stmt_list_has_using_decl(ast_args(ast_body(node)), &body_has_await_using);
-  int body_using_try_jump = -1;
-  int body_using_err_local = -1;
-  int old_using_stack = comp.using_stack_local;
-  bool old_using_async = comp.using_stack_async;
-
-  if (body_has_using) {
-    emit_empty_disposal_stack(&comp);
-    int body_using_stack = add_local(&comp, "", 0, false, comp.scope_depth);
-    emit_put_local(&comp, body_using_stack);
-    body_using_err_local = add_local(&comp, "", 0, false, comp.scope_depth);
-
-    comp.using_stack_local = body_using_stack;
-    comp.using_stack_async = body_has_await_using;
-    push_using_cleanup(&comp, body_using_stack, body_using_err_local, comp.scope_depth, body_has_await_using);
-
-    comp.try_depth++;
-    body_using_try_jump = emit_jump(&comp, OP_TRY_PUSH);
-    unwind_push(&comp, UNW_TRY_CATCH);
-  }
+  
+  sv_using_scope_t body_using;
+  if (body_has_using) using_scope_begin(&comp, &body_using, body_has_await_using);
 
   bool completion_top = is_completion_top_level(&comp);
   if (completion_top) {
@@ -616,17 +600,7 @@ sv_func_t *compile_function_body(
     compile_export_emit(&comp, e->name, e->len);
   }
 
-  if (body_has_using) {
-    emit_op(&comp, OP_TRY_POP);
-    unwind_pop(&comp);
-    comp.try_depth--;
-
-    emit_using_scope_exit(&comp, body_using_try_jump, comp.using_stack_local, body_using_err_local, body_has_await_using);
-
-    pop_using_cleanup(&comp);
-    comp.using_stack_local = old_using_stack;
-    comp.using_stack_async = old_using_async;
-  }
+  if (body_has_using) using_scope_end(&comp, &body_using);
   
   if (completion_top) {
     emit_get_local(&comp, comp.completion_local);
