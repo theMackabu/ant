@@ -206,6 +206,10 @@ static inline ant_value_t sv_iter_result_get_named(
   return js_getprop_fallback_len(js, result, key, (size_t)key_len);
 }
 
+static inline bool sv_iter_done_truthy(ant_t *js, ant_value_t done) {
+  return done == Ant_Value_True || (done != Ant_Value_False && js_truthy(js, done));
+}
+
 static inline void sv_iter_result_unpack_obj(
   ant_t *js, ant_value_t result, ant_object_t *ptr,
   ant_value_t *out_done, ant_value_t *out_value, bool value_if_done
@@ -213,15 +217,16 @@ static inline void sv_iter_result_unpack_obj(
   bool should_fallback = false;
   *out_value = Ant_Value_Undefined;
 
-  if (!js->intern.done || !sv_try_get_shape_data_prop(js, ptr, js->intern.done, out_done, &should_fallback))
-    *out_done = js_getprop_fallback_len(js, result, "done", 4);
+  bool shaped = js->intern.done && sv_try_get_shape_data_prop(js, ptr, js->intern.done, out_done, &should_fallback);
+  if (!shaped) *out_done = js_getprop_fallback_len(js, result, "done", 4);
 
   if (is_err(*out_done)) return;
-  if (!value_if_done && js_truthy(js, *out_done)) return;
+  if (!value_if_done && sv_iter_done_truthy(js, *out_done)) return;
+  if (shaped && js->intern.value && sv_try_get_shape_data_prop(js, ptr, js->intern.value, out_value, &should_fallback)) return;
 
   GC_ROOT_SAVE(root_mark, js);
   GC_ROOT_PIN(js, *out_done);
-  *out_value = sv_iter_result_get_named(js, result, js->intern.value, "value", 5);
+  *out_value = js_getprop_fallback_len(js, result, "value", 5);
   GC_ROOT_RESTORE(js, root_mark);
 }
 
@@ -260,7 +265,7 @@ static inline ant_value_t sv_iter_step_generic(
 
   if (is_err(done)) return done;
   if (is_err(*out_value)) return *out_value;
-  *out_done = js_truthy(js, done);
+  *out_done = sv_iter_done_truthy(js, done);
 
   return Ant_Value_FromNumber(0);
 }
