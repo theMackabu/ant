@@ -54,6 +54,7 @@ typedef struct {
 
 static constexpr size_t ANT_SHAPE_REF_COUNT_OFFSET = 0;
 static constexpr size_t ANT_SHAPE_INDEX_KEYS_OFFSET = 21 + 3 * sizeof(void *);
+static constexpr size_t ANT_SHAPE_THEN_OFFSET = ANT_SHAPE_INDEX_KEYS_OFFSET + 2;
 
 static constexpr size_t ANT_SHAPE_COUNT_OFFSET = 4;
 static constexpr size_t ANT_SHAPE_INOBJ_LIMIT_OFFSET = 12;
@@ -67,6 +68,10 @@ static constexpr size_t ANT_SHAPE_EXOTIC_OPS_OFFSET = 96;
 
 static inline bool ant_shape_may_have_index_keys(const ant_shape_t *shape) {
   return shape && *(const bool *)((const char *)shape + ANT_SHAPE_INDEX_KEYS_OFFSET);
+}
+
+static inline bool ant_shape_may_have_then(const ant_shape_t *shape) {
+  return *(const bool *)((const char *)shape + ANT_SHAPE_THEN_OFFSET);
 }
 
 static inline ant_value_t ant_shape_proto(const ant_shape_t *shape) {

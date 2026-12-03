@@ -23,39 +23,18 @@ typedef enum {
   ANT_STRING_INTRINSIC_SUBSTRING,
 } ant_string_intrinsic_kind_t;
 
-static inline bool ant_value_stack_push_with_spill(
-  ant_value_t **stack, size_t *sp, size_t *cap,
-  ant_value_t *local, ant_value_t value
-) {
-  if (*sp == *cap) {
-    size_t next_cap = *cap * 2u;
+static constexpr ant_value_t T_EMPTY = Ant_SentinelTag("EMPT");
 
-    ant_value_t *next = *stack == local
-      ? (ant_value_t *)malloc(next_cap * sizeof(*next))
-      : (ant_value_t *)realloc(*stack, next_cap * sizeof(*next));
+static constexpr ant_value_t SV_JIT_BAILOUT = Ant_SentinelTag("BAIL");
+static constexpr ant_value_t SV_JIT_AWAIT_PARKED = Ant_SentinelTag("PARK");
+static constexpr ant_value_t SV_AITER_CLOSE_SKIP = Ant_SentinelTag("AICS");
+static constexpr ant_value_t SV_DISPOSE_COMPLETE = Ant_SentinelTag("DISP");
 
-    if (!next) return false;
-    if (*stack == local) memcpy(next, local, *sp * sizeof(*next));
-
-    *stack = next;
-    *cap = next_cap;
-  }
-
-  (*stack)[(*sp)++] = value;
-  return true;
-}
-
-enum: ant_value_t {
-  T_EMPTY              = Ant_SentinelTag("EMPT"),
-  SV_JIT_BAILOUT       = Ant_SentinelTag("BAIL"),
-  SV_JIT_AWAIT_PARKED  = Ant_SentinelTag("PARK"),
-  SV_AITER_CLOSE_SKIP  = Ant_SentinelTag("AICS"),
-  PROMISE_ALL_ELEMENT  = Ant_SentinelTag("PALL"),
-  PROMISE_AWAIT_DEFER  = Ant_SentinelTag("PDEF"),
-  SV_LITERAL_CHILD_TAG = ANT_SENTINEL_TAG | (0x517ULL << 32),
-};
-
+static constexpr ant_value_t SV_LITERAL_CHILD_TAG = ANT_SENTINEL_TAG | (0x517ULL << 32);
 static constexpr ant_value_t SV_LITERAL_CHILD_MASK = ~(ant_value_t)UINT32_MAX;
+
+static constexpr ant_value_t PROMISE_ALL_ELEMENT = Ant_SentinelTag("PALL");
+static constexpr ant_value_t PROMISE_AWAIT_DEFER = Ant_SentinelTag("PDEF");
 
 static inline bool sv_literal_is_child(ant_value_t value) {
   return (value & SV_LITERAL_CHILD_MASK) == SV_LITERAL_CHILD_TAG;
@@ -402,16 +381,20 @@ ant_value_t js_to_primitive(ant_t *js, ant_value_t value, int hint);
 ant_value_t js_to_property_key(ant_t *js, ant_value_t value);
 ant_value_t js_get_then_property(ant_t *js, ant_value_t value);
 
-static inline ant_absent_key_cache_t *js_then_absent_entry(ant_t *js, const ant_shape_t *shape) {
-  uint64_t hash = ant_hash_mix((uintptr_t)shape ^ ant_hash_secret[0], ant_hash_secret[1]);
-  return &js->runtime_cache.then_absent[hash & (ANT_THEN_ABSENT_SIZE - 1)];
+static inline bool js_then_shape_absent(const ant_object_t *obj) {
+  const ant_shape_t *shape = obj->shape;
+  return shape && !obj->flags.is_exotic && !ant_shape_may_have_then(shape);
 }
 
-static inline bool js_then_absent_hit(ant_t *js, const ant_object_t *obj) {
-  const ant_absent_key_cache_t *cache = js_then_absent_entry(js, obj->shape);
-  if (!obj->shape || cache->shape != obj->shape) return false;
-  if (cache->by_protector) return cache->proto == js->sym.object_proto && ant_protector_intact(js, ANT_PROTECTOR_OBJECT_THEN);
-  return cache->ic_epoch == js->ic.epoch && cache->proto == ant_object_proto(obj);
+static inline bool js_then_known_absent(ant_t *js, const ant_object_t *obj) {
+  if (!js_then_shape_absent(obj) || !ant_protector_intact(js, ANT_PROTECTOR_OBJECT_THEN)) return false;
+
+  ant_value_t proto = ant_shape_proto(obj->shape);
+  if (proto == js->sym.object_proto) return true;
+  if (vtype(proto) != kTypeObject) return false;
+
+  const ant_object_t *parent = js_obj_ptr(proto);
+  return js_then_shape_absent(parent) && ant_shape_proto(parent->shape) == js->sym.object_proto;
 }
 
 typedef struct {
@@ -657,4 +640,26 @@ static inline bool Ant_ToBooleanFast(ant_t *js, ant_value_t value) {
   if (type == kTypeObject || type == kTypeArray || type == kTypeFunction) return true;
   
   return js_truthy(js, value);
+}
+
+static inline bool ant_value_stack_push_with_spill(
+  ant_value_t **stack, size_t *sp, size_t *cap,
+  ant_value_t *local, ant_value_t value
+) {
+  if (*sp == *cap) {
+    size_t next_cap = *cap * 2u;
+
+    ant_value_t *next = *stack == local
+      ? (ant_value_t *)malloc(next_cap * sizeof(*next))
+      : (ant_value_t *)realloc(*stack, next_cap * sizeof(*next));
+
+    if (!next) return false;
+    if (*stack == local) memcpy(next, local, *sp * sizeof(*next));
+
+    *stack = next;
+    *cap = next_cap;
+  }
+
+  (*stack)[(*sp)++] = value;
+  return true;
 }

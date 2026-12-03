@@ -1037,6 +1037,7 @@ static_assert(
 );
 
 typedef struct sv_activation {
+  struct sv_activation *next_free;
   int frame_count;
   int stack_count;
   int handler_count;

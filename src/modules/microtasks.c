@@ -3,11 +3,12 @@
 
 #include "internal.h"
 #include "sugar.h"
-#include "silver/call.h"
+#include "realm.h"
 
 #include "gc/roots.h"
 #include "gc/weak.h"
 #include "gc/modules.h"
+#include "silver/vm.h"
 
 #include "modules/microtasks.h"
 #include "modules/collections.h"
@@ -24,6 +25,8 @@ enum {
   MT_THENABLE_JOB,
   MT_AWAIT_RESUME,
   MT_GENERATOR_YIELD,
+  MT_GENERATOR_RETURN,
+  MT_DISPOSE_CONTINUE,
   MT_PROMISE_RESOLVE,
   MT_AWAIT_RESUME_THROW,
   MT_AWAIT_DEFER,
@@ -167,7 +170,33 @@ bool queue_generator_yield_job(ant_t *js, ant_value_t gen, ant_value_t value) {
   entry->callback = value;
   entry->u.this_val = gen;
   entry->kind = MT_GENERATOR_YIELD;
-  queue_microtask_entry(&js->timers.microtasks, &js->timers.microtasks_tail, entry);
+  queue_job(js, entry);
+
+  return true;
+}
+
+bool queue_generator_return_job(ant_t *js, ant_value_t gen, ant_value_t promise, ant_value_t value) {
+  microtask_entry_t *entry = microtask_entry_new(js, 1);
+  if (entry == NULL) return false;
+
+  entry->callback = value;
+  entry->u.this_val = gen;
+  entry->argv[0] = promise;
+  entry->argc = 1;
+  entry->kind = MT_GENERATOR_RETURN;
+  queue_job(js, entry);
+
+  return true;
+}
+
+bool queue_dispose_continue_job(ant_t *js, ant_value_t state, bool empty_checkpoint) {
+  microtask_entry_t *entry = microtask_entry_new(js, 0);
+  if (entry == NULL) return false;
+
+  entry->callback = Ant_Value_FromBool(empty_checkpoint);
+  entry->u.this_val = state;
+  entry->kind = MT_DISPOSE_CONTINUE;
+  queue_job(js, entry);
   
   return true;
 }
@@ -274,6 +303,16 @@ static inline void process_microtask_entry(ant_t *js, microtask_entry_t *entry) 
 
   if (entry->kind == MT_GENERATOR_YIELD) {
     Ant_Generator_SettleYield(js, entry->u.this_val, entry->callback);
+    return;
+  }
+
+  if (entry->kind == MT_DISPOSE_CONTINUE) {
+    Ant_Using_ResumeDispose(js, entry->u.this_val, entry->callback == Ant_Value_True);
+    return;
+  }
+
+  if (entry->kind == MT_GENERATOR_RETURN) {
+    Ant_Generator_FinishReturn(js, entry->u.this_val, entry->argv[0], entry->callback);
     return;
   }
 

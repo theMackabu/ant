@@ -452,27 +452,33 @@ static void compile_for_each(sv_compiler_t *c, sv_ast_t *node, bool is_for_of) {
       emit_u16(c, (uint16_t)break_close_slot);
     }
     emit_op(c, OP_TRY_POP);
-    if (is_for_await) {
-      emit_op(c, OP_ITER_CLOSE_ASYNC);
-      emit_op(c, OP_AWAIT);
-      emit_op(c, OP_ITER_CLOSE_CHECK);
-    } else { emit_op(c, OP_ITER_CLOSE); emit(c, 0); }
+    if (is_for_await) emit_iter_close_seq(c, true);
+    else { emit_op(c, OP_ITER_CLOSE); emit(c, 0); }
     int end_jump = emit_jump(c, OP_JMP);
 
     patch_jump(c, try_jump_for_of);
-    int catch_tag = emit_jump(c, OP_CATCH);
+    int catch_tag = emit_jump(c, c->is_generator ? OP_CATCH_CLEANUP : OP_CATCH);
     emit_put_local(c, iter_err_local);
     
     if (is_using_loop) {
+      int dispose_try = -1;
+      if (is_await_using_loop) dispose_try = emit_jump(c, OP_TRY_PUSH);
       emit_using_dispose_call(c, using_stack_local, iter_err_local, is_await_using_loop, true);
+      if (is_await_using_loop) {
+        emit_op(c, OP_TRY_POP);
+        int disposed = emit_jump(c, OP_JMP);
+        patch_jump(c, dispose_try);
+        int dispose_catch = emit_jump(c, OP_CATCH);
+        patch_jump(c, dispose_catch);
+        patch_jump(c, disposed);
+      }
       emit_put_local(c, iter_err_local);
     }
     
+    int close_on_throw = c->code_len;
     if (is_for_await) {
       int close_try = emit_jump(c, OP_TRY_PUSH);
-      emit_op(c, OP_ITER_CLOSE_ASYNC);
-      emit_op(c, OP_AWAIT);
-      emit_op(c, OP_ITER_CLOSE_CHECK);
+      emit_iter_close_seq(c, true);
       emit_op(c, OP_TRY_POP);
       int close_end = emit_jump(c, OP_JMP);
 
@@ -485,6 +491,27 @@ static void compile_for_each(sv_compiler_t *c, sv_ast_t *node, bool is_for_of) {
     emit_get_local(c, iter_err_local);  
     emit_op(c, OP_THROW);              
     patch_jump(c, catch_tag);
+
+    if (c->is_generator) {
+      emit_put_local(c, iter_err_local);
+      if (is_using_loop) {
+        int dispose_try = emit_jump(c, OP_TRY_PUSH);
+        emit_using_dispose_call(c, using_stack_local, -1, is_await_using_loop, false);
+        emit_op(c, OP_POP);
+        emit_op(c, OP_TRY_POP);
+        int disposed = emit_jump(c, OP_JMP);
+
+        patch_jump(c, dispose_try);
+        int dispose_catch = emit_jump(c, OP_CATCH);
+        emit_put_local(c, iter_err_local);
+        emit_loop(c, close_on_throw);
+        patch_jump(c, dispose_catch);
+        patch_jump(c, disposed);
+      }
+      emit_iter_close_seq(c, is_for_await);
+      emit_get_local(c, iter_err_local);
+      emit_op(c, OP_RETURN);
+    }
 
     patch_jump(c, end_jump);
     patch_jump(c, normal_end_jump);

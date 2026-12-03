@@ -20,6 +20,7 @@ void emit_using_cleanups_to_depth(sv_compiler_t *c, int target_depth);
 void emit_loop_exit_jump(sv_compiler_t *c, sv_loop_t *loop, sv_patch_list_t *pl);
 void emit_field_inits(sv_compiler_t *c, sv_compiler_t *owner, sv_ast_t **fields, int count);
 void emit_using_dispose_call(sv_compiler_t *c, int stack_local, int completion_local, bool is_async, bool suppressed_completion);
+void emit_using_scope_exit(sv_compiler_t *c, int try_jump, int stack_local, int err_local, bool is_async);
 
 bool compile_stack_overflow(sv_compiler_t *c);
 void compile_method_function(sv_compiler_t *c, sv_ast_t *m);

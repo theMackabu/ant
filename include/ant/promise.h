@@ -27,6 +27,7 @@ void Ant_Promise_Observe(ant_t *js, ant_value_t promise, ant_value_t on_fulfille
 ant_value_t js_promise_assimilate_awaitable(ant_t *js, ant_value_t value);
 ant_value_t js_promise_adopt_thenable_slow(ant_t *js, ant_value_t value);
 ant_value_t js_promise_then(ant_t *js, ant_value_t promise, ant_value_t on_fulfilled, ant_value_t on_rejected);
+ant_value_t js_promise_react(ant_t *js, ant_value_t promise, ant_value_t on_fulfilled, ant_value_t on_rejected);
 js_promise_settlement_t js_promise_get_settlement(ant_t *js, ant_value_t promise,  ant_value_t *value_out);
 
 static inline ant_value_t js_promise_adopt_thenable(ant_t *js, ant_value_t value) {

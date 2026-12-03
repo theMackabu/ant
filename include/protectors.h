@@ -80,6 +80,11 @@ static inline void ant_iterator_protector_holder_mark(ant_value_t value) {
   if (obj) ant_object_protector_holder_add(obj, ANT_PROTECTOR_HOLDER | ANT_PROTECTOR_HOLDER_ITERATOR);
 }
 
+static inline void ant_iterator_holder_proto_changed(ant_t *js, const ant_object_t *obj) {
+  if (ant_object_protector_holder(obj) & ANT_PROTECTOR_HOLDER_ITERATOR)
+    ant_protector_break_all_realms(js, ANT_PROTECTOR_ITERATOR_RETURN);
+}
+
 static inline void ant_typed_array_protector_holder_mark(ant_value_t value) {
   ant_object_t *obj = js_obj_ptr(value);
   if (obj) ant_object_protector_holder_add(obj, ANT_PROTECTOR_HOLDER_TYPED_ARRAY);

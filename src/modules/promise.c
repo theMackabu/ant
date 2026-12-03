@@ -188,7 +188,9 @@ void Ant_Promise_Observe(ant_t *js, ant_value_t promise, ant_value_t on_fulfille
   GC_ROOT_PIN(js, on_fulfilled);
   GC_ROOT_PIN(js, on_rejected);
 
-  ant_value_t result = is_err(promise) ? promise : js_promise_then(js, promise, on_fulfilled, on_rejected);
+  ant_value_t awaited = is_err(promise) ? promise : js_promise_assimilate_awaitable(js, promise);
+  GC_ROOT_PIN(js, awaited);
+  ant_value_t result = is_err(awaited) ? awaited : js_promise_react(js, awaited, on_fulfilled, on_rejected);
   if (is_err(result)) {
     ant_value_t reason = Ant_Error_ConsumeMarker(js, result);
     queue_microtask_with_args(js, on_rejected, &reason, 1);
@@ -223,7 +225,7 @@ static inline ant_value_t js_get_thenable_then(ant_t *js, ant_value_t value) {
     js_get_slot(value, SLOT_PROTO) == js->sym.promise_proto
   ) return js->sym.promise_then;
 
-  if (vtype(value) == kTypeObject && js_then_absent_hit(js, js_obj_ptr(js_as_obj(value)))) return Ant_Value_Undefined;
+  if (vtype(value) == kTypeObject && js_then_known_absent(js, js_obj_ptr(js_as_obj(value)))) return Ant_Value_Undefined;
   return js_get_then_property(js, value);
 }
 
@@ -1034,28 +1036,18 @@ static ant_value_t promise_then_species_ctor(ant_t *js, ant_value_t p_obj, ant_v
   return Ant_Value_Undefined;
 }
 
-static ant_value_t builtin_promise_then(ant_params_t) {
-  if (vtype(call_this) != kTypePromise) return js_mkerr(js, "not a promise");
-
+static ant_value_t promise_perform_then(
+  ant_t *js, ant_value_t call_this, ant_value_t species_ctor,
+  ant_value_t onFulfilled, ant_value_t onRejected, bool derive
+) {
   GC_ROOT_SAVE(root_mark, js);
   GC_ROOT_PIN(js, call_this);
-
-  ant_value_t promise_ctor = js->sym.promise_ctor;
-  ant_value_t species_ctor = promise_ctor;
   GC_ROOT_PIN(js, species_ctor);
 
-  ant_value_t species_err = promise_then_species_ctor(js, js_as_obj(call_this), &species_ctor);
-  if (is_err(species_err)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return species_err;
-  }
-
+  ant_value_t promise_ctor = js->sym.promise_ctor;
   ant_value_t nextP = js_mkpromise(js);
   GC_ROOT_PIN(js, nextP);
-  promise_init_derived_promise(js, nextP, call_this, species_ctor, promise_ctor);
-
-  ant_value_t onFulfilled = nargs > 0 ? args[0] : Ant_Value_Undefined;
-  ant_value_t onRejected = nargs > 1 ? args[1] : Ant_Value_Undefined;
+  if (derive) promise_init_derived_promise(js, nextP, call_this, species_ctor, promise_ctor);
   
   GC_ROOT_PIN(js, onFulfilled);
   GC_ROOT_PIN(js, onRejected);
@@ -1086,6 +1078,31 @@ static ant_value_t builtin_promise_then(ant_params_t) {
   GC_ROOT_RESTORE(js, root_mark);
   
   return nextP;
+}
+
+static ant_value_t builtin_promise_then(ant_params_t) {
+  if (vtype(call_this) != kTypePromise) return js_mkerr(js, "not a promise");
+
+  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_PIN(js, call_this);
+
+  ant_value_t species_ctor = js->sym.promise_ctor;
+  GC_ROOT_PIN(js, species_ctor);
+
+  ant_value_t species_err = promise_then_species_ctor(js, js_as_obj(call_this), &species_ctor);
+  ant_value_t result = is_err(species_err) ? species_err : promise_perform_then(
+    js, call_this, species_ctor,
+    nargs > 0 ? args[0] : Ant_Value_Undefined,
+    nargs > 1 ? args[1] : Ant_Value_Undefined, true
+  );
+
+  GC_ROOT_RESTORE(js, root_mark);
+  return result;
+}
+
+ant_value_t js_promise_react(ant_t *js, ant_value_t promise, ant_value_t on_fulfilled, ant_value_t on_rejected) {
+  if (vtype(promise) != kTypePromise) return js_mkerr_typed(js, JS_ERR_TYPE, "not a promise");
+  return promise_perform_then(js, promise, js->sym.promise_ctor, on_fulfilled, on_rejected, false);
 }
 
 ant_value_t js_promise_then(ant_t *js, ant_value_t promise, ant_value_t on_fulfilled, ant_value_t on_rejected) {

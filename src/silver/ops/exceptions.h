@@ -95,16 +95,19 @@ static inline ant_value_t sv_op_finally(sv_vm_t *vm, ant_t *js, uint8_t *ip) {
 
 static inline uint8_t *sv_vm_unwind_for_return(sv_vm_t *vm, ant_value_t ret) {
   sv_frame_t *frame = &vm->frames[vm->fp];
+  
   for (int i = vm->handler_depth - 1; i >= frame->handler_base; i--) {
     sv_handler_t *h = &vm->handler_stack[i];
-    if (h->kind != SV_HANDLER_TRY_FINALLY) continue;
+    if (h->kind != SV_HANDLER_TRY_FINALLY && !(h->kind == SV_HANDLER_TRY && *h->ip == OP_CATCH_CLEANUP)) continue;
 
     vm->handler_depth = i;
     frame->handler_top = (uint16_t)i;
     vm->sp = h->saved_sp;
+    
     frame->completion.kind = SV_COMPLETION_RETURN;
     frame->completion.value = ret;
     vm->stack[vm->sp++] = ret;
+    
     return h->ip;
   }
 

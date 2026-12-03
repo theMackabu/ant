@@ -45,14 +45,6 @@ typedef struct {
 
 typedef struct {
   ant_shape_t *shape;
-  ant_value_t proto;
-  uint32_t ic_epoch;
-  bool by_protector;
-  uint8_t displaced;
-} ant_absent_key_cache_t;
-
-typedef struct {
-  ant_shape_t *shape;
   ant_value_t keys;
   uint32_t ic_epoch;
   uint32_t prop_count;
@@ -79,16 +71,18 @@ static constexpr int MAX_DENSE_INITIAL_CAP = 8;
 // new Array(n) allocates dense storage for the whole length up to this
 // many elements, so filling it stays on the fast path
 static constexpr uint32_t MAX_DENSE_PREALLOC_LEN = 65536;
-static constexpr uint32_t INTERN_INDEX_CACHE_SIZE = 1024;
-static constexpr uint32_t ANT_RUNTIME_WEB_COMPAT = 1u << 0;
 
+static constexpr uint32_t INTERN_INDEX_CACHE_SIZE = 1024;
 static constexpr uint32_t ANT_FOR_IN_CACHE_SIZE = 64;
-static constexpr uint32_t ANT_THEN_ABSENT_SIZE = 64;
-static constexpr uint8_t ANT_THEN_ABSENT_DISPLACE_AFTER = 16;
 
 static constexpr uint32_t INTERN_MEMO_SIZE = 64;
 static constexpr uint32_t CJS_BUILTIN_CACHE_SIZE = 8;
-static_assert((INTERN_MEMO_SIZE & (INTERN_MEMO_SIZE - 1)) == 0, "the intern memo is indexed by a mask");
+static constexpr uint32_t ANT_RUNTIME_WEB_COMPAT = 1u << 0;
+
+static_assert(
+  (INTERN_MEMO_SIZE & (INTERN_MEMO_SIZE - 1)) == 0, 
+  "the intern memo is indexed by a mask"
+);
 
 typedef struct {
   const char *bytes;
@@ -544,6 +538,8 @@ struct ant_isolate_t {
 
   coroutine_t *coro_free;
   uint32_t coro_free_count;
+  struct sv_activation *act_free;
+  uint32_t act_free_count;
 
   size_t old_live_count;
   size_t minor_gc_count;
@@ -663,7 +659,6 @@ struct ant_isolate_t {
   struct {
     ant_with_unscopables_cache_t with_unscopables_absent;
     ant_to_primitive_cache_t to_primitive_absent;
-    ant_absent_key_cache_t then_absent[ANT_THEN_ABSENT_SIZE];
     ant_for_in_cache_t for_in[ANT_FOR_IN_CACHE_SIZE];
   } runtime_cache;
 

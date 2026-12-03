@@ -59,6 +59,8 @@ typedef struct {
 } js_await_result_t;
 
 coroutine_t *coroutine_alloc(ant_t *js);
+coroutine_t *coroutine_alloc_detached(ant_t *js);
+struct sv_activation *coroutine_take_act(ant_t *js);
 
 bool coroutine_cancel(coroutine_t *coro);
 bool coroutine_pending(const coroutine_t *coro);

@@ -510,10 +510,14 @@ sv_activation_t *sv_activation_capture(sv_vm_t *vm, int entry_fp, sv_activation_
   size_t handlers_off = slots_off + (size_t)stack_count * sizeof(ant_value_t);
   size_t need = handlers_off + (size_t)handler_count * sizeof(sv_handler_t);
 
-  sv_activation_t *act = reuse;
+  sv_activation_t *act = reuse ? reuse : coroutine_take_act(vm->js);
   if (!act || act->capacity < need) {
-    act = realloc(reuse, need);
-    if (!act) return NULL;
+    sv_activation_t *grown = realloc(act, need);
+    if (!grown) {
+      if (!reuse) free(act);
+      return NULL;
+    }
+    act = grown;
     act->capacity = need;
   }
 
@@ -540,11 +544,11 @@ sv_activation_t *sv_activation_capture(sv_vm_t *vm, int entry_fp, sv_activation_
 
     if (src->bp) dst->bp = act->slots + (src->bp - src_base);
     if (src->lp) dst->lp = act->slots + (src->lp - src_base);
-  }
 
-  for (int i = 0; i < frame_count; i++) if (vtype(act->frames[i].arguments_obj) != kTypeUndefined) {
-    js_arguments_bind_direct(vm->js, act->frames[i].arguments_obj, &act->frames[i]);
-    vm->frames[entry_fp + i].arguments_obj = Ant_Value_Undefined;
+    if (vtype(dst->arguments_obj) != kTypeUndefined) {
+      js_arguments_bind_direct(vm->js, dst->arguments_obj, dst);
+      src->arguments_obj = Ant_Value_Undefined;
+    }
   }
 
   for (int i = 0; i < handler_count; i++) {

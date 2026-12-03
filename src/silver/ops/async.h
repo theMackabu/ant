@@ -25,7 +25,7 @@ static inline bool sv_await_type_is_primitive(ant_value_type_t type) {
 }
 
 static inline ant_value_t sv_adopt_thenable(ant_t *js, ant_value_t value) {
-  if (vtype(value) == kTypeObject && js_then_absent_hit(js, js_obj_ptr(js_as_obj(value)))) return value;
+  if (vtype(value) == kTypeObject && js_then_known_absent(js, js_obj_ptr(js_as_obj(value)))) return value;
   return js_promise_adopt_thenable(js, value);
 }
 

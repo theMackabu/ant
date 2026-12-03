@@ -219,7 +219,7 @@ OP_DEF(  DISPOSE_RESOURCE,       1, 1, 1, none)   /* resource -> completion */
 OP_DEF(  DISPOSE_RESOURCE_ASYNC, 1, 1, 1, none)   /* resource -> promise/completion */
 
 OP_DEF(  USING_DISPOSE,                  1, 1, 1, none)  /* entries -> completion */
-OP_DEF(  USING_DISPOSE_ASYNC,            1, 1, 1, none)  /* entries -> promise/completion */
+OP_DEF(  USING_DISPOSE_ASYNC,            5, 1, 1, label) /* entries -> awaitable, or branch on synchronous completion */
 OP_DEF(  USING_DISPOSE_SUPPRESSED,       1, 2, 1, none)  /* entries completion -> completion */
 OP_DEF(  USING_DISPOSE_ASYNC_SUPPRESSED, 1, 2, 1, none)  /* entries completion -> promise/completion */
 
@@ -228,7 +228,7 @@ OP_DEF(  FOR_OF,            1,   1,   3, none)      /* iterable -> iter next cat
 OP_DEF(  FOR_AWAIT_OF,      1,   1,   3, none)      /* async iterable -> iter next catch_off */
 OP_DEF(  ITER_NEXT,         2,   3,   5, u8)        /* advance iterator (u8 hint) */
 OP_DEF(  ITER_CLOSE,        2,   3,   0, u8)        /* close iterator; u8 suppresses close errors */
-OP_DEF(  ITER_CLOSE_ASYNC,  1,   3,   1, none)      /* close async iterator -> awaitable */
+OP_DEF(  ITER_CLOSE_ASYNC,  5,   3,   1, label)     /* close async iterator -> awaitable, or branch past the await */
 OP_DEF(  ITER_CLOSE_CHECK,  1,   1,   0, none)      /* validate awaited async close result */
 OP_DEF(  AWAIT_ITER_NEXT,   5,   3,   5, label)     /* iter next tag -> value done + branch, or undef awaitable */
 OP_DEF(  AWAIT_ITER_RESULT, 1,   5,   5, none)      /* iter next tag undef awaited -> iter next tag value done */
@@ -302,6 +302,7 @@ OP_DEF(  PUT_SUPER_FIELD,   7,   3,   1, atom)      /* this home value -> value 
 OP_DEF(  NEW_SPREAD,        3,   2,   1, npop)
 OP_DEF(  SUPER_SPREAD,      3,   3,   1, npop)
 OP_DEF(  INIT_FIELD,        7,   2,   0, atom)
+OP_DEF(  CATCH_CLEANUP,     5,   0,   0, label)     /* throw falls through; generator return branches with its value */
 #undef OP_DEF
 #undef op_def
 #endif

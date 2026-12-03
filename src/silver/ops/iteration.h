@@ -21,11 +21,12 @@ enum: uint8_t {
   SV_ITER_DONE    = 5,
   SV_ITER_ASYNC   = 6,
   SV_ITER_ASYNC_STEP = 7,
+  SV_ITER_ARRAY_EXHAUSTED = 8,
 };
 
 static constexpr int SV_AITER_KIND_MASK = 15;
-static constexpr int SV_AITER_TICK = 16;
-static constexpr int SV_AITER_WRAPPED = 32;
+static constexpr int SV_AITER_WRAPPED = 16;
+static constexpr int SV_AITER_DEFERRED = 32;
 
 static inline ant_value_t sv_op_for_in(sv_vm_t *vm, ant_t *js) {
   ant_value_t obj = vm->stack[--vm->sp];
@@ -44,7 +45,10 @@ static inline bool sv_iter_has_own(ant_t *js, ant_value_t obj, const char *inter
 static inline bool sv_iter_close_skippable(ant_t *js, const ant_value_t *state, int tag) {
   if (tag == SV_ITER_DONE) return true;
   if (tag == SV_ITER_GENERIC || !ant_protector_intact(js, ANT_PROTECTOR_ITERATOR_RETURN)) return false;
-  return !((tag == SV_ITER_MAP || tag == SV_ITER_SET) && sv_iter_has_own(js, state[0], js->intern.ret));
+  if (tag != SV_ITER_MAP && tag != SV_ITER_SET) return true;
+
+  ant_value_t proto = tag == SV_ITER_MAP ? js->builtins.map_iter_proto : js->builtins.set_iter_proto;
+  return js_get_proto(js, state[0]) == proto && !sv_iter_has_own(js, state[0], js->intern.ret);
 }
 
 static inline bool sv_is_map_iter(
@@ -368,6 +372,10 @@ static inline ant_value_t sv_iter_record_iterator(ant_t *js, const ant_value_t *
       return state[0];
     case SV_ITER_ARRAY:
       return js_array_iterator_at(js, state[0], (uint32_t)Ant_Value_AsNumberUnchecked(state[1]));
+    case SV_ITER_ARRAY_EXHAUSTED: {
+      ant_value_t empty = Ant_Array_Create(js);
+      return is_err(empty) ? empty : js_array_iterator_at(js, empty, 0);
+    }
     case SV_ITER_STRING:
       return js_string_iterator_at(js, state[0], (uint32_t)Ant_Value_AsNumberUnchecked(state[1]));
     default:
@@ -412,9 +420,89 @@ static ant_value_t sv_aiter_wrap_result(ant_params_t) {
   return Ant_Iterator_CreateResult(js, value, js_get_slot(call_func, SLOT_DATA) == Ant_Value_True);
 }
 
+static ant_value_t sv_aiter_wrap_rejected(ant_params_t) {
+  ant_value_t record = js_get_slot(call_func, SLOT_DATA);
+  ant_value_t reason = nargs > 0 ? args[0] : Ant_Value_Undefined;
+
+  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_PIN(js, reason);
+
+  ant_value_t state[3] = {
+    js_get_slot(record, SLOT_DATA),
+    js_get_slot(record, SLOT_AUX),
+    js_get_slot(record, SLOT_ITER_STATE),
+  };
+
+  ant_value_t closed = sv_iter_close_record(js->vm, js, state, true);
+  GC_ROOT_RESTORE(js, root_mark);
+
+  if (is_err(closed) && js_terminating_error(js, closed)) return closed;
+  return js_throw(js, reason);
+}
+
+static ant_value_t sv_aiter_wrap(ant_t *js, ant_value_t promise, bool done, const ant_value_t *close) {
+  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_PIN(js, promise);
+
+  ant_value_t on_rejected = Ant_Value_Undefined;
+  if (close) {
+    GC_ROOT_SAVE(record_mark, js);
+    ant_value_t record = Ant_Object_CreateBare(js);
+    GC_ROOT_PIN(js, record);
+    js_set_slot_wb(js, record, SLOT_DATA, close[0]);
+    js_set_slot_wb(js, record, SLOT_AUX, close[1]);
+    js_set_slot_wb(js, record, SLOT_ITER_STATE, close[2]);
+    on_rejected = js_heavy_mkfun(js, sv_aiter_wrap_rejected, record);
+    GC_ROOT_RESTORE(js, record_mark);
+  }
+  GC_ROOT_PIN(js, on_rejected);
+
+  ant_value_t wrap = js_heavy_mkfun(js, sv_aiter_wrap_result, mkval(kTypeBool, done));
+  GC_ROOT_PIN(js, wrap);
+  ant_value_t wrapped = is_err(wrap) ? wrap : js_promise_react(js, promise, wrap, on_rejected);
+
+  GC_ROOT_RESTORE(js, root_mark);
+  return wrapped;
+}
+
+static ant_value_t sv_aiter_close_absent(ant_t *js) {
+  ant_value_t promise = js_mkpromise(js);
+  if (is_err(promise)) return promise;
+
+  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_PIN(js, promise);
+  ant_value_t result = Ant_Iterator_CreateResult(js, Ant_Value_Undefined, true);
+  GC_ROOT_PIN(js, result);
+  js_resolve_promise(js, promise, result);
+  GC_ROOT_RESTORE(js, root_mark);
+
+  return promise;
+}
+
+static ant_value_t sv_aiter_rejected(sv_vm_t *vm, ant_t *js, ant_value_t error, const ant_value_t *close) {
+  if (js_terminating_error(js, error)) return error;
+  GC_ROOT_SAVE(root_mark, js);
+  ant_value_t reason = js_take_thrown(js, error);
+  GC_ROOT_PIN(js, reason);
+
+  if (close) {
+    ant_value_t closed = sv_iter_close_record(vm, js, close, true);
+    if (js_terminating_error(js, closed)) {
+      GC_ROOT_RESTORE(js, root_mark);
+      return closed;
+    }
+  }
+
+  ant_value_t promise = js_mkpromise(js);
+  if (!is_err(promise)) js_reject_promise(js, promise, reason);
+  GC_ROOT_RESTORE(js, root_mark);
+  return promise;
+}
+
 static inline __attribute__((noinline)) ant_value_t sv_aiter_close_sync(sv_vm_t *vm, ant_t *js, const ant_value_t *state) {
   int tag = (int)Ant_Value_AsNumberUnchecked(state[2]);
-  if (sv_iter_close_skippable(js, state, tag)) return SV_AITER_CLOSE_SKIP;
+  if (tag == SV_ITER_DONE) return SV_AITER_CLOSE_SKIP;
+  if (sv_iter_close_skippable(js, state, tag)) return sv_aiter_close_absent(js);
 
   ant_value_t iterator = sv_iter_record_iterator(js, state);
   if (is_err(iterator)) return iterator;
@@ -428,7 +516,7 @@ static inline __attribute__((noinline)) ant_value_t sv_aiter_close_sync(sv_vm_t 
 
   if (is_err(result) || return_type == kTypeUndefined || return_type == kTypeNull) {
     GC_ROOT_RESTORE(js, root_mark);
-    return is_err(result) ? result : SV_AITER_CLOSE_SKIP;
+    return is_err(result) ? result : sv_aiter_close_absent(js);
   }
 
   result = is_callable(result)
@@ -443,12 +531,7 @@ static inline __attribute__((noinline)) ant_value_t sv_aiter_close_sync(sv_vm_t 
   GC_ROOT_PIN(js, value);
   if (!is_err(value)) value = js_promise_assimilate_awaitable(js, value);
   GC_ROOT_PIN(js, value);
-
-  if (!is_err(value)) {
-    ant_value_t settled = js_heavy_mkfun(js, sv_aiter_wrap_result, mkval(kTypeBool, js_truthy(js, done)));
-    GC_ROOT_PIN(js, settled);
-    value = js_promise_then(js, value, settled, Ant_Value_Undefined);
-  }
+  if (!is_err(value)) value = sv_aiter_wrap(js, value, js_truthy(js, done), NULL);
 
   GC_ROOT_RESTORE(js, root_mark);
   return value;
@@ -462,9 +545,15 @@ static inline ant_value_t sv_op_iter_close_async(sv_vm_t *vm, ant_t *js) {
     vm->stack[vm->sp - 1],
   };
 
-  int tag = (int)Ant_Value_AsNumberUnchecked(state[2]) & SV_AITER_KIND_MASK;
+  int flags = (int)Ant_Value_AsNumberUnchecked(state[2]);
+  int tag = flags & SV_AITER_KIND_MASK;
   state[2] = Ant_Value_FromNumber(tag);
   vm->sp -= 3;
+
+  if (flags & SV_AITER_WRAPPED) {
+    vm->stack[vm->sp++] = result;
+    return Ant_Value_FromNumber(0);
+  }
 
   if (tag == SV_ITER_ASYNC) {
     ant_value_t return_fn = js_getprop_fallback(js, state[0], "return");
@@ -478,6 +567,7 @@ static inline ant_value_t sv_op_iter_close_async(sv_vm_t *vm, ant_t *js) {
     }
   } else if (tag != SV_ITER_ASYNC_STEP) {
     result = sv_aiter_close_sync(vm, js, state);
+    if (is_err(result)) result = sv_aiter_rejected(vm, js, result, NULL);
     if (is_err(result)) return result;
   }
 
@@ -547,67 +637,6 @@ static inline ant_value_t sv_await_iter_pending(sv_vm_t *vm, ant_value_t awaitab
   return Ant_Value_False;
 }
 
-static inline ant_value_t sv_await_iter_settle(
-  sv_vm_t *vm, ant_t *js, ant_value_t result, ant_object_t *ptr, ant_value_t *tag
-) {
-  ant_value_t done = Ant_Value_Undefined;
-  ant_value_t value = Ant_Value_Undefined;
-  sv_iter_result_unpack_obj(js, result, ptr, &done, &value);
-
-  if (is_err(done)) return done;
-  if (is_err(value)) return value;
-
-  bool finished = js_truthy(js, done);
-  *tag = Ant_Value_FromNumber(finished ? SV_ITER_DONE : SV_ITER_ASYNC);
-  return sv_await_iter_settled(vm, value, finished);
-}
-
-static inline ant_value_t sv_await_iter_step(sv_vm_t *vm, ant_t *js, ant_value_t *tag) {
-  ant_value_t state[3] = { tag[-2], tag[-1], tag[0] };
-
-  if ((int)Ant_Value_AsNumberUnchecked(state[2]) == SV_ITER_ASYNC) {
-    *tag = Ant_Value_FromNumber(SV_ITER_ASYNC_STEP);
-    if (!is_callable(state[1])) return js_mkerr_typed(js, JS_ERR_TYPE, "iterator.next is not a function");
-
-    ant_value_t result = sv_vm_call(vm, js, state[1], state[0], NULL, 0, NULL, Ant_Value_Undefined);
-    if (is_err(result)) return result;
-    if (vtype(result) == kTypePromise) return sv_await_iter_pending(vm, result);
-
-    if (vtype(result) == kTypeObject) {
-      ant_object_t *ptr = js_obj_ptr(js_as_obj(result));
-      if (js_then_absent_hit(js, ptr)) return sv_await_iter_settle(vm, js, result, ptr, tag);
-    }
-
-    result = js_promise_adopt_thenable(js, result);
-    if (is_err(result)) return result;
-    if (vtype(result) == kTypePromise) return sv_await_iter_pending(vm, result);
-    if (!is_object_type(result)) return js_mkerr_typed(js, JS_ERR_TYPE, "Iterator result is not an object");
-
-    return sv_await_iter_settle(vm, js, result, js_obj_ptr(js_as_obj(result)), tag);
-  }
-
-  ant_value_t value = Ant_Value_Undefined;
-  bool done = false;
-
-  ant_value_t cursor = sv_iter_advance_values(vm, js, state, &value, &done);
-  if (is_err(cursor) || done) *tag = Ant_Value_FromNumber(SV_ITER_DONE);
-  if (is_err(cursor)) return cursor;
-  if (!done) tag[-1] = cursor;
-
-  bool array = (int)Ant_Value_AsNumberUnchecked(state[2]) == SV_ITER_ARRAY;
-  if (array && is_object_type(value)) return sv_await_iter_pending(vm, value);
-
-  value = sv_adopt_thenable(js, value);
-  if (is_err(value)) return value;
-  if (vtype(value) == kTypePromise) return sv_await_iter_pending(vm, value);
-
-  return sv_await_iter_settled(vm, done ? Ant_Value_Undefined : value, done);
-}
-
-static __attribute__((noinline, preserve_most)) ant_value_t sv_op_await_iter_next_slow(sv_vm_t *vm, ant_t *js) {
-  return sv_await_iter_step(vm, js, &vm->stack[vm->sp - 1]);
-}
-
 static inline bool sv_await_iter_quiet(sv_vm_t *vm, ant_t *js, int entry_fp) {
   return
     js->microtasks_draining && js->vm_exec_depth == 1 && js->jit_active_depth == 0 &&
@@ -616,74 +645,158 @@ static inline bool sv_await_iter_quiet(sv_vm_t *vm, ant_t *js, int entry_fp) {
     !js->timers.microtasks_processing && !js->timers.next_ticks_processing;
 }
 
-static inline bool sv_await_iter_sync_source(sv_vm_t *vm) {
-  return (int)Ant_Value_AsNumberUnchecked(vm->stack[vm->sp - 1]) != SV_ITER_ASYNC;
+static inline bool sv_await_iter_quiet_sync(sv_vm_t *vm, ant_t *js, int entry_fp) {
+  return sv_await_iter_quiet(vm, js, entry_fp) && ant_protector_intact(js, ANT_PROTECTOR_OBJECT_THEN);
 }
 
-static ant_value_t sv_await_iter_wrap(ant_t *js, ant_value_t *tag, ant_value_t promise, bool done) {
-  GC_ROOT_SAVE(root_mark, js);
-  GC_ROOT_PIN(js, promise);
+static inline bool sv_await_iter_object(ant_value_t value) {
+  return is_object_type(value) || vtype(value) == kTypeBuiltin;
+}
 
-  ant_value_t wrap = js_heavy_mkfun(js, sv_aiter_wrap_result, mkval(kTypeBool, done));
-  GC_ROOT_PIN(js, wrap);
-  ant_value_t wrapped = is_err(wrap) ? wrap : js_promise_then(js, promise, wrap, Ant_Value_Undefined);
+static inline bool sv_await_iter_truthy(ant_t *js, ant_value_t done) {
+  return done == Ant_Value_True || (done != Ant_Value_False && js_truthy(js, done));
+}
+
+static __attribute__((noinline)) ant_value_t sv_await_iter_read_slow(
+  ant_t *js, ant_value_t result, ant_value_t done, bool have_done, ant_value_t *out_value, bool *out_done
+) {
+  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_PIN(js, result);
+
+  if (!have_done) done = js_getprop_fallback_len(js, result, "done", 4);
+  *out_value = Ant_Value_Undefined;
+  *out_done = !is_err(done) && sv_await_iter_truthy(js, done);
+
+  if (!is_err(done) && !*out_done) *out_value = js_getprop_fallback_len(js, result, "value", 5);
 
   GC_ROOT_RESTORE(js, root_mark);
-  if (!is_err(wrapped)) *tag = Ant_Value_FromNumber((int)Ant_Value_AsNumberUnchecked(*tag) | SV_AITER_WRAPPED);
-  return wrapped;
+  if (is_err(done)) return done;
+  return is_err(*out_value) ? *out_value : Ant_Value_Undefined;
 }
 
-static inline __attribute__((noinline)) ant_value_t sv_await_iter_defer(sv_vm_t *vm, ant_t *js, bool sync_source) {
-  ant_value_t *tag = &vm->stack[vm->sp - 3];
-  ant_value_t value = vm->stack[vm->sp - 2];
-  bool done = vm->stack[vm->sp - 1] == Ant_Value_True;
+static inline ant_value_t sv_await_iter_read(ant_t *js, ant_value_t result, ant_value_t *out_value, bool *out_done) {
+  ant_object_t *ptr = is_object_type(result) ? js_obj_ptr(js_as_obj(result)) : NULL;
+  bool fallback = false;
+  ant_value_t done = Ant_Value_Undefined;
 
-  if (!sync_source) {
-    *tag = Ant_Value_FromNumber((int)Ant_Value_AsNumberUnchecked(*tag) | SV_AITER_TICK);
-    vm->stack[vm->sp - 1] = Ant_Value_Undefined;
-    return Ant_Value_Undefined;
+  if (!ptr || !sv_try_get_shape_data_prop(js, ptr, js->intern.done, &done, &fallback))
+    return sv_await_iter_read_slow(js, result, done, false, out_value, out_done);
+
+  *out_done = sv_await_iter_truthy(js, done);
+  *out_value = Ant_Value_Undefined;
+  if (*out_done || sv_try_get_shape_data_prop(js, ptr, js->intern.value, out_value, &fallback)) return Ant_Value_Undefined;
+
+  return sv_await_iter_read_slow(js, result, done, true, out_value, out_done);
+}
+
+static inline ant_value_t sv_await_iter_settle(sv_vm_t *vm, ant_t *js, ant_value_t result, ant_value_t *tag, int more) {
+  if (!sv_await_iter_object(result)) return js_mkerr_typed(js, JS_ERR_TYPE, "Iterator result is not an object");
+
+  ant_value_t value;
+  bool done;
+  ant_value_t status = sv_await_iter_read(js, result, &value, &done);
+  if (is_err(status)) return status;
+
+  *tag = Ant_Value_FromNumber(done ? SV_ITER_DONE : more);
+  return sv_await_iter_settled(vm, value, done);
+}
+
+static inline ant_value_t sv_await_iter_fulfilled(ant_t *js, ant_value_t value) {
+  ant_value_t promise = js_mkpromise(js);
+  if (!is_err(promise)) js_fulfill_promise(js, promise, value);
+  return promise;
+}
+
+static inline ant_value_t sv_await_iter_wrapped(
+  sv_vm_t *vm, ant_t *js, ant_value_t *tag, ant_value_t promise, bool done, bool close_on_rejection
+) {
+  ant_value_t close[3] = { tag[-2], tag[-1], *tag };
+  ant_value_t wrapped = sv_aiter_wrap(js, promise, done, close_on_rejection ? close : NULL);
+  if (is_err(wrapped)) return wrapped;
+
+  *tag = Ant_Value_FromNumber((int)Ant_Value_AsNumberUnchecked(*tag) | SV_AITER_WRAPPED);
+  return sv_await_iter_pending(vm, wrapped);
+}
+
+static inline ant_value_t sv_await_iter_step_async(sv_vm_t *vm, ant_t *js, ant_value_t *tag, int entry_fp) {
+  ant_value_t iterator = tag[-2];
+  ant_value_t next = tag[-1];
+
+  *tag = Ant_Value_FromNumber(SV_ITER_ASYNC_STEP);
+  if (!is_callable(next)) return js_mkerr_typed(js, JS_ERR_TYPE, "iterator.next is not a function");
+
+  ant_value_t result = sv_vm_call(vm, js, next, iterator, NULL, 0, NULL, Ant_Value_Undefined);
+  if (is_err(result)) return result;
+  if (vtype(result) == kTypePromise || !sv_await_iter_object(result)) return sv_await_iter_pending(vm, result);
+
+  bool plain = vtype(result) == kTypeObject && js_then_known_absent(js, js_obj_ptr(js_as_obj(result)));
+  if (!plain) {
+    ant_value_t adopted = js_promise_adopt_thenable(js, result);
+    if (is_err(adopted)) return adopted;
+    if (vtype(adopted) == kTypePromise) return sv_await_iter_pending(vm, adopted);
   }
 
-  ant_value_t settled = js_mkpromise(js);
+  if (sv_await_iter_quiet(vm, js, entry_fp)) return sv_await_iter_settle(vm, js, result, tag, SV_ITER_ASYNC);
+
+  *tag = Ant_Value_FromNumber(SV_ITER_ASYNC_STEP | SV_AITER_DEFERRED);
+  vm->stack[vm->sp++] = result;
+  vm->stack[vm->sp++] = Ant_Value_Undefined;
+  return Ant_Value_False;
+}
+
+static inline ant_value_t sv_await_iter_step_sync(sv_vm_t *vm, ant_t *js, ant_value_t *tag, int entry_fp) {
+  ant_value_t state[3] = { tag[-2], tag[-1], tag[0] };
+  ant_value_t value = Ant_Value_Undefined;
+  bool done = false;
+
+  ant_value_t cursor = sv_iter_advance_values(vm, js, state, &value, &done);
+  if (is_err(cursor)) {
+    *tag = Ant_Value_FromNumber(SV_ITER_DONE);
+    ant_value_t rejected = sv_aiter_rejected(vm, js, cursor, NULL);
+    return is_err(rejected) ? rejected : sv_await_iter_pending(vm, rejected);
+  }
+  if (!done) tag[-1] = cursor;
+  else if (state[2] == Ant_Value_FromNumber(SV_ITER_ARRAY)) *tag = Ant_Value_FromNumber(SV_ITER_ARRAY_EXHAUSTED);
+
+  ant_value_t adopted = vtype(value) == kTypePromise ? js_promise_assimilate_awaitable(js, value) : sv_adopt_thenable(js, value);
+  if (is_err(adopted)) {
+    ant_value_t rejected = sv_aiter_rejected(vm, js, adopted, done ? NULL : tag - 2);
+    *tag = Ant_Value_FromNumber(SV_ITER_DONE);
+    return is_err(rejected) ? rejected : sv_await_iter_pending(vm, rejected);
+  }
+  if (vtype(adopted) == kTypePromise) return sv_await_iter_wrapped(vm, js, tag, adopted, done, !done);
+
+  if (sv_await_iter_quiet_sync(vm, js, entry_fp))
+    return sv_await_iter_settled(vm, done ? Ant_Value_Undefined : value, done);
+
+  ant_value_t settled = sv_await_iter_fulfilled(js, value);
   if (is_err(settled)) return settled;
-  vm->stack[vm->sp - 1] = settled;
-  js_fulfill_promise(js, settled, value);
-
-  ant_value_t wrapped = sv_await_iter_wrap(js, tag, settled, done);
-  if (is_err(wrapped)) return wrapped;
-
-  vm->stack[vm->sp - 2] = Ant_Value_Undefined;
-  vm->stack[vm->sp - 1] = wrapped;
-  return Ant_Value_Undefined;
+  return sv_await_iter_wrapped(vm, js, tag, settled, done, false);
 }
 
-static inline __attribute__((noinline)) ant_value_t sv_await_iter_wrap_pending(sv_vm_t *vm, ant_t *js) {
-  ant_value_t *tag = &vm->stack[vm->sp - 3];
-  bool done = ((int)Ant_Value_AsNumberUnchecked(*tag) & SV_AITER_KIND_MASK) == SV_ITER_DONE;
-
-  ant_value_t promise = js_promise_assimilate_awaitable(js, vm->stack[vm->sp - 1]);
-  if (is_err(promise)) return promise;
-  vm->stack[vm->sp - 1] = promise;
-
-  ant_value_t wrapped = sv_await_iter_wrap(js, tag, promise, done);
-  if (is_err(wrapped)) return wrapped;
-
-  vm->stack[vm->sp - 1] = wrapped;
-  return Ant_Value_Undefined;
+static __attribute__((noinline, preserve_most)) ant_value_t sv_op_await_iter_next_slow(sv_vm_t *vm, ant_t *js, int entry_fp) {
+  ant_value_t *tag = &vm->stack[vm->sp - 1];
+  return (int)Ant_Value_AsNumberUnchecked(*tag) == SV_ITER_ASYNC
+    ? sv_await_iter_step_async(vm, js, tag, entry_fp)
+    : sv_await_iter_step_sync(vm, js, tag, entry_fp);
 }
 
-static inline ant_value_t sv_op_await_iter_next(sv_vm_t *vm, ant_t *js) {
+static inline ant_value_t sv_op_await_iter_next(sv_vm_t *vm, ant_t *js, int entry_fp) {
   if ((int)Ant_Value_AsNumberUnchecked(vm->stack[vm->sp - 1]) == SV_ITER_ARRAY) {
     int idx = (int)Ant_Value_AsNumberUnchecked(vm->stack[vm->sp - 2]);
     ant_value_t value;
 
-    if (sv_iter_array_dense_read(vm->stack[vm->sp - 3], idx, &value) && !is_object_type(value)) {
+    bool fast =
+      sv_iter_array_dense_read(vm->stack[vm->sp - 3], idx, &value) &&
+      sv_await_type_is_primitive(vtype(value)) && sv_await_iter_quiet_sync(vm, js, entry_fp);
+
+    if (fast) {
       vm->stack[vm->sp - 2] = Ant_Value_FromNumber(idx + 1);
       return sv_await_iter_settled(vm, value, false);
     }
   }
 
-  return sv_op_await_iter_next_slow(vm, js);
+  return sv_op_await_iter_next_slow(vm, js, entry_fp);
 }
 
 static inline ant_value_t sv_op_await_iter_result(sv_vm_t *vm, ant_t *js) {
@@ -692,28 +805,10 @@ static inline ant_value_t sv_op_await_iter_result(sv_vm_t *vm, ant_t *js) {
   vm->sp -= 2;
 
   int kind = (int)Ant_Value_AsNumberUnchecked(*tag);
-  if (kind & SV_AITER_WRAPPED) {
-    kind &= ~SV_AITER_WRAPPED;
-    *tag = Ant_Value_FromNumber(kind);
+  if (kind & SV_AITER_DEFERRED) awaited = vm->stack[vm->sp];
 
-    ant_value_t done = Ant_Value_Undefined;
-    ant_value_t value = Ant_Value_Undefined;
-    sv_iter_result_unpack(js, awaited, &done, &value);
-
-    return sv_await_iter_settled(vm, value, js_truthy(js, done));
-  }
-
-  if (kind & SV_AITER_TICK) {
-    kind &= ~SV_AITER_TICK;
-    *tag = Ant_Value_FromNumber(kind);
-    return sv_await_iter_settled(vm, vm->stack[vm->sp], kind == SV_ITER_DONE);
-  }
-
-  if (kind == SV_ITER_DONE) return sv_await_iter_settled(vm, Ant_Value_Undefined, true);
-  if (kind != SV_ITER_ASYNC_STEP) return sv_await_iter_settled(vm, awaited, false);
-  if (!is_object_type(awaited)) return js_mkerr_typed(js, JS_ERR_TYPE, "Iterator result is not an object");
-
-  return sv_await_iter_settle(vm, js, awaited, js_obj_ptr(js_as_obj(awaited)), tag);
+  int more = (kind & SV_AITER_WRAPPED) ? kind & ~SV_AITER_WRAPPED : SV_ITER_ASYNC;
+  return sv_await_iter_settle(vm, js, awaited, tag, more);
 }
 
 #ifdef SV_OPS_IMPLEMENTATION

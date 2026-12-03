@@ -621,17 +621,7 @@ sv_func_t *compile_function_body(
     unwind_pop(&comp);
     comp.try_depth--;
 
-    emit_using_dispose_call(&comp, comp.using_stack_local, -1, body_has_await_using, false);
-    emit_op(&comp, OP_POP);
-    int end_jump = emit_jump(&comp, OP_JMP);
-
-    patch_jump(&comp, body_using_try_jump);
-    int catch_tag = emit_jump(&comp, OP_CATCH);
-    emit_put_local(&comp, body_using_err_local);
-    emit_using_dispose_call(&comp, comp.using_stack_local, body_using_err_local, body_has_await_using, true);
-    if (!body_has_await_using) emit_op(&comp, OP_THROW);
-    patch_jump(&comp, catch_tag);
-    patch_jump(&comp, end_jump);
+    emit_using_scope_exit(&comp, body_using_try_jump, comp.using_stack_local, body_using_err_local, body_has_await_using);
 
     pop_using_cleanup(&comp);
     comp.using_stack_local = old_using_stack;

@@ -6764,7 +6764,8 @@ static opt_flow_t opt_build_iteration_close(opt_builder_t *b, const uint8_t *ip)
     opt_drop(b, 3);
     return OPT_FLOW_CONTINUE;
   }
-  if (!fast || !ant_protector_intact(b->js, ANT_PROTECTOR_ITERATOR_RETURN)) {
+  bool collection = opt_iteration_tag_may_be(b, tag, SV_ITER_MAP) || opt_iteration_tag_may_be(b, tag, SV_ITER_SET);
+  if (!fast || collection || !ant_protector_intact(b->js, ANT_PROTECTOR_ITERATOR_RETURN)) {
     opt_iteration_call(b, (uintptr_t)opt_rt_iter_close, ip[1], inputs, 3, 3);
     opt_drop(b, 3);
     return OPT_FLOW_CONTINUE;

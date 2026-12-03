@@ -549,4 +549,639 @@ if (typeof Symbol.asyncDispose === 'symbol') {
   assert.deepStrictEqual(steps, ['next', 'loop1', 'next', 'loop2']);
 }
 
+{
+  const installs = (make) => {
+    let calls = 0;
+    for (let round = 0; round < 3000; round++) {
+      const iterator = make()[Symbol.iterator]();
+      for (const value of iterator) { void value; iterator.return = () => { calls++; return {}; }; break; }
+    }
+    return calls;
+  };
+  assert.strictEqual(installs(() => new Set([1, 2])), 3000);
+  assert.strictEqual(installs(() => new Map([[1, 2]])), 3000);
+
+  let swapped = 0;
+  for (let round = 0; round < 3000; round++) {
+    const iterator = new Set([1, 2])[Symbol.iterator]();
+    for (const value of iterator) {
+      void value;
+      Object.setPrototypeOf(iterator, { next: () => ({ done: true }), return() { swapped++; return {}; } });
+      break;
+    }
+  }
+  assert.strictEqual(swapped, 3000);
+}
+
+{
+  const tagged = Promise.resolve(7);
+  let reads = 0;
+  Object.defineProperty(tagged, 'constructor', { get() { if (reads++) throw new RangeError('second read'); return Promise; } });
+  assert.deepStrictEqual(await collect([tagged]), [7]);
+  assert.strictEqual(reads, 1);
+}
+
+{
+  const shared = { done: false, value: 1 };
+  let calls = 0;
+  const mutating = asyncIterable(() => {
+    if (calls++) return { done: true };
+    queueMicrotask(() => { shared.value = 2; });
+    return shared;
+  });
+  assert.deepStrictEqual(await collect(mutating), [2]);
+
+  let valueReads = 0;
+  await collect(asyncIterable(() => ({ done: true, get value() { valueReads++; return 1; } })));
+  assert.strictEqual(valueReads, 0);
+}
+
+{
+  await null;
+  Object.prototype.then = function (resolve) { delete Object.prototype.then; resolve({ done: true }); };
+  try { assert.deepStrictEqual(await collect([1, 2]), []); } finally { delete Object.prototype.then; }
+
+  await null;
+  Object.prototype.then = function (resolve) { delete Object.prototype.then; resolve(5); };
+  try { await assert.rejects(collect([1]), TypeError); } finally { delete Object.prototype.then; }
+}
+
+if (typeof Symbol.asyncDispose === 'symbol') {
+  const order = [];
+  {
+    await using first = { [Symbol.dispose]() { order.push('first'); } };
+    await using second = { [Symbol.dispose]() { order.push('second'); queueMicrotask(() => order.push('microtask')); } };
+    void first; void second;
+  }
+  assert.deepStrictEqual(order, ['second', 'microtask', 'first']);
+
+  const mixed = [];
+  {
+    await using outer = { [Symbol.asyncDispose]() { mixed.push('async'); } };
+    using inner = { [Symbol.dispose]() { mixed.push('sync'); queueMicrotask(() => mixed.push('microtask')); } };
+    void outer; void inner;
+  }
+  assert.deepStrictEqual(mixed, ['sync', 'async', 'microtask']);
+
+  if (typeof AsyncDisposableStack === 'function') {
+    const stacked = [];
+    const stack = new AsyncDisposableStack();
+    stack.use({ [Symbol.dispose]() { stacked.push('first'); } });
+    stack.use({ [Symbol.dispose]() { stacked.push('second'); queueMicrotask(() => stacked.push('microtask')); } });
+    await stack.disposeAsync();
+    assert.deepStrictEqual(stacked, ['second', 'microtask', 'first']);
+  }
+}
+
+{
+  const resolves = (value) => function (resolve) { resolve(value); };
+  const settle = async (make, mutate) => {
+    for (let round = 0; round < 50; round++) { await make(); await Promise.resolve(make()); }
+    const object = make();
+    mutate(object);
+    return [await object, await Promise.resolve(object)].map((value) => value === object ? 'object' : value);
+  };
+
+  assert.deepStrictEqual(await settle(() => ({ a: 1 }), (o) => { o.then = resolves('assigned'); }), ['assigned', 'assigned']);
+  assert.deepStrictEqual(await settle(() => ({ a: 1 }), (o) => Object.defineProperty(o, 'then', { get: () => resolves('getter') })), ['getter', 'getter']);
+  assert.deepStrictEqual(await settle(() => ({ a: 1 }), (o) => { o.then = 1; delete o.then; o.then = resolves('readded'); }), ['readded', 'readded']);
+  assert.deepStrictEqual(await settle(() => ({ a: 1 }), (o) => Object.setPrototypeOf(o, { then: resolves('proto') })), ['proto', 'proto']);
+
+  const many = () => { const o = {}; for (let i = 0; i < 200; i++) o['k' + i] = i; return o; };
+  assert.deepStrictEqual(await settle(many, (o) => { for (let i = 0; i < 150; i++) delete o['k' + i]; o.then = resolves('dictionary'); }), ['dictionary', 'dictionary']);
+
+  class Later { constructor() { this.a = 1; } }
+  for (let round = 0; round < 50; round++) await new Later();
+  Later.prototype.then = resolves('class');
+  assert.strictEqual(await new Later(), 'class');
+  delete Later.prototype.then;
+
+  let chain = { then: resolves('deep') };
+  for (let i = 0; i < 20; i++) chain = Object.create(chain);
+  assert.strictEqual(await chain, 'deep');
+
+  const bare = Object.create(null);
+  assert.strictEqual(await bare, bare);
+  const literal = { [Symbol('then')]: 1 };
+  assert.strictEqual(await literal, literal);
+}
+
+{
+  const within = (promise) => Promise.race([promise, new Promise((resolve) => setTimeout(() => resolve('hung'), 100))]);
+  let returns = 0;
+  const hanging = { [Symbol.iterator]() { return {
+    next: () => ({ done: false, value: Promise.reject(new RangeError('original')) }),
+    return() { returns++; return { done: true, value: new Promise(() => {}) }; },
+  }; } };
+  const outcome = await within((async () => { try { for await (const value of hanging) void value; return 'completed'; } catch (error) { return error.message; } })());
+  assert.strictEqual(outcome, 'original');
+  assert.strictEqual(returns, 1);
+
+  const order = [];
+  Promise.resolve().then(() => order.push('t1')).then(() => order.push('t2')).then(() => order.push('t3'));
+  const rejecting = { [Symbol.iterator]() { return {
+    next: () => ({ done: false, value: Promise.reject(new RangeError('value')) }),
+    return() { order.push('return'); return {}; },
+  }; } };
+  try { for await (const value of rejecting) void value; } catch { order.push('caught'); }
+  assert.deepStrictEqual(order.slice(0, 4), ['t1', 'return', 't2', 'caught']);
+}
+
+{
+  const prototype = Object.create(Promise.prototype);
+  let reads = 0;
+  Object.defineProperty(prototype, 'constructor', { get() { if (reads++) throw new RangeError('second read'); return Promise; } });
+  const inherited = Promise.resolve(9);
+  Object.setPrototypeOf(inherited, prototype);
+  assert.deepStrictEqual(await collect([inherited]), [9]);
+  assert.strictEqual(reads, 1);
+}
+
+if (typeof Symbol.asyncDispose === 'symbol') {
+  const order = [];
+  try {
+    await using first = { [Symbol.dispose]() { order.push('first'); } };
+    await using second = { [Symbol.dispose]() { order.push('second'); queueMicrotask(() => order.push('microtask')); throw new RangeError('dispose'); } };
+    void first; void second;
+  } catch (error) { order.push(error.constructor.name); }
+  assert.deepStrictEqual(order, ['second', 'microtask', 'first', 'RangeError']);
+
+  const species = Object.getOwnPropertyDescriptor(Promise, Symbol.species);
+  Object.defineProperty(Promise, Symbol.species, { configurable: true, get() { throw new RangeError('species'); } });
+  try {
+    { await using resource = { [Symbol.asyncDispose]() { return Promise.resolve(); } }; void resource; }
+    if (typeof AsyncDisposableStack === 'function') {
+      const stack = new AsyncDisposableStack();
+      stack.use({ [Symbol.asyncDispose]() { return Promise.resolve(); } });
+      await stack.disposeAsync();
+    }
+  } finally {
+    Object.defineProperty(Promise, Symbol.species, species);
+  }
+}
+
+{
+  const reparent = (prototype, run) => {
+    let calls = 0;
+    const parent = Object.getPrototypeOf(prototype);
+    Object.setPrototypeOf(prototype, Object.create(parent, { return: { value() { calls++; return {}; }, configurable: true } }));
+    try { run(); } finally { Object.setPrototypeOf(prototype, parent); }
+    return calls;
+  };
+  const setIterator = Object.getPrototypeOf(new Set()[Symbol.iterator]());
+  const mapIterator = Object.getPrototypeOf(new Map()[Symbol.iterator]());
+  const arrayIterator = Object.getPrototypeOf([][Symbol.iterator]());
+  assert.strictEqual(reparent(setIterator, () => { for (const value of new Set([1])) { void value; break; } }), 1);
+  assert.strictEqual(reparent(mapIterator, () => { for (const value of new Map([[1, 1]])) { void value; break; } }), 1);
+  assert.strictEqual(reparent(arrayIterator, () => { for (const value of [1]) { void value; break; } }), 1);
+}
+
+{
+  await null;
+  Math.max.then = (resolve) => resolve(7);
+  try { assert.deepStrictEqual(await collect([Math.max]), [7]); } finally { delete Math.max.then; }
+}
+
+{
+  const timing = async (make) => {
+    const order = [];
+    let chain = Promise.resolve();
+    for (let i = 1; i <= 6; i++) chain = chain.then(() => order.push('t' + i));
+    await make(order);
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    return order.join(' ');
+  };
+  async function* once() { yield 1; }
+  async function* guarded(order) { try { yield 1; } finally { order.push('finally'); } }
+
+  assert.strictEqual(await timing(async (order) => { order.push('r' + (await once().return(5)).value); }), 't1 t2 r5 t3 t4 t5 t6');
+  assert.strictEqual(await timing(async (order) => {
+    const it = guarded(order);
+    await it.next();
+    order.push('r' + (await it.return(5)).value);
+  }), 't1 t2 t3 finally t4 r5 t5 t6');
+  assert.strictEqual(await timing(async (order) => {
+    for await (const value of (async function* () { yield 1; yield 2; })()) { void value; order.push('body'); break; }
+    order.push('after');
+  }), 't1 t2 body t3 t4 after t5 t6');
+}
+
+function promiseWithThrowingConstructor(error) {
+  const promise = Promise.resolve();
+  Object.defineProperty(promise, 'constructor', { get() { throw error; } });
+  return promise;
+}
+
+{
+  const failure = new Error('constructor');
+  const calls = [];
+  const iterator = {
+    [Symbol.iterator]() { return this; },
+    next() { return { value: promiseWithThrowingConstructor(failure), done: false }; },
+    return() {
+      calls.push('return');
+      return { get value() { calls.push('value'); } };
+    },
+  };
+  await assert.rejects(collect(iterator), error => error === failure);
+  assert.deepStrictEqual(calls, ['return']);
+}
+
+{
+  const failure = new Error('next');
+  const throwingNext = () => { throw failure; };
+  async function checkOrder(iterable, expected, expectedError) {
+    const order = [];
+    const loop = (async () => {
+      try {
+        for await (const value of iterable) assert.fail('unexpected loop body');
+      } catch (error) {
+        assert.ok(expectedError(error));
+        order.push('catch');
+      }
+    })();
+    order.push('caller');
+    await loop;
+    assert.deepStrictEqual(order, expected);
+  }
+  const sync = next => ({ [Symbol.iterator]() { return { next }; } });
+  await checkOrder(sync(throwingNext), ['caller', 'catch'], error => error === failure);
+  await checkOrder(asyncIterable(throwingNext), ['catch', 'caller'], error => error === failure);
+  for (const iterable of [sync(() => 5), asyncIterable(() => 5)])
+    await checkOrder(iterable, ['caller', 'catch'], error => error instanceof TypeError);
+}
+
+if (typeof AsyncDisposableStack === 'function') {
+  const first = new Error('first');
+  const second = new Error('second');
+  const resource = error => ({ [Symbol.asyncDispose]() { return promiseWithThrowingConstructor(error); } });
+  const suppressed = error => error instanceof SuppressedError && error.error === first && error.suppressed === second;
+
+  await assert.rejects(async () => {
+    await using a = resource(first);
+    await using b = resource(second);
+  }, suppressed);
+
+  const stack = new AsyncDisposableStack();
+  stack.use(resource(first));
+  stack.use(resource(second));
+  await assert.rejects(stack.disposeAsync(), suppressed);
+}
+
+{
+  const failure = new Error('reading wrapped result');
+  for (const wrapped of [5, { get done() { throw failure; } }, { get value() { throw failure; } }]) {
+    let closed = 0;
+    const iterable = {
+      [Symbol.iterator]() { return this; },
+      next() {
+        Object.prototype.then = resolve => {
+          delete Object.prototype.then;
+          resolve(wrapped);
+        };
+        return { value: 1, done: false };
+      },
+      return() { closed++; return {}; },
+    };
+    try {
+      await assert.rejects(collect(iterable), error => wrapped === 5 ? error instanceof TypeError : error === failure);
+      assert.strictEqual(closed, 0);
+    } finally { delete Object.prototype.then; }
+  }
+}
+
+{
+  const vm = await import('node:vm');
+  const context = vm.createContext({ record: [] }, { microtaskMode: 'afterEvaluate' });
+  vm.runInContext('(async function* () { yield 1; })().return(1).then((r) => record.push("return", r.value));', context);
+  vm.runInContext('(async function* () { yield 7; })().next().then((r) => record.push("yield", r.value));', context);
+  assert.deepStrictEqual(Array.from(context.record), ['return', 1, 'yield', 7]);
+}
+
+{
+  const readOnce = (value) => {
+    const promise = Promise.resolve(value);
+    let reads = 0;
+    Object.defineProperty(promise, 'constructor', { get() { if (reads++) throw new RangeError('second read'); return Promise; } });
+    return promise;
+  };
+  async function* once() { yield 1; }
+  async function* empty() {}
+
+  assert.deepStrictEqual(await once().return(readOnce(7)), { value: 7, done: true });
+  const suspended = once();
+  await suspended.next();
+  assert.deepStrictEqual(await suspended.return(readOnce(7)), { value: 7, done: true });
+  const finished = empty();
+  await finished.next();
+  assert.deepStrictEqual(await finished.return(readOnce(7)), { value: 7, done: true });
+}
+
+if (typeof Symbol.asyncDispose === 'symbol') {
+  const order = [];
+  {
+    await using first = { [Symbol.asyncDispose]() { order.push('first'); } };
+    await using second = { [Symbol.asyncDispose]() { order.push('second'); queueMicrotask(() => order.push('tick')); return 3; } };
+    void first; void second;
+  }
+  assert.deepStrictEqual(order, ['second', 'tick', 'first']);
+
+  if (typeof AsyncDisposableStack === 'function') {
+    const deferred = [];
+    const stack = new AsyncDisposableStack();
+    stack.defer(() => { deferred.push('first'); });
+    stack.defer(() => { deferred.push('second'); queueMicrotask(() => deferred.push('tick')); return 3; });
+    await stack.disposeAsync();
+    assert.deepStrictEqual(deferred, ['second', 'tick', 'first']);
+  }
+
+  const timing = async (body) => {
+    const seen = [];
+    let chain = Promise.resolve();
+    for (let i = 1; i <= 6; i++) chain = chain.then(() => seen.push('t' + i));
+    await body(seen);
+    seen.push('after');
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    return seen.join(' ');
+  };
+  assert.strictEqual(await timing(async (seen) => { await using resource = { [Symbol.asyncDispose]() { seen.push('d'); return 1; } }; void resource; }), 'd t1 t2 after t3 t4 t5 t6');
+  assert.strictEqual(await timing(async (seen) => { await using resource = { [Symbol.asyncDispose]() { seen.push('d'); return Promise.resolve(); } }; void resource; }), 'd t1 t2 after t3 t4 t5 t6');
+  assert.strictEqual(await timing(async (seen) => {
+    await using first = { [Symbol.asyncDispose]() { seen.push('d1'); } };
+    await using second = { [Symbol.asyncDispose]() { seen.push('d2'); } };
+    void first; void second;
+  }), 'd2 t1 d1 t2 t3 after t4 t5 t6');
+}
+
+if (typeof Symbol.asyncDispose === 'symbol') {
+  const failure = new RangeError('dispose');
+  const throwing = { [Symbol.asyncDispose]() { throw failure; } };
+  const order = [];
+  const scope = (async () => {
+    try { await using resource = throwing; }
+    catch (error) { assert.strictEqual(error, failure); order.push('catch'); }
+  })();
+  order.push('caller');
+  await scope;
+  assert.deepStrictEqual(order, ['catch', 'caller']);
+
+  const withNull = [];
+  const pending = (async () => {
+    try { await using empty = null; await using resource = throwing; }
+    catch (error) { assert.strictEqual(error, failure); withNull.push('catch'); }
+  })();
+  withNull.push('caller');
+  await pending;
+  assert.deepStrictEqual(withNull, ['caller', 'catch']);
+
+  const checkpoints = [];
+  const mixed = (async () => {
+    using first = { [Symbol.dispose]() { checkpoints.push('first'); } };
+    await using empty = null;
+    using second = { [Symbol.dispose]() { checkpoints.push('second'); } };
+    await using last = undefined;
+  })();
+  checkpoints.push('caller');
+  queueMicrotask(() => checkpoints.push('tick'));
+  await mixed;
+  assert.deepStrictEqual(checkpoints, ['caller', 'second', 'tick', 'first']);
+
+  const ignored = Promise.reject(failure);
+  ignored.catch(() => {});
+  for (const value of [ignored, new Promise(() => {})]) {
+    const seen = [];
+    const cleanup = (async () => {
+      await using outer = { [Symbol.asyncDispose]() { seen.push('outer'); } };
+      using inner = { [Symbol.dispose]() { seen.push('inner'); return value; } };
+    })();
+    assert.deepStrictEqual(seen, ['inner', 'outer']);
+    await cleanup;
+  }
+}
+
+if (typeof AsyncDisposableStack === 'function') {
+  for (const value of [null, undefined]) {
+    const stack = new AsyncDisposableStack();
+    stack.use(value);
+    const seen = [];
+    const done = stack.disposeAsync().then(() => seen.push('done'));
+    queueMicrotask(() => seen.push('tick'));
+    await done;
+    assert.deepStrictEqual(seen, ['tick', 'done']);
+  }
+
+  for (const [dispose, expected] of [
+    [() => 3, 'done'],
+    [() => Promise.resolve(), 'done'],
+    [() => Promise.reject('failure'), 'rejected'],
+  ]) {
+    const stack = new AsyncDisposableStack();
+    stack.defer(dispose);
+    const seen = [];
+    const done = stack.disposeAsync().then(() => seen.push('done'), () => seen.push('rejected'));
+    queueMicrotask(() => seen.push('tick'));
+    await done;
+    assert.deepStrictEqual(seen, ['tick', expected]);
+  }
+}
+
+for (const stop of [true, false]) {
+  const seen = [];
+  let calls = 0;
+  const source = {
+    [Symbol.iterator]() { return this; },
+    next() { return { done: ++calls !== 2, value: calls }; },
+    return() { seen.push('close'); return { done: true }; },
+  };
+  Object.defineProperty(Object.prototype, 'then', {
+    configurable: true,
+    get() {
+      if (this.done !== true || this.value !== 1) return undefined;
+      delete Object.prototype.then;
+      return resolve => resolve({ done: false, value: 'changed' });
+    },
+  });
+  try {
+    for await (const value of source) {
+      seen.push(value);
+      if (stop) break;
+    }
+  } finally { delete Object.prototype.then; }
+  assert.deepStrictEqual(seen, stop ? ['changed', 'close'] : ['changed', 2]);
+  assert.strictEqual(calls, stop ? 1 : 3);
+}
+
+for (const stop of [false, true]) {
+  const values = [];
+  const proto = Object.getPrototypeOf(values.values());
+  const savedReturn = Object.getOwnPropertyDescriptor(proto, 'return');
+  const seen = [];
+  if (stop) Object.defineProperty(proto, 'return', { configurable: true, value() {
+    seen.push(this.next().done);
+    return { done: true };
+  } });
+  Object.defineProperty(Object.prototype, 'then', {
+    configurable: true,
+    get() {
+      if (this.done !== true) return undefined;
+      delete Object.prototype.then;
+      values.push('added after exhaustion');
+      return resolve => resolve({ done: false, value: 'last' });
+    },
+  });
+  try {
+    for await (const value of values) {
+      seen.push(value);
+      if (stop) break;
+    }
+  } finally {
+    delete Object.prototype.then;
+    if (stop && savedReturn) Object.defineProperty(proto, 'return', savedReturn);
+    else if (stop) delete proto.return;
+  }
+  assert.deepStrictEqual(seen, stop ? ['last', true] : ['last']);
+}
+
+{
+  const bodyError = new Error('body'), disposeError = new Error('dispose');
+  const loops = [
+    async (source, body) => { for (await using x of source) { body(); break; } },
+    async (source, body) => { for await (await using x of source) { body(); break; } },
+  ];
+  for (const loop of loops) for (const failure of ['body', 'disposer', 'both']) {
+    const order = [];
+    const resource = { [Symbol.asyncDispose]() {
+      order.push('dispose');
+      if (failure !== 'body') return Promise.reject(disposeError);
+    } };
+    const source = {
+      [Symbol.iterator]() { return this; },
+      next() { return { value: resource, done: false }; },
+      return() { order.push('close'); throw new Error('close'); },
+    };
+    await assert.rejects(loop(source, () => { if (failure !== 'disposer') throw bodyError; }), e => {
+      if (failure === 'both') return e instanceof SuppressedError && e.error === disposeError && e.suppressed === bodyError;
+      return e === (failure === 'body' ? bodyError : disposeError);
+    });
+    assert.deepStrictEqual(order, ['dispose', 'close']);
+  }
+}
+
+{
+  async function leave(order, skip) {
+    exit: {
+      using x = { [Symbol.dispose]() { order.push('disposed'); } };
+      if (skip) break exit;
+      await using empty = null;
+    }
+    order.push('left');
+  }
+  for (const skip of [true, false]) {
+    const order = [];
+    const work = leave(order, skip);
+    order.push('caller');
+    await work;
+    assert.deepStrictEqual(order, skip ? ['disposed', 'left', 'caller'] : ['caller', 'disposed', 'left']);
+  }
+}
+
+{
+  const error = new Error('constructor');
+  const p = Promise.resolve();
+  Object.defineProperty(p, 'constructor', { get() { throw error; } });
+  const resource = { [Symbol.asyncDispose]() { return p; } };
+  for (const nullFirst of [true, false]) {
+    const seen = [];
+    const work = (async () => {
+      try {
+        await using a = nullFirst ? null : resource;
+        await using b = nullFirst ? resource : null;
+      } catch (e) { seen.push(e); }
+    })();
+    seen.push('caller');
+    await work;
+    assert.deepStrictEqual(seen, [error, 'caller']);
+  }
+}
+
+{
+  const error = new Error('before registration');
+  async function leave(order, mode) {
+    try {
+      scope: {
+        if (mode === 'throw') throw error;
+        if (mode === 'break') break scope;
+        await using empty = null;
+      }
+      order.push('left');
+    } catch (e) { order.push(e); }
+  }
+  for (const [mode, expected] of [
+    ['break', ['left', 'caller']], ['throw', [error, 'caller']], ['register', ['caller', 'left']],
+  ]) {
+    const order = [];
+    const work = leave(order, mode);
+    order.push('caller');
+    await work;
+    assert.deepStrictEqual(order, expected);
+  }
+}
+
+{
+  const order = [];
+  const disposable = name => ({ [Symbol.asyncDispose]: async () => { await 0; order.push(name); } });
+  const source = {
+    [Symbol.asyncIterator]() { return this; },
+    next() { return { value: disposable('iteration'), done: false }; },
+    async return() { await 0; order.push('close'); return { done: true }; },
+  };
+  async function* generate() {
+    await using outer = disposable('outer');
+    for await (await using item of source) {
+      await using inner = disposable('inner');
+      try { yield 1; } finally { order.push('finally'); }
+    }
+  }
+  const it = generate();
+  assert.deepStrictEqual(await it.next(), { value: 1, done: false });
+  assert.deepStrictEqual(await it.return(7), { value: 7, done: true });
+  assert.deepStrictEqual(order, ['finally', 'inner', 'iteration', 'close', 'outer']);
+}
+
+{
+  const order = [];
+  const failure = new Error('dispose');
+  const outerFailure = new Error('outer dispose');
+  const source = {
+    [Symbol.iterator]() { return this; },
+    next() { return { value: { [Symbol.asyncDispose]() { throw failure; } }, done: false }; },
+    return() { order.push('close'); throw new Error('close'); },
+  };
+  async function* generate() {
+    await using last = { async [Symbol.asyncDispose]() { await 0; order.push('last'); } };
+    await using outer = { async [Symbol.asyncDispose]() { throw outerFailure; } };
+    for (await using item of source) yield* [1, 2];
+  }
+  const it = generate();
+  await it.next();
+  await assert.rejects(it.return(7), e =>
+    e instanceof SuppressedError && e.error === outerFailure && e.suppressed === failure);
+  assert.deepStrictEqual(order, ['close', 'last']);
+}
+
+{
+  const order = [];
+  function* generate() {
+    using outer = { [Symbol.dispose]() { order.push('outer'); } };
+    for (const value of [1, 2]) {
+      using inner = { [Symbol.dispose]() { order.push(value); } };
+      yield value;
+    }
+  }
+  const it = generate();
+  it.next();
+  assert.deepStrictEqual(it.return(7), { value: 7, done: true });
+  assert.deepStrictEqual(order, [1, 'outer']);
+}
+
 console.log('ok');

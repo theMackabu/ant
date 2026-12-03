@@ -355,18 +355,6 @@ static bool js_guard_to_primitive_absence(ant_t *js, ant_value_t value) {
   return true;
 }
 
-bool js_guard_proto_chain_absence(ant_t *js, ant_object_t *obj) {
-  ant_value_t cur = ant_object_proto(obj);
-  for (int depth = 0; is_object_type(cur); depth++) {
-    if (depth >= MAX_PROTO_CHAIN_DEPTH || is_proxy(cur)) return false;
-    ant_object_t *proto = js_obj_ptr(js_as_obj(cur));
-    if (!proto || proto->flags.is_exotic) return false;
-    ant_object_guard_absence(proto);
-    cur = ant_object_proto(proto);
-  }
-  return vtype(cur) == kTypeNull;
-}
-
 ant_value_t js_to_property_key(ant_t *js, ant_value_t value) {
   uint8_t t = vtype(value);
   if (t == kTypeString || t == kTypeSymbol) return value;

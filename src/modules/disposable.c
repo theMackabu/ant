@@ -71,19 +71,16 @@ static ant_value_t disposable_stack_push_record(
     return entries;
   }
 
-  ant_value_t record = Ant_Array_Create(js);
+  ant_value_t record = sv_disposal_record_create(js, kind, value, method);
   GC_ROOT_PIN(js, record);
   if (is_err(record)) {
     GC_ROOT_RESTORE(js, root_mark);
     return record;
   }
 
-  js_arr_push(js, record, Ant_Value_FromNumber((double)kind));
-  js_arr_push(js, record, value);
-  js_arr_push(js, record, method);
   js_arr_push(js, entries, record);
-
   GC_ROOT_RESTORE(js, root_mark);
+  
   return Ant_Value_Undefined;
 }
 
@@ -131,7 +128,10 @@ static ant_value_t disposable_stack_use(
 ) {
   ant_value_t entries = disposable_stack_entries_checked(js, stack, brand, name);
   if (is_err(entries)) return entries;
-  if (vtype(resource) == kTypeNull || vtype(resource) == kTypeUndefined) return resource;
+  if (vtype(resource) == kTypeNull || vtype(resource) == kTypeUndefined) {
+    if (brand == BRAND_ASYNC_DISPOSABLE_STACK) js_arr_push(js, entries, Ant_Value_Undefined);
+    return resource;
+  }
 
   ant_value_t method = js_get_sym(js, resource, dispose_sym);
   if (is_err(method)) return method;
@@ -147,7 +147,9 @@ static ant_value_t disposable_stack_use(
 
   ant_value_t result = disposable_stack_push_record(
     js, stack, brand, name,
-    fallback || brand != BRAND_ASYNC_DISPOSABLE_STACK ? SV_DISPOSAL_RECORD_USE_SYNC : SV_DISPOSAL_RECORD_USE, resource, method
+    brand != BRAND_ASYNC_DISPOSABLE_STACK ? SV_DISPOSAL_RECORD_USE_SYNC
+      : fallback ? SV_DISPOSAL_RECORD_USE_FALLBACK : SV_DISPOSAL_RECORD_USE,
+    resource, method
   );
 
   return is_err(result) ? result : resource;
@@ -273,12 +275,13 @@ static ant_value_t builtin_AsyncDisposableStack_disposeAsync(ant_params_t) {
   }
   
   js_set_slot(state, SLOT_ENTRIES, entries);
+  js_set_slot(state, SLOT_BRAND, Ant_Value_FromNumber(BRAND_ASYNC_DISPOSABLE_STACK));
   js_set_slot(state, SLOT_DATA, result_promise);
   js_set_slot(state, SLOT_AUX, Ant_Value_Undefined);
   js_set_slot(state, SLOT_ITER_STATE, Ant_Value_FromNumber((double)(vtype(entries) == kTypeArray ? js_arr_len(js, entries) : 0)));
   js_set_slot_wb(js, call_this, SLOT_ENTRIES, Ant_Array_Create(js));
 
-  ant_value_t result = sv_async_dispose_continue(js, state, false, Ant_Value_Undefined);
+  ant_value_t result = sv_async_dispose_continue(js, state, false, Ant_Value_Undefined, SV_DISPOSE_STACK_ENTRY);
   GC_ROOT_RESTORE(js, root_mark);
   
   return result;

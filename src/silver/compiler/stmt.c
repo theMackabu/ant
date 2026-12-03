@@ -30,11 +30,16 @@ void emit_using_dispose_call(
   if (suppressed_completion) {
     emit_get_local(c, completion_local);
   }
-  if (is_async && suppressed_completion) emit_op(c, OP_USING_DISPOSE_ASYNC_SUPPRESSED);
-  else if (is_async) emit_op(c, OP_USING_DISPOSE_ASYNC);
-  else if (suppressed_completion) emit_op(c, OP_USING_DISPOSE_SUPPRESSED);
-  else emit_op(c, OP_USING_DISPOSE);
-  if (is_async) emit_op(c, OP_AWAIT);
+  if (!is_async) {
+    emit_op(c, suppressed_completion ? OP_USING_DISPOSE_SUPPRESSED : OP_USING_DISPOSE);
+  } else if (suppressed_completion) {
+    emit_op(c, OP_USING_DISPOSE_ASYNC_SUPPRESSED);
+    emit_op(c, OP_AWAIT);
+  } else {
+    int complete = emit_jump(c, OP_USING_DISPOSE_ASYNC);
+    emit_op(c, OP_AWAIT);
+    patch_jump(c, complete);
+  }
 }
 
 void emit_using_cleanups_to_depth(sv_compiler_t *c, int target_depth) {
@@ -44,6 +49,26 @@ void emit_using_cleanups_to_depth(sv_compiler_t *c, int target_depth) {
     emit_using_dispose_call(c, cleanup->stack_local, -1, cleanup->is_async, false);
     emit_op(c, OP_POP);
   }
+}
+
+void emit_using_scope_exit(sv_compiler_t *c, int try_jump, int stack_local, int err_local, bool is_async) {
+  emit_using_dispose_call(c, stack_local, -1, is_async, false);
+  emit_op(c, OP_POP);
+  int end_jump = emit_jump(c, OP_JMP);
+
+  patch_jump(c, try_jump);
+  int catch_tag = emit_jump(c, c->is_generator ? OP_CATCH_CLEANUP : OP_CATCH);
+  emit_put_local(c, err_local);
+  emit_using_dispose_call(c, stack_local, err_local, is_async, true);
+  if (!is_async || c->is_generator) emit_op(c, OP_THROW);
+  patch_jump(c, catch_tag);
+
+  if (c->is_generator) {
+    emit_using_dispose_call(c, stack_local, -1, is_async, false);
+    emit_op(c, OP_POP);
+    emit_op(c, OP_RETURN);
+  }
+  patch_jump(c, end_jump);
 }
 
 typedef struct {
@@ -72,10 +97,11 @@ static void emit_handler_close(sv_compiler_t *c) {
     emit_slot_op(c, OP_CLOSE_UPVAL, (uint16_t)(c->handler_close_floor - 1));
 }
 
-static void emit_iter_close_seq(sv_compiler_t *c, bool is_async) {
+void emit_iter_close_seq(sv_compiler_t *c, bool is_async) {
   if (is_async) {
-    emit_op(c, OP_ITER_CLOSE_ASYNC);
+    int skip = emit_jump(c, OP_ITER_CLOSE_ASYNC);
     emit_op(c, OP_AWAIT);
+    patch_jump(c, skip);
     emit_op(c, OP_ITER_CLOSE_CHECK);
   } else {
     emit_op(c, OP_ITER_CLOSE);
@@ -341,19 +367,7 @@ static __attribute__((noinline)) void compile_block_with_using(sv_compiler_t *c,
   unwind_pop(c);
   c->try_depth--;
 
-  emit_using_dispose_call(c, stack_local, -1, has_await_using, false);
-  emit_op(c, OP_POP);
-  int end_jump = emit_jump(c, OP_JMP);
-
-  patch_jump(c, try_jump);
-  int catch_tag = emit_jump(c, OP_CATCH);
-  
-  emit_put_local(c, err_local);
-  emit_using_dispose_call(c, stack_local, err_local, has_await_using, true);
-  
-  if (!has_await_using) emit_op(c, OP_THROW);
-  patch_jump(c, catch_tag);
-  patch_jump(c, end_jump);
+  emit_using_scope_exit(c, try_jump, stack_local, err_local, has_await_using);
 
   c->using_stack_local = old_using_stack;
   c->using_stack_async = old_using_async;

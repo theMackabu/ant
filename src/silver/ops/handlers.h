@@ -1500,6 +1500,14 @@ L_CATCH: {
   NEXT(OP_CATCH);
 }
 
+L_CATCH_CLEANUP: {
+  bool returning = frame->completion.kind == SV_COMPLETION_RETURN;
+  sv_op_catch(vm);
+  ip += sv_op_size[OP_CATCH_CLEANUP];
+  if (returning) ip += sv_get_i32(ip - 4);
+  DISPATCH();
+}
+
 L_FINALLY: {
   VM_CHECK(sv_op_finally(vm, js, ip));
   NEXT(OP_FINALLY);
@@ -1563,7 +1571,9 @@ L_USING_DISPOSE: {
 
 L_USING_DISPOSE_ASYNC: {
   VM_CHECK(sv_op_using_dispose(vm, js, true, false));
-  NEXT(OP_USING_DISPOSE_ASYNC);
+  ip += sv_op_size[OP_USING_DISPOSE_ASYNC];
+  if (vm->stack[vm->sp - 1] == SV_DISPOSE_COMPLETE) ip += sv_get_i32(ip - 4);
+  DISPATCH();
 }
 
 L_USING_DISPOSE_SUPPRESSED: {
@@ -1604,7 +1614,9 @@ L_ITER_CLOSE: {
 
 L_ITER_CLOSE_ASYNC: {
   VM_CHECK(sv_op_iter_close_async(vm, js));
-  NEXT(OP_ITER_CLOSE_ASYNC);
+  ip += sv_op_size[OP_ITER_CLOSE_ASYNC];
+  if (vm->stack[vm->sp - 1] == SV_AITER_CLOSE_SKIP) ip += sv_get_i32(ip - 4);
+  DISPATCH();
 }
 
 L_ITER_CLOSE_CHECK: {
@@ -1614,14 +1626,10 @@ L_ITER_CLOSE_CHECK: {
 
 L_AWAIT_ITER_NEXT: {
   frame->ip = ip;
-  bool sync_source = sv_await_iter_sync_source(vm);
-  ant_value_t settled = sv_op_await_iter_next(vm, js);
+  ant_value_t settled = sv_op_await_iter_next(vm, js, entry_fp);
   VM_CHECK(settled);
   ip += sv_op_size[OP_AWAIT_ITER_NEXT];
-  if (settled == Ant_Value_True) {
-    if (sv_await_iter_quiet(vm, js, entry_fp)) ip += sv_get_i32(ip - 4);
-    else VM_CHECK(sv_await_iter_defer(vm, js, sync_source));
-  } else if (sync_source) VM_CHECK(sv_await_iter_wrap_pending(vm, js));
+  if (settled == Ant_Value_True) ip += sv_get_i32(ip - 4);
   DISPATCH();
 }
 

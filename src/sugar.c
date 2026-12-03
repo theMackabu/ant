@@ -8,6 +8,39 @@
 static constexpr uint32_t CORO_FREE_MAX = 256;
 static constexpr size_t CORO_POOLED_ACT_MAX = 4096;
 
+static void coroutine_park_act(ant_t *js, sv_activation_t *act) {
+  if (!act) return;
+  if (js->act_free_count >= CORO_FREE_MAX) {
+    free(act);
+    return;
+  }
+
+  act->next_free = js->act_free;
+  js->act_free = act;
+  js->act_free_count++;
+}
+
+sv_activation_t *coroutine_take_act(ant_t *js) {
+  sv_activation_t *act = js->act_free;
+  if (!act) return NULL;
+
+  js->act_free = act->next_free;
+  js->act_free_count--;
+  act->next_free = NULL;
+
+  return act;
+}
+
+coroutine_t *coroutine_alloc_detached(ant_t *js) {
+  coroutine_t *coro = coroutine_alloc(js);
+  if (!coro) return NULL;
+
+  coroutine_park_act(js, coro->act);
+  coro->act = NULL;
+
+  return coro;
+}
+
 coroutine_t *coroutine_alloc(ant_t *js) {
   coroutine_t *coro = js->coro_free;
   if (!coro) return calloc(1, sizeof(coroutine_t));
@@ -32,8 +65,15 @@ void coroutine_pool_destroy(ant_t *js) {
     free(js->coro_free);
     js->coro_free = next;
   }
+
+  while (js->act_free) {
+    sv_activation_t *next = js->act_free->next_free;
+    free(js->act_free);
+    js->act_free = next;
+  }
   
   js->coro_free_count = 0;
+  js->act_free_count = 0;
 }
 
 static void destroy_coroutine_resources(coroutine_t *coro, bool keep_act) {
