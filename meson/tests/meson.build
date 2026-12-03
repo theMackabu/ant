@@ -86,7 +86,7 @@ shape_transition_test = executable(
   'test-shape-transition-identity',
   files(tests_root / 'test_shape_transition_identity.c', src_root / 'shapes.c'),
   include_directories: include,
-  dependencies: uthash_dep,
+  dependencies: [uthash_dep, masks_dep],
   c_args: test_c_args,
   build_by_default: false
 )
@@ -96,7 +96,7 @@ shape_oom_test = executable(
   'test-shape-descriptor-oom',
   files(tests_root / 'test_shape_descriptor_oom.c'),
   include_directories: include,
-  dependencies: uthash_dep,
+  dependencies: [uthash_dep, masks_dep],
   c_args: test_c_args,
   build_by_default: false
 )
@@ -177,6 +177,7 @@ opt_regalloc_test = executable(
   'test-opt-regalloc',
   files(tests_root / 'test_opt_regalloc.c') + opt_regalloc_sources + opt_ir_sources + opt_passes_sources,
   include_directories: include,
+  dependencies: masks_dep,
   c_args: test_c_args,
   build_by_default: false
 )

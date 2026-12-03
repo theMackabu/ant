@@ -3,6 +3,8 @@ import { fileURLToPath } from 'node:url';
 
 const DEF = /^(\s*)#(\s*)def\s+(.*?)\s*$/;
 const ENDDEF = /^\s*#\s*enddef\s*$/;
+const MASK = /^(\s*)#\s*mask\b\s*(.*?)\s*$/;
+const IDENT = /^[A-Za-z_]\w*$/;
 const HEAD = /^[A-Za-z_]\w*(\([^()]*\))?$/;
 const LITERAL = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g;
 
@@ -24,6 +26,18 @@ function emit(out, head, body) {
   out.push(lines.at(-1), '');
 }
 
+function mask(file, lineno, indent, spec) {
+  const [, name, rest = ''] = /^(\S+)\s*(.*)$/.exec(spec) ?? [];
+  if (!name || !IDENT.test(name)) fail(file, lineno, '#mask takes a name followed by a comma-separated list of bit positions');
+  const items = rest.split(',').map(item => item.trim());
+  if (items.some(item => !IDENT.test(item))) fail(file, lineno, `#mask ${name} needs a comma-separated list of identifiers`);
+  const repeated = items.find((item, index) => items.indexOf(item) !== index);
+  if (repeated) fail(file, lineno, `#mask ${name} lists ${repeated} twice`);
+  if (items.length > 32) fail(file, lineno, `#mask ${name} has more than 32 bits`);
+  const bits = items.map(item => `(1u << (${item}))`).join(' | ');
+  return `${indent}static constexpr uint32_t ${name} = ${bits};`;
+}
+
 function expand(file, text) {
   const out = [`#line 1 "${file}"`];
   let head = null;
@@ -36,6 +50,11 @@ function expand(file, text) {
     const opening = DEF.exec(line);
     if (head === null) {
       if (ENDDEF.test(line)) fail(file, lineno, '#enddef without #def');
+      const masked = MASK.exec(line);
+      if (masked) {
+        out.push(mask(file, lineno, masked[1], masked[2]));
+        return;
+      }
       if (!opening) {
         out.push(line);
         return;

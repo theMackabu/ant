@@ -1,0 +1,22 @@
+#pragma once
+#include "value.h"
+
+#define T_FLAG_FIND(t) (1u << (t))
+
+#mask T_BOXABLE_PRIMITIVE_MASK kTypeString, kTypeNumber, kTypeBool, kTypeBigInt, kTypeSymbol
+#mask T_NEEDS_PROTO_FALLBACK kTypeFunction, kTypeArray, kTypePromise, kTypeGenerator
+
+#mask T_TYPEOF_OBJECT_MASK kTypeNull, kTypeObject, kTypeArray, kTypePromise, kTypeGenerator
+#mask T_LITERAL_PROTO_MASK kTypeNull, kTypeObject, kTypeArray, kTypeFunction
+
+#mask T_CLONE_IDENTITY_MASK kTypeUndefined, kTypeNull, kTypeBool, kTypeNumber, kTypeBigInt, kTypeString
+#define is_clone_identity(v) ((1u << vtype(v)) & T_CLONE_IDENTITY_MASK)
+
+#mask T_SPECIAL_OBJECT_MASK kTypeObject, kTypeArray
+#define is_special_object(v) ((1u << vtype(v)) & T_SPECIAL_OBJECT_MASK)
+
+#mask T_OBJECT_MASK kTypeObject, kTypeArray, kTypeFunction, kTypePromise, kTypeGenerator
+#define is_object_type(v) ((1u << vtype(v)) & T_OBJECT_MASK)
+
+#mask T_NON_NUMERIC_MASK kTypeString, kTypeArray, kTypeFunction, kTypeBuiltin, kTypeObject, kTypeGenerator
+#define is_non_numeric(v) ((1u << vtype(v)) & T_NON_NUMERIC_MASK)

@@ -51,6 +51,12 @@ elif host_machine.system() == 'linux'
 endif
 
 subdir('meson')
+subdir('include')
+
+ant_deps += [masks_dep]
+if not is_wasi
+  ant_slim_deps += [masks_dep]
+endif
 
 messages_h = custom_target('messages_h',
   input: 'src/cli/messages.toml',
@@ -125,14 +131,14 @@ if sandbox_supported
     sandbox_vm_sources + sandbox_backend_sources + rust_sandbox_header,
     include_directories: [include, sandbox_backend_include] + rust_sandbox_include,
     c_args: section_gc_c_args,
-    dependencies: dependency('threads'),
+    dependencies: [dependency('threads'), masks_dep],
   )
 
   sandbox_vm_dep = declare_dependency(
     sources: rust_sandbox_header,
     link_with: libsandbox_vm,
     include_directories: [include, sandbox_backend_include] + rust_sandbox_include,
-    dependencies: [dependency('threads')] + rust_link_deps,
+    dependencies: [dependency('threads'), masks_dep] + rust_link_deps,
   )
 
   sandbox_link_whole += libsandbox_vm
