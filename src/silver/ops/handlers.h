@@ -1614,10 +1614,14 @@ L_ITER_CLOSE_CHECK: {
 
 L_AWAIT_ITER_NEXT: {
   frame->ip = ip;
+  bool sync_source = sv_await_iter_sync_source(vm);
   ant_value_t settled = sv_op_await_iter_next(vm, js);
   VM_CHECK(settled);
   ip += sv_op_size[OP_AWAIT_ITER_NEXT];
-  if (settled == Ant_Value_True) ip += sv_get_i32(ip - 4);
+  if (settled == Ant_Value_True) {
+    if (sv_await_iter_quiet(vm, js, entry_fp)) ip += sv_get_i32(ip - 4);
+    else VM_CHECK(sv_await_iter_defer(vm, js, sync_source));
+  } else if (sync_source) VM_CHECK(sv_await_iter_wrap_pending(vm, js));
   DISPATCH();
 }
 
@@ -1752,7 +1756,7 @@ L_YIELD_STAR_ASYNC_CALL: {
 
 L_YIELD_STAR_ASYNC_RESULT: {
   uint16_t base = sv_get_u16(ip + 1);
-  bool sync_await = lp[base + SV_YS_STATE] == SV_YS_SYNC_AWAIT;
+  int sync_await = sv_yield_star_sync_await(lp[base + SV_YS_STATE]);
   
   sv_resume_kind_t resume_kind = suspended_resume_kind;
   suspended_resume_kind = SV_RESUME_NEXT;
@@ -1760,7 +1764,8 @@ L_YIELD_STAR_ASYNC_RESULT: {
 
   if (resume_kind == SV_RESUME_THROW) {
     ant_value_t thrown = vm->stack[--vm->sp];
-    if (sync_await) VM_CHECK(sv_yield_star_close_rejected(vm, js, lp, base, thrown));
+    if (sync_await == SV_YS_SYNC_AWAIT_YIELD) VM_CHECK(sv_yield_star_close_rejected(vm, js, lp, base, thrown));
+    else if (sync_await) lp[base + SV_YS_STATE] = Ant_Value_False;
     VM_THROW(js_throw(js, thrown));
   }
 
@@ -1783,9 +1788,15 @@ L_YIELD_STAR_RETURN: {
   if (!coro || !coro->is_generator) VM_THROW(js_mkerr(js, "yield can only be used inside generator functions"));
 
   uint16_t base = sv_get_u16(ip + 1);
-  if (lp[base + SV_YS_STATE] == SV_YS_SYNC_AWAIT) {
+  int sync_await = sv_yield_star_sync_await(lp[base + SV_YS_STATE]);
+  
+  if (sync_await) {
     lp[base + SV_YS_STATE] = Ant_Value_False;
-    SUSPEND_YIELD(ip, vm->stack[--vm->sp]);
+    if (!(sync_await & SV_YS_SYNC_AWAIT_DONE)) SUSPEND_YIELD(ip, vm->stack[--vm->sp]);
+
+    sv_yield_star_clear_state(js, lp, base);
+    if (sync_await & SV_YS_SYNC_AWAIT_RETURN) goto L_RETURN;
+    NEXT(*ip);
   }
 
   ant_value_t resume_value = vm->stack[--vm->sp];
@@ -1814,6 +1825,17 @@ L_YIELD_STAR_RETURN: {
   GC_ROOT_RESTORE(js, ys_mark);
   VM_CHECK(ys_status);
 
+  if (func->is_async && !sv_await_type_is_primitive(vtype(yielded))) {
+    int pending = SV_YS_SYNC_AWAIT_YIELD;
+    if (done) pending |= SV_YS_SYNC_AWAIT_DONE;
+    if (ys_return) pending |= SV_YS_SYNC_AWAIT_RETURN;
+
+    lp[base + SV_YS_STATE] = Ant_Value_FromNumber(pending);
+    vm->stack[vm->sp++] = yielded;
+    ip -= sv_op_size[OP_YIELD_STAR_ASYNC_RESULT] + sv_op_size[OP_AWAIT];
+    goto L_AWAIT;
+  }
+
   if (ys_return && done) {
     sv_yield_star_clear_state(js, lp, base);
     vm->stack[vm->sp++] = yielded;
@@ -1824,13 +1846,6 @@ L_YIELD_STAR_RETURN: {
     sv_yield_star_clear_state(js, lp, base);
     vm->stack[vm->sp++] = yielded;
     NEXT(*ip);
-  }
-
-  if (func->is_async && !sv_await_type_is_primitive(vtype(yielded))) {
-    lp[base + SV_YS_STATE] = SV_YS_SYNC_AWAIT;
-    vm->stack[vm->sp++] = yielded;
-    ip -= sv_op_size[OP_YIELD_STAR_ASYNC_RESULT] + sv_op_size[OP_AWAIT];
-    goto L_AWAIT;
   }
 
   coro->yield_raw = ys_raw;

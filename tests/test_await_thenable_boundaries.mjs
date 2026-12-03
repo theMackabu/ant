@@ -4,6 +4,17 @@ const thenable = (value) => ({ then(resolve) { resolve(value); } });
 const rejecting = (error) => ({ then(_, reject) { reject(error); } });
 const asyncIterable = (next, extra = {}) => ({ [Symbol.asyncIterator]() { return { next, ...extra }; } });
 
+{
+  const vm = await import('node:vm');
+  const context = vm.createContext({});
+  const make = vm.runInContext('(() => ({ a: 1 }))', context);
+  const foreign = make();
+  await vm.runInContext('(async (o) => { await o; await o; })', context)(make());
+  await Promise.resolve(make());
+  vm.runInContext('Object.prototype.then = function (resolve) { delete Object.prototype.then; resolve(42); }', context);
+  assert.strictEqual(await Promise.resolve(foreign), 42);
+}
+
 async function collect(iterable, limit = 16) {
   const out = [];
   for await (const value of iterable) {
@@ -303,6 +314,239 @@ assert.deepStrictEqual(await Array.fromAsync(asyncIterable((() => { let n = 0; r
   for await (const value of endless) { assert.strictEqual(value, 1); break; }
   for await (const value of endless) { void value; break; }
   assert.strictEqual(closed, 2);
+}
+
+{
+  const order = [];
+  const pending = (async () => { for await (const value of [{}]) { void value; order.push('body'); } })();
+  order.push('caller');
+  await pending;
+  assert.deepStrictEqual(order, ['caller', 'body']);
+}
+
+{
+  const finalRejection = { [Symbol.iterator]() { return { next: () => ({ done: true, value: Promise.reject(new RangeError('final')) }) }; } };
+  await assert.rejects(collect(finalRejection), RangeError);
+
+  let step = 0;
+  const finalThenable = { [Symbol.iterator]() { return { next: () => step++ ? { done: true, value: thenable('end') } : { done: false, value: 1 } }; } };
+  assert.deepStrictEqual(await collect(finalThenable), [1]);
+
+  const leave = async (iterable) => { for await (const value of iterable) { void value; break; } };
+  const closing = (result) => ({ [Symbol.iterator]() { return { next: () => ({ done: false, value: 1 }), return: () => result }; } });
+  await assert.rejects(leave(closing({ done: true, value: Promise.reject(new RangeError('cleanup')) })), RangeError);
+  await assert.rejects(leave(closing(5)), TypeError);
+  await leave(closing({ done: true, value: thenable(3) }));
+}
+
+if (typeof Symbol.asyncDispose === 'symbol') {
+  {
+    await using resource = { [Symbol.dispose]() { return rejecting(new RangeError('ignored')); } };
+    void resource;
+  }
+  const handled = Promise.reject(new RangeError('ignored'));
+  handled.catch(() => {});
+  {
+    await using resource = { [Symbol.dispose]() { return handled; } };
+    void resource;
+  }
+}
+
+{
+  const finished = new Set([1, 2])[Symbol.iterator]();
+  finished.next = () => ({ done: true, value: undefined });
+  assert.deepStrictEqual(await collect(finished), []);
+  assert.deepStrictEqual([...finished], []);
+
+  const entries = new Map([[1, 2]])[Symbol.iterator]();
+  entries.next = () => ({ done: true, value: undefined });
+  assert.deepStrictEqual(await collect(entries), []);
+
+  const closed = [];
+  const asyncClosed = new Set([1, 2])[Symbol.iterator]();
+  asyncClosed.return = () => { closed.push('async'); return {}; };
+  for await (const value of asyncClosed) { void value; break; }
+  const syncClosed = new Set([1, 2])[Symbol.iterator]();
+  syncClosed.return = () => { closed.push('sync'); return {}; };
+  for (const value of syncClosed) { void value; break; }
+  assert.deepStrictEqual(closed, ['async', 'sync']);
+}
+
+{
+  async function* two() { yield 1; yield 2; }
+  const generator = two();
+  await generator.next();
+  let reentered;
+  const result = await generator.return({ get then() { reentered = generator.next(); return undefined; } });
+  assert.strictEqual(result.done, true);
+  assert.deepStrictEqual(await reentered, { value: undefined, done: true });
+
+  class Tagged extends Promise {
+    then(onFulfilled, onRejected) { return super.then((value) => onFulfilled('tagged:' + value), onRejected); }
+  }
+  const tagged = two();
+  await tagged.next();
+  assert.deepStrictEqual(await tagged.return(Tagged.resolve('x')), { value: 'tagged:x', done: true });
+}
+
+{
+  let returns = 0;
+  const delegate = (onReturn) => ({ [Symbol.iterator]() { return { next: () => ({ done: false, value: 1 }), return: onReturn }; } });
+
+  async function* notDone() { yield* delegate(() => { returns++; return { done: false, value: rejecting(new RangeError('return')) }; }); }
+  const first = notDone();
+  await first.next();
+  await assert.rejects(first.return(0), RangeError);
+  assert.strictEqual(returns, 1);
+
+  async function* doneThenable() { yield* delegate(() => ({ done: true, value: thenable('returned') })); }
+  const second = doneThenable();
+  await second.next();
+  assert.deepStrictEqual(await second.return(0), { value: 'returned', done: true });
+
+  function* finishing() { yield 1; return thenable('finished'); }
+  let completion;
+  async function* outer() { completion = yield* finishing(); }
+  assert.deepStrictEqual(await collect(outer()), [1]);
+  assert.strictEqual(completion, 'finished');
+
+  let closes = 0;
+  const failing = { [Symbol.iterator]() { return { next: () => ({ done: false, value: rejecting(new RangeError('next')) }), return() { closes++; return {}; } }; } };
+  async function* failingOuter() { yield* failing; }
+  await assert.rejects(failingOuter().next(), RangeError);
+  assert.strictEqual(closes, 1);
+}
+
+{
+  let reads = 0;
+  const result = { value: 'chunk', done: false, get then() { if (reads++) throw new RangeError('second read'); return undefined; } };
+  const stream = ReadableStream.from(asyncIterable(() => result));
+  assert.strictEqual((await stream.getReader().read()).value, 'chunk');
+  assert.strictEqual(reads, 1);
+}
+
+{
+  const order = async (iterable) => {
+    const seen = [];
+    const pending = (async () => { for await (const value of iterable) { void value; seen.push('body'); } seen.push('end'); })();
+    seen.push('caller');
+    await pending;
+    return seen;
+  };
+  let calls = 0;
+  const plainResults = asyncIterable(() => ({ value: 1, done: calls++ > 0 }));
+
+  assert.deepStrictEqual(await order([1]), ['caller', 'body', 'end']);
+  assert.deepStrictEqual(await order([]), ['caller', 'end']);
+  assert.deepStrictEqual(await order(new Set([1])), ['caller', 'body', 'end']);
+  assert.deepStrictEqual(await order('a'), ['caller', 'body', 'end']);
+  assert.deepStrictEqual(await order((function* () { yield 1; })()), ['caller', 'body', 'end']);
+  assert.deepStrictEqual(await order(plainResults), ['caller', 'body', 'end']);
+  assert.deepStrictEqual(await order(asyncIterable(() => ({ done: true }))), ['caller', 'end']);
+
+  const settled = Promise.resolve(5);
+  let steps = 0;
+  for await (const value of asyncIterable(() => ({ value: settled, done: steps++ > 0 }))) assert.strictEqual(value, settled);
+}
+
+if (typeof AsyncDisposableStack === 'function') {
+  const stack = new AsyncDisposableStack();
+  let receiver;
+  const resource = { [Symbol.dispose]() { receiver = this; return rejecting(new RangeError('ignored')); } };
+  stack.use(resource);
+  await stack.disposeAsync();
+  assert.strictEqual(receiver, resource);
+
+  const failing = new AsyncDisposableStack();
+  failing.use({ [Symbol.asyncDispose]() { return rejecting(new RangeError('seen')); } });
+  await assert.rejects(failing.disposeAsync(), RangeError);
+}
+
+{
+  async function* guarded() { try { yield 1; yield 2; } catch (error) { yield 'caught ' + error.message; } }
+  const generator = guarded();
+  await generator.next();
+  const settled = Promise.resolve('value');
+  let queued;
+  Object.defineProperty(settled, 'constructor', { get() { queued = generator.next(); throw new Error('constructor'); } });
+  assert.deepStrictEqual(await generator.return(settled), { value: 'caught constructor', done: false });
+  assert.deepStrictEqual(await queued, { value: undefined, done: true });
+}
+
+{
+  const leave = async (result) => {
+    const iterable = { [Symbol.iterator]() { return { next: () => ({ done: false, value: 1 }), return: () => result }; } };
+    for await (const value of iterable) { void value; break; }
+  };
+  await assert.rejects(leave({ get done() { throw new RangeError('done'); }, value: 1 }), RangeError);
+  await leave({ done: true, value: 1, get then() { throw new RangeError('then'); } });
+
+  const reads = [];
+  await leave({
+    get done() { reads.push('done'); return true; },
+    get value() { reads.push('value'); return 1; },
+    get then() { reads.push('then'); return undefined; },
+  });
+  assert.deepStrictEqual(reads, ['done', 'value']);
+}
+
+if (typeof Symbol.asyncDispose === 'symbol') {
+  {
+    await using outer = { [Symbol.asyncDispose]() {} };
+    using inner = { [Symbol.dispose]() { return rejecting(new RangeError('ignored')); } };
+    void outer; void inner;
+  }
+}
+
+{
+  let calls = 0;
+  const cleanup = () => { calls++; return {}; };
+
+  const syncIterator = new Set([1, 2])[Symbol.iterator]();
+  for (const value of syncIterator) { void value; syncIterator.return = cleanup; break; }
+  const asyncIterator = new Set([1, 2])[Symbol.iterator]();
+  for await (const value of asyncIterator) { void value; asyncIterator.return = cleanup; break; }
+  assert.strictEqual(calls, 2);
+
+  const tagged = new Set([1, 2])[Symbol.iterator]();
+  tagged.tag = 'x';
+  assert.deepStrictEqual([...tagged], [1, 2]);
+
+  const replaced = new Set([1, 2, 3])[Symbol.iterator]();
+  const seen = [];
+  for (const value of replaced) { seen.push(value); replaced.next = () => ({ done: true }); }
+  assert.deepStrictEqual(seen, [1, 2, 3]);
+}
+
+{
+  const interleave = async (make) => {
+    const order = [];
+    const first = (async () => { for await (const value of make()) { void value; order.push('a'); } })();
+    const second = (async () => { for await (const value of make()) { void value; order.push('b'); } })();
+    await first;
+    await second;
+    return order.join('');
+  };
+  assert.strictEqual(await interleave(() => [1, 2, 3]), 'ababab');
+  assert.strictEqual(await interleave(() => new Set([1, 2, 3])), 'ababab');
+  assert.strictEqual(await interleave(() => asyncIterable((() => { let i = 0; return () => ({ value: i, done: ++i > 3 }); })())), 'ababab');
+
+  const chained = [];
+  const loop = (async () => { for await (const value of [1, 2, 3]) chained.push('a' + value); })();
+  Promise.resolve().then(() => chained.push('t1')).then(() => chained.push('t2')).then(() => chained.push('t3'));
+  await loop;
+  assert.deepStrictEqual(chained, ['t1', 'a1', 't2', 't3', 'a2', 'a3']);
+
+  const steps = [];
+  async function* generator() { for await (const value of [1, 2]) { steps.push('loop' + value); yield value; } }
+  const it = generator();
+  const pending = it.next();
+  steps.push('next');
+  await pending;
+  const second = it.next();
+  steps.push('next');
+  await second;
+  assert.deepStrictEqual(steps, ['next', 'loop1', 'next', 'loop2']);
 }
 
 console.log('ok');

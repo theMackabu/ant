@@ -940,12 +940,7 @@ ant_value_t rs_create_stream(ant_t *js, ant_value_t pull_fn, ant_value_t cancel_
 }
 
 static ant_value_t rs_from_promise(ant_t *js, ant_value_t value) {
-  value = js_promise_adopt_thenable(js, value);
-  if (vtype(value) == kTypePromise || is_err(value)) return value;
-
-  ant_value_t promise = js_mkpromise(js);
-  if (!is_err(promise)) js_resolve_promise(js, promise, value);
-  return promise;
+  return js_promise_assimilate_awaitable(js, value);
 }
 
 static ant_value_t rs_from_on_step(ant_params_t) {

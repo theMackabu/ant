@@ -1106,7 +1106,6 @@ static inline ant_value_t rejected_promise(ant_t *js, ant_value_t reason) {
 }
 
 static inline ant_value_t promise_from_call_result(ant_t *js, ant_value_t result) {
-  result = js_promise_adopt_thenable(js, result);
   if (vtype(result) == kTypePromise) return result;
   if (is_err(result)) return rejected_promise(js, result);
   return fulfilled_promise(js, result);

@@ -464,10 +464,14 @@ void js_process_promise_handlers(ant_t *js, ant_value_t promise) {
       coroutine_t *await_coro = handler.await_coro;
       h->await_coro = NULL;
       
+      uint32_t siblings = len - i - 1;
+      js->microtask_siblings += siblings;
+      
       if (handler.nextPromise == PROMISE_AWAIT_DEFER)
         Ant_Coroutine_DeferResume(js, await_coro, val, state != 1);
       else Ant_Coroutine_SettleAndResume(js, await_coro, val, state != 1);
       
+      js->microtask_siblings -= siblings;
       continue;
     }
     
@@ -554,12 +558,19 @@ void js_resolve_promise(ant_t *js, ant_value_t p, ant_value_t val) {
     }
   }
 
+  js_fulfill_promise(js, p, val);
+  GC_ROOT_RESTORE(js, root_mark);
+}
+
+void js_fulfill_promise(ant_t *js, ant_value_t p, ant_value_t val) {
+  ant_promise_state_t *pd = js_promise_data(js, p, false);
+  if (!pd || pd->state != 0) return;
+
   pd->state = 1;
   pd->value = val;
   
   gc_write_barrier(js, js_obj_ptr(js_as_obj(p)), val);
   if (promise_has_handlers(pd)) queue_promise_trigger(js, p);
-  GC_ROOT_RESTORE(js, root_mark);
 }
 
 void js_reject_promise(ant_t *js, ant_value_t p, ant_value_t val) {

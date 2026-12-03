@@ -8,7 +8,8 @@
 typedef enum {
   SV_DISPOSAL_RECORD_DEFER = 0,
   SV_DISPOSAL_RECORD_ADOPT = 1,
-  SV_DISPOSAL_RECORD_USE = 2
+  SV_DISPOSAL_RECORD_USE = 2,
+  SV_DISPOSAL_RECORD_USE_SYNC = 3
 } sv_disposal_record_kind_t;
 
 static inline void sv_using_array_clear(ant_value_t arr) {
@@ -80,7 +81,8 @@ static inline ant_value_t sv_using_push(
   GC_ROOT_PIN(js, resource);
 
   ant_value_t method = js_get_sym(js, resource, is_async ? js->sym.asyncDispose_sym : js->sym.dispose_sym);
-  if (is_async && (vtype(method) == kTypeUndefined || vtype(method) == kTypeNull)) method = js_get_sym(js, resource, js->sym.dispose_sym);
+  bool sync_fallback = is_async && (vtype(method) == kTypeUndefined || vtype(method) == kTypeNull);
+  if (sync_fallback) method = js_get_sym(js, resource, js->sym.dispose_sym);
   
   GC_ROOT_PIN(js, method);
   if (is_err(method)) {
@@ -100,7 +102,8 @@ static inline ant_value_t sv_using_push(
     return record;
   }
   
-  js_arr_push(js, record, Ant_Value_FromNumber((double)SV_DISPOSAL_RECORD_USE));
+  bool async_disposer = is_async && !sync_fallback;
+  js_arr_push(js, record, Ant_Value_FromNumber((double)(async_disposer ? SV_DISPOSAL_RECORD_USE : SV_DISPOSAL_RECORD_USE_SYNC)));
   js_arr_push(js, record, resource);
   js_arr_push(js, record, method);
   js_arr_push(js, entries, record);
@@ -310,7 +313,8 @@ ant_value_t sv_disposal_record_call(ant_t *js, ant_value_t record) {
   int kind = vtype(kind_v) == kTypeNumber
     ? (int)Ant_Value_AsNumberUnchecked(kind_v) : -1;
 
-  ant_value_t this_arg = kind == SV_DISPOSAL_RECORD_USE ? value : Ant_Value_Undefined;
+  bool use = kind == SV_DISPOSAL_RECORD_USE || kind == SV_DISPOSAL_RECORD_USE_SYNC;
+  ant_value_t this_arg = use ? value : Ant_Value_Undefined;
   ant_value_t arg = value;
   
   ant_value_t *args = kind == SV_DISPOSAL_RECORD_ADOPT ? &arg : NULL;
@@ -376,7 +380,9 @@ ant_value_t sv_async_dispose_continue(
       continue;
     }
     
-    result = js_promise_adopt_thenable(js, result);
+    bool sync_disposer = js_arr_get(js, record, 0) == Ant_Value_FromNumber((double)SV_DISPOSAL_RECORD_USE_SYNC);
+    result = sync_disposer ? Ant_Value_Undefined : js_promise_adopt_thenable(js, result);
+
     if (vtype(result) == kTypePromise) {
       ant_value_t on_fulfilled = js_heavy_mkfun(js, sv_async_dispose_on_fulfilled, state);
       GC_ROOT_PIN(js, on_fulfilled);

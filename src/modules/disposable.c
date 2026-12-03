@@ -136,7 +136,8 @@ static ant_value_t disposable_stack_use(
   ant_value_t method = js_get_sym(js, resource, dispose_sym);
   if (is_err(method)) return method;
 
-  if ((vtype(method) == kTypeUndefined || vtype(method) == kTypeNull) && vtype(fallback_sym) == kTypeSymbol) {
+  bool fallback = (vtype(method) == kTypeUndefined || vtype(method) == kTypeNull) && vtype(fallback_sym) == kTypeSymbol;
+  if (fallback) {
     method = js_get_sym(js, resource, fallback_sym);
     if (is_err(method)) return method;
   }
@@ -146,7 +147,7 @@ static ant_value_t disposable_stack_use(
 
   ant_value_t result = disposable_stack_push_record(
     js, stack, brand, name,
-    SV_DISPOSAL_RECORD_USE, resource, method
+    fallback || brand != BRAND_ASYNC_DISPOSABLE_STACK ? SV_DISPOSAL_RECORD_USE_SYNC : SV_DISPOSAL_RECORD_USE, resource, method
   );
 
   return is_err(result) ? result : resource;

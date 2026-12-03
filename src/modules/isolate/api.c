@@ -391,9 +391,10 @@ void guest_host_run_callback(ant_t *js, ant_guest_t *g, guest_host_call_t *call)
   }
 
   if (!is_err(result)) result = sv_vm_call(js->vm, js, fn, Ant_Value_Undefined, argv, (int)call->argc, NULL, Ant_Value_Undefined);
-  free(argv);
+  GC_ROOT_PIN(js, result);
 
   result = js_promise_adopt_thenable(js, result);
+  GC_ROOT_PIN(js, result);
   bool waiting = false;
   
   if (is_err(result)) isolate_host_call_error(js, call, result);
@@ -404,6 +405,7 @@ void guest_host_run_callback(ant_t *js, ant_guest_t *g, guest_host_call_t *call)
     isolate_host_call_error(js, call, js_mkerr_typed(js, JS_ERR_TYPE, "A Callback cannot return a promise on thread 'current'"));
 
   GC_ROOT_RESTORE(js, mark);
+  free(argv);
   if (!waiting) isolate_host_call_done(js, g, call);
 }
 

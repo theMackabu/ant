@@ -50,7 +50,6 @@ enum: ant_value_t {
   SV_JIT_BAILOUT       = Ant_SentinelTag("BAIL"),
   SV_JIT_AWAIT_PARKED  = Ant_SentinelTag("PARK"),
   SV_AITER_CLOSE_SKIP  = Ant_SentinelTag("AICS"),
-  SV_YS_SYNC_AWAIT     = Ant_SentinelTag("YSSA"),
   PROMISE_ALL_ELEMENT  = Ant_SentinelTag("PALL"),
   PROMISE_AWAIT_DEFER  = Ant_SentinelTag("PDEF"),
   SV_LITERAL_CHILD_TAG = ANT_SENTINEL_TAG | (0x517ULL << 32),
@@ -411,7 +410,7 @@ static inline ant_absent_key_cache_t *js_then_absent_entry(ant_t *js, const ant_
 static inline bool js_then_absent_hit(ant_t *js, const ant_object_t *obj) {
   const ant_absent_key_cache_t *cache = js_then_absent_entry(js, obj->shape);
   if (!obj->shape || cache->shape != obj->shape) return false;
-  if (cache->by_protector) return ant_protector_intact(js, ANT_PROTECTOR_OBJECT_THEN);
+  if (cache->by_protector) return cache->proto == js->sym.object_proto && ant_protector_intact(js, ANT_PROTECTOR_OBJECT_THEN);
   return cache->ic_epoch == js->ic.epoch && cache->proto == ant_object_proto(obj);
 }
 

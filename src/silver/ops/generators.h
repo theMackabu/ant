@@ -23,6 +23,18 @@ typedef enum: uint8_t {
   SV_YS_ASYNC_RETURN_DIRECT,
 } sv_ys_async_mode_t;
 
+enum {
+  SV_YS_SYNC_AWAIT_YIELD  = 16,
+  SV_YS_SYNC_AWAIT_DONE   = 1,
+  SV_YS_SYNC_AWAIT_RETURN = 2,
+};
+
+static inline int sv_yield_star_sync_await(ant_value_t state) {
+  if (vtype(state) != kTypeNumber) return 0;
+  int pending = (int)Ant_Value_AsNumberUnchecked(state);
+  return pending >= SV_YS_SYNC_AWAIT_YIELD ? pending : 0;
+}
+
 typedef enum: uint8_t {
   SV_YS_STEP_SUSPEND = 0,
   SV_YS_STEP_CONTINUE,
@@ -247,7 +259,8 @@ static inline ant_value_t sv_yield_star_return(
   bool want_raw = *raw;
   *raw = false;
 
-  if (tag != SV_ITER_GENERIC && ant_protector_intact(js, ANT_PROTECTOR_ITERATOR_RETURN)) {
+  ant_value_t record[3] = { lp[base + SV_YS_ITER], lp[base + SV_YS_NEXT], lp[base + SV_YS_TAG] };
+  if (tag != SV_ITER_DONE && sv_iter_close_skippable(js, record, tag)) {
     *out_value = value;
     *out_done = true;
     return Ant_Value_Undefined;
