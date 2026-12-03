@@ -252,6 +252,7 @@ typedef struct {
   bool constructing;
   bool destroy_pending;
   bool transform_pending;
+  bool transform_parked;
 } stream_private_state_t;
 
 typedef enum {
@@ -3069,27 +3070,41 @@ static ant_value_t js_transform__transform(ant_params_t) {
   return Ant_Value_Undefined;
 }
 
+static void stream_transform_release(ant_t *js, stream_private_state_t *priv, ant_value_t error) {
+  ant_value_t callback = priv->transform_callback;
+  priv->transform_parked = false;
+  stream_store(js, priv, &priv->transform_callback, Ant_Value_Undefined);
+
+  bool own_onwrite = callback == priv->writable.onwrite && priv->has_writable;
+  bool failed = !is_undefined(error);
+  if (own_onwrite) stream_writable_after_write(js, priv, error);
+  else if (is_callable(callback)) stream_call(js, callback, priv->self, failed ? &error : NULL, failed ? 1 : 0);
+}
+
 static ant_value_t stream_transform_done(ant_params_t) {
   ant_value_t stream_obj = js_func_data(call_func);
   stream_private_state_t *priv = stream_private_state(stream_obj);
   if (!priv || !priv->transform_pending) return Ant_Value_Undefined;
 
-  ant_value_t callback = priv->transform_callback;
   priv->transform_pending = false;
-  stream_store(js, priv, &priv->transform_callback, Ant_Value_Undefined);
-
-  bool own_onwrite = callback == priv->writable.onwrite && priv->has_writable;
   if (nargs > 0 && !is_null(args[0]) && !is_undefined(args[0])) {
-    if (own_onwrite) stream_writable_after_write(js, priv, args[0]);
-    else if (is_callable(callback)) stream_call(js, callback, stream_obj, &args[0], 1);
+    stream_transform_release(js, priv, args[0]);
     return Ant_Value_Undefined;
   }
 
+  stream_readable_state_t *rs = &priv->readable;
+  double length = rs->length;
   if (nargs > 1 && !is_null(args[1]) && !is_undefined(args[1]))
     stream_readable_push_value(js, stream_obj, args[1], Ant_Value_Undefined);
 
-  if (own_onwrite) stream_writable_after_write(js, priv, Ant_Value_Undefined);
-  else if (is_callable(callback)) stream_call(js, callback, stream_obj, NULL, 0);
+  if (!rs->ended && rs->length != length && rs->length >= rs->high_water_mark) priv->transform_parked = true;
+  else stream_transform_release(js, priv, Ant_Value_Undefined);
+  return Ant_Value_Undefined;
+}
+
+static ant_value_t js_transform__read(ant_params_t) {
+  stream_private_state_t *priv = stream_private_state(call_this);
+  if (priv && priv->transform_parked) stream_transform_release(js, priv, Ant_Value_Undefined);
   return Ant_Value_Undefined;
 }
 
@@ -5191,6 +5206,7 @@ void stream_init_constructors(ant_t *js) {
   js_set_proto_init(js->builtins.stream_transform_proto, js->builtins.duplex_proto);
   js_set(js, js->builtins.stream_transform_proto, "_transform", Ant_Function_CreateWithArity(js_transform__transform, 3));
   js_set(js, js->builtins.stream_transform_proto, "_write", Ant_Function_CreateWithArity(js_transform__write, 3));
+  js_set(js, js->builtins.stream_transform_proto, "_read", Ant_Function_CreateWithArity(js_transform__read, 1));
   js_set(js, js->builtins.stream_transform_proto, "_final", Ant_Function_CreateWithArity(js_transform__final, 1));
   js_set_tostringtag(js, js->builtins.stream_transform_proto, js_mkstr(js, "Transform", 9));
   js->builtins.stream_transform_ctor = Ant_Function_CreateConstructor(js, js_transform_ctor, js->builtins.stream_transform_proto, "Transform", 1);

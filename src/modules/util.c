@@ -1149,7 +1149,7 @@ static bool util_style_should_colorize(ant_t *js, ant_value_t options) {
     stream = js_get(js, options, "stream");
   }
 
-  int forced = io_color_override();
+  int forced = io_forced_color();
   if (forced >= 0) return forced;
 
   if (is_undefined(stream)) {

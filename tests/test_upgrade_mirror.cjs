@@ -41,9 +41,10 @@ const server = http.createServer((req, res) => {
   requests.push(req.url);
   switch (req.url) {
     case '/manifest':
+    case '/manifest?channel=canary':
       return send(res, 503, {}, 'unavailable');
     case '/latest/download/latest.json':
-      return send(res, 302, { location: '../assets/latest.json' });
+      return send(res, 302, { location: '../../assets/latest.json' });
     case '/assets/latest.json':
       return send(res, 200, { 'content-type': 'application/json' }, JSON.stringify({
         schema: 1,

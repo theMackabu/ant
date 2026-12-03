@@ -8,6 +8,7 @@
 #include <stdint.h>
 
 extern bool io_no_color;
+int io_forced_color(void);
 int io_color_override(void);
 bool io_should_color_fd(int fd);
 

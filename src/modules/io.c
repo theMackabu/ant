@@ -63,7 +63,7 @@ static bool io_fd_is_tty(int fd) {
 #endif
 }
 
-int io_color_override(void) {
+int io_forced_color(void) {
   if (g_sandbox_terminal_enabled) {
     if (g_sandbox_terminal_capabilities & ANT_SANDBOX_CAP_COLOR_STRIP) return 0;
     if (g_sandbox_terminal_capabilities & ANT_SANDBOX_CAP_COLOR_FORCE) return 1;
@@ -73,8 +73,14 @@ int io_color_override(void) {
   const char *force_color = getenv("FORCE_COLOR");
   
   if (force_color) return ant_env_bool(force_color, true);
-  const char *no_color = getenv("NO_COLOR");
+  return -1;
+}
+
+int io_color_override(void) {
+  int forced = io_forced_color();
+  if (forced >= 0) return forced;
   
+  const char *no_color = getenv("NO_COLOR");
   if (no_color && *no_color) return 0;
   return -1;
 }

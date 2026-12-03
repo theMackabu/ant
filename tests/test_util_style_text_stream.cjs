@@ -1,4 +1,5 @@
 const assert = require('node:assert');
+const { spawnSync } = require('node:child_process');
 const { Writable } = require('node:stream');
 const { styleText } = require('node:util');
 
@@ -22,5 +23,10 @@ if (process.env.FORCE_COLOR === undefined) {
 }
 
 assert.strictEqual(styleText([], 'hi', { validateStream: false }), 'hi');
+
+if (process.env.NO_COLOR === undefined && process.env.FORCE_COLOR === undefined) {
+  const child = spawnSync(process.execPath, [__filename], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } });
+  assert.strictEqual(child.status, 0, `${child.stdout}${child.stderr}`);
+}
 
 console.log('styleText stream handling: ok');

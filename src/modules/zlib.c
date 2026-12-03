@@ -297,8 +297,7 @@ static ant_value_t zlib_make_buffer(ant_t *js, const uint8_t *data, size_t len) 
 static ant_value_t zlib_emit_data(ant_t *js, ant_value_t obj, const uint8_t *data, size_t len) {
   ant_value_t buf = zlib_make_buffer(js, data, len);
   if (is_err(buf)) return buf;
-  stream_readable_push(js, obj, buf, Ant_Value_Undefined);
-  return Ant_Value_Undefined;
+  return stream_readable_push(js, obj, buf, Ant_Value_Undefined);
 }
 
 typedef struct { ant_t *js; ant_value_t obj; ant_value_t error; } brotli_emit_ctx_t;
@@ -358,10 +357,54 @@ static int zlib_inflate_with_dictionary(zlib_stream_t *st, int flush) {
   return inflate(&st->strm, flush);
 }
 
+static ant_value_t zlib_pump(ant_t *js, zlib_stream_t *st, int flush, bool *paused) {
+  bool compress = zlib_kind_is_compress(st->kind);
+  size_t chunk_size = (st->opts.chunk_size > 0) ? (size_t)st->opts.chunk_size : ZLIB_CHUNK;
+  uint8_t *out = malloc(chunk_size);
+  if (!out) return Ant_Error_CreateOutOfMemory(js);
+
+  int ret;
+  ant_value_t result = Ant_Value_Undefined;
+  do {
+    st->strm.next_out = out;
+    st->strm.avail_out = (uInt)chunk_size;
+
+    if (compress) {
+      ret = deflate(&st->strm, flush);
+      if (ret == Z_STREAM_ERROR) { result = zlib_stream_error(js, ret, &st->strm); break; }
+    } else {
+      ret = zlib_inflate_with_dictionary(st, flush);
+      if (ret == Z_NEED_DICT || ret == Z_DATA_ERROR || ret == Z_MEM_ERROR) {
+        result = zlib_stream_error(js, ret, &st->strm);
+        break;
+      }
+    }
+
+    size_t have = chunk_size - st->strm.avail_out;
+    if (have > 0) result = zlib_emit_data(js, st->obj, out, have);
+    if (is_err(result) || Ant_Exception_Pending(js)) break;
+    if (st->destroyed) break;
+    
+    if (ret == Z_STREAM_END) {
+      if ((st->kind == ZLIB_KIND_INFLATE || st->kind == ZLIB_KIND_INFLATE_RAW) && st->strm.avail_in > 0)
+        stream_readable_push(js, st->obj, Ant_Value_Null, Ant_Value_Undefined);
+      break;
+    }
+
+    if (paused && result == Ant_Value_False && st->strm.avail_out == 0) {
+      *paused = true;
+      break;
+    }
+  } while (st->strm.avail_out == 0);
+
+  free(out);
+  return is_err(result) ? result : Ant_Value_Undefined;
+}
+
 static ant_value_t zlib_do_process(
   ant_t *js, zlib_stream_t *st,
   const uint8_t *input, size_t input_len,
-  int flush
+  int flush, bool *paused
 ) {
   if (st->ended) return Ant_Value_Undefined;
   ant_value_t ready = zlib_stream_ready(js, st);
@@ -387,47 +430,9 @@ static ant_value_t zlib_do_process(
     return Ant_Value_Undefined;
   }
 
-  bool compress = zlib_kind_is_compress(st->kind);
-  size_t chunk_size = (st->opts.chunk_size > 0) ? (size_t)st->opts.chunk_size : ZLIB_CHUNK;
-  uint8_t *out = malloc(chunk_size);
-  if (!out) return Ant_Error_CreateOutOfMemory(js);
-
   st->strm.next_in = input ? (Bytef *)input : NULL;
   st->strm.avail_in = input ? (uInt)input_len : 0;
-
-  int ret;
-  ant_value_t result = Ant_Value_Undefined;
-  do {
-    st->strm.next_out = out;
-    st->strm.avail_out = (uInt)chunk_size;
-
-    if (compress) {
-      ret = deflate(&st->strm, flush);
-      if (ret == Z_STREAM_ERROR) { result = zlib_stream_error(js, ret, &st->strm); break; }
-    } else {
-      ret = zlib_inflate_with_dictionary(st, flush);
-      if (ret == Z_NEED_DICT || ret == Z_DATA_ERROR || ret == Z_MEM_ERROR) {
-        result = zlib_stream_error(js, ret, &st->strm);
-        break;
-      }
-    }
-
-    size_t have = chunk_size - st->strm.avail_out;
-    if (have > 0) result = zlib_emit_data(js, st->obj, out, have);
-    if (is_err(result) || Ant_Exception_Pending(js)) break;
-    if (st->destroyed) break;
-    
-    if (ret == Z_STREAM_END) {
-      // Like Node, unused input after DEFLATE EOF ends the readable side;
-      // ws appends its trailer here, then checks endEmitted in flush().
-      if ((st->kind == ZLIB_KIND_INFLATE || st->kind == ZLIB_KIND_INFLATE_RAW) && st->strm.avail_in > 0)
-        stream_readable_push(js, st->obj, Ant_Value_Null, Ant_Value_Undefined);
-      break;
-    }
-  } while (st->strm.avail_out == 0);
-
-  free(out);
-  return result;
+  return zlib_pump(js, st, flush, paused);
 }
 
 static ant_value_t zlib_process_chunk_sync(
@@ -507,6 +512,14 @@ static ant_value_t js_zlib_process_chunk(ant_params_t) {
   return zlib_process_chunk_sync(js, st, input, input_len, flush_flag);
 }
 
+static ant_value_t zlib_park(ant_t *js, ant_value_t stream_obj, ant_value_t input, ant_value_t cb, int flush) {
+  const ant_value_t fields[] = { input, cb, Ant_Value_FromNumber(flush) };
+  ant_value_t parked = js_mkarr_dense_literal(js, fields, 3);
+  if (is_err(parked)) return parked;
+  js_set_slot_wb(js, stream_obj, SLOT_AUX, parked);
+  return Ant_Value_Undefined;
+}
+
 static ant_value_t zlib_finish_callback(ant_t *js, ant_value_t cb, ant_value_t result) {
   if (is_err(result)) {
     GC_ROOT_SAVE(root_mark, js);
@@ -542,10 +555,13 @@ static ant_value_t js_zlib__transform(ant_params_t) {
   }
 
   ant_value_t r = Ant_Value_Undefined;
+  bool paused = false;
   if (bytes) {
     st->bytes_written += (uint32_t)len;
-    r = zlib_do_process(js, st, bytes, len, Z_NO_FLUSH);
+    r = zlib_do_process(js, st, bytes, len, Z_NO_FLUSH, &paused);
   }
+
+  if (paused) return zlib_park(js, call_this, args[0], cb, Z_NO_FLUSH);
   return zlib_finish_callback(js, cb, r);
 }
 
@@ -554,10 +570,39 @@ static ant_value_t js_zlib__flush(ant_params_t) {
   ant_value_t cb = nargs > 0 ? args[0] : Ant_Value_Undefined;
   if (!st) return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid zlib stream");
 
-  ant_value_t r = zlib_do_process(js, st, NULL, 0, Z_FINISH);
+  bool paused = false;
+  ant_value_t r = zlib_do_process(js, st, NULL, 0, Z_FINISH, &paused);
+  if (paused) return zlib_park(js, call_this, Ant_Value_Undefined, cb, Z_FINISH);
+
   st->ended = true;
-  
   return zlib_finish_callback(js, cb, r);
+}
+
+static ant_value_t js_zlib__read(ant_params_t) {
+  zlib_stream_t *st = zlib_stream_ptr(call_this);
+  ant_value_t parked = js_get_slot(call_this, SLOT_AUX);
+
+  if (st && vtype(parked) == kTypeArray) {
+    GC_ROOT_SAVE(root_mark, js);
+    GC_ROOT_PIN(js, parked);
+    ant_value_t cb = js_arr_get(js, parked, 1);
+    int flush = (int)Ant_Value_AsNumberUnchecked(js_arr_get(js, parked, 2));
+
+    bool paused = false;
+    ant_value_t r = st->closed ? zlib_binding_closed(js) : zlib_pump(js, st, flush, &paused);
+    if (!paused) {
+      js_set_slot(call_this, SLOT_AUX, Ant_Value_Undefined);
+      if (flush == Z_FINISH) st->ended = true;
+      r = zlib_finish_callback(js, cb, r);
+    }
+
+    GC_ROOT_RESTORE(js, root_mark);
+    if (is_err(r)) return r;
+    if (paused) return Ant_Value_Undefined;
+  }
+
+  ant_value_t read = js_get(js, stream_transform_prototype(js), "_read");
+  return is_callable(read) ? sv_vm_call(js->vm, js, read, call_this, args, nargs, NULL, Ant_Value_Undefined) : Ant_Value_Undefined;
 }
 
 static ant_value_t js_zlib_flush(ant_params_t) {
@@ -577,7 +622,7 @@ static ant_value_t js_zlib_flush(ant_params_t) {
     return call_this;
   }
 
-  ant_value_t r = st->brotli && !st->closed ? Ant_Value_Undefined : zlib_do_process(js, st, NULL, 0, flush);
+  ant_value_t r = st->brotli && !st->closed ? Ant_Value_Undefined : zlib_do_process(js, st, NULL, 0, flush, NULL);
   if (is_err(r)) {
     GC_ROOT_SAVE(root_mark, js);
     r = js_take_thrown(js, r);
@@ -676,6 +721,7 @@ static ant_value_t js_zlib__destroy(ant_params_t) {
 
   st->destroyed = true;
   zlib_stream_release(st);
+  js_set_slot(call_this, SLOT_AUX, Ant_Value_Undefined);
   js_set(js, call_this, "_handle", Ant_Value_Null);
 
   if (nargs > 1 && is_callable(args[1]))
@@ -1191,6 +1237,7 @@ static void zlib_init_proto(ant_t *js) {
 
   js_set(js, js->builtins.zlib_transform_proto, "_transform", Ant_Function_CreateWithArity(js_zlib__transform, 3));
   js_set(js, js->builtins.zlib_transform_proto, "_flush", Ant_Function_CreateWithArity(js_zlib__flush, 1));
+  js_set(js, js->builtins.zlib_transform_proto, "_read", Ant_Function_CreateWithArity(js_zlib__read, 1));
   js_set(js, js->builtins.zlib_transform_proto, "_destroy", Ant_Function_Create(js_zlib__destroy));
   js_set(js, js->builtins.zlib_transform_proto, "close", Ant_Function_Create(js_zlib_close));
   js_set(js, js->builtins.zlib_transform_proto, "flush", Ant_Function_Create(js_zlib_flush));
