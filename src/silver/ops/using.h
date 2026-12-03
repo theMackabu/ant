@@ -221,6 +221,11 @@ static inline ant_value_t sv_async_dispose_on_rejected(ant_params_t) {
 
 static inline ant_value_t sv_using_dispose_single(ant_t *js, ant_value_t entries) {
   ant_value_t record = js_arr_get(js, entries, 0);
+  if (is_undefined(record)) {
+    sv_using_array_clear(entries);
+    return Ant_Value_Undefined;
+  }
+
   ant_value_t kind = js_arr_get(js, record, 0);
   if (kind != Ant_Value_FromNumber((double)SV_DISPOSAL_RECORD_USE)) return SV_DISPOSE_COMPLETE;
 

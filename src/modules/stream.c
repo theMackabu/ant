@@ -82,6 +82,7 @@ typedef struct {
 
 typedef struct {
   ant_get_cache_t read_cache;
+  void *priv;
   ant_offset_t head;
 } stream_iter_extra_t;
 
@@ -233,6 +234,7 @@ typedef struct {
   ant_value_t transform_callback;
   ant_value_t from_read;
   ant_value_t from_state;
+  void *iter_waiter;
   void *attached_state;
   stream_finalize_fn attached_state_finalize;
   stream_end_fn end_hook;
@@ -1797,6 +1799,16 @@ static ant_value_t stream_rs_from_list(ant_t *js, stream_private_state_t *priv, 
 }
 
 static ant_value_t stream_rs_read(ant_t *js, stream_private_state_t *priv, double n, bool head_chunk);
+static ant_value_t js_transform__read(ant_params_t);
+static void stream_transform_release(ant_t *js, stream_private_state_t *priv, ant_value_t error);
+
+static bool stream_builtin_read(ant_t *js, stream_private_state_t *priv, ant_value_t read_fn) {
+  if (vtype(read_fn) != kTypeBuiltin) return false;
+  if (js_cfunc_same_entrypoint(read_fn, js_readable__read)) return true;
+  if (!js_cfunc_same_entrypoint(read_fn, js_transform__read)) return false;
+  if (priv->transform_parked) stream_transform_release(js, priv, Ant_Value_Undefined);
+  return true;
+}
 static ant_value_t stream_readable_from_read_state(ant_t *js, ant_value_t state);
 static ant_value_t stream_readable_emit_readable(ant_params_t);
 static ant_value_t stream_readable_emit_end(ant_params_t);
@@ -1930,6 +1942,7 @@ static ant_value_t stream_rs_read(ant_t *js, stream_private_state_t *priv, doubl
     rs->in_read = true;
     ant_value_t result = is_err(read_fn) ? read_fn
       : read_fn == priv->from_read ? stream_readable_from_read_state(js, priv->from_state)
+      : stream_builtin_read(js, priv, read_fn) ? Ant_Value_Undefined
       : stream_call(js, read_fn, stream_obj, read_args, 1);
     
     rs->in_read = prev_in_read;
@@ -2022,6 +2035,8 @@ static ant_value_t stream_readable_emit_end(ant_params_t) {
   return Ant_Value_Undefined;
 }
 
+static bool stream_iter_deliver(ant_t *js, stream_private_state_t *priv, ant_value_t chunk);
+
 static ant_value_t stream_rs_add_chunk(ant_t *js, stream_private_state_t *priv, ant_value_t chunk, double size, bool add_to_front) {
   stream_readable_state_t *rs = &priv->readable;
   ant_value_t stream_obj = priv->self;
@@ -2032,6 +2047,11 @@ static ant_value_t stream_rs_add_chunk(ant_t *js, stream_private_state_t *priv, 
   ) {
     rs->data_emitted = true;
     stream_emit_data(js, priv, chunk);
+  } else if (
+    priv->iter_waiter && !add_to_front && rs->length == 0 && !rs->sync &&
+    eventemitter_listener_count_ref(stream_obj, &priv->readable_event) == 1 &&
+    stream_iter_deliver(js, priv, chunk)
+  ) {
   } else {
     ant_value_t added = add_to_front ? stream_buffer_unshift(js, priv, chunk) : stream_buffer_push_sized(js, priv, chunk, size);
     if (is_err(added)) return added;
@@ -3965,9 +3985,32 @@ typedef enum {
   STREAM_ITER_REJECT,
 } stream_iter_step_t;
 
+static void stream_iter_unwait(stream_op_t *op) {
+  stream_private_state_t *priv = stream_op_extra(op, iter)->priv;
+  if (priv && priv->iter_waiter == op) priv->iter_waiter = NULL;
+}
+
+static void stream_iter_shift(ant_t *js, stream_op_t *op) {
+  ant_value_t overflow = op->iter.overflow;
+  stream_iter_extra_t *extra = stream_op_extra(op, iter);
+  ant_offset_t len = vtype(overflow) == kTypeArray ? js_arr_len(js, overflow) : 0;
+
+  if (extra->head >= len) {
+    op->iter.pending = Ant_Value_Undefined;
+    return;
+  }
+
+  stream_op_store(js, op, &op->iter.pending, js_arr_get(js, overflow, extra->head++));
+  if (extra->head < len) return;
+
+  js_arr_set_dense_length(js, overflow, 0);
+  extra->head = 0;
+}
+
 static void stream_iter_detach(ant_t *js, stream_op_t *op) {
   if (op->iter_detached) return;
   op->iter_detached = true;
+  stream_iter_unwait(op);
 
   stream_iter_op_t *iter = &op->iter;
   stream_remove_listener(js, iter->stream, "readable", iter->on_readable);
@@ -4048,48 +4091,63 @@ static void stream_iter_drain(ant_t *js, stream_op_t *op) {
   if (op->iter_draining) return;
   op->iter_draining = true;
 
-  ant_value_t requests = op->iter.requests;
-  stream_iter_extra_t *extra = stream_op_extra(op, iter);
-
-  GC_ROOT_SAVE(root_mark, js);
-  GC_ROOT_PIN(js, requests);
-
-  while (extra->head < js_arr_len(js, requests)) {
-    GC_ROOT_SAVE(step_mark, js);
-    ant_value_t request = js_arr_get(js, requests, extra->head);
-    GC_ROOT_PIN(js, request);
-
-    if (vtype(request) == kTypeArray) stream_iter_settle_return(js, op, request);
-    else {
-      ant_value_t result = Ant_Value_Undefined;
-      stream_iter_step_t step = stream_iter_step(js, op, &result);
-      if (step == STREAM_ITER_WAIT) {
-        GC_ROOT_RESTORE(js, step_mark);
-        break;
-      }
-      GC_ROOT_PIN(js, result);
-      if (step == STREAM_ITER_REJECT) js_reject_promise(js, request, result);
-      else js_resolve_promise(js, request, result);
+  for (ant_value_t request; !is_undefined(request = op->iter.pending); stream_iter_shift(js, op)) {
+    if (vtype(request) == kTypeArray) {
+      stream_iter_settle_return(js, op, request);
+      continue;
     }
 
-    extra->head++;
+    ant_value_t result = Ant_Value_Undefined;
+    stream_iter_step_t step = stream_iter_step(js, op, &result);
+    if (step == STREAM_ITER_WAIT) {
+      stream_private_state_t *priv = stream_op_extra(op, iter)->priv;
+      if (priv && !op->iter_detached) priv->iter_waiter = op;
+      break;
+    }
+
+    GC_ROOT_SAVE(step_mark, js);
+    GC_ROOT_PIN(js, result);
+    if (step == STREAM_ITER_REJECT) js_reject_promise(js, request, result);
+    else js_resolve_promise(js, request, result);
     GC_ROOT_RESTORE(js, step_mark);
   }
 
-  if (extra->head >= js_arr_len(js, requests)) {
-    js_arr_set_dense_length(js, requests, 0);
-    extra->head = 0;
+  if (is_undefined(op->iter.pending)) stream_iter_unwait(op);
+  op->iter_draining = false;
+}
+
+static bool stream_iter_deliver(ant_t *js, stream_private_state_t *priv, ant_value_t chunk) {
+  stream_op_t *op = priv->iter_waiter;
+  ant_value_t request = op->iter.pending;
+  if (op->iter_draining || op->iter_finished || vtype(request) != kTypePromise) return false;
+
+  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_PIN(js, chunk);
+  GC_ROOT_PIN(js, request);
+
+  if (!priv->error_emitted && !priv->close_emitted) {
+    priv->readable.data_emitted = true;
+    stream_emit_data(js, priv, chunk);
   }
 
-  op->iter_draining = false;
+  stream_iter_shift(js, op);
+  js_resolve_promise(js, request, js_iter_result(js, true, chunk));
+  stream_iter_drain(js, op);
+
   GC_ROOT_RESTORE(js, root_mark);
+  return true;
 }
 
 static ant_value_t stream_iter_enqueue(ant_t *js, stream_op_t *op, ant_value_t promise, ant_value_t request) {
   if (is_err(promise)) return promise;
   if (is_err(request)) return request;
 
-  js_arr_push(js, op->iter.requests, request);
+  if (is_undefined(op->iter.pending)) stream_op_store(js, op, &op->iter.pending, request);
+  else {
+    if (vtype(op->iter.overflow) != kTypeArray) stream_op_store(js, op, &op->iter.overflow, Ant_Array_Create(js));
+    js_arr_push(js, op->iter.overflow, request);
+  }
+
   stream_iter_drain(js, op);
   return promise;
 }
@@ -4162,7 +4220,9 @@ static ant_value_t stream_iter_create(ant_t *js, ant_value_t stream_obj, bool de
   op->iter_ended = ended;
   op->iter_keep_open = !destroy_on_return;
   op->iter.stream = stream_obj;
-  op->iter.requests = Ant_Array_Create(js);
+  op->iter.pending = Ant_Value_Undefined;
+  op->iter.overflow = Ant_Value_Undefined;
+  stream_op_extra(op, iter)->priv = stream_readable_of(stream_obj);
   op->iter.on_readable = js_heavy_mkfun(js, stream_iter_on_readable, state);
   op->iter.on_end = js_heavy_mkfun(js, stream_iter_on_end, state);
   op->iter.on_error = js_heavy_mkfun(js, stream_iter_on_error, state);
