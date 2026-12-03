@@ -107,6 +107,7 @@ typedef struct {
   bool from_reading: 1;
   bool iter_has_error: 1;
   bool iter_finished: 1;
+  bool iter_draining: 1;
   bool iter_detached: 1;
   bool iter_ended: 1;
   bool iter_keep_open: 1;
@@ -1765,12 +1766,12 @@ static ant_value_t stream_error_or_destroy(ant_t *js, stream_private_state_t *pr
   return Ant_Value_Undefined;
 }
 
-static double stream_rs_how_much(ant_t *js, stream_readable_state_t *rs, double n) {
+static double stream_rs_how_much(ant_t *js, stream_readable_state_t *rs, double n, bool head_chunk) {
   if (n <= 0 || (rs->length == 0 && rs->ended)) return 0;
   if (rs->object_mode) return 1;
 
   if (isnan(n)) {
-    if (stream_rs_flowing(rs) && rs->length > 0) return stream_rs_head_size(rs);
+    if ((head_chunk || stream_rs_flowing(rs)) && rs->length > 0) return stream_rs_head_size(rs);
     return rs->length;
   }
 
@@ -1794,7 +1795,7 @@ static ant_value_t stream_rs_from_list(ant_t *js, stream_private_state_t *priv, 
     : stream_buffer_take_bytes(js, priv, n);
 }
 
-static ant_value_t stream_rs_read(ant_t *js, stream_private_state_t *priv, double n);
+static ant_value_t stream_rs_read(ant_t *js, stream_private_state_t *priv, double n, bool head_chunk);
 static ant_value_t stream_readable_from_read_state(ant_t *js, ant_value_t state);
 static ant_value_t stream_readable_emit_readable(ant_params_t);
 static ant_value_t stream_readable_emit_end(ant_params_t);
@@ -1858,7 +1859,7 @@ static bool stream_rs_flow_object(ant_t *js, stream_private_state_t *priv) {
 static ant_value_t stream_rs_flow(ant_t *js, stream_private_state_t *priv) {
   while (stream_rs_flowing(&priv->readable)) {
     if (stream_rs_flow_object(js, priv)) continue;
-    ant_value_t chunk = stream_rs_read(js, priv, (double)NAN);
+    ant_value_t chunk = stream_rs_read(js, priv, (double)NAN, false);
     if (is_err(chunk)) return chunk;
     if (is_null(chunk)) break;
   }
@@ -1886,7 +1887,7 @@ static ant_value_t stream_readable_emit_readable(ant_params_t) {
   return priv ? stream_rs_emit_readable_now(js, priv) : Ant_Value_Undefined;
 }
 
-static ant_value_t stream_rs_read(ant_t *js, stream_private_state_t *priv, double n) {
+static ant_value_t stream_rs_read(ant_t *js, stream_private_state_t *priv, double n, bool head_chunk) {
   stream_readable_state_t *rs = &priv->readable;
   ant_value_t stream_obj = priv->self;
   double n_orig = n;
@@ -1907,7 +1908,7 @@ static ant_value_t stream_rs_read(ant_t *js, stream_private_state_t *priv, doubl
     return Ant_Value_Null;
   }
 
-  n = stream_rs_how_much(js, rs, n);
+  n = stream_rs_how_much(js, rs, n, head_chunk);
   if (n == 0 && rs->ended) {
     if (rs->length == 0) stream_rs_end(js, priv);
     return Ant_Value_Null;
@@ -1938,7 +1939,7 @@ static ant_value_t stream_rs_read(ant_t *js, stream_private_state_t *priv, doubl
       if (is_err(destroyed)) return destroyed;
     }
 
-    if (!rs->reading) n = stream_rs_how_much(js, rs, n_orig);
+    if (!rs->reading) n = stream_rs_how_much(js, rs, n_orig, head_chunk);
   }
 
   ant_value_t ret = n > 0 ? stream_rs_from_list(js, priv, n) : Ant_Value_Null;
@@ -1976,7 +1977,7 @@ static ant_value_t stream_readable_read_more_tick(ant_params_t) {
     (rs->length < rs->high_water_mark || (stream_rs_flowing(rs) && rs->length == 0))
   ) {
     double length = rs->length;
-    ant_value_t result = stream_rs_read(js, priv, 0);
+    ant_value_t result = stream_rs_read(js, priv, 0, false);
     if (is_err(result)) {
       rs->reading_more = false;
       return result;
@@ -2259,7 +2260,7 @@ static ant_value_t js_readable_read(ant_params_t) {
     if (!isnan(n)) n = trunc(n);
   }
 
-  return stream_rs_read(js, priv, n);
+  return stream_rs_read(js, priv, n, false);
 }
 
 static ant_value_t stream_readable_apply_encoding(ant_t *js, stream_private_state_t *priv, ant_value_t encoding) {
@@ -2306,7 +2307,7 @@ static ant_value_t stream_readable_resume_tick(ant_params_t) {
 
   stream_readable_state_t *rs = &priv->readable;
   if (!rs->reading) {
-    ant_value_t result = stream_rs_read(js, priv, 0);
+    ant_value_t result = stream_rs_read(js, priv, 0, false);
     if (is_err(result)) return result;
   }
 
@@ -2315,7 +2316,7 @@ static ant_value_t stream_readable_resume_tick(ant_params_t) {
 
   ant_value_t flowed = stream_rs_flow(js, priv);
   if (is_err(flowed)) return flowed;
-  if (stream_rs_flowing(rs) && !rs->reading) return stream_rs_read(js, priv, 0);
+  if (stream_rs_flowing(rs) && !rs->reading) return stream_rs_read(js, priv, 0, false);
 
   return Ant_Value_Undefined;
 }
@@ -2352,7 +2353,7 @@ static ant_value_t stream_readable_update_listening_tick(ant_params_t) {
 
 static ant_value_t stream_readable_read_zero_tick(ant_params_t) {
   stream_private_state_t *priv = stream_readable_of(nargs > 0 ? args[0] : Ant_Value_Undefined);
-  return priv ? stream_rs_read(js, priv, 0) : Ant_Value_Undefined;
+  return priv ? stream_rs_read(js, priv, 0, false) : Ant_Value_Undefined;
 }
 
 static ant_value_t js_readable_add(ant_native_params_t, ant_value_t call_this, bool once) {
@@ -3968,7 +3969,7 @@ static ant_value_t stream_iter_read(ant_t *js, stream_op_t *op) {
   stream_private_state_t *priv = stream_readable_of(stream_obj);
 
   if (priv && vtype(read) == kTypeBuiltin && js_cfunc_same_entrypoint(read, js_readable_read))
-    return stream_rs_read(js, priv, (double)NAN);
+    return stream_rs_read(js, priv, (double)NAN, true);
   return is_callable(read) ? stream_call(js, read, stream_obj, NULL, 0) : Ant_Value_Null;
 }
 
@@ -4029,6 +4030,9 @@ static void stream_iter_settle_return(ant_t *js, stream_op_t *op, ant_value_t re
 }
 
 static void stream_iter_drain(ant_t *js, stream_op_t *op) {
+  if (op->iter_draining) return;
+  op->iter_draining = true;
+
   ant_value_t requests = op->iter.requests;
   stream_iter_extra_t *extra = stream_op_extra(op, iter);
 
@@ -4062,6 +4066,7 @@ static void stream_iter_drain(ant_t *js, stream_op_t *op) {
     extra->head = 0;
   }
 
+  op->iter_draining = false;
   GC_ROOT_RESTORE(js, root_mark);
 }
 
@@ -5288,7 +5293,7 @@ ant_value_t stream_readable_end(ant_t *js, ant_value_t stream_obj) {
   if (is_err(result)) return result;
 
   stream_private_state_t *priv = stream_readable_of(stream_obj);
-  ant_value_t read = priv ? stream_rs_read(js, priv, 0) : Ant_Value_Null;
+  ant_value_t read = priv ? stream_rs_read(js, priv, 0, false) : Ant_Value_Null;
 
   return is_err(read) ? read : result;
 }
