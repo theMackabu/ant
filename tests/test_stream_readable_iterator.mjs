@@ -1,5 +1,6 @@
 import assert from 'node:assert';
 import { Readable, PassThrough } from 'node:stream';
+import zlib from 'node:zlib';
 
 const objects = (items, options = {}) => Readable.from(items, { objectMode: true, ...options });
 const drain = async (iterable) => { const out = []; for await (const x of iterable) out.push(x); return out; };
@@ -132,6 +133,36 @@ assert.strictEqual(Readable.prototype.iterator.length, 1);
   const stream = objects([1, 2, 3]);
   for await (const x of stream.iterator({ destroyOnReturn: false })) { void x; break; }
   assert.deepStrictEqual([stream.listenerCount('readable'), stream.listenerCount('data'), stream.listenerCount('end')], [0, 0, 0]);
+}
+
+{
+  const items = [1, 2, 3];
+  let it, nested;
+  const stream = new Readable({ objectMode: true, read() { if (!nested && it) nested = it.next(); this.push(items.length ? items.shift() : null); } });
+  it = stream[Symbol.asyncIterator]();
+  const seen = [(await it.next()).value, (await nested).value];
+  for (let r = await it.next(); !r.done; r = await it.next()) seen.push(r.value);
+  assert.deepStrictEqual(seen, [1, 2, 3]);
+}
+
+{
+  const payload = Buffer.alloc(256 * 1024, 'a');
+  const gunzip = Readable.from([zlib.gzipSync(payload)]).pipe(zlib.createGunzip());
+  let chunks = 0, bytes = 0;
+  for await (const chunk of gunzip) { chunks++; bytes += chunk.length; }
+  assert.strictEqual(chunks, 16);
+  assert.strictEqual(bytes, payload.length);
+
+  const writes = new PassThrough();
+  writes.write('a');
+  writes.write('b');
+  writes.end('c');
+  assert.deepStrictEqual((await drain(writes)).map(String), ['a', 'b', 'c']);
+
+  const small = new PassThrough({ highWaterMark: 4 });
+  small.end(Buffer.alloc(64));
+  await drain(small);
+  assert.strictEqual(small.readableHighWaterMark, 4);
 }
 
 console.log('ok');
