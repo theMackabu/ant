@@ -27,6 +27,10 @@ typedef struct ant_fixed_arena {
   uint8_t *end;
   uint8_t *last_end;
   void *free_list;
+  uint8_t *run_cursor;
+  uint8_t *run_end;
+  uint32_t scan_chunk;
+  uint32_t *object_scales;
   size_t live_count;
   size_t elem_size;
   size_t epoch_offset;
@@ -38,7 +42,6 @@ typedef struct ant_fixed_arena {
   uint32_t chunk_cap;
   _Atomic(uint32_t) *owners;
   _Atomic(uint16_t) *ordinals;
-  _Atomic(uint8_t) *finalizers;
   uintptr_t table_base;
   size_t table_slots;
   uint32_t id;
@@ -61,6 +64,7 @@ static constexpr size_t ANT_ARENA_MIN         = 16ULL * 1024 * 1024;
 #endif
 
 static constexpr size_t ANT_ARENA_CHUNK_SIZE = (size_t)1 << ANT_ARENA_CHUNK_SHIFT;
+static constexpr size_t ANT_ARENA_OBJECT_CELLS = SIZE_MAX;
 static constexpr size_t ARENA_GROW_INCREMENT = ANT_ARENA_CHUNK_SIZE;
 
 static constexpr uint32_t ANT_ARENA_MAX_CHUNKS = (uint32_t)UINT16_MAX + 1;
@@ -185,10 +189,43 @@ static inline int ant_arena_decommit(void *base, size_t old_size, size_t new_siz
 
 #endif
 
+typedef struct {
+  uint64_t allocated;
+  uint64_t marked;
+  uint64_t release;
+} ant_cell_bits_t;
+
+typedef struct {
+  uint32_t reciprocal;
+  uint32_t first_cell;
+  uint32_t elem_size;
+  uint32_t cell_count;
+  uint32_t free_word;
+  bool dirty;
+  bool pending_release;
+  ant_cell_bits_t words[];
+} ant_object_chunk_t;
+
+static inline ant_object_chunk_t *Ant_ObjectHeap_Chunk(const void *cell) {
+  return (ant_object_chunk_t *)((uintptr_t)cell & ~(uintptr_t)(ANT_ARENA_CHUNK_SIZE - 1));
+}
+
+static inline uint32_t Ant_ObjectHeap_CellIndex(const ant_object_chunk_t *chunk, const void *cell) {
+  uint32_t offset = (uint32_t)((uintptr_t)cell - (uintptr_t)chunk);
+  return (uint32_t)(((uint64_t)(offset >> 3) * chunk->reciprocal) >> 32);
+}
+
+static inline void Ant_ObjectHeap_RequireRelease(const void *cell) {
+  ant_object_chunk_t *chunk = Ant_ObjectHeap_Chunk(cell);
+  uint32_t index = Ant_ObjectHeap_CellIndex(chunk, cell);
+  chunk->words[index >> 6].release |= UINT64_C(1) << (index & 63);
+}
+
+bool Ant_Arena_RefillObjectRun(ant_fixed_arena_t *arena);
+void Ant_Arena_FinishObjectRun(ant_fixed_arena_t *arena);
 bool fixed_arena_refill(ant_fixed_arena_t *a);
 bool fixed_arena_init(ant_fixed_arena_t *a, size_t elem_size, size_t epoch_offset, size_t max_size);
 
-void fixed_arena_note_finalizer(const void *ptr);
 void fixed_arena_destroy(ant_fixed_arena_t *a);
 void fixed_arena_trim(ant_fixed_arena_t *a, uint32_t chunk, size_t used);
 
@@ -234,16 +271,6 @@ static inline void *fixed_arena_alloc_uninit(ant_fixed_arena_t *a) {
   return p;
 }
 
-static inline void fixed_arena_hide_frontier(ant_fixed_arena_t *a) {
-  a->end = a->cursor;
-}
-
-static inline void fixed_arena_show_frontier(ant_fixed_arena_t *a) {
-  if (!a->chunk_count) return;
-  const ant_arena_chunk_t *chunk = &a->chunks[a->chunk_count - 1];
-  a->end = chunk->base + (chunk->committed < a->chunk_bytes ? chunk->committed : a->chunk_bytes);
-}
-
 static inline void *fixed_arena_alloc(ant_fixed_arena_t *a) {
   void *p = fixed_arena_alloc_uninit(a);
   if (p) memset(p, 0, a->elem_size);
@@ -270,16 +297,6 @@ static inline bool fixed_arena_holds_offset(const ant_fixed_arena_t *a, uint64_t
   uint32_t owner = atomic_load_explicit(&a->owners[offset >> ANT_ARENA_CHUNK_SHIFT], memory_order_relaxed);
   if (__builtin_expect(owner == a->id, 1)) return true;
   return owner == (a->id | ANT_ARENA_PARTIAL_CHUNK) && !fixed_arena_past_cursor(a, ptr);
-}
-
-static inline bool fixed_arena_chunk_has_finalizers(const ant_fixed_arena_t *a, uint32_t index) {
-  size_t slot = ((uintptr_t)a->chunks[index].base - a->table_base) >> ANT_ARENA_CHUNK_SHIFT;
-  return atomic_load_explicit(&a->finalizers[slot], memory_order_relaxed) != 0;
-}
-
-static inline void fixed_arena_chunk_clear_finalizers(const ant_fixed_arena_t *a, uint32_t index) {
-  size_t slot = ((uintptr_t)a->chunks[index].base - a->table_base) >> ANT_ARENA_CHUNK_SHIFT;
-  atomic_store_explicit(&a->finalizers[slot], 0, memory_order_relaxed);
 }
 
 static inline bool fixed_arena_locate(const ant_fixed_arena_t *a, const void *ptr, uint32_t *chunk, size_t *offset) {

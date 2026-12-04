@@ -306,7 +306,7 @@ static bool json_prepare_object(
 ) {
   *duplicates = false;
   if (ant_shape_proto(expected) == ant_object_proto(obj) && json_shape_matches(expected, val)) {
-    ant_shape_transition_existing(&obj->shape, expected);
+    Ant_Object_SetSharedShape(obj, expected);
     return js_obj_ensure_prop_capacity(js, obj, ant_shape_count(expected));
   }
 
@@ -319,13 +319,12 @@ static bool json_prepare_object(
     hash = json_layout_hash(val, &key_bytes);
     ant_shape_t *cached = json_layout_cache_find(js, val, hash);
     if (cached && ant_shape_proto(cached) == ant_object_proto(obj)) {
-      ant_shape_transition_existing(&obj->shape, cached);
+      Ant_Object_SetSharedShape(obj, cached);
       return js_obj_ensure_prop_capacity(js, obj, ant_shape_count(cached));
     }
     ant_shape_t *shape = ant_shape_clone_bulk(obj->shape, (uint32_t)count);
     if (!shape) return false;
-    ant_shape_release(obj->shape);
-    obj->shape = shape;
+    Ant_Object_TakeShape(obj, shape);
   }
 
   size_t idx, max;
@@ -339,7 +338,7 @@ static bool json_prepare_object(
     else {
       bool added = bulk
         ? ant_shape_add_interned(js, obj->shape, interned, ANT_PROP_ATTR_DEFAULT, &slot)
-        : ant_shape_add_interned_tr(js, &obj->shape, interned, ANT_PROP_ATTR_DEFAULT, &slot);
+        : Ant_Object_AddInterned(js, obj, interned, ANT_PROP_ATTR_DEFAULT, &slot);
       if (!added) return false;
     }
     if (slot != idx) *duplicates = true;

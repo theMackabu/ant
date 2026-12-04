@@ -18,7 +18,7 @@ libant_tests = [
   'gc-exact-edges',
   'gc-job-roots',
   'gc-parallel-stack',
-  'gc-epoch-wrap',
+  'gc-survivor-reuse',
   'gc-fused-call-entry',
   'gc-untrusted-string-words',
   'gc-pin-permanent-oom',

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "types.h"
+#include "arena.h"
 #include "value.h"
 #include "sugar.h"
 #include "shapes.h"
@@ -200,8 +201,6 @@ typedef enum: uint8_t {
 } ant_protector_holder_t;
 
 typedef struct ant_object {
-  struct ant_object *next;
-  
   ant_shape_t *shape;
   ant_value_t *overflow_prop;
   ant_extra_slots_t *extra_slots;
@@ -218,7 +217,6 @@ typedef struct ant_object {
   } u;
 
   uint32_t prop_count;
-  uint8_t mark_epoch;
   uint8_t type_tag;
   
   ant_object_flags_t flags;
@@ -233,7 +231,7 @@ static constexpr size_t ANT_OBJECT_LARGE_SIZE = sizeof(ant_object_t) + ANT_INOBJ
 static constexpr size_t ANT_OBJECT_FLAGS_HIGH_BYTE = offsetof(ant_object_t, flags) + 1;
 
 static_assert(
-  sizeof(void *) != 8 || ANT_INOBJ_BASE_SLOTS != 4 || ANT_OBJECT_SIZE == 112,
+  sizeof(void *) != 8 || ANT_INOBJ_BASE_SLOTS != 4 || ANT_OBJECT_SIZE == 104,
   "ordinary 64-bit object layout changed"
 );
 
@@ -367,6 +365,7 @@ static inline ant_object_sidecar_t *ant_object_create_sidecar(ant_object_t *obj,
   }
   
   sidecar->extra_slots = obj->extra_slots;
+  Ant_ObjectHeap_RequireRelease(obj);
   obj->extra_slots = (ant_extra_slots_t *)((uintptr_t)sidecar | ant_sidecar);
   
   return sidecar;
@@ -405,6 +404,7 @@ static inline ant_promise_state_t *ant_object_promise_state(const ant_object_t *
 static inline void ant_object_make_promise(ant_object_t *obj, ant_promise_state_t *state) {
   obj->type_tag = kTypePromise;
   obj->u.promise.state = state;
+  if (state) Ant_ObjectHeap_RequireRelease(obj);
 }
 
 static inline uint32_t ant_object_overflow_cap_for(uint32_t used) {
@@ -425,6 +425,18 @@ static inline void ant_object_overflow_free(ant_object_t *obj) {
 static inline size_t ant_object_cell_size(uint32_t inobj_limit) {
   if (inobj_limit <= ANT_INOBJ_BASE_SLOTS) return ANT_OBJECT_SIZE;
   return inobj_limit <= ANT_INOBJ_WIDE_SLOTS ? ANT_OBJECT_WIDE_SIZE : ANT_OBJECT_LARGE_SIZE;
+}
+
+static inline bool Ant_Array_HasInlineElements(const ant_object_t *obj) {
+  return obj->u.array.data == obj->inobj + ant_shape_get_inobj_limit(obj->shape);
+}
+
+static inline uint32_t Ant_Object_CellSlots(uint32_t inobj_limit) {
+  return (uint32_t)((ant_object_cell_size(inobj_limit) - sizeof(ant_object_t)) / sizeof(ant_value_t));
+}
+
+static inline uint32_t Ant_Array_CellSlots(uint32_t named, uint32_t capacity) {
+  return capacity <= ANT_INOBJ_MAX_SLOTS - named ? named + capacity : named;
 }
 
 static inline uint32_t ant_object_inobj_limit(const ant_object_t *obj) {
@@ -472,3 +484,15 @@ ant_object_t *obj_alloc_with_proto(ant_t *js, uint8_t type_tag, ant_value_t prot
 bool obj_extra_reserve(ant_object_t *obj, uint8_t capacity);
 void obj_delete_prop_slot(ant_object_t *obj, uint32_t slot);
 void set_proto(ant_t *js, ant_value_t obj, ant_value_t proto);
+
+void Ant_Object_SetSharedShape(ant_object_t *obj, ant_shape_t *shape);
+void Ant_Object_TakeShape(ant_object_t *obj, ant_shape_t *shape);
+bool Ant_Object_AddInterned(ant_t *js, ant_object_t *object, const char *interned, uint8_t attrs, uint32_t *out_slot);
+bool Ant_Object_AddInternedKeyed(ant_t *js, ant_object_t *object, const char *interned, uint8_t attrs, uint32_t *out_slot);
+bool Ant_Object_AddAccessor(
+  ant_t *js, ant_object_t *object, const char *interned, uint8_t attrs,
+  ant_value_t getter, ant_value_t setter, uint32_t *out_slot
+);
+bool Ant_Object_AddSymbol(ant_t *js, ant_object_t *object, ant_offset_t sym_off, uint8_t attrs, uint32_t *out_slot);
+bool Ant_Object_AddSymbolKeyed(ant_t *js, ant_object_t *object, ant_offset_t sym_off, uint8_t attrs, uint32_t *out_slot);
+void Ant_Object_DropShape(ant_object_t *obj);

@@ -1,6 +1,7 @@
 // TODO: split into multiple module files
 
 #include "codegen.h"
+#include "../../jit_internal.h"
 #include "../asm/disasm.h"
 #include "../asm/masm.h"
 #include "../build/build.h"
@@ -2108,12 +2109,10 @@ static void opt_cg_add_named(opt_cg_t *cg, ir_node_id_t node) {
   masm_load16(m, scratch, asm_addr(object, (int32_t)offsetof(ant_object_t, flags)));
   masm_branch_test32(m, ASM_COND_NON_ZERO, scratch, ANT_OBJECT_FLAG_GUARDS_ABSENCE, call);
   masm_load64(m, from, asm_addr(object, (int32_t)offsetof(ant_object_t, shape)));
-  masm_load32(m, scratch, asm_addr(from, (int32_t)ANT_SHAPE_REF_COUNT_OFFSET));
-  masm_branch32_imm(m, ASM_COND_BELOW_OR_EQUAL, scratch, 1, call);
-  masm_sub32_imm(m, scratch, scratch, 1);
-  masm_store32(m, asm_addr(from, (int32_t)ANT_SHAPE_REF_COUNT_OFFSET), scratch);
+  masm_load8(m, scratch, asm_addr(from, (int32_t)ANT_SHAPE_SHARED_OFFSET));
+  masm_branch32_imm(m, ASM_COND_EQUAL, scratch, 0, call);
+  Ant_Shape_Share((ant_shape_t *)(uintptr_t)op->add_named.shape);
   masm_move_imm64(m, from, op->add_named.shape);
-  masm_add32_to_memory_imm(m, asm_addr(from, (int32_t)ANT_SHAPE_REF_COUNT_OFFSET), 1);
   masm_store64(m, asm_addr(object, (int32_t)offsetof(ant_object_t, shape)), from);
   masm_bind(m, resume);
   masm_move_imm32(m, scratch, slot + 1);
@@ -2135,21 +2134,13 @@ static void opt_cg_take_object(opt_cg_t *cg, asm_gpr_t out, asm_gpr_t count, asm
   bool wide = inobj_limit > ANT_INOBJ_BASE_SLOTS;
   const int32_t arena = !wide ? (int32_t)offsetof(ant_t, obj_arena)
     : inobj_limit <= ANT_INOBJ_WIDE_SLOTS ? (int32_t)offsetof(ant_t, obj_wide_arena) : (int32_t)offsetof(ant_t, obj_large_arena);
-  asm_label_t bump = masm_new_label(m), taken = masm_new_label(m);
   masm_load64(m, count, asm_addr(js, total));
   masm_load64(m, temp, asm_addr(js, (int32_t)offsetof(ant_t, gc.alloc_limit)));
   masm_branch64(m, ASM_COND_ABOVE_OR_EQUAL, count, temp, slow);
-  masm_load64(m, out, asm_addr(js, arena + (int32_t)offsetof(ant_fixed_arena_t, free_list)));
-  masm_branch64_imm(m, ASM_COND_EQUAL, out, 0, bump);
-  masm_load64(m, temp, asm_addr(out, 0));
-  masm_store64(m, asm_addr(js, arena + (int32_t)offsetof(ant_fixed_arena_t, free_list)), temp);
-  masm_jump(m, taken);
-  masm_bind(m, bump);
-  masm_load64(m, out, asm_addr(js, arena + (int32_t)offsetof(ant_fixed_arena_t, cursor)));
+  masm_load64(m, out, asm_addr(js, arena + (int32_t)offsetof(ant_fixed_arena_t, run_cursor)));
   masm_add64_imm(m, temp, out, (int64_t)ant_object_cell_size(inobj_limit));
-  masm_branch64_memory(m, ASM_COND_BELOW, asm_addr(js, arena + (int32_t)offsetof(ant_fixed_arena_t, end)), temp, slow);
-  masm_store64(m, asm_addr(js, arena + (int32_t)offsetof(ant_fixed_arena_t, cursor)), temp);
-  masm_bind(m, taken);
+  masm_branch64_memory(m, ASM_COND_BELOW, asm_addr(js, arena + (int32_t)offsetof(ant_fixed_arena_t, run_end)), temp, slow);
+  masm_store64(m, asm_addr(js, arena + (int32_t)offsetof(ant_fixed_arena_t, run_cursor)), temp);
   masm_add64_imm(m, count, count, 1);
   masm_store64(m, asm_addr(js, total), count);
   if (wide) {
@@ -2157,9 +2148,6 @@ static void opt_cg_take_object(opt_cg_t *cg, asm_gpr_t out, asm_gpr_t count, asm
     masm_add64_imm(m, count, count, 1);
     masm_store64(m, asm_addr(js, arena + (int32_t)offsetof(ant_fixed_arena_t, live_count)), count);
   }
-  masm_load64(m, temp, asm_addr(js, (int32_t)offsetof(ant_t, objects)));
-  masm_store64(m, asm_addr(out, (int32_t)offsetof(ant_object_t, next)), temp);
-  masm_store64(m, asm_addr(js, (int32_t)offsetof(ant_t, objects)), out);
 }
 
 static bool opt_cg_store_image_pairs(opt_cg_t *cg, asm_gpr_t out, const uint64_t *words, const bool *stored, uint32_t word_count, asm_gpr_t undefined, asm_gpr_t other) {
@@ -2174,16 +2162,20 @@ static bool opt_cg_store_image_pairs(opt_cg_t *cg, asm_gpr_t out, const uint64_t
       has_other = true;
     } else if (words[w] != other_bits) return false;
   }
-  for (uint32_t w = 0; w < word_count; w += 2)
-    if (w + 1 >= word_count || stored[w] != stored[w + 1]) return false;
   masm_t *m = &cg->masm;
   if (has_undefined) masm_move_imm64(m, undefined, IR_VALUE_UNDEFINED);
   if (has_other) masm_move_imm64(m, other, other_bits);
-  for (uint32_t w = 0; w < word_count; w += 2) {
+  for (uint32_t w = 0; w < word_count; w++) {
     if (stored[w]) continue;
-    asm_gpr_t pair[2];
-    for (uint32_t k = 0; k < 2; k++) pair[k] = !words[w + k] ? A64_XZR : words[w + k] == IR_VALUE_UNDEFINED ? undefined : other;
-    a64_stp(&m->a, pair[0], pair[1], a64_pair_offset(out, (int32_t)(8 * w)));
+    asm_gpr_t first = !words[w] ? A64_XZR : words[w] == IR_VALUE_UNDEFINED ? undefined : other;
+    if (w + 1 == word_count || stored[w + 1]) {
+      masm_store64(m, asm_addr(out, (int32_t)(8 * w)), first);
+      continue;
+    }
+    uint64_t bits = words[w + 1];
+    asm_gpr_t second = !bits ? A64_XZR : bits == IR_VALUE_UNDEFINED ? undefined : other;
+    a64_stp(&m->a, first, second, a64_pair_offset(out, (int32_t)(8 * w)));
+    w++;
   }
   return true;
 #else
@@ -2220,11 +2212,10 @@ static void opt_cg_allocate_object(opt_cg_t *cg, ir_node_id_t node) {
   uint32_t word_count = (uint32_t)(ant_object_cell_size(inobj_limit) / 8);
   memcpy(words, bytes, sizeof words);
   bool stored[ANT_OBJECT_LARGE_SIZE / 8] = {0};
-  stored[offsetof(ant_object_t, next) / 8] = true;
   stored[offsetof(ant_object_t, shape) / 8] = true;
   masm_move_imm64(m, temp, (uint64_t)(uintptr_t)shape);
   masm_store64(m, asm_addr(out, (int32_t)offsetof(ant_object_t, shape)), temp);
-  masm_add32_to_memory_imm(m, asm_addr(temp, (int32_t)ANT_SHAPE_REF_COUNT_OFFSET), 1);
+  Ant_Shape_Share(shape);
   if (!opt_cg_store_image_pairs(cg, out, words, stored, word_count, temp, count)) {
     for (uint32_t w = 0; w < word_count; w++) {
       if (stored[w]) continue;
@@ -2785,6 +2776,31 @@ static void opt_cg_string_builder_append(opt_cg_t *cg, ir_node_id_t node) {
   masm_bind(m, done);
 }
 
+static_assert(
+  (uint64_t)ANT_ARENA_CHUNK_SIZE * ANT_OBJECT_SIZE <= UINT32_MAX,
+  "the compiled base-cell index reciprocal must be exact for every chunk offset"
+);
+
+static void opt_cg_require_release(opt_cg_t *cg, asm_gpr_t out, asm_gpr_t chunk, asm_gpr_t cell, asm_gpr_t temp, asm_gpr_t bit) {
+  masm_t *m = &cg->masm;
+  const int32_t release = (int32_t)(offsetof(ant_object_chunk_t, words) + offsetof(ant_cell_bits_t, release));
+  masm_and64_imm(m, chunk, out, -(int64_t)ANT_ARENA_CHUNK_SIZE);
+  masm_sub64(m, cell, out, chunk);
+  masm_move_imm64(m, temp, ((UINT64_C(1) << 32) + ANT_OBJECT_SIZE - 1) / ANT_OBJECT_SIZE);
+  masm_mul64(m, cell, cell, temp);
+  masm_shr64_imm(m, cell, cell, 32);
+  masm_shr32_imm(m, temp, cell, 6);
+  masm_move_imm64(m, bit, sizeof(ant_cell_bits_t));
+  masm_mul64(m, temp, temp, bit);
+  masm_add64(m, chunk, chunk, temp);
+  masm_xor32_imm(m, cell, cell, 63);
+  masm_move_imm64(m, bit, UINT64_C(1) << 63);
+  masm_shr64(m, bit, bit, cell);
+  masm_load64(m, temp, asm_addr(chunk, release));
+  masm_or64(m, bit, bit, temp);
+  masm_store64(m, asm_addr(chunk, release), bit);
+}
+
 static void opt_cg_allocate_array(opt_cg_t *cg, ir_node_id_t node) {
   masm_t *m = &cg->masm;
   uint32_t count_elements = ir_node(cg->graph, node)->op.allocate_array.count, reserve = ir_node(cg->graph, node)->op.allocate_array.reserve;
@@ -2806,20 +2822,28 @@ static void opt_cg_allocate_array(opt_cg_t *cg, ir_node_id_t node) {
   masm_load64(m, temp, asm_addr(js, (int32_t)offsetof(ant_t, sym.array_proto)));
   masm_move_imm64(m, data, array_proto);
   masm_branch64(m, ASM_COND_NOT_EQUAL, temp, data, allocation.label);
-  masm_load64(m, data, asm_addr(js, head));
-  masm_branch64_imm(m, ASM_COND_EQUAL, data, 0, allocation.label);
-  opt_cg_take_object(cg, out, count, temp, js, allocation.label, ANT_INOBJ_BASE_SLOTS);
-  masm_load64(m, temp, asm_addr(data, 0));
-  masm_store64(m, asm_addr(js, head), temp);
-  masm_add32_to_memory_imm(m, asm_addr(js, (int32_t)(offsetof(ant_t, array_storage.count) + sizeof(uint32_t) * (size_t)cls)), -1);
-  masm_add32_to_memory_imm(m, asm_addr(js, (int32_t)(offsetof(ant_t, array_storage.demand) + sizeof(uint32_t) * (size_t)cls)), 1);
-  masm_load64(m, temp, asm_addr(js, (int32_t)offsetof(ant_t, alloc_bytes.arrays)));
-  masm_add64_imm(m, temp, temp, (int64_t)(sizeof(ant_value_t) * capacity));
-  masm_store64(m, asm_addr(js, (int32_t)offsetof(ant_t, alloc_bytes.arrays)), temp);
-  asm_label_t below = masm_new_label(m);
-  masm_branch64_memory(m, ASM_COND_ABOVE, asm_addr(js, (int32_t)offsetof(ant_t, gc.array_limit)), temp, below);
-  masm_store_imm64(m, asm_addr(js, (int32_t)offsetof(ant_t, gc.alloc_limit)), 0);
-  masm_bind(m, below);
+  uint32_t slots = Ant_Array_CellSlots(ANT_INOBJ_BASE_SLOTS, capacity);
+  bool inline_elements = slots > ANT_INOBJ_BASE_SLOTS;
+  if (inline_elements) {
+    capacity = Ant_Object_CellSlots(slots) - ANT_INOBJ_BASE_SLOTS;
+    opt_cg_take_object(cg, out, count, temp, js, allocation.label, slots);
+    masm_add64_imm(m, data, out, ANT_OBJECT_SIZE);
+  } else {
+    masm_load64(m, data, asm_addr(js, head));
+    masm_branch64_imm(m, ASM_COND_EQUAL, data, 0, allocation.label);
+    opt_cg_take_object(cg, out, count, temp, js, allocation.label, ANT_INOBJ_BASE_SLOTS);
+    masm_load64(m, temp, asm_addr(data, 0));
+    masm_store64(m, asm_addr(js, head), temp);
+    masm_add32_to_memory_imm(m, asm_addr(js, (int32_t)(offsetof(ant_t, array_storage.count) + sizeof(uint32_t) * (size_t)cls)), -1);
+    masm_add32_to_memory_imm(m, asm_addr(js, (int32_t)(offsetof(ant_t, array_storage.demand) + sizeof(uint32_t) * (size_t)cls)), 1);
+    masm_load64(m, temp, asm_addr(js, (int32_t)offsetof(ant_t, alloc_bytes.arrays)));
+    masm_add64_imm(m, temp, temp, (int64_t)(sizeof(ant_value_t) * capacity));
+    masm_store64(m, asm_addr(js, (int32_t)offsetof(ant_t, alloc_bytes.arrays)), temp);
+    asm_label_t below = masm_new_label(m);
+    masm_branch64_memory(m, ASM_COND_ABOVE, asm_addr(js, (int32_t)offsetof(ant_t, gc.array_limit)), temp, below);
+    masm_store_imm64(m, asm_addr(js, (int32_t)offsetof(ant_t, gc.alloc_limit)), 0);
+    masm_bind(m, below);
+  }
   if (count_elements < capacity) {
     masm_move_imm64(m, temp, IR_VALUE_EMPTY);
     for (uint32_t i = count_elements; i < capacity; i++) masm_store64(m, asm_addr(data, (int32_t)(8 * i)), temp);
@@ -2830,7 +2854,12 @@ static void opt_cg_allocate_array(opt_cg_t *cg, ir_node_id_t node) {
     opt_cg_fail(cg, "array-shape");
     return;
   }
+  bool held = jit_snapshot_shape(cg->js, shape);
   ant_shape_release(shape);
+  if (!held) {
+    opt_cg_fail(cg, "array-shape-registration");
+    return;
+  }
   alignas(ant_object_t) unsigned char bytes[ANT_OBJECT_SIZE] = {0};
   ant_object_t *image = (ant_object_t *)bytes;
   image->shape = shape;
@@ -2842,13 +2871,12 @@ static void opt_cg_allocate_array(opt_cg_t *cg, ir_node_id_t node) {
   uint64_t words[ANT_OBJECT_SIZE / 8];
   memcpy(words, bytes, sizeof words);
   bool stored[ANT_OBJECT_SIZE / 8] = {0};
-  stored[offsetof(ant_object_t, next) / 8] = true;
   stored[offsetof(ant_object_t, shape) / 8] = true;
   stored[offsetof(ant_object_t, u.array.data) / 8] = true;
   masm_store64(m, asm_addr(out, (int32_t)offsetof(ant_object_t, u.array.data)), data);
   masm_move_imm64(m, temp, (uint64_t)(uintptr_t)shape);
   masm_store64(m, asm_addr(out, (int32_t)offsetof(ant_object_t, shape)), temp);
-  masm_add32_to_memory_imm(m, asm_addr(temp, (int32_t)ANT_SHAPE_REF_COUNT_OFFSET), 1);
+  Ant_Shape_Share(shape);
   for (uint32_t w = 0; w < sizeof words / sizeof *words; w++) {
     if (stored[w]) continue;
     masm_move_imm64(m, temp, words[w]);
@@ -2858,6 +2886,7 @@ static void opt_cg_allocate_array(opt_cg_t *cg, ir_node_id_t node) {
       stored[v] = true;
     }
   }
+  if (!inline_elements) opt_cg_require_release(cg, out, js, count, temp, data);
   opt_cg_move_cage(cg, temp);
   masm_sub64(m, out, out, temp);
   masm_move_imm64(m, temp, NANBOX_TAG(kTypeArray));

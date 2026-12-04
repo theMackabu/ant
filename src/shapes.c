@@ -125,12 +125,14 @@ struct ant_shape {
   ant_shape_heap_t *heap;
   ant_value_t proto;
   const void *exotic_ops;
+  union { ant_object_t *owner; ant_shape_t *next_shared; };
+  bool shared;
 };
 
 #if UINTPTR_MAX == UINT64_MAX
 static_assert(
-  sizeof(ant_shape_t) == 128 && offsetof(ant_shape_t, first_child_key) == 48,
-  "the JIT invalidation word must occupy existing shape padding"
+  sizeof(ant_shape_t) == 144 && offsetof(ant_shape_t, first_child_key) == 48,
+  "shape layout changed"
 );
 #endif
 
@@ -504,7 +506,7 @@ static void shape_detach_child(ant_shape_t *parent, ant_shape_t *child) {
 
 
 static inline bool shape_is_in_tree(const ant_shape_t *shape) {
-  return shape && (shape->ref_count > 1 || shape->parent != NULL);
+  return shape && (shape->shared || shape->ref_count > 1 || shape->parent != NULL);
 }
 
 static ant_shape_t *shape_copy_for_transition(const ant_shape_t *shape) {
@@ -575,10 +577,20 @@ static inline bool shape_note_growth(ant_t *js, size_t before, bool added) {
   return added;
 }
 
+static void shape_commit(ant_shape_t **shape_pp, ant_object_t *object, ant_shape_t *next, bool existing) {
+  if (object && existing) Ant_Object_SetSharedShape(object, next);
+  else if (object) Ant_Object_TakeShape(object, next);
+  else {
+    if (existing) ant_shape_retain(next);
+    ant_shape_release(*shape_pp);
+  }
+  *shape_pp = next;
+}
+
 static bool shape_add_tr(
   ant_t *js, ant_shape_t **shape_pp, ant_shape_key_type_t type, const char *interned,
   ant_offset_t sym_off, uint8_t attrs, const ant_shape_prop_t *accessor,
-  uint32_t *out_slot, uint32_t max_tree_props
+  uint32_t *out_slot, uint32_t max_tree_props, ant_object_t *object
 ) {
   ant_shape_t *shape = *shape_pp;
   
@@ -602,8 +614,8 @@ static bool shape_add_tr(
     shape_index_entry_t *entry = shape_lookup(child, prop_key);
     if (entry && (!accessor || shape_child_has_accessor(child, entry->slot, accessor))) {
       if (out_slot) *out_slot = entry->slot;
-      ant_shape_retain(child); ant_shape_release(shape);
-      *shape_pp = child; return true;
+      shape_commit(shape_pp, object, child, true);
+      return true;
     }
   }
 
@@ -618,8 +630,7 @@ static bool shape_add_tr(
       return shape_note_growth(js, before, false);
     }
     
-    ant_shape_release(shape);
-    *shape_pp = copy;
+    shape_commit(shape_pp, object, copy, false);
     
     return shape_note_growth(js, before, true);
   }
@@ -633,34 +644,49 @@ static bool shape_add_tr(
   }
   
   shape_record_child(shape, ckey, shared);
-  ant_shape_release(shape);
-  *shape_pp = shared;
+  shape_commit(shape_pp, object, shared, false);
   
   return shape_note_growth(js, before, true);
 }
 
 bool ant_shape_add_interned_tr(ant_t *js, ant_shape_t **shape_pp, const char *interned, uint8_t attrs, uint32_t *out_slot) {
-  return shape_add_tr(js, shape_pp, ANT_SHAPE_KEY_STRING, interned, 0, attrs, NULL, out_slot, SHAPE_TRANSITION_MAX_PROPS);
+  return shape_add_tr(js, shape_pp, ANT_SHAPE_KEY_STRING, interned, 0, attrs, NULL, out_slot, SHAPE_TRANSITION_MAX_PROPS, NULL);
 }
 
 bool ant_shape_add_interned_keyed_tr(ant_t *js, ant_shape_t **shape_pp, const char *interned, uint8_t attrs, uint32_t *out_slot) {
-  return shape_add_tr(js, shape_pp, ANT_SHAPE_KEY_STRING, interned, 0, attrs, NULL, out_slot, SHAPE_KEYED_TRANSITION_MAX_PROPS);
-}
-
-bool ant_shape_add_accessor_tr(
-  ant_t *js, ant_shape_t **shape_pp, const char *interned, uint8_t attrs,
-  ant_value_t getter, ant_value_t setter, uint32_t *out_slot
-) {
-  ant_shape_prop_t accessor = { .getter = getter, .setter = setter };
-  return shape_add_tr(js, shape_pp, ANT_SHAPE_KEY_STRING, interned, 0, attrs, &accessor, out_slot, SHAPE_TRANSITION_MAX_PROPS);
+  return shape_add_tr(js, shape_pp, ANT_SHAPE_KEY_STRING, interned, 0, attrs, NULL, out_slot, SHAPE_KEYED_TRANSITION_MAX_PROPS, NULL);
 }
 
 bool ant_shape_add_symbol_tr(ant_t *js, ant_shape_t **shape_pp, ant_offset_t sym_off, uint8_t attrs, uint32_t *out_slot) {
-  return shape_add_tr(js, shape_pp, ANT_SHAPE_KEY_SYMBOL, NULL, sym_off, attrs, NULL, out_slot, SHAPE_TRANSITION_MAX_PROPS);
+  return shape_add_tr(js, shape_pp, ANT_SHAPE_KEY_SYMBOL, NULL, sym_off, attrs, NULL, out_slot, SHAPE_TRANSITION_MAX_PROPS, NULL);
 }
 
 bool ant_shape_add_symbol_keyed_tr(ant_t *js, ant_shape_t **shape_pp, ant_offset_t sym_off, uint8_t attrs, uint32_t *out_slot) {
-  return shape_add_tr(js, shape_pp, ANT_SHAPE_KEY_SYMBOL, NULL, sym_off, attrs, NULL, out_slot, SHAPE_KEYED_TRANSITION_MAX_PROPS);
+  return shape_add_tr(js, shape_pp, ANT_SHAPE_KEY_SYMBOL, NULL, sym_off, attrs, NULL, out_slot, SHAPE_KEYED_TRANSITION_MAX_PROPS, NULL);
+}
+
+bool Ant_Object_AddInterned(ant_t *js, ant_object_t *object, const char *interned, uint8_t attrs, uint32_t *out_slot) {
+  return shape_add_tr(js, &object->shape, ANT_SHAPE_KEY_STRING, interned, 0, attrs, NULL, out_slot, SHAPE_TRANSITION_MAX_PROPS, object);
+}
+
+bool Ant_Object_AddInternedKeyed(ant_t *js, ant_object_t *object, const char *interned, uint8_t attrs, uint32_t *out_slot) {
+  return shape_add_tr(js, &object->shape, ANT_SHAPE_KEY_STRING, interned, 0, attrs, NULL, out_slot, SHAPE_KEYED_TRANSITION_MAX_PROPS, object);
+}
+
+bool Ant_Object_AddAccessor(
+  ant_t *js, ant_object_t *object, const char *interned, uint8_t attrs,
+  ant_value_t getter, ant_value_t setter, uint32_t *out_slot
+) {
+  ant_shape_prop_t accessor = { .getter = getter, .setter = setter };
+  return shape_add_tr(js, &object->shape, ANT_SHAPE_KEY_STRING, interned, 0, attrs, &accessor, out_slot, SHAPE_TRANSITION_MAX_PROPS, object);
+}
+
+bool Ant_Object_AddSymbol(ant_t *js, ant_object_t *object, ant_offset_t sym_off, uint8_t attrs, uint32_t *out_slot) {
+  return shape_add_tr(js, &object->shape, ANT_SHAPE_KEY_SYMBOL, NULL, sym_off, attrs, NULL, out_slot, SHAPE_TRANSITION_MAX_PROPS, object);
+}
+
+bool Ant_Object_AddSymbolKeyed(ant_t *js, ant_object_t *object, ant_offset_t sym_off, uint8_t attrs, uint32_t *out_slot) {
+  return shape_add_tr(js, &object->shape, ANT_SHAPE_KEY_SYMBOL, NULL, sym_off, attrs, NULL, out_slot, SHAPE_KEYED_TRANSITION_MAX_PROPS, object);
 }
 
 static ant_shape_t *shape_root_in(ant_t *js, ant_shape_t **roots, ant_value_t proto, uint8_t inobj_limit) {
@@ -832,7 +858,18 @@ ant_shape_t *ant_shape_new(ant_t *js) {
   return ant_shape_new_with_inobj_limit(js, (uint8_t)ANT_INOBJ_BASE_SLOTS);
 }
 
+static void shape_unshare(ant_shape_t *shape) {
+  shape->shared = false;
+  shape->owner = NULL;
+  ant_shape_release(shape);
+}
+
 void ant_shapes_destroy(ant_t *js) {
+  while (js->shapes.heap.shared) {
+    ant_shape_t *shape = js->shapes.heap.shared;
+    js->shapes.heap.shared = shape->next_shared;
+    shape_unshare(shape);
+  }
   while (js->shapes.proto_roots) ant_shape_roots_release(js, js->shapes.proto_roots);
   for (int i = 0; i <= (int)ANT_INOBJ_MAX_SLOTS; i++) {
     ant_shape_release(js->shapes.roots[i]);
@@ -907,10 +944,11 @@ ant_shape_t *ant_shape_index_layout(ant_t *js, ant_shape_t **cache, const ant_sh
   return shape;
 }
 
-void ant_shape_index_layout_trim(ant_shape_t **cache) {
-  if (!*cache || ant_shape_is_shared(*cache)) return;
-  ant_shape_release(*cache);
+static void shape_index_layout_trim(ant_shape_t **cache, uint16_t epoch) {
+  ant_shape_t *shape = *cache;
+  if (!shape || shape->gc_mark == epoch) return;
   *cache = NULL;
+  ant_shape_release(shape);
 }
 
 size_t ant_shape_storage_bytes(const ant_shape_t *shape) {
@@ -945,7 +983,7 @@ bool ant_shape_is_dictionary(const ant_shape_t *shape) {
 }
 
 bool ant_shape_is_shared(const ant_shape_t *shape) {
-  return shape && (shape->ref_count > 1 || shape->descriptors->ref_count > 1);
+  return shape && (shape->shared || shape->ref_count > 1 || shape->descriptors->ref_count > 1);
 }
 
 bool ant_shape_appends_transition(const ant_shape_t *shape) {
@@ -953,9 +991,8 @@ bool ant_shape_appends_transition(const ant_shape_t *shape) {
 }
 
 static_assert(
-  offsetof(struct ant_shape, ref_count) == ANT_SHAPE_REF_COUNT_OFFSET &&
-  sizeof(((struct ant_shape *)0)->ref_count) == 4,
-  "compiled code updates shape reference counts at this offset"
+  offsetof(struct ant_shape, shared) == ANT_SHAPE_SHARED_OFFSET,
+  "compiled shape sharing guard"
 );
 
 static_assert(
@@ -1021,13 +1058,42 @@ void ant_shape_release(ant_shape_t *shape) {
   shape_destroy(shape);
 }
 
-void ant_shape_transition_existing(ant_shape_t **shape_pp, ant_shape_t *to_shape) {
-  if (!shape_pp || !*shape_pp || !to_shape || *shape_pp == to_shape) return;
+void ant_shape_share_slow(ant_shape_t *shape) {
+  ant_object_t *owner = shape->owner;
+  if (!owner) ant_shape_retain(shape);
+  shape->shared = true;
+  shape->next_shared = shape->heap->shared;
+  shape->heap->shared = shape;
+}
 
-  ant_shape_t *from_shape = *shape_pp;
-  ant_shape_retain(to_shape);
-  *shape_pp = to_shape;
-  ant_shape_release(from_shape);
+void Ant_Object_DropShape(ant_object_t *obj) {
+  ant_shape_t *shape = obj->shape;
+  if (shape && !shape->shared) {
+    shape->owner = NULL;
+    ant_shape_release(shape);
+  }
+}
+
+void Ant_Object_SetSharedShape(ant_object_t *obj, ant_shape_t *shape) {
+  Ant_Shape_Share(shape);
+  Ant_Object_DropShape(obj);
+  obj->shape = shape;
+}
+
+void Ant_Object_TakeShape(ant_object_t *obj, ant_shape_t *shape) {
+  if (shape == obj->shape) {
+    ant_shape_release(shape);
+    return;
+  }
+  if (shape->shared || shape->ref_count > 1) {
+    Ant_Object_SetSharedShape(obj, shape);
+    ant_shape_release(shape);
+    return;
+  }
+  Ant_Object_DropShape(obj);
+  obj->shape = shape;
+  shape->owner = obj;
+  Ant_ObjectHeap_RequireRelease(obj);
 }
 
 size_t ant_shape_total_bytes(ant_t *js) {
@@ -1104,10 +1170,15 @@ static bool shape_prune_dead_children(ant_shape_t *root, uint16_t epoch) {
   return freed_any;
 }
 
+static inline bool shape_held_outside_tree(const ant_shape_t *shape) {
+  return shape->ref_count > 1u + (shape->parent != NULL);
+}
+
 bool ant_gc_shapes_sweep(ant_t *js) {
   bool freed_any = false;
   uint16_t epoch = js->shapes.gc_epoch;
-  
+  shape_index_layout_trim(&js->index_layout_shape, epoch);
+
   for (int i = 0; i <= (int)ANT_INOBJ_MAX_SLOTS; i++) {
     ant_shape_t *root = js->shapes.roots[i];
     if (root && shape_prune_dead_children(root, epoch)) freed_any = true;
@@ -1117,6 +1188,17 @@ bool ant_gc_shapes_sweep(ant_t *js) {
     for (int i = 0; i <= (int)ANT_INOBJ_MAX_SLOTS; i++)
       if (owner->roots[i] && shape_prune_dead_children(owner->roots[i], epoch)) freed_any = true;
   
+  ant_shape_t **link = &js->shapes.heap.shared;
+  while (*link) {
+    ant_shape_t *shape = *link;
+    if (shape->gc_mark == epoch || shape_held_outside_tree(shape)) {
+      link = &shape->next_shared;
+      continue;
+    }
+    *link = shape->next_shared;
+    shape_unshare(shape);
+    freed_any = true;
+  }
   shape_entry_pool_trim(&js->shapes.heap, js->shapes.heap.pool_len / 2);
 
   return freed_any;

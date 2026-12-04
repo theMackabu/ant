@@ -59,8 +59,7 @@ static void Literal_ShapeObject(ant_t *js, sv_func_t *func, const sv_literal_sit
     return;
   }
   
-  ant_shape_release(ptr->shape);
-  ptr->shape = shape;
+  Ant_Object_TakeShape(ptr, shape);
   js_obj_ensure_prop_capacity(js, ptr, site->count);
 }
 

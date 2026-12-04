@@ -190,6 +190,7 @@ static ant_value_t Array_CreateShared(ant_t *js, gc_shared_elements_t *block) {
   if (!obj) return js_mkerr(js, "oom");
   
   gc_shared_elements_retain(block);
+  Ant_ObjectHeap_RequireRelease(obj);
   obj->u.array.data = block->values;
   obj->u.array.len = block->count;
   obj->u.array.cap = block->count;
@@ -293,20 +294,26 @@ ant_offset_t dense_grow(ant_t *js, ant_value_t arr, ant_offset_t needed) {
   if (__builtin_expect(ant_array_is_shared(obj), 0)) return dense_grow_shared(js, arr, obj, needed);
   
   ant_offset_t old_cap = obj->u.array.cap;
-  ant_offset_t new_cap = old_cap ? old_cap : MAX_DENSE_INITIAL_CAP;
+  bool was_inline = Ant_Array_HasInlineElements(obj);
+  ant_offset_t new_cap = old_cap && !was_inline ? old_cap : MAX_DENSE_INITIAL_CAP;
 
-  while (new_cap < needed) new_cap *= 2;
+  while (new_cap < needed || new_cap < old_cap) new_cap *= 2;
   ant_offset_t len = obj->u.array.len;
   if (len > new_cap && len / 8 <= new_cap) new_cap = len;
   if (new_cap > UINT32_MAX) new_cap = UINT32_MAX;
   if ((size_t)new_cap > SIZE_MAX / sizeof(ant_value_t)) return 0;
 
-  ant_value_t *next = gc_array_storage_grow(js, obj->u.array.data, (uint32_t)old_cap, (uint32_t)new_cap);
+  ant_value_t *next = gc_array_storage_alloc(js, (uint32_t)new_cap);
   if (!next) return 0;
-  
+  if (obj->u.array.data) {
+    memcpy(next, obj->u.array.data, (size_t)old_cap * sizeof(*next));
+    if (!was_inline) gc_array_storage_release(js, obj->u.array.data, (uint32_t)old_cap);
+  }
+
   gc_array_grew(js);
   for (ant_offset_t i = old_cap; i < new_cap; i++) next[i] = T_EMPTY;
 
+  Ant_ObjectHeap_RequireRelease(obj);
   obj->u.array.data = next;
   obj->u.array.cap = (uint32_t)new_cap;
   obj->flags.dense_length_fits = obj->u.array.len <= obj->u.array.cap;
@@ -499,24 +506,31 @@ ant_value_t array_result_set(ant_t *js, ant_value_t result, bool fresh, ant_offs
   return Ant_Value_Undefined;
 }
 
-static ant_value_t array_init_storage(
-  ant_t *js, ant_object_t *obj, uint32_t minimum_capacity,
-  uint32_t overwritten_prefix, bool exact_capacity
-) {
+static uint32_t array_capacity(uint32_t minimum, bool exact) {
+  if (exact) return minimum ? minimum : 1;
+  if (!minimum) return MAX_DENSE_INITIAL_CAP;
+  if (minimum <= ANT_INOBJ_MAX_SLOTS - ANT_INOBJ_BASE_SLOTS) return minimum;
+  uint32_t capacity = MAX_DENSE_INITIAL_CAP;
+  while (capacity < minimum && capacity <= UINT32_MAX / 2) capacity *= 2;
+  return capacity < minimum ? minimum : capacity;
+}
+
+static ant_value_t array_init_storage(ant_t *js, ant_object_t *obj, uint32_t capacity, uint32_t overwritten_prefix) {
   if (!obj) return js_mkerr(js, "oom");
-  
   ant_value_t arr = mkref(kTypeArray, obj);
-  uint32_t capacity = exact_capacity
-    ? (minimum_capacity ? minimum_capacity : 1u) 
-    : MAX_DENSE_INITIAL_CAP;
-  
-  while (capacity < minimum_capacity && capacity <= UINT32_MAX / 2) capacity *= 2;
-  if (capacity < minimum_capacity) capacity = minimum_capacity;
   if ((size_t)capacity > SIZE_MAX / sizeof(*obj->u.array.data)) return js_mkerr(js, "oom");
 
+  uint32_t named = ant_object_inobj_limit(obj);
+  uint32_t slots = (Ant_ObjectHeap_Chunk(obj)->elem_size - sizeof(*obj)) / sizeof(ant_value_t);
+  if (capacity <= slots - named) {
+    capacity = slots - named;
+    obj->u.array.data = obj->inobj + named;
+  } else {
+    obj->u.array.data = gc_array_storage_alloc(js, capacity);
+    if (obj->u.array.data) Ant_ObjectHeap_RequireRelease(obj);
+  }
   obj->u.array.cap = capacity;
   obj->u.array.len = 0;
-  obj->u.array.data = gc_array_storage_alloc(js, obj->u.array.cap);
   
   if (obj->u.array.data) {
     gc_array_grew(js);
@@ -542,10 +556,9 @@ ant_value_t alloc_array_with_proto_capacity(
   ant_t *js, ant_value_t proto, uint32_t minimum_capacity,
   uint32_t overwritten_prefix, bool exact_capacity
 ) {
-  ant_object_t *obj;
-  [[clang::always_inline]]
-  obj = obj_alloc_with_proto(js, kTypeArray, proto);
-  return array_init_storage(js, obj, minimum_capacity, overwritten_prefix, exact_capacity);
+  uint32_t capacity = array_capacity(minimum_capacity, exact_capacity);
+  ant_object_t *obj = Ant_Array_AllocCell(js, proto, capacity);
+  return array_init_storage(js, obj, capacity, overwritten_prefix);
 }
 
 ant_value_t Ant_Array_Create(ant_t *js) {
@@ -591,10 +604,10 @@ ant_value_t mkarr_dense_literal_capacity(ant_t *js, const ant_value_t *elements,
 }
 
 ant_value_t mkarr_dense_shaped(ant_t *js, ant_shape_t *shape, const ant_value_t *elements, uint32_t count) {
-  ant_shape_retain(shape);
-  return array_fill_dense(
-    js, array_init_storage(js, obj_alloc_shaped(js, kTypeArray, shape), gc_array_storage_fit(count), count, true),
-    elements, count);
+  uint32_t capacity = array_capacity(gc_array_storage_fit(count), true);
+  uint32_t slots = Ant_Array_CellSlots(ant_shape_get_inobj_limit(shape), capacity);
+  ant_object_t *obj = Ant_Object_AllocSized(js, kTypeArray, shape, slots);
+  return array_fill_dense(js, array_init_storage(js, obj, capacity, count), elements, count);
 }
 
 ant_value_t Ant_Array_CreateRest(ant_t *js, const ant_value_t *args, uint32_t argc, uint32_t start) {

@@ -25,7 +25,7 @@ static bool regexp_init_last_index(ant_t *js, ant_value_t value) {
   }
   
   if (obj->shape != cache->base || !js_obj_ensure_prop_capacity(js, obj, 1)) return false;
-  ant_shape_transition_existing(&obj->shape, cache->shape);
+  Ant_Object_SetSharedShape(obj, cache->shape);
   ant_object_invalidate_guarded_absence(js, obj);
   ant_object_prop_set_unchecked(obj, REGEXP_LAST_INDEX_SLOT, Ant_Value_FromNumber(0));
   

@@ -63,6 +63,7 @@ static inline void js_set_native(ant_value_t obj, void *ptr, uint32_t tag) {
   
   if (o->native_tag == 0 || o->native_tag == tag) {
     o->native_ptr = ptr;
+    Ant_ObjectHeap_RequireRelease(o);
     o->native_tag = tag;
     return;
   }

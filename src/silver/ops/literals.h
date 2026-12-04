@@ -106,9 +106,7 @@ static inline void sv_obj_site_apply(
 
   if (site->shared_shape && ant_shape_proto(site->shared_shape) == ant_object_proto(ptr)) {
     if (site->shared_shape != ptr->shape) {
-      ant_shape_retain(site->shared_shape);
-      ant_shape_release(ptr->shape);
-      ptr->shape = site->shared_shape;
+      Ant_Object_SetSharedShape(ptr, site->shared_shape);
     }
     uint32_t count = ant_shape_count(ptr->shape);
     if (count > ptr->prop_count) (void)js_obj_ensure_prop_capacity(js, ptr, count);

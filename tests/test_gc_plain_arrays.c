@@ -1,6 +1,8 @@
 // meson test -C build gc-plain-arrays
 #include "internal.h"
 #include "gc/objects.h"
+#include "gc.h"
+#include "gc/roots.h"
 #include <assert.h>
 #include <stdio.h>
 
@@ -11,15 +13,58 @@ static void test_finalizer(ant_t *js, ant_object_t *obj) {
   finalized++;
 }
 
+static void count_dead_object(ant_t *js, ant_object_t *obj) {
+  assert(obj->type_tag == kTypeObject);
+  finalized++;
+}
+
+static void finalizer_only(ant_t *js) {
+  unsigned before = finalized;
+  ant_value_t value = Ant_Object_CreateBare(js);
+  js_set_finalizer(value, count_dead_object);
+  GC_ROOT_SAVE(roots, js);
+  GC_ROOT_PIN(js, value);
+  gc_run_minor(js);
+  assert(finalized == before);
+  GC_ROOT_RESTORE(js, roots);
+  gc_run(js);
+  assert(finalized == before + 1);
+  for (unsigned i = 0; i < 256; i++) Ant_Object_CreateBare(js);
+  gc_run_minor(js);
+  gc_run(js);
+  assert(finalized == before + 1);
+}
+
+static void inline_capacity_fills_cell(ant_t *js) {
+  size_t before = js->alloc_bytes.arrays;
+  ant_value_t array = Ant_Array_Create(js);
+  GC_ROOT_SAVE(roots, js);
+  GC_ROOT_PIN(js, array);
+  ant_object_t *obj = js_obj_ptr(array);
+  assert(Ant_Array_HasInlineElements(obj));
+  uint32_t cap = obj->u.array.cap;
+  assert((uint8_t *)(obj->u.array.data + cap) == (uint8_t *)obj + Ant_ObjectHeap_Chunk(obj)->elem_size);
+  for (uint32_t i = 0; i < cap; i++) js_arr_push(js, array, Ant_Value_FromNumber(i));
+  assert(Ant_Array_HasInlineElements(obj) && js->alloc_bytes.arrays == before);
+  js_arr_push(js, array, Ant_Value_FromNumber(cap));
+  assert(!Ant_Array_HasInlineElements(obj) && js->alloc_bytes.arrays > before);
+  for (uint32_t i = 0; i <= cap; i++) assert(js_arr_get(js, array, i) == Ant_Value_FromNumber(i));
+  GC_ROOT_RESTORE(js, roots);
+}
+
 int main(void) {
-  char stack_base;
   ant_t *js = Ant_Create(nullptr);
   assert(js);
-  js_setstackbase(js, &stack_base);
+  js_setstackbase(js, NULL);
+  gc_run(js);
 
+  finalizer_only(js);
+  inline_capacity_fills_cell(js);
+  gc_run(js);
+  size_t baseline_bytes = js->alloc_bytes.arrays;
   for (unsigned variant = 0; variant < 4; variant++) {
     ant_value_t array = Ant_Array_Create(js);
-    for (unsigned i = 0; i < 10; i++) js_arr_push(js, array, Ant_Value_FromNumber(i));
+    for (unsigned i = 0; i < 32; i++) js_arr_push(js, array, Ant_Value_FromNumber(i));
     if (variant == 1) js_set_finalizer(array, test_finalizer);
     if (variant == 2) js_set_slot(array, SLOT_CTOR, Ant_Value_FromNumber(42));
     if (variant == 3) {
@@ -31,20 +76,14 @@ int main(void) {
       }
     }
     ant_object_t *obj = js_obj_ptr(array);
-    assert(obj && obj->u.array.len == 10 && obj->u.array.data);
+    assert(obj && obj->u.array.len == 32 && obj->u.array.data);
     if (variant == 2) assert(obj->extra_slots);
     if (variant == 3) assert(obj->overflow_prop);
-    size_t bytes = (size_t)obj->u.array.cap * sizeof(*obj->u.array.data);
-    size_t before_bytes = js->alloc_bytes.arrays;
-    size_t before_live = js->obj_arena.live_count;
     unsigned before_finalized = finalized;
-    // Invoke the deallocator with the same list ownership as a sweep, without
-    // relying on conservative-stack liveness to decide when this object dies.
-    assert(js->objects == obj);
-    js->objects = obj->next;
-    gc_object_free(js, obj);
-    assert(js->alloc_bytes.arrays == before_bytes - bytes);
-    assert(js->obj_arena.live_count == before_live - 1);
+    gc_run_minor(js);
+    assert(!gc_obj_is_marked(js, obj));
+    assert(js->alloc_bytes.arrays == baseline_bytes);
+    gc_run(js);
     assert(finalized == before_finalized + (variant == 1));
   }
   Ant_Destroy(js);

@@ -41,7 +41,7 @@ static ant_object_t *global_object(ant_t *js, const char *name) {
 static void check_tag(ant_t *js, const char *array_name, uint32_t idx, double tag) {
   ant_value_t element = js_arr_get(js, js_get(js, js->global, array_name), idx);
   assert(vtype(element) == kTypeObject);
-  assert(js_obj_ptr(element)->mark_epoch != ANT_GC_DEAD);
+  assert(gc_obj_is_marked(js, js_obj_ptr(element)));
   ant_value_t value = js_get(js, element, "tag");
   assert(vtype(value) == kTypeNumber && Ant_Value_AsNumberUnchecked(value) == tag);
 }

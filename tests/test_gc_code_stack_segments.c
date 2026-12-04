@@ -29,8 +29,8 @@ __attribute__((noinline)) static void plant(volatile uintptr_t *words) {
 }
 
 __attribute__((noinline)) static void scrub_below(void) {
-  volatile char region[64 * 1024];
-  memset((char *)region, 0, sizeof(region));
+  volatile uintptr_t region[64 * 1024 / sizeof(uintptr_t)];
+  for (size_t i = 0; i < sizeof(region) / sizeof(region[0]); i++) region[i] = 0;
 }
 
 __attribute__((noinline)) static bool collect_over_stale_words(ant_t *js, bool in_interp_frame) {

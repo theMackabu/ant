@@ -40,6 +40,7 @@ bool obj_extra_reserve(ant_object_t *obj, uint8_t capacity) {
 
   if (!block) next->count = 0;
   next->cap = capacity;
+  Ant_ObjectHeap_RequireRelease(obj);
   if (sidecar) sidecar->extra_slots = next;
   else obj->extra_slots = next;
   
@@ -101,6 +102,7 @@ bool js_obj_grow_prop_capacity(ant_t *js, ant_object_t *obj, uint32_t needed) {
       if (!next) return false;
       
       gc_note_overflow_alloc(js, sizeof(*next) * (slots - old_slots));
+      Ant_ObjectHeap_RequireRelease(obj);
       obj->overflow_prop = next;
     }
   } else if (obj->overflow_prop) {
@@ -158,8 +160,13 @@ ant_object_t *obj_alloc_with_proto(ant_t *js, uint8_t type_tag, ant_value_t prot
   ant_shape_t *root = object_proto_root_cached(js, proto);
   if (!root) return NULL;
   
-  ant_shape_retain(root);
   return obj_alloc_shaped(js, type_tag, root);
+}
+
+ant_object_t *Ant_Array_AllocCell(ant_t *js, ant_value_t proto, uint32_t capacity) {
+  ant_shape_t *shape = is_object_type(proto) ? object_proto_root_cached(js, proto) : js->shapes.roots[ANT_INOBJ_BASE_SLOTS];
+  if (!shape) return obj_alloc_with_proto(js, kTypeArray, proto);
+  return Ant_Object_AllocSized(js, kTypeArray, shape, Ant_Array_CellSlots(ANT_INOBJ_BASE_SLOTS, capacity));
 }
 
 ant_shape_t *ant_object_proto_root(ant_t *js, ant_value_t proto, uint8_t inobj_limit) {
@@ -182,8 +189,7 @@ void ant_object_set_proto(ant_t *js, ant_object_t *obj, ant_value_t proto) {
   if (!next) next = ant_shape_with_proto(shape, proto);
   Ant_Assert(next, "out of memory changing a prototype");
   
-  ant_shape_release(shape);
-  obj->shape = next;
+  Ant_Object_TakeShape(obj, next);
 }
 
 void js_obj_set_exotic(ant_object_t *obj, const ant_exotic_ops_t *ops) {
@@ -194,8 +200,7 @@ void js_obj_set_exotic(ant_object_t *obj, const ant_exotic_ops_t *ops) {
   ant_shape_t *next = ant_shape_with_exotic(shape, ops);
   Ant_Assert(next, "out of memory marking an exotic object");
 
-  ant_shape_release(shape);
-  obj->shape = next;
+  Ant_Object_TakeShape(obj, next);
 }
 
 void js_obj_mark_exotic(ant_object_t *obj) {
@@ -209,8 +214,7 @@ bool js_obj_ensure_unique_shape(ant_object_t *obj) {
   ant_shape_t *copy = ant_shape_clone(obj->shape);
   if (!copy) return false;
 
-  ant_shape_release(obj->shape);
-  obj->shape = copy;
+  Ant_Object_TakeShape(obj, copy);
   return true;
 }
 
@@ -282,23 +286,47 @@ static ant_exotic_ops_t *obj_ensure_exotic_ops(ant_object_t *obj) {
 }
 
 ant_object_t *obj_alloc(ant_t *js, uint8_t type_tag, uint8_t inobj_limit) {
-  ant_shape_t *shape = ant_shape_new_with_inobj_limit(js, inobj_limit);
+  if (inobj_limit < ANT_INOBJ_BASE_SLOTS) inobj_limit = ANT_INOBJ_BASE_SLOTS;
+  if (inobj_limit > ANT_INOBJ_MAX_SLOTS) inobj_limit = ANT_INOBJ_MAX_SLOTS;
+  ant_shape_t *shape = js->shapes.roots[inobj_limit];
+  if (!shape && (shape = ant_shape_new_with_inobj_limit(js, inobj_limit))) ant_shape_release(shape);
   return shape ? obj_alloc_shaped(js, type_tag, shape) : NULL;
 }
 
 ant_object_t *obj_alloc_shaped(ant_t *js, uint8_t type_tag, ant_shape_t *shape) {
+  return Ant_Object_AllocSized(js, type_tag, shape, ant_shape_get_inobj_limit(shape));
+}
+
+static inline bool object_alloc_may_collect(const ant_t *js) {
+#ifdef ANT_GC_VERIFY
+  return true;
+#else
+  return js->obj_arena.live_count >= js->gc.alloc_limit;
+#endif
+}
+
+static inline ant_object_t *object_cell_take(ant_t *js, uint32_t cell_slots, uint8_t inobj_limit) {
+  ant_object_t *obj = ant_object_cell_alloc(js, cell_slots);
+  return obj || cell_slots == inobj_limit ? obj : ant_object_cell_alloc(js, inobj_limit);
+}
+
+static __attribute__((noinline)) ant_object_t *object_cell_take_collecting(
+  ant_t *js, ant_shape_t *shape, uint32_t cell_slots, uint8_t inobj_limit
+) {
+  ant_shape_retain(shape);
   gc_alloc_check(js);
-  
+  ant_object_t *obj = object_cell_take(js, cell_slots, inobj_limit);
+  if (!obj && gc_reclaim_arena(js, ant_object_arena_for(js, inobj_limit))) obj = ant_object_cell_alloc(js, inobj_limit);
+  Ant_Shape_Share(shape);
+  ant_shape_release(shape);
+  return obj;
+}
+
+ant_object_t *Ant_Object_AllocSized(ant_t *js, uint8_t type_tag, ant_shape_t *shape, uint32_t cell_slots) {
   uint8_t inobj_limit = ant_shape_get_inobj_limit(shape);
-  ant_object_t *obj = ant_object_cell_alloc(js, inobj_limit);
-  
-  if (!obj && gc_reclaim_arena(js, ant_object_arena_for(js, inobj_limit))) 
-    obj = ant_object_cell_alloc(js, inobj_limit);
-  
-  if (!obj) {
-    ant_shape_release(shape);
-    return NULL;
-  }
+  ant_object_t *obj = __builtin_expect(object_alloc_may_collect(js), 0) ? NULL : object_cell_take(js, cell_slots, inobj_limit);
+  if (__builtin_expect(!obj, 0)) obj = object_cell_take_collecting(js, shape, cell_slots, inobj_limit);
+  if (!obj) return NULL;
 
   obj->ic_identity = 0;
   obj->type_tag = type_tag;
@@ -309,6 +337,7 @@ ant_object_t *obj_alloc_shaped(ant_t *js, uint8_t type_tag, ant_shape_t *shape) 
   if (type_tag == kTypeArray) obj->u.array.data = NULL;
   else obj->u.data.value = Ant_Value_Undefined;
   
+  Ant_Shape_Share(shape);
   obj->shape = shape;
   obj->overflow_prop = NULL;
   obj->prop_count = 0;
@@ -329,11 +358,7 @@ ant_object_t *obj_alloc_shaped(ant_t *js, uint8_t type_tag, ant_shape_t *shape) 
   obj->native_ptr = NULL;
   obj->native_tag = 0;
   
-  obj->mark_epoch = 0;
   obj->flags = (ant_object_flags_t){.extensible = 1};
-
-  obj->next = js->objects;
-  js->objects = obj;
   
   return obj;
 }
@@ -439,7 +464,6 @@ ant_value_t js_mkobj_with_proto_slots(ant_t *js, ant_value_t proto, uint8_t inob
   } else {
     ant_shape_t *root = object_proto_root_wide(js, proto, inobj_limit);
     if (root) {
-      ant_shape_retain(root);
       obj = obj_alloc_shaped(js, kTypeObject, root);
     }
   }
@@ -486,14 +510,12 @@ ant_value_t js_mkobj_from_template(ant_t *js, ant_value_t template) {
   
   memcpy(target, source, ant_object_cell_size(ant_object_inobj_limit(source)));
   target->overflow_prop = overflow;
-  ant_shape_retain(target->shape);
-  target->mark_epoch = 0;
+  Ant_Shape_Share(target->shape);
+  if (overflow) Ant_ObjectHeap_RequireRelease(target);
   target->ic_identity = 0;
   target->flags.generation = 0;
   target->flags.in_remember_set = 0;
   target->flags.gc_permanent = 0;
-  target->next = js->objects;
-  js->objects = target;
   
   return mkref(kTypeObject, target);
 }
@@ -776,6 +798,7 @@ void js_set_finalizer(ant_value_t obj, js_finalizer_fn fn) {
   if (!ptr) return;
   
   Ant_Assert(!ant_array_is_shared(ptr), "shared array elements are released by the array finalizer");
+  if (fn) Ant_ObjectHeap_RequireRelease(ptr);
   ptr->finalizer = fn;
 }
 

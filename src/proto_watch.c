@@ -48,9 +48,7 @@ ant_proto_watch_t *ant_proto_watch(ant_object_t *obj) {
   }
 
   ant_shape_mark_superseded(obj->shape);
-  ant_shape_release(obj->shape);
-  
-  obj->shape = shape;
+  Ant_Object_TakeShape(obj, shape);
   watch->object = obj;
   watch->refs = 1;
   sidecar->proto_watch = watch;

@@ -394,11 +394,13 @@ static void mir_emit_shape_transition(
   MIR_append_insn(ctx, fn, MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, from),
       MIR_new_mem_op(ctx, MIR_T_P, (MIR_disp_t)offsetof(ant_object_t, shape), optr, 0, 1)));
   MIR_append_insn(ctx, fn, MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, t),
-      MIR_new_mem_op(ctx, MIR_T_U32, ANT_SHAPE_REF_COUNT_OFFSET, from, 0, 1)));
-  MIR_append_insn(ctx, fn, MIR_new_insn(ctx, MIR_UBLE, MIR_new_label_op(ctx, call),
-      MIR_new_reg_op(ctx, t), MIR_new_uint_op(ctx, 1)));
-  MIR_append_insn(ctx, fn, MIR_new_insn(ctx, MIR_SUB, MIR_new_reg_op(ctx, t),
-      MIR_new_reg_op(ctx, t), MIR_new_uint_op(ctx, 1)));
+      MIR_new_mem_op(ctx, MIR_T_U8, ANT_SHAPE_SHARED_OFFSET, from, 0, 1)));
+  MIR_append_insn(ctx, fn, MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, call),
+      MIR_new_reg_op(ctx, t), MIR_new_uint_op(ctx, 0)));
+  MIR_append_insn(ctx, fn, MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, t),
+      MIR_new_mem_op(ctx, MIR_T_U8, ANT_SHAPE_SHARED_OFFSET, to_shape, 0, 1)));
+  MIR_append_insn(ctx, fn, MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, call),
+      MIR_new_reg_op(ctx, t), MIR_new_uint_op(ctx, 0)));
   MIR_reg_t f = mir_new_ic_reg(ctx, fn, "pf", "tflags", bc_off, ic_idx);
   MIR_append_insn(ctx, fn, MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, f),
       MIR_new_mem_op(ctx, MIR_T_U16, (MIR_disp_t)offsetof(ant_object_t, flags), optr, 0, 1)));
@@ -406,14 +408,6 @@ static void mir_emit_shape_transition(
       MIR_new_reg_op(ctx, f), MIR_new_uint_op(ctx, ANT_OBJECT_FLAG_GUARDS_ABSENCE)));
   MIR_append_insn(ctx, fn, MIR_new_insn(ctx, MIR_BNE, MIR_new_label_op(ctx, call),
       MIR_new_reg_op(ctx, f), MIR_new_uint_op(ctx, 0)));
-  MIR_append_insn(ctx, fn, MIR_new_insn(ctx, MIR_MOV,
-      MIR_new_mem_op(ctx, MIR_T_U32, ANT_SHAPE_REF_COUNT_OFFSET, from, 0, 1), MIR_new_reg_op(ctx, t)));
-  MIR_append_insn(ctx, fn, MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, t),
-      MIR_new_mem_op(ctx, MIR_T_U32, ANT_SHAPE_REF_COUNT_OFFSET, to_shape, 0, 1)));
-  MIR_append_insn(ctx, fn, MIR_new_insn(ctx, MIR_ADD, MIR_new_reg_op(ctx, t),
-      MIR_new_reg_op(ctx, t), MIR_new_uint_op(ctx, 1)));
-  MIR_append_insn(ctx, fn, MIR_new_insn(ctx, MIR_MOV,
-      MIR_new_mem_op(ctx, MIR_T_U32, ANT_SHAPE_REF_COUNT_OFFSET, to_shape, 0, 1), MIR_new_reg_op(ctx, t)));
   MIR_append_insn(ctx, fn, MIR_new_insn(ctx, MIR_MOV,
       MIR_new_mem_op(ctx, MIR_T_P, (MIR_disp_t)offsetof(ant_object_t, shape), optr, 0, 1),
       MIR_new_reg_op(ctx, to_shape)));

@@ -1372,11 +1372,7 @@ static inline __attribute__((always_inline)) void sv_store_data_slot(
 static inline __attribute__((always_inline)) bool sv_apply_add_transition(
   ant_t *js, ant_object_t *ptr, ant_shape_t *to_shape, uint32_t slot, ant_value_t val, const sv_atom_t *a
 ) {
-  ant_shape_t *old_shape = ptr->shape;
-  ant_shape_retain(to_shape);
-  
-  ptr->shape = to_shape;
-  ant_shape_release(old_shape);
+  Ant_Object_SetSharedShape(ptr, to_shape);
   ant_object_invalidate_guarded_absence(js, ptr);
   ant_property_mutation_invalidate(js, ptr, a->str);
   

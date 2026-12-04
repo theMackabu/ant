@@ -75,6 +75,15 @@ static ant_fixed_arena_t ExhaustArena(ant_fixed_arena_t *arena) {
   return saved;
 }
 
+static ant_fixed_arena_t ExhaustObjectArena(ant_fixed_arena_t *arena) {
+  ant_fixed_arena_t saved = *arena;
+  arena->limit = arena->committed;
+  arena->run_end = arena->run_cursor;
+  arena->cursor = arena->end;
+  arena->scan_chunk = arena->chunk_count;
+  return saved;
+}
+
 static void CheckFunctionAllocationFailure(ant_t *js) {
   GC_ROOT_SAVE(mark, js);
   ant_value_t obj = Ant_Object_CreateBare(js);
@@ -116,10 +125,14 @@ static void CheckFunctionAllocationFailure(ant_t *js) {
 
   // If even the fallback Error cannot be allocated, return a tagged failure.
   js->exception_oom = Ant_Value_Undefined;
-  ant_fixed_arena_t objects = ExhaustArena(&js->obj_arena);
+  ant_fixed_arena_t objects = ExhaustObjectArena(&js->obj_arena);
+  ant_fixed_arena_t wide = ExhaustObjectArena(&js->obj_wide_arena);
+  ant_fixed_arena_t large = ExhaustObjectArena(&js->obj_large_arena);
   ant_value_t result = js_obj_to_func_ex(js, obj, 0);
   js->obj_arena = objects;
-  assert(is_err(result) && Ant_Exception_Peek(js) == result);
+  js->obj_wide_arena = wide;
+  js->obj_large_arena = large;
+  assert(is_err(result) && vdata(result) < 2 && Ant_Exception_Peek(js) == result);
   Ant_Exception_Clear(js);
   js->exception_oom = oom;
 

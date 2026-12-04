@@ -38,7 +38,7 @@ static void churn(ant_t *js, int count) {
 }
 
 static void check(ant_t *js, ant_value_t obj, int id) {
-  assert(js_obj_ptr(obj)->mark_epoch != ANT_GC_DEAD);
+  assert(gc_obj_is_marked(js, js_obj_ptr(obj)));
   assert(Ant_Value_AsNumberUnchecked(js_get(js, obj, "id")) == id);
 }
 

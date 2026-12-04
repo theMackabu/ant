@@ -1516,7 +1516,7 @@ void jit_helper_protector_store(ant_t *js, ant_object_t *holder, const char *key
 
 void jit_helper_shape_transition(ant_t *js, ant_object_t *obj, ant_shape_t *to_shape) {
   if (!obj || !obj->shape || !to_shape || obj->shape == to_shape) return;
-  ant_shape_transition_existing(&obj->shape, to_shape);
+  Ant_Object_SetSharedShape(obj, to_shape);
   ant_object_invalidate_guarded_absence(js, obj);
 }
 

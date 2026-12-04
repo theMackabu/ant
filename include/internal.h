@@ -158,6 +158,8 @@ typedef ant_value_t (*js_group_add_fn)(
 void Ant_ArgList_Release(ant_arg_list_t *list);
 const ant_value_t *Ant_Array_DenseView(ant_value_t arr, int *len_out);
 
+ant_object_t *Ant_Object_AllocSized(ant_t *js, uint8_t type_tag, ant_shape_t *shape, uint32_t cell_slots);
+ant_object_t *Ant_Array_AllocCell(ant_t *js, ant_value_t proto, uint32_t capacity);
 ant_object_t *obj_alloc_shaped(ant_t *js, uint8_t type_tag, ant_shape_t *shape);
 ant_object_t *obj_alloc(ant_t *js, uint8_t type_tag, uint8_t inobj_limit);
 
