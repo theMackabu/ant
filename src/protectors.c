@@ -15,6 +15,8 @@ typedef struct {
   ant_value_t string_iterator_proto;
   ant_value_t map_iter_proto;
   ant_value_t set_iter_proto;
+  ant_value_t map_proto;
+  ant_value_t set_proto;
   uint32_t *invalid;
 } protector_view_t;
 
@@ -30,6 +32,8 @@ typedef struct {
   .string_iterator_proto = (src)->sym.string_iterator_proto, \
   .map_iter_proto = (src)->builtins.map_iter_proto,          \
   .set_iter_proto = (src)->builtins.set_iter_proto,          \
+  .map_proto = (src)->builtins.map_proto,                    \
+  .set_proto = (src)->builtins.set_proto,                    \
   .invalid = &(src)->protectors_invalid,                     \
 })
 
@@ -91,6 +95,8 @@ static void protectors_apply_symbol(ant_t *js, const protector_view_t *v, ant_ob
     if (holder->type_tag == kTypeArray || protector_holder_is(holder, v->array_proto))
       *v->invalid |= ANT_PROTECTOR_ARRAY_ITERATION;
     if (protector_holder_is(holder, v->string_proto)) *v->invalid |= ANT_PROTECTOR_STRING_ITERATION;
+    if (protector_holder_is(holder, v->map_proto) || protector_holder_is(holder, v->set_proto))
+      *v->invalid |= ANT_PROTECTOR_COLLECTION_ITERATION;
     return;
   }
 

@@ -100,15 +100,11 @@ static inline ant_value_t sv_yield_star_unpack_result(
   }
 
   ant_value_t done = Ant_Value_Undefined;
-  GC_ROOT_SAVE(root_mark, js);
-  GC_ROOT_PIN(js, result);
-  
   sv_iter_result_unpack(js, result, &done, out_value, true);
-  GC_ROOT_RESTORE(js, root_mark);
   
   if (is_err(done)) return done;
   if (is_err(*out_value)) return *out_value;
-  *out_done = js_truthy(js, done);
+  *out_done = sv_iter_done_truthy(js, done);
   
   return Ant_Value_Undefined;
 }

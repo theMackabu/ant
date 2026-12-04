@@ -3573,15 +3573,21 @@ static int stream_readable_from_await(ant_t *js, ant_value_t state, ant_value_t 
     stream_readable_from_fail(js, op, then_fn);
     return -1;
   }
+  
   if (!native_promise && !is_callable(then_fn)) return 0;
+  ant_value_t *resolved = on_value == stream_readable_from_on_result ? &op->from.on_result : &op->from.on_value;
+  
+  if (!is_callable(*resolved)) 
+    stream_op_store(js, op, resolved, js_heavy_mkfun(js, on_value, state));
+  
+  if (!is_callable(op->from.on_reject)) 
+    stream_op_store(js, op, &op->from.on_reject, js_heavy_mkfun(js, stream_readable_from_reject, state));
 
-  ant_value_t callbacks[2] = {
-    js_heavy_mkfun(js, on_value, state),
-    js_heavy_mkfun(js, stream_readable_from_reject, state),
-  };
-
-  ant_value_t result = native_promise
-    ? js_promise_then(js, value, callbacks[0], callbacks[1])
+  ant_value_t callbacks[2] = { *resolved, op->from.on_reject };
+  ant_value_t awaited = native_promise ? js_promise_assimilate_awaitable(js, value) : value;
+  
+  ant_value_t result = is_err(awaited) ? awaited
+    : native_promise ? js_promise_react(js, awaited, callbacks[0], callbacks[1])
     : stream_call(js, then_fn, value, callbacks, 2);
 
   if (is_err(result)) {

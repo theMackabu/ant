@@ -169,6 +169,7 @@ bool collections_is_set_has_builtin(ant_value_t func);
 bool js_weakref_target(ant_value_t ref, ant_value_t *target);
 bool weakmap_table_delete(weakmap_table_t *table, ant_value_t key);
 
+ant_value_t collections_default_iterator(ant_t *js, ant_value_t collection);
 ant_value_t js_weakref_create(ant_t *js, ant_value_t target);
 weakmap_entry_t *weakmap_table_find(weakmap_table_t *table, ant_value_t key);
 

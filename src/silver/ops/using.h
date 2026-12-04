@@ -14,11 +14,6 @@ typedef enum {
   SV_DISPOSAL_RECORD_USE_FALLBACK = 4
 } sv_disposal_record_kind_t;
 
-static inline void sv_using_array_clear(ant_value_t arr) {
-  ant_object_t *ptr = js_obj_ptr(js_as_obj(arr));
-  if (ptr && ptr->type_tag == kTypeArray) ptr->u.array.len = 0;
-}
-
 static inline ant_value_t sv_make_suppressed_error_value(
   ant_t *js, ant_value_t error, ant_value_t suppressed
 ) {
@@ -47,14 +42,22 @@ static inline ant_value_t sv_make_suppressed_error_value(
 }
 
 ant_value_t sv_suppress_disposal_error(ant_t *js, ant_value_t error, ant_value_t previous, bool has_previous);
-ant_value_t sv_disposal_record_call(ant_t *js, ant_value_t record, ant_value_t kind);
+ant_value_t sv_disposal_record_call(ant_t *js, ant_value_t entries, ant_offset_t index, ant_value_t kind);
 
+static constexpr ant_offset_t SV_DISPOSAL_STRIDE = 3;
 
-static inline ant_value_t sv_disposal_record_create(
-  ant_t *js, sv_disposal_record_kind_t kind, ant_value_t value, ant_value_t method
-) {
-  const ant_value_t fields[] = { Ant_Value_FromNumber((double)kind), value, method };
-  return js_mkarr_dense_literal(js, fields, 3);
+static inline ant_offset_t sv_disposal_count(ant_t *js, ant_value_t entries) {
+  return vtype(entries) == kTypeArray ? js_arr_len(js, entries) / SV_DISPOSAL_STRIDE : 0;
+}
+
+static inline ant_value_t sv_disposal_kind(ant_t *js, ant_value_t entries, ant_offset_t index) {
+  return js_arr_get(js, entries, index * SV_DISPOSAL_STRIDE);
+}
+
+static inline void sv_disposal_push(ant_t *js, ant_value_t entries, ant_value_t kind, ant_value_t value, ant_value_t method) {
+  js_arr_push(js, entries, kind);
+  js_arr_push(js, entries, value);
+  js_arr_push(js, entries, method);
 }
 
 static inline ant_value_t sv_dispose_resource(ant_t *js, ant_value_t resource, bool is_async) {
@@ -78,7 +81,8 @@ static inline ant_value_t sv_using_push(
   ant_t *js, ant_value_t entries, ant_value_t resource, bool is_async
 ) {
   if (vtype(resource) == kTypeNull || vtype(resource) == kTypeUndefined) {
-    if (is_async) js_arr_push(js, entries, Ant_Value_Undefined);
+    if (is_async && vtype(entries) == kTypeArray)
+      sv_disposal_push(js, entries, Ant_Value_Undefined, Ant_Value_Undefined, Ant_Value_Undefined);
     return resource;
   }
   
@@ -108,44 +112,22 @@ static inline ant_value_t sv_using_push(
     ? SV_DISPOSAL_RECORD_USE_SYNC : sync_fallback 
     ? SV_DISPOSAL_RECORD_USE_FALLBACK : SV_DISPOSAL_RECORD_USE;
   
-  ant_value_t record = sv_disposal_record_create(js, kind, resource, method);
-  GC_ROOT_PIN(js, record);
-  
-  if (is_err(record)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return record;
-  }
-  
-  js_arr_push(js, entries, record);
+  sv_disposal_push(js, entries, Ant_Value_FromNumber((double)kind), resource, method);
   GC_ROOT_RESTORE(js, root_mark);
   
   return resource;
 }
 
-static inline ant_value_t sv_using_take_records(ant_t *js, ant_value_t entries) {
-  ant_offset_t len = js_arr_len(js, entries);
-  ant_value_t records = Ant_Array_Create(js);
-  if (is_err(records)) return records;
-
-  GC_ROOT_SAVE(root_mark, js);
-  GC_ROOT_PIN(js, records);
-  for (ant_offset_t i = 0; i < len; i++) js_arr_push(js, records, js_arr_get(js, entries, i));
-  GC_ROOT_RESTORE(js, root_mark);
-
-  sv_using_array_clear(entries);
-  return records;
-}
-
 static inline ant_value_t sv_dispose_records_sync(
-  ant_t *js, ant_value_t records,
+  ant_t *js, ant_value_t entries,
   ant_value_t *completion, bool *has_completion, bool throw_completion
 ) {
-  for (ant_offset_t i = js_arr_len(js, records); i > 0; i--) {
-    GC_ROOT_SAVE(iter_mark, js);
-    ant_value_t record = js_arr_get(js, records, i - 1);
-    GC_ROOT_PIN(js, record);
+  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_PIN(js, entries);
 
-    ant_value_t result = sv_disposal_record_call(js, record, js_arr_get(js, record, 0));
+  for (ant_offset_t i = sv_disposal_count(js, entries); i > 0; i--) {
+    GC_ROOT_SAVE(iter_mark, js);
+    ant_value_t result = sv_disposal_record_call(js, entries, i - 1, sv_disposal_kind(js, entries, i - 1));
     if (is_err(result) || Ant_Exception_Pending(js)) {
       ant_value_t error = js_take_thrown(js, result);
       GC_ROOT_PIN(js, error);
@@ -154,9 +136,11 @@ static inline ant_value_t sv_dispose_records_sync(
     }
 
     GC_ROOT_RESTORE(js, iter_mark);
-    if (is_err(*completion)) return *completion;
+    if (is_err(*completion)) break;
   }
 
+  GC_ROOT_RESTORE(js, root_mark);
+  if (is_err(*completion)) return *completion;
   if (throw_completion && *has_completion) return js_throw(js, *completion);
   return *completion;
 }
@@ -165,19 +149,9 @@ static inline ant_value_t sv_using_dispose_sync(
   ant_t *js, ant_value_t entries, ant_value_t completion,
   bool has_completion, bool throw_completion
 ) {
-  if (vtype(entries) != kTypeArray)
-    return js_mkerr_typed(js, JS_ERR_TYPE, "invalid using disposal stack");
-
   GC_ROOT_SAVE(root_mark, js);
   GC_ROOT_PIN(js, completion);
-
-  ant_value_t records = sv_using_take_records(js, entries);
-  GC_ROOT_PIN(js, records);
-
-  ant_value_t result = is_err(records) ? records : sv_dispose_records_sync(
-    js, records, &completion, &has_completion, throw_completion
-  );
-
+  ant_value_t result = sv_dispose_records_sync(js, entries, &completion, &has_completion, throw_completion);
   GC_ROOT_RESTORE(js, root_mark);
   return result;
 }
@@ -220,19 +194,13 @@ static inline ant_value_t sv_async_dispose_on_rejected(ant_params_t) {
 }
 
 static inline ant_value_t sv_using_dispose_single(ant_t *js, ant_value_t entries) {
-  ant_value_t record = js_arr_get(js, entries, 0);
-  if (is_undefined(record)) {
-    sv_using_array_clear(entries);
-    return Ant_Value_Undefined;
-  }
-
-  ant_value_t kind = js_arr_get(js, record, 0);
+  ant_value_t kind = sv_disposal_kind(js, entries, 0);
+  if (is_undefined(kind)) return Ant_Value_Undefined;
   if (kind != Ant_Value_FromNumber((double)SV_DISPOSAL_RECORD_USE)) return SV_DISPOSE_COMPLETE;
 
   GC_ROOT_SAVE(root_mark, js);
-  GC_ROOT_PIN(js, record);
-  sv_using_array_clear(entries);
-  ant_value_t result = sv_disposal_record_call(js, record, kind);
+  GC_ROOT_PIN(js, entries);
+  ant_value_t result = sv_disposal_record_call(js, entries, 0, kind);
   GC_ROOT_RESTORE(js, root_mark);
 
   return result;
@@ -241,10 +209,7 @@ static inline ant_value_t sv_using_dispose_single(ant_t *js, ant_value_t entries
 static inline ant_value_t sv_using_dispose_async(
   ant_t *js, ant_value_t entries, ant_value_t completion, bool has_completion
 ) {
-  if (vtype(entries) != kTypeArray)
-    return js_mkerr_typed(js, JS_ERR_TYPE, "invalid using disposal stack");
-
-  ant_offset_t len = js_arr_len(js, entries);
+  ant_offset_t len = sv_disposal_count(js, entries);
   if (len == 0) return has_completion ? js_throw(js, completion) : SV_DISPOSE_COMPLETE;
 
   if (len == 1 && !has_completion) {
@@ -258,9 +223,7 @@ static inline ant_value_t sv_using_dispose_async(
 
   ant_value_t result_promise = js_mkpromise(js);
   GC_ROOT_PIN(js, result_promise);
-  ant_value_t records = is_err(result_promise) ? result_promise : sv_using_take_records(js, entries);
-  GC_ROOT_PIN(js, records);
-  ant_value_t state = is_err(records) ? records : Ant_Object_CreateBare(js);
+  ant_value_t state = is_err(result_promise) ? result_promise : Ant_Object_CreateBare(js);
   GC_ROOT_PIN(js, state);
 
   if (is_err(state)) {
@@ -268,10 +231,11 @@ static inline ant_value_t sv_using_dispose_async(
     return state;
   }
 
-  js_set_slot(state, SLOT_ENTRIES, records);
+  js_obj_extra_reserve(js_obj_ptr(state), 4);
+  js_set_slot(state, SLOT_ENTRIES, entries);
   js_set_slot(state, SLOT_DATA, result_promise);
   js_set_slot(state, SLOT_AUX, completion);
-  js_set_slot(state, SLOT_SETTLED, Ant_Value_FromBool(has_completion));
+  js_set_slot(state, SLOT_DEFAULT, Ant_Value_FromBool(has_completion));
   js_set_slot(state, SLOT_ITER_STATE, Ant_Value_FromNumber((double)len));
 
   ant_value_t result = sv_async_dispose_continue(js, state, false, Ant_Value_Undefined, SV_DISPOSE_SCOPE_ENTRY);
@@ -316,9 +280,9 @@ ant_value_t sv_suppress_disposal_error(
   return sv_make_suppressed_error_value(js, error, previous);
 }
 
-ant_value_t sv_disposal_record_call(ant_t *js, ant_value_t record, ant_value_t kind_v) {
-  ant_value_t value = js_arr_get(js, record, 1);
-  ant_value_t method = js_arr_get(js, record, 2);
+ant_value_t sv_disposal_record_call(ant_t *js, ant_value_t entries, ant_offset_t index, ant_value_t kind_v) {
+  ant_value_t value = js_arr_get(js, entries, index * SV_DISPOSAL_STRIDE + 1);
+  ant_value_t method = js_arr_get(js, entries, index * SV_DISPOSAL_STRIDE + 2);
   
   int kind = vtype(kind_v) == kTypeNumber
     ? (int)Ant_Value_AsNumberUnchecked(kind_v) : -1;
@@ -361,7 +325,7 @@ typedef enum {
 static void sv_dispose_fail(ant_t *js, sv_dispose_run_t *run, ant_value_t error) {
   run->completion = sv_suppress_disposal_error(js, error, run->completion, run->has_completion);
   run->has_completion = true;
-  js_set_slot(run->state, SLOT_SETTLED, Ant_Value_True);
+  js_set_slot(run->state, SLOT_DEFAULT, Ant_Value_True);
   js_set_slot_wb(js, run->state, SLOT_AUX, run->completion);
 }
 
@@ -386,8 +350,8 @@ static ant_value_t sv_dispose_fallback_result(ant_t *js, ant_value_t result) {
   return rejected;
 }
 
-static ant_value_t sv_dispose_call(ant_t *js, sv_dispose_run_t *run, ant_value_t record, ant_value_t kind) {
-  ant_value_t result = sv_disposal_record_call(js, record, kind);
+static ant_value_t sv_dispose_call(ant_t *js, sv_dispose_run_t *run, ant_value_t kind) {
+  ant_value_t result = sv_disposal_record_call(js, run->entries, run->idx, kind);
   if (kind == Ant_Value_FromNumber((double)SV_DISPOSAL_RECORD_USE_FALLBACK))
     result = sv_dispose_fallback_result(js, result);
 
@@ -430,8 +394,7 @@ static sv_dispose_step_t sv_dispose_await(ant_t *js, sv_dispose_run_t *run, ant_
 }
 
 static sv_dispose_step_t sv_dispose_step(ant_t *js, sv_dispose_run_t *run) {
-  ant_value_t record = run->idx ? js_arr_get(js, run->entries, run->idx - 1) : Ant_Value_Undefined;
-  ant_value_t kind = js_arr_get(js, record, 0);
+  ant_value_t kind = run->idx ? sv_disposal_kind(js, run->entries, run->idx - 1) : Ant_Value_Undefined;
   bool sync_kind = kind == Ant_Value_FromNumber((double)SV_DISPOSAL_RECORD_USE_SYNC);
 
   if (run->needs_empty_await && (!run->idx || sync_kind)) {
@@ -440,14 +403,13 @@ static sv_dispose_step_t sv_dispose_step(ant_t *js, sv_dispose_run_t *run) {
   }
 
   js_set_slot(run->state, SLOT_ITER_STATE, Ant_Value_FromNumber((double)--run->idx));
-  if (is_undefined(record)) {
+  if (is_undefined(kind)) {
     run->needs_empty_await = !run->has_awaited;
     return SV_DISPOSE_NEXT;
   }
 
   GC_ROOT_SAVE(root_mark, js);
-  GC_ROOT_PIN(js, record);
-  ant_value_t result = sv_dispose_call(js, run, record, kind);
+  ant_value_t result = sv_dispose_call(js, run, kind);
   GC_ROOT_PIN(js, result);
 
   sv_dispose_step_t step = SV_DISPOSE_NEXT;
@@ -477,7 +439,7 @@ ant_value_t sv_async_dispose_continue(
     .result_promise = js_get_slot(state, SLOT_DATA),
     .completion = js_get_slot(state, SLOT_AUX),
     .idx = vtype(idx) == kTypeNumber ? (ant_offset_t)Ant_Value_AsNumberUnchecked(idx) : 0,
-    .has_completion = js_get_slot(state, SLOT_SETTLED) == Ant_Value_True,
+    .has_completion = js_get_slot(state, SLOT_DEFAULT) == Ant_Value_True,
     .caller_awaits = phase == SV_DISPOSE_SCOPE_ENTRY,
     .has_awaited = phase == SV_DISPOSE_AFTER_AWAIT,
   };

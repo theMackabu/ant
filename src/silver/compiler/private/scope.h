@@ -92,6 +92,7 @@ void end_scope(sv_compiler_t *c);
 void begin_scope(sv_compiler_t *c);
 uint8_t iter_hint_for_type(uint8_t type);
 bool undefined_shadowed(sv_compiler_t *c);
+void mark_top_level_await(sv_compiler_t *c);
 bool await_allowed(const sv_compiler_t *c);
 bool global_this_shadowed(sv_compiler_t *c);
 bool is_sloppy_eval(const sv_compiler_t *c);

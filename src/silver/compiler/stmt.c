@@ -26,7 +26,10 @@ void emit_using_dispose_call(
   bool is_async,
   bool suppressed_completion
 ) {
+  if (is_async) mark_top_level_await(c);
   emit_get_local(c, stack_local);
+  emit_op(c, OP_UNDEF);
+  emit_put_local(c, stack_local);
   if (suppressed_completion) {
     emit_get_local(c, completion_local);
   }
@@ -313,6 +316,7 @@ void pop_using_cleanup(sv_compiler_t *c) {
 }
 
 void emit_dispose_resource(sv_compiler_t *c, bool is_async) {
+  if (is_async) mark_top_level_await(c);
   emit_op(c, is_async ? OP_DISPOSE_RESOURCE_ASYNC : OP_DISPOSE_RESOURCE);
   if (is_async) emit_op(c, OP_AWAIT);
 }
@@ -485,7 +489,7 @@ void compile_stmt(sv_compiler_t *c, sv_ast_t *node) {
       break;
 
     case N_FOR_AWAIT_OF:
-      if (c->enclosing && !c->enclosing->enclosing) c->is_tla = true;
+      mark_top_level_await(c);
       compile_for_of(c, node);
       break;
 
@@ -553,6 +557,10 @@ void compile_stmt(sv_compiler_t *c, sv_ast_t *node) {
 // TODO: cleanup. ugly
 void compile_var_decl(sv_compiler_t *c, sv_ast_t *node) {
   sv_var_kind_t kind = node->var_kind;
+  if (kind == SV_VAR_AWAIT_USING && !await_allowed(c)) {
+    js_mkerr_typed(c->js, JS_ERR_SYNTAX, "await using is only valid in async functions and the top level bodies of modules");
+    return;
+  }
   
   bool is_using = (kind == SV_VAR_USING || kind == SV_VAR_AWAIT_USING);
   bool is_await_using = (kind == SV_VAR_AWAIT_USING);

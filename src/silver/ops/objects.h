@@ -306,7 +306,15 @@ ant_value_t sv_spread_into(sv_vm_t *vm, ant_t *js, ant_value_t arr, ant_value_t 
   GC_ROOT_PIN(js, state[1]);
   
   ant_value_t status = sv_iter_open(vm, js, iterable, state, false);
-  while (!is_err(status)) {
+  int tag = is_err(status) ? SV_ITER_DONE : (int)Ant_Value_AsNumberUnchecked(state[2]);
+
+  if (tag == SV_ITER_SET) {
+    set_iterator_state_t *st = collections_iter_from_slot(state[1]);
+    for (set_entry_t *entry; (entry = set_iter_take(st));) js_arr_push(js, arr, set_iter_value(js, st, entry));
+  } else if (tag == SV_ITER_MAP) {
+    map_iterator_state_t *st = collections_iter_from_slot(state[1]);
+    for (map_entry_t *entry; (entry = map_iter_take(st));) js_arr_push(js, arr, map_iter_value(js, st, entry));
+  } else while (!is_err(status)) {
     ant_value_t value = Ant_Value_Undefined;
     bool done = true;
     

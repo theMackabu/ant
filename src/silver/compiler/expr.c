@@ -267,8 +267,7 @@ static __attribute__((noinline)) void compile_await(sv_compiler_t *c, sv_ast_t *
   if (c->in_strict_region) emit_strict_leave(c);
   emit_op(c, OP_AWAIT);
   if (c->in_strict_region) emit_strict_enter(c);
-  if (c->enclosing && !c->enclosing->enclosing)
-    c->is_tla = true;
+  mark_top_level_await(c);
 }
 
 void emit_async_generator_await(sv_compiler_t *c) {

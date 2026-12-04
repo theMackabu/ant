@@ -1262,6 +1262,12 @@ static ant_value_t set_size(ant_params_t) {
   return Ant_Value_FromNumber((double)set->size);
 }
 
+ant_value_t collections_default_iterator(ant_t *js, ant_value_t collection) {
+  return js_obj_ptr(collection)->type_tag == kTypeSet
+    ? create_set_iterator(js, collection, ITER_TYPE_SET_VALUES, "Set.prototype.values")
+    : create_map_iterator(js, collection, ITER_TYPE_MAP_ENTRIES, "Map.prototype.entries");
+}
+
 static ant_value_t set_values(ant_params_t) {
   return create_set_iterator(js, call_this, ITER_TYPE_SET_VALUES, "Set.prototype.values");
 }
@@ -2519,6 +2525,7 @@ void init_collections_module(ant_t *js) {
   defmethod(js, map_proto, "forEach", 7, Ant_Function_CreateWithArity(map_forEach, 1));
   defalias_sym_of(js, map_proto, iter_sym, "entries");
   js_set_tostringtag(js, map_proto, js_mkstr(js, "Map", 3));
+  ant_protector_holder_mark(map_proto);
   
   ant_value_t map_ctor = Ant_Function_CreateIntrinsicConstructor(js, builtin_Map, map_proto, "Map", 0);
   defmethod(js, map_ctor, "groupBy", 7, Ant_Function_CreateWithArity(map_groupBy, 2));
@@ -2547,6 +2554,7 @@ void init_collections_module(ant_t *js) {
   defmethod(js, set_proto, "isDisjointFrom", 14, Ant_Function_CreateWithArity(set_isDisjointFrom, 1));
   defalias_sym_of(js, set_proto, iter_sym, "values");
   js_set_tostringtag(js, set_proto, js_mkstr(js, "Set", 3));
+  ant_protector_holder_mark(set_proto);
   
   ant_value_t set_ctor = Ant_Function_CreateIntrinsicConstructor(js, builtin_Set, set_proto, "Set", 0);
   js_define_species_getter(js, set_ctor);

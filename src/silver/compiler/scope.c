@@ -411,6 +411,10 @@ static sv_compiler_t *global_name_shadowed(sv_compiler_t *c, const char *name, u
   return root;
 }
 
+void mark_top_level_await(sv_compiler_t *c) {
+  if (c->enclosing && !c->enclosing->enclosing) c->is_tla = true;
+}
+
 bool await_allowed(const sv_compiler_t *c) {
   if (c->is_async) return true;
   return c->enclosing && !c->enclosing->enclosing && !c->enclosing->function_ctor_root;

@@ -39,7 +39,18 @@ static inline ant_value_t sv_op_for_in(sv_vm_t *vm, ant_t *js) {
 static inline bool sv_iter_has_own(ant_t *js, ant_value_t obj, const char *interned) {
   if (!is_object_type(obj)) return false;
   const ant_object_t *ptr = js_obj_ptr(js_as_obj(obj));
-  return ptr->shape && ant_shape_lookup_interned(ptr->shape, interned) >= 0;
+  return ptr->shape && !ant_shape_is_empty(ptr->shape) && ant_shape_lookup_interned(ptr->shape, interned) >= 0;
+}
+
+static inline bool sv_iter_native_collection(ant_t *js, ant_value_t iterable) {
+  if (vtype(iterable) != kTypeObject) return false;
+  const ant_object_t *ptr = js_obj_ptr(iterable);
+  ant_value_t proto = ptr->type_tag == kTypeSet ? js->builtins.set_proto
+    : ptr->type_tag == kTypeMap ? js->builtins.map_proto : Ant_Value_Undefined;
+
+  return
+    !is_undefined(proto) && ptr->shape && ant_shape_is_empty(ptr->shape) &&
+    ant_shape_proto(ptr->shape) == proto && ant_protector_intact(js, ANT_PROTECTOR_COLLECTION_ITERATION);
 }
 
 static inline bool sv_iter_close_skippable(ant_t *js, const ant_value_t *state, int tag) {
@@ -218,13 +229,22 @@ static inline void sv_iter_result_unpack_obj(
   *out_value = Ant_Value_Undefined;
 
   bool shaped = js->intern.done && sv_try_get_shape_data_prop(js, ptr, js->intern.done, out_done, &should_fallback);
-  if (!shaped) *out_done = js_getprop_fallback_len(js, result, "done", 4);
-
-  if (is_err(*out_done)) return;
-  if (!value_if_done && sv_iter_done_truthy(js, *out_done)) return;
-  if (shaped && js->intern.value && sv_try_get_shape_data_prop(js, ptr, js->intern.value, out_value, &should_fallback)) return;
+  if (shaped) {
+    if (!value_if_done && sv_iter_done_truthy(js, *out_done)) return;
+    if (js->intern.value && sv_try_get_shape_data_prop(js, ptr, js->intern.value, out_value, &should_fallback)) return;
+  }
 
   GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_PIN(js, result);
+
+  if (!shaped) {
+    *out_done = js_getprop_fallback_len(js, result, "done", 4);
+    if (is_err(*out_done) || (!value_if_done && sv_iter_done_truthy(js, *out_done))) {
+      GC_ROOT_RESTORE(js, root_mark);
+      return;
+    }
+  }
+
   GC_ROOT_PIN(js, *out_done);
   *out_value = js_getprop_fallback_len(js, result, "value", 5);
   GC_ROOT_RESTORE(js, root_mark);
@@ -257,11 +277,7 @@ static inline ant_value_t sv_iter_step_generic(
     return js_mkerr_typed(js, JS_ERR_TYPE, "Iterator result is not an object");
 
   ant_value_t done = Ant_Value_Undefined;
-  GC_ROOT_SAVE(root_mark, js);
-  GC_ROOT_PIN(js, result);
-  
   sv_iter_result_unpack(js, result, &done, out_value, value_if_done);
-  GC_ROOT_RESTORE(js, root_mark);
 
   if (is_err(done)) return done;
   if (is_err(*out_value)) return *out_value;
@@ -853,6 +869,16 @@ ant_value_t sv_iter_open(sv_vm_t *vm, ant_t *js, ant_value_t iterable, ant_value
     out[0] = iterable;
     out[1] = Ant_Value_FromNumber(0);
     out[2] = Ant_Value_FromNumber(SV_ITER_STRING);
+    return Ant_Value_FromNumber(0);
+  }
+
+  if (sv_iter_native_collection(js, iterable)) {
+    ant_value_t iterator = collections_default_iterator(js, iterable);
+    if (is_err(iterator)) return iterator;
+    bool set = js_obj_ptr(iterable)->type_tag == kTypeSet;
+    out[0] = iterator;
+    out[1] = collections_iter_slot(set ? (void *)get_set_iter_state(iterator) : (void *)get_map_iter_state(iterator));
+    out[2] = Ant_Value_FromNumber(set ? SV_ITER_SET : SV_ITER_MAP);
     return Ant_Value_FromNumber(0);
   }
 

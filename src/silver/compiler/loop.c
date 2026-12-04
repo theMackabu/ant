@@ -328,6 +328,8 @@ static void compile_for_each(sv_compiler_t *c, sv_ast_t *node, bool is_for_of) {
   bool is_using_loop = ast_left(node) && ast_left(node)->type == N_VAR &&
     (ast_left(node)->var_kind == SV_VAR_USING || ast_left(node)->var_kind == SV_VAR_AWAIT_USING);
   bool is_await_using_loop = is_using_loop && ast_left(node)->var_kind == SV_VAR_AWAIT_USING;
+  if (is_await_using_loop && !await_allowed(c))
+    js_mkerr_typed(c->js, JS_ERR_SYNTAX, "await using is only valid in async functions and the top level bodies of modules");
   int old_using_stack = c->using_stack_local;
   bool old_using_async = c->using_stack_async;
   uint8_t iter_hint = 0;
