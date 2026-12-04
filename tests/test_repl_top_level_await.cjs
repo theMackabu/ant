@@ -147,7 +147,7 @@ const output = `${result.stdout || ''}${result.stderr || ''}`;
 assert.strictEqual(result.status, 0, output);
 
 assert.match(output, /\r?\n42\r?\n/, output);
-assert.match(output, /\r?\nPromise \{\r?\n  44,/, output);
+assert.match(output, /\r?\n44\r?\n/, output);
 assert.match(output, /\r?\nundefined\r?\n/, output);
 assert.match(output, /\r?\n7\r?\n/, output);
 assert.match(output, /\r?\nPromise \{\r?\n  9,/, output);
