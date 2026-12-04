@@ -124,7 +124,7 @@ static void opt_count_generic_site(sv_func_t *func, const uint8_t *ip) {
     if (!site->ip) {
       uint32_t col = 0;
       site->ip = ip;
-      snprintf(site->name, sizeof site->name, "%s", func->debug && func->debug->name ? func->debug->name : "<anonymous>");
+      snprintf(site->name, sizeof site->name, "%s", func->name ? func->name : "<anonymous>");
       site->op = *ip;
       site->bc_off = (uint32_t)(ip - func->code);
       (void)sv_lookup_srcpos(func, (int)site->bc_off, &site->line, &col);
@@ -161,11 +161,11 @@ uintptr_t opt_tier_generic_step(void) {
 }
 
 static const char *opt_func_name(const sv_func_t *func) {
-  return func->debug && func->debug->name ? func->debug->name : "<anonymous>";
+  return func->name ? func->name : "<anonymous>";
 }
 
 static uint32_t opt_func_line(const sv_func_t *func) {
-  return func->debug->source_line > 0 ? (uint32_t)func->debug->source_line : 0;
+  return func->source_line > 0 ? (uint32_t)func->source_line : 0;
 }
 
 typedef struct {
@@ -608,7 +608,7 @@ static void opt_warn_exit(const opt_func_state_t *state, sv_func_t *func, uint32
   fprintf(stderr,
     "jit: bailout %u/%u tfb=%u func=%s op=%s bc=%u at %s:%u:%u reason=opt-exit kind=%s",
     state ? state->exits : 0, opt_max_compiles(func), func->tfb_version, opt_func_name(func), op_name, bc_off,
-    func->debug && func->debug->filename ? func->debug->filename : "<unknown>", line, col,
+    func->filename ? func->filename : "<unknown>", line, col,
     opt_exit_kind_name(kind)
   );
   if (slot && kind != OPT_EXIT_BAD_SHAPE) fprintf(stderr, " slot=%u", slot);

@@ -30,15 +30,15 @@ js_error_site_t js_error_site_from_bc(sv_func_t *func, int bc_offset) {
   js_error_site_t site = {0};
   
   const sv_srcpos_t *pos = bc_offset >= 0 ? sv_srcpos_at(func, bc_offset) : NULL;
-  if (!pos || !func->debug->source || func->debug->source_len <= 0) return site;
+  if (!pos || !func->source || func->source_len <= 0) return site;
 
-  const char *src = func->debug->source;
-  ant_offset_t src_len = (ant_offset_t)func->debug->source_len;
+  const char *src = func->source;
+  ant_offset_t src_len = (ant_offset_t)func->source_len;
   ant_offset_t off = (ant_offset_t)pos->src_off;
   ant_offset_t span_len = pos->src_end > pos->src_off ? (ant_offset_t)(pos->src_end - pos->src_off) : 0;
   if (span_len == 0 && off < src_len) span_len = 1;
 
-  site = js_error_site_from_source(src, src_len, func->debug->filename, off, span_len);
+  site = js_error_site_from_source(src, src_len, func->filename, off, span_len);
   site.func = func;
   site.line = pos->line;
   site.col = pos->col;
@@ -250,7 +250,7 @@ static int error_stack_trace_limit(ant_t *js) {
 }
 
 static const char *error_frame_name_of(ant_t *js, ant_value_t callee, sv_func_t *func) {
-  if (func && func->debug->name && func->debug->name[0]) return func->debug->name;
+  if (func && func->name && func->name[0]) return func->name;
   
   ant_value_t name;
   if (vtype(callee) == kTypeFunction && js_try_get_own_data_prop(js, callee, "name", 4, &name) && vtype(name) == kTypeString) {
@@ -259,8 +259,8 @@ static const char *error_frame_name_of(ant_t *js, ant_value_t callee, sv_func_t 
     if (text && len > 0) return text;
   }
   
-  if (func && func->debug->display_name && !func->debug->display_name_varies) 
-    return func->debug->display_name;
+  if (func && func->display_name && !func->display_name_varies) 
+    return func->display_name;
   
   return "<anonymous>";
 }
@@ -287,8 +287,8 @@ static_assert(sizeof(error_frame_t) == 4 * sizeof(uint64_t), "error frames stay 
 static error_frame_view_t error_frame_view(ant_t *js, const error_frame_t *f, const char *fallback_file) {
   error_frame_view_t view = {
     .name = error_frame_name_of(js, f->callee, f->func),
-    .file = f->func && f->func->debug->filename ? f->func->debug->filename : fallback_file,
-    .line = f->func && f->func->debug->source_line > 0 ? f->func->debug->source_line : 1,
+    .file = f->func && f->func->filename ? f->func->filename : fallback_file,
+    .line = f->func && f->func->source_line > 0 ? f->func->source_line : 1,
     .col = 1,
     .construct = f->construct,
   };
@@ -550,8 +550,8 @@ ant_value_t js_error_record_capture(ant_t *js, ant_value_t call_func, const js_e
   
   for (int i = 0; i < n; i++) {
     error_frame_t *f = &frames[i];
-    if (f->func && f->func->debug->name && f->func->debug->name[0]) f->callee = Ant_Value_Undefined;
-    if (!f->func || !f->func->debug->filename) need_file = true;
+    if (f->func && f->func->name && f->func->name[0]) f->callee = Ant_Value_Undefined;
+    if (!f->func || !f->func->filename) need_file = true;
   }
 
   int stored = error_frames_stored(frames, n);
@@ -572,12 +572,12 @@ ant_value_t js_error_record_capture(ant_t *js, ant_value_t call_func, const js_e
   if (!es.valid) {
     rec->site_kind = ERROR_SITE_NEWEST_FRAME;
     need_file |= rec->n_frames == 0;
-  } else if (es.func && site.src == es.func->debug->source && site.src_len <= ERROR_CONTEXT_MAX_SOURCE_BYTES) {
+  } else if (es.func && site.src == es.func->source && site.src_len <= ERROR_CONTEXT_MAX_SOURCE_BYTES) {
     rec->site_kind = ERROR_SITE_SOURCE;
     rec->site_func = es.func;
     rec->site_pos = site.src_pos;
     rec->site_span = site.src_span_len;
-    need_file |= file != es.func->debug->filename;
+    need_file |= file != es.func->filename;
   } else {
     rec->site_kind = ERROR_SITE_RENDERED;
     need_file = true;
@@ -676,12 +676,12 @@ static void error_render_begin(ant_t *js, const error_record_t *rec, error_rende
 
   sv_func_t *file_func = rec->site_func ? rec->site_func : r->n > 0 ? r->frames[0].func : NULL;
   r->file = vtype(rec->file) == kTypeString ? js_getstr(js, rec->file, NULL)
-    : file_func && file_func->debug->filename ? file_func->debug->filename : "<eval>";
+    : file_func && file_func->filename ? file_func->filename : "<eval>";
 
   js_error_site_t es = {0};
   if (rec->site_kind == ERROR_SITE_SOURCE) {
     sv_func_t *func = rec->site_func;
-    es = js_error_site_from_source(func->debug->source, (ant_offset_t)func->debug->source_len, func->debug->filename, rec->site_pos, rec->site_span);
+    es = js_error_site_from_source(func->source, (ant_offset_t)func->source_len, func->filename, rec->site_pos, rec->site_span);
     es.func = func;
     es.line = (uint32_t)rec->line;
     es.col = (uint32_t)rec->col;

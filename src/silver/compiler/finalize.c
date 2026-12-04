@@ -1,13 +1,18 @@
 #include "private/scope.h"
 
-static bool sv_func_compute_has_try(const sv_func_t *func) {
+static void sv_func_scan_code(sv_func_t *func) {
+  func->has_try = func->has_loop = false;
   for (const uint8_t *ip = func->code, *end = func->code + func->code_len; ip < end;) {
     int sz = sv_op_size[*ip];
-    if (sz <= 0) return false;
-    if (*ip == OP_TRY_PUSH || *ip == OP_TRY_PUSH_FINALLY) return true;
+    if (sz <= 0) return;
+    uint32_t flags = sv_op_flags[*ip];
+    if (*ip == OP_TRY_PUSH || *ip == OP_TRY_PUSH_FINALLY) func->has_try = true;
+    if (flags & SV_OPF_JIT_OSR_BACKEDGE) {
+      int32_t delta = (flags & SV_OPF_JIT_BRANCH32) ? sv_get_i32(ip + 1) : (int8_t)sv_get_i8(ip + 1);
+      if (delta + sz <= 0) func->has_loop = true;
+    }
     ip += sz;
   }
-  return false;
 }
 
 static int sv_func_compute_max_stack(const sv_func_t *func);
@@ -49,14 +54,14 @@ void sv_func_init_code_and_map_templates(
   
   memcpy(func->code, code, (size_t)code_len);
   func->code_len = code_len;
-  func->has_try = sv_func_compute_has_try(func);
+  sv_func_scan_code(func);
   func->jit_osr_threshold = sv_jit_osr_threshold_for(func->code_len);
 
   int max_stack = sv_func_compute_max_stack(func);
   if (max_stack < 0) {
     if (sv_debug_unlikely(SV_DEBUG_JIT_WARN)) fprintf(
       stderr, "jit: operand depth analysis failed for %s\n",
-      func->debug && func->debug->name ? func->debug->name : "<anonymous>"
+      func->name ? func->name : "<anonymous>"
     );
     max_stack = func->code_len + 64;
   }
@@ -87,8 +92,8 @@ void sv_func_init_literal_sites(sv_compiler_t *c, sv_func_t *func) {
     d->block = NULL;
   }
   
-  func->debug->literal_sites = sites;
-  func->debug->literal_site_count = (uint32_t)c->literal_site_count;
+  func->literal_sites = sites;
+  func->literal_site_count = (uint32_t)c->literal_site_count;
 }
 
 void sv_func_init_obj_sites(const sv_compiler_t *c, sv_func_t *func) {

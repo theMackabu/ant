@@ -820,7 +820,7 @@ static sv_jit_func_t jit_compile_tier(ant_t *js, sv_func_t *func, sv_closure_t *
   if (!c->ok) {
     if (sv_debug_unlikely(SV_DEBUG_JIT_WARN)) fprintf(
       stderr, "jit: compile-failed func=%s code_len=%d%s\n",
-      c->func->debug->name ? c->func->debug->name : "<anonymous>",
+      c->func->name ? c->func->name : "<anonymous>",
       c->func->code_len, c->vs.overflow ? " reason=vstack-overflow" : ""
     );
     
@@ -869,7 +869,7 @@ static sv_jit_func_t jit_compile_tier(ant_t *js, sv_func_t *func, sv_closure_t *
   if (!generated || unregistered) {
     if (unregistered && sv_debug_unlikely(SV_DEBUG_JIT_WARN)) fprintf(
       stderr, "jit: compile-failed func=%s reason=unregistered\n",
-      c->func->debug->name ? c->func->debug->name : "<anonymous>"
+      c->func->name ? c->func->name : "<anonymous>"
     );
     
     c->func->jit_compile_failed = true;
@@ -889,7 +889,7 @@ static sv_jit_func_t jit_compile_tier(ant_t *js, sv_func_t *func, sv_closure_t *
   
   if (sv_debug_unlikely(SV_DEBUG_JIT_WARN)) fprintf(
     stderr, "jit: compiled func=%s code_len=%d max_stack=%d locals=%d insns=%d tier=%s ms=%.1f\n",
-    c->func->debug->name ? c->func->debug->name : "<anonymous>",
+    c->func->name ? c->func->name : "<anonymous>",
     c->func->code_len, c->func->max_stack, c->func->max_locals, insns,
     tier == SV_JIT_TIER_COLD ? "cold" : jit_compile_hot ? "hot" : "cheap",
     (double)compile_ns / 1e6

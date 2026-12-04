@@ -3181,6 +3181,7 @@ static constexpr uint32_t OPT_INLINE_MAX_DEPTH = SV_JIT_INLINE_FRAMES_MAX;
 static constexpr uint32_t OPT_INLINE_MAX_RECURSION = 2;
 static constexpr uint32_t OPT_INLINE_MAX_INSTRUCTIONS = 50;
 static constexpr uint32_t OPT_INLINE_BUDGET = 400;
+static constexpr uint32_t OPT_INLINE_LEAF_BUDGET = 2000;
 static constexpr uint32_t OPT_INLINE_ALWAYS_INSTRUCTIONS = 16;
 static constexpr uint32_t OPT_INLINE_MAX_CONSTRUCT_INSTRUCTIONS = 80;
 
@@ -3257,7 +3258,8 @@ static const char *opt_not_inlineable(const opt_builder_t *b, sv_func_t *target,
   *count = opt_instruction_count(target);
   bool exempt = *count <= OPT_INLINE_ALWAYS_INSTRUCTIONS || ((construct || initializer) && *count <= OPT_INLINE_MAX_CONSTRUCT_INSTRUCTIONS);
   if (!exempt && *count > OPT_INLINE_MAX_INSTRUCTIONS) return "size";
-  if (!exempt && b->ctx->inlined_instructions + *count > OPT_INLINE_BUDGET) return "budget";
+  uint32_t budget = target->has_loop || recursion ? OPT_INLINE_BUDGET : OPT_INLINE_LEAF_BUDGET;
+  if (!exempt && b->ctx->inlined_instructions + *count > budget) return "budget";
   const char *op = opt_inline_unsupported_op(target, construct);
   if (op) return op;
   return opt_may_speculate(b, OPT_EXIT_BAD_CALL_TARGET) ? NULL : "exited-before";
@@ -3266,8 +3268,8 @@ static const char *opt_not_inlineable(const opt_builder_t *b, sv_func_t *target,
 static void opt_inline_refused(const opt_builder_t *b, sv_func_t *target, const char *reason) {
   if (!sv_debug_unlikely(SV_DEBUG_JIT_WARN) || !target) return;
   fprintf(stderr, "jit: opt inline-refused caller=%s callee=%s bc=%u reason=%s\n",
-    b->func->debug && b->func->debug->name ? b->func->debug->name : "<anonymous>",
-    target->debug && target->debug->name ? target->debug->name : "<anonymous>", b->pc, reason);
+    b->func->name ? b->func->name : "<anonymous>",
+    target->name ? target->name : "<anonymous>", b->pc, reason);
 }
 
 static opt_flow_t opt_build_return(opt_builder_t *b, ir_node_id_t value);
@@ -4835,11 +4837,10 @@ static ir_node_id_t opt_literal_emit(opt_builder_t *b, ant_value_t boilerplate) 
 }
 
 static opt_flow_t opt_build_array_literal(opt_builder_t *b, const uint8_t *ip) {
-  const sv_func_debug_t *debug = b->func->debug;
   uint32_t index = sv_get_u32(ip + 1);
-  if (!debug || index >= debug->literal_site_count) return opt_build_bad_operand(b);
+  if (index >= b->func->literal_site_count) return opt_build_bad_operand(b);
   
-  ant_value_t boilerplate = debug->literal_sites[index].boilerplate;
+  ant_value_t boilerplate = b->func->literal_sites[index].boilerplate;
   uint32_t allocations = 0, values = 0;
   
   if (is_object_type(boilerplate) && is_object_type(b->js->sym.object_proto) && opt_literal_fits(b, boilerplate, &allocations, &values, 0)) {

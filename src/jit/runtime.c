@@ -318,7 +318,7 @@ sv_jit_func_t sv_jit_tier_up(ant_t *js, sv_func_t *func, sv_closure_t *closure) 
   if (sv_debug_unlikely(SV_DEBUG_JIT_WARN)) fprintf(
     stderr, "jit: tier-up %s func=%s code_len=%d\n",
     hot ? "compiled" : "compile-failed",
-    func->debug->name ? func->debug->name : "<anonymous>", func->code_len
+    func->name ? func->name : "<anonymous>", func->code_len
   );
   
   if (hot) func->jit_code = hot;
@@ -422,7 +422,7 @@ __attribute__((noinline)) ant_value_t sv_jit_try_osr(
     if (sv_debug_unlikely(SV_DEBUG_JIT_WARN)) fprintf(
       stderr, "jit: osr %s func=%s code_len=%d threshold=%u tier=%s\n",
       jit ? "compiled" : "compile-failed",
-      func->debug->name ? func->debug->name : "<anonymous>",
+      func->name ? func->name : "<anonymous>",
       func->code_len, func->jit_osr_threshold,
       tier == SV_JIT_TIER_HOT ? "hot" : tier == SV_JIT_TIER_COLD ? "cold" : "auto"
     );
@@ -492,7 +492,7 @@ __attribute__((noinline)) ant_value_t sv_jit_try_osr(
 
   if (result == SV_JIT_RETRY_INTERP && sv_debug_unlikely(SV_DEBUG_JIT_WARN)) fprintf(
     stderr, "jit: osr entry-rejected func=%s offset=%d\n",
-    func->debug->name ? func->debug->name : "<anonymous>", bc_offset
+    func->name ? func->name : "<anonymous>", bc_offset
   );
 
   if (sv_is_jit_bailout(result)) {
@@ -587,7 +587,7 @@ __attribute__((noinline)) ant_value_t sv_jit_await_resume(
 
   if (result == SV_JIT_RETRY_INTERP && sv_debug_unlikely(SV_DEBUG_JIT_WARN)) fprintf(
     stderr, "jit: await-resume rejected func=%s offset=%d\n",
-    func->debug->name ? func->debug->name : "<anonymous>", resume_off
+    func->name ? func->name : "<anonymous>", resume_off
   );
 
   if (sv_is_jit_bailout(result)) {

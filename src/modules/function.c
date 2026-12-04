@@ -295,11 +295,11 @@ static ant_value_t builtin_function_toString(ant_params_t) {
   sv_closure_t *cl = js_func_closure(call_this);
   if (cl->func != NULL) {
     sv_func_t *fn = cl->func;
-    if (fn && fn->debug->source && fn->debug->source_end > fn->debug->source_start) {
-      int start = fn->debug->source_start;
-      int end   = fn->debug->source_end;
-      if (start >= 0 && end <= fn->debug->source_len && end > start)
-        return js_mkstr(js, fn->debug->source + start, (size_t)(end - start));
+    if (fn && fn->source && fn->source_end > fn->source_start) {
+      int start = fn->source_start;
+      int end   = fn->source_end;
+      if (start >= 0 && end <= fn->source_len && end > start)
+        return js_mkstr(js, fn->source + start, (size_t)(end - start));
     }
   }
 

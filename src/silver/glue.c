@@ -1391,7 +1391,7 @@ ant_value_t jit_helper_bailout_resume(
     
     if (sv_debug_unlikely(SV_DEBUG_JIT_WARN)) fprintf(
       stderr, "jit: stale-exit func=%s at bc=%d\n",
-      fn->debug->name ? fn->debug->name : "<anonymous>", (int)bc_offset
+      fn->name ? fn->name : "<anonymous>", (int)bc_offset
     );
   } 
   
@@ -1425,7 +1425,7 @@ ant_value_t jit_helper_promote_resume(
     fn->jit_code = NULL;
     if (sv_debug_unlikely(SV_DEBUG_JIT_WARN)) fprintf(
       stderr, "jit: promote func=%s at bc=%d\n", 
-      fn->debug->name ? fn->debug->name : "<anonymous>", (int)bc_offset
+      fn->name ? fn->name : "<anonymous>", (int)bc_offset
     );
   }
   

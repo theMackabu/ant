@@ -649,17 +649,17 @@ sv_func_t *compile_function_body(
   }
 
   if (comp.srcpos_count > 0) {
-    func->debug->srcpos = sv_code_bump(comp.js, (size_t)comp.srcpos_count * sizeof(sv_srcpos_t));
-    memcpy(func->debug->srcpos, comp.srcpos, (size_t)comp.srcpos_count * sizeof(sv_srcpos_t));
-    func->debug->srcpos_count = comp.srcpos_count;
+    func->srcpos = sv_code_bump(comp.js, (size_t)comp.srcpos_count * sizeof(sv_srcpos_t));
+    memcpy(func->srcpos, comp.srcpos, (size_t)comp.srcpos_count * sizeof(sv_srcpos_t));
+    func->srcpos_count = comp.srcpos_count;
   }
 
   if (enclosing->source && enclosing->source_len > 0) {
-    func->debug->source = enclosing->source;
-    func->debug->source_len = (int)enclosing->source_len;
-    func->debug->source_start = (int)node->src_off;
-    func->debug->source_end   = (node->src_end > node->src_off)
-      ? (int)node->src_end : func->debug->source_len;
+    func->source = enclosing->source;
+    func->source_len = (int)enclosing->source_len;
+    func->source_start = (int)node->src_off;
+    func->source_end   = (node->src_end > node->src_off)
+      ? (int)node->src_end : func->source_len;
   }
 
   func->max_locals = max_locals;
@@ -685,19 +685,19 @@ sv_func_t *compile_function_body(
   sv_func_set_ctor_props(func, (!func->is_method || func->is_class_ctor) ? ctor_prop_count(node, ctor_fields) : 0);
   func->is_static = comp.is_static;
   func->is_tla = comp.is_tla;
-  func->debug->filename = enclosing->filename ? enclosing->filename : enclosing->js->filename;
-  func->debug->source_line = (int)source_line_of(enclosing, node);
+  func->filename = enclosing->filename ? enclosing->filename : enclosing->js->filename;
+  func->source_line = (int)source_line_of(enclosing, node);
   
   if (ast_str(node) && ast_len(node) > 0) {
     char *name = sv_code_bump(comp.js, ast_len(node) + 1);
     memcpy(name, ast_str(node), ast_len(node));
     name[ast_len(node)] = '\0';
-    func->debug->name = name;
+    func->name = name;
   } else if (enclosing->inferred_name && enclosing->inferred_name_len > 0) {
     char *name = sv_code_bump(comp.js, enclosing->inferred_name_len + 1);
     memcpy(name, enclosing->inferred_name, enclosing->inferred_name_len);
     name[enclosing->inferred_name_len] = '\0';
-    func->debug->name = name;
+    func->name = name;
   }
 
   if (func->is_async || func->is_tla) {

@@ -425,11 +425,11 @@ ant_value_t sv_op_define_class(
   }
   
   if (
-    vtype(ctor) == kTypeFunction && func->debug->source &&
-    source_end > source_start && source_end <= (uint32_t)func->debug->source_len
+    vtype(ctor) == kTypeFunction && func->source &&
+    source_end > source_start && source_end <= (uint32_t)func->source_len
   ) {
     size_t source_len = (size_t)(source_end - source_start);
-    const char *source = func->debug->source + source_start;
+    const char *source = func->source + source_start;
     js_set_func_source(
       js, ctor, source, source_len, 
       func->unit ? JS_FUNC_SOURCE_UNIT : JS_FUNC_SOURCE_PINNED

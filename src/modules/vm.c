@@ -349,15 +349,13 @@ static void vm_script_finalize(ant_t *js, ant_object_t *obj) {
 }
 
 static void vm_offset_positions(sv_func_t *func, int32_t lines, int32_t columns) {
-  if (func->debug) {
-    for (int i = 0; i < func->debug->srcpos_count; i++) {
-      sv_srcpos_t *pos = &func->debug->srcpos[i];
-      if (pos->line == 1 && (int64_t)pos->col + columns > 0) pos->col += (uint32_t)columns;
-      if ((int64_t)pos->line + lines > 0) pos->line += (uint32_t)lines;
-    }
-    
-    if (func->debug->source_line + lines > 0) func->debug->source_line += lines;
+  for (int i = 0; i < func->srcpos_count; i++) {
+    sv_srcpos_t *pos = &func->srcpos[i];
+    if (pos->line == 1 && (int64_t)pos->col + columns > 0) pos->col += (uint32_t)columns;
+    if ((int64_t)pos->line + lines > 0) pos->line += (uint32_t)lines;
   }
+  
+  if (func->source_line + lines > 0) func->source_line += lines;
   
   for (int i = 0; i < func->child_func_count; i++)
     vm_offset_positions(func->child_funcs[i], lines, columns);

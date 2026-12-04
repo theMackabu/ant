@@ -746,10 +746,10 @@ static inline void sv_clear_jit_resume(sv_vm_t *vm) {
 }
 
 const sv_srcpos_t *sv_srcpos_at(sv_func_t *func, int bc_offset) {
-  if (!func || !func->debug || !func->debug->srcpos || func->debug->srcpos_count <= 0) return NULL;
+  if (!func || !func->srcpos || func->srcpos_count <= 0) return NULL;
   
-  const sv_srcpos_t *pos = func->debug->srcpos;
-  int lo = 0, hi = func->debug->srcpos_count;
+  const sv_srcpos_t *pos = func->srcpos;
+  int lo = 0, hi = func->srcpos_count;
   
   while (lo < hi) {
     int mid = lo + (hi - lo) / 2;
@@ -1906,8 +1906,8 @@ void sv_jit_warn_bailout(sv_func_t *fn, const char *reason, int bc_off) {
   fprintf(stderr,
     "jit: bailout %u/%u tfb=%u func=%s op=%s bc=%d at %s:%u:%u reason=%s\n",
     (unsigned)fn->jit_bailout_count, (unsigned)SV_JIT_BAILOUT_LIMIT,
-    fn->tfb_version, fn->debug->name ? fn->debug->name : "<anonymous>",
-    op_name, bc_off, fn->debug->filename ? fn->debug->filename : "<unknown>",
+    fn->tfb_version, fn->name ? fn->name : "<anonymous>",
+    op_name, bc_off, fn->filename ? fn->filename : "<unknown>",
     line, col, reason ? reason : "unknown"
   );
 }
@@ -1916,7 +1916,7 @@ __attribute__((cold, noinline))
 void sv_jit_warn_bailout_limit(sv_func_t *fn) {
   fprintf(
     stderr, "jit: disabling %s after %u bailouts at tfb=%u\n",
-    fn->debug->name ? fn->debug->name : "<anonymous>",
+    fn->name ? fn->name : "<anonymous>",
     (unsigned)fn->jit_bailout_count, fn->tfb_version
   );
 }

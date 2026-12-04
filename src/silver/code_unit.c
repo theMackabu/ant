@@ -323,8 +323,8 @@ static void func_free_sidecar(ant_t *js, sv_func_t *func) {
 }
 
 static void func_release(ant_t *js, sv_func_t *func) {
-  for (uint32_t i = 0; i < func->debug->literal_site_count; i++) {
-    sv_literal_site_t *site = &func->debug->literal_sites[i];
+  for (uint32_t i = 0; i < func->literal_site_count; i++) {
+    sv_literal_site_t *site = &func->literal_sites[i];
     if (site->block) gc_shared_elements_release(js, site->block);
     site->block = NULL;
   }
@@ -553,7 +553,7 @@ sv_func_t *sv_eval_cache_find_bound(ant_t *js, const sv_eval_cache_key_t *key) {
 }
 
 void sv_eval_cache_store(ant_t *js, const sv_eval_cache_key_t *key, sv_func_t *func, bool bound) {
-  if (!func || !func->unit || !func->debug || memchr(key->source, '`', key->len)) return;
+  if (!func || !func->unit || memchr(key->source, '`', key->len)) return;
   uint8_t layout_count = bound ? key->layout_count : 0;
   sv_eval_cache_t *cache = js->code_units.eval_cache;
   
@@ -576,7 +576,7 @@ void sv_eval_cache_store(ant_t *js, const sv_eval_cache_key_t *key, sv_func_t *f
   sv_code_unit_pin(func->unit);
   
   *entry = (sv_eval_cache_entry_t){
-    .hash = hash, .source = source, .func = func, .scope = key->scope, .filename = func->debug->filename,
+    .hash = hash, .source = source, .func = func, .scope = key->scope, .filename = func->filename,
     .len = key->len, .bits = key->bits, .layout_count = layout_count, .used = true,
   };
   for (uint8_t i = 0; i < layout_count; i++) entry->layout[i] = key->layout[i];

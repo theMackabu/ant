@@ -22,7 +22,7 @@ static ant_value_t Literal_FromBlock(ant_t *js, const sv_literal_site_t *site) {
 
 static ant_value_t Literal_Value(ant_t *js, sv_func_t *func, ant_value_t value) {
   if (!sv_literal_is_child(value)) return value;
-  return Literal_Build(js, func, &func->debug->literal_sites[(uint32_t)value]);
+  return Literal_Build(js, func, &func->literal_sites[(uint32_t)value]);
 }
 
 static ant_value_t Literal_BuildArray(ant_t *js, sv_func_t *func, const sv_literal_site_t *site) {
@@ -171,7 +171,7 @@ static ant_value_t Literal_Clone(ant_t *js, ant_value_t boilerplate) {
 }
 
 ant_value_t Silver_Literal_Create(ant_t *js, sv_func_t *func, uint32_t index) {
-  sv_literal_site_t *site = &func->debug->literal_sites[index];
+  sv_literal_site_t *site = &func->literal_sites[index];
   if (site->block) return Literal_FromBlock(js, site);
   
   if (__builtin_expect(vtype(site->boilerplate) == kTypeUndefined, 0)) {

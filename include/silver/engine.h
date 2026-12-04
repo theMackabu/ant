@@ -711,26 +711,6 @@ static_assert(
   "function metadata alignment exceeds the code arena guarantee"
 );
 
-typedef struct {
-  const char *name;
-  const char *display_name;
-  const char *filename;
-  
-  sv_srcpos_t *srcpos;
-  const char *source;
-  bool display_name_varies;
-  uint8_t ctor_props;
-  
-  int srcpos_count;
-  int source_line;
-  int source_len;
-  int source_start;
-  int source_end;
-
-  sv_literal_site_t *literal_sites;
-  uint32_t literal_site_count;
-} sv_func_debug_t;
-
 typedef ant_value_t (*sv_jit_func_t)(
   sv_vm_t *,
   ant_value_t,
@@ -746,19 +726,14 @@ struct sv_func {
 
   struct sv_func **child_funcs;
   struct sv_func *parent;
-  uint32_t *gc_const_slots;
 
   sv_atom_t *atoms;
   sv_ic_entry_t *ic_slots;
   sv_obj_site_cache_t *obj_sites;
+  sv_literal_site_t *literal_sites;
+  
   sv_upval_desc_t *upval_descs;
-  sv_func_debug_t *debug;
   ant_realm_t *realm;
-
-  union {
-    sv_type_info_t *local_types;
-    sv_func_metadata_t *metadata;
-  } type_data;
 
   sv_jit_func_t jit_code;
   uint8_t *type_feedback;
@@ -766,6 +741,21 @@ struct sv_func {
   
   sv_call_target_fb_t *call_target_fb;
   uint64_t gc_epoch;
+
+  sv_code_unit_t *unit;
+  struct sv_func *unit_next;
+  uint32_t *gc_const_slots;
+
+  union {
+    sv_type_info_t *local_types;
+    sv_func_metadata_t *metadata;
+  } type_data;
+
+  const char *name;
+  const char *display_name;
+  const char *filename;
+  sv_srcpos_t *srcpos;
+  const char *source;
 
   int code_len;
   int const_count;
@@ -778,6 +768,21 @@ struct sv_func {
   int upvalue_count;
 
   uint32_t obj_site_count;
+  uint32_t literal_site_count;
+
+  uint32_t call_count;
+  uint32_t back_edge_count;
+  uint32_t jit_osr_threshold;
+  uint32_t jit_bailout_tfb_ver;
+  uint32_t tfb_version;
+  uint32_t jit_compiled_tfb_ver;
+
+  int srcpos_count;
+  int source_line;
+  int source_len;
+  int source_start;
+  int source_end;
+
   uint16_t ic_count;
   uint16_t param_count;
   uint16_t function_length;
@@ -808,27 +813,15 @@ struct sv_func {
   bool jit_await_park: 1;
   bool jit_async_direct_off: 1;
 
-  uint8_t jit_param_counters_off;
-  uint8_t jit_async_direct_awaits;
-  uint8_t jit_snapshot_resets;
-
-  uint32_t call_count;
-  uint32_t back_edge_count;
-  uint32_t jit_osr_threshold;
-  uint32_t jit_bailout_tfb_ver;
-  uint32_t tfb_version;
-  uint32_t jit_compiled_tfb_ver;
-
-  uint8_t jit_bailout_count;
-  uint8_t call_target_fb_count;
-
   bool is_eval: 1;
   bool needs_eval_env: 1;
   bool lazy_eval_env: 1;
   bool allows_new_target: 1;
   bool has_map_templates: 1;
   bool uses_super: 1;
+  bool has_loop: 1;
   bool is_synthetic: 1;
+  bool display_name_varies: 1;
 
   bool jit_inline_reuse_checked: 1;
   bool jit_inline_reuse_empty: 1;
@@ -839,13 +832,17 @@ struct sv_func {
   bool opt_closure_pinned: 1;
   uint8_t ctor_slot_class: 2;
 
-  sv_code_unit_t *unit;
-  struct sv_func *unit_next;
+  uint8_t jit_param_counters_off;
+  uint8_t jit_snapshot_resets;
+  uint8_t jit_bailout_count;
+  uint8_t call_target_fb_count;
+  uint8_t ctor_props;
+  uint8_t jit_async_direct_awaits;
 };
 
 static_assert(
-  sizeof(void *) != 8 || sizeof(sv_func_t) <= 232,
-  "sv_func_t must not grow past 232 bytes on 64-bit targets"
+  sizeof(void *) != 8 || sizeof(sv_func_t) <= 304,
+  "sv_func_t must not grow past 304 bytes on 64-bit targets"
 );
 
 static inline void sv_func_prepare_ic_slots(ant_t *js, sv_func_t *func) {
@@ -858,7 +855,7 @@ static inline uint8_t sv_ctor_slot_class(uint32_t props) {
 }
 
 static inline void sv_func_set_ctor_props(sv_func_t *func, uint32_t props) {
-  func->debug->ctor_props = props > UINT8_MAX ? UINT8_MAX : (uint8_t)props;
+  func->ctor_props = props > UINT8_MAX ? UINT8_MAX : (uint8_t)props;
   func->ctor_slot_class = sv_ctor_slot_class(props) & 3;
 }
 
@@ -1164,7 +1161,7 @@ static_assert(sizeof(void *) != 8 || sizeof(sv_closure_t) == 160, "the inherited
 
 static inline uint32_t sv_closure_ctor_props(const sv_closure_t *closure) {
   if (closure->ctor_props) return closure->ctor_props;
-  return closure->func ? closure->func->debug->ctor_props : 0;
+  return closure->func ? closure->func->ctor_props : 0;
 }
 
 static inline uint8_t sv_closure_construct_slots(const sv_closure_t *closure) {

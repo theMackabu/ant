@@ -594,9 +594,9 @@ static int compile_static_child_function(
     fn->upvalue_count = comp.upvalue_count;
   }
   if (comp.srcpos_count > 0) {
-    fn->debug->srcpos = sv_code_bump(c->js, (size_t)comp.srcpos_count * sizeof(sv_srcpos_t));
-    memcpy(fn->debug->srcpos, comp.srcpos, (size_t)comp.srcpos_count * sizeof(sv_srcpos_t));
-    fn->debug->srcpos_count = comp.srcpos_count;
+    fn->srcpos = sv_code_bump(c->js, (size_t)comp.srcpos_count * sizeof(sv_srcpos_t));
+    memcpy(fn->srcpos, comp.srcpos, (size_t)comp.srcpos_count * sizeof(sv_srcpos_t));
+    fn->srcpos_count = comp.srcpos_count;
   }
 
   fn->max_locals = comp.max_local_count;
@@ -606,8 +606,8 @@ static int compile_static_child_function(
   fn->allows_new_target = true;
   fn->is_strict = true;
   fn->is_static = true;
-  fn->debug->filename = c->filename ? c->filename : c->js->filename;
-  fn->debug->source_line = (int)source_line_of(c, node);
+  fn->filename = c->filename ? c->filename : c->js->filename;
+  fn->source_line = (int)source_line_of(c, node);
 
   sv_compile_ctx_cleanup(&comp);
 
@@ -923,14 +923,14 @@ static void compile_class_strict(
     fn->function_length = (uint16_t)comp.param_count;
     fn->is_strict = comp.is_strict;
     fn->allows_new_target = comp.allows_new_target;
-    fn->debug->filename = c->js->filename;
-    fn->debug->source_line = (int)source_line_of(c, node);
+    fn->filename = c->js->filename;
+    fn->source_line = (int)source_line_of(c, node);
     
     if (ast_str(node) && ast_len(node) > 0) {
       char *name = sv_code_bump(c->js, ast_len(node) + 1);
       memcpy(name, ast_str(node), ast_len(node));
       name[ast_len(node)] = '\0';
-      fn->debug->name = name;
+      fn->name = name;
     }
     
     sv_compile_ctx_cleanup(&comp);

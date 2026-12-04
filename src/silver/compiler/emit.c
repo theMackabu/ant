@@ -305,10 +305,6 @@ sv_func_t *sv_func_new(ant_t *js) {
   func->realm = js->realm;
   sv_code_unit_add_func(js, func);
   
-  func->debug = sv_code_bump(js, sizeof(*func->debug));
-  Ant_Assert(func->debug != NULL, "failed to allocate function debug info");
-  memset(func->debug, 0, sizeof(*func->debug));
-  
   return func;
 }
 

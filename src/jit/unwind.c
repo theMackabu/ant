@@ -386,7 +386,7 @@ static void jit_perf_map_note(sv_func_t *func, bool opt, const void *code, size_
   uint32_t line = 0, col = 0;
   (void)sv_lookup_srcpos(func, 0, &line, &col);
   
-  const char *name = func->debug && func->debug->name ? func->debug->name : "<anonymous>";
+  const char *name = func->name ? func->name : "<anonymous>";
   fprintf(jit_perf_map, "%lx %zx %s:%s@%u\n", (unsigned long)(uintptr_t)code, code_len, opt ? "opt" : "jit", name, line);
   fflush(jit_perf_map);
 }

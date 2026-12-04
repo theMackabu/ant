@@ -652,7 +652,7 @@ ant_value_t js_vm_script_compile(ant_t *js, const char *buf, size_t len) {
     ? Ant_Exception_Current(js)
     : js_mkerr_typed(js, JS_ERR_SYNTAX | JS_ERR_NO_STACK, "Unexpected parse error");
 
-  if (func->debug) func->debug->name = func->debug->display_name = "<script>";
+  func->name = func->display_name = "<script>";
 
   ant_value_t compiled = mkref(kTypeFunctionInfo, func);
   sv_code_unit_unpin(func->unit);

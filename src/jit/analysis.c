@@ -573,7 +573,7 @@ bool jit_is_eligible(sv_func_t *func) {
   if (func->code_len > SV_JIT_MAX_CODE_BYTES) {
     if (sv_debug_unlikely(SV_DEBUG_JIT_WARN)) fprintf(
       stderr, "jit: %s too large (%d bytes > %d)\n",
-      func->debug->name ? func->debug->name : "<anonymous>",
+      func->name ? func->name : "<anonymous>",
       func->code_len, SV_JIT_MAX_CODE_BYTES
     );
     return false;
@@ -591,7 +591,7 @@ bool jit_is_eligible(sv_func_t *func) {
         if (sv_debug_unlikely(SV_DEBUG_JIT_WARN))
           fprintf(stderr, "jit: ineligible op %s in %s\n",
                   (op < OP__COUNT && sv_op_names[op]) ? sv_op_names[op] : "???",
-                  func->debug->name ? func->debug->name : "<anonymous>");
+                  func->name ? func->name : "<anonymous>");
       }
       eligible = false;
     } else if (op == OP_CLOSURE) {
@@ -604,7 +604,7 @@ bool jit_is_eligible(sv_func_t *func) {
         if (sv_debug_unlikely(SV_DEBUG_JIT_WARN))
           fprintf(stderr, "jit: ineligible op SPECIAL_OBJ(%d) in %s\n",
                   sv_get_u8(ip + 1),
-                  func->debug->name ? func->debug->name : "<anonymous>");
+                  func->name ? func->name : "<anonymous>");
         eligible = false;
       }
     }

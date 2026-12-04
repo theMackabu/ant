@@ -85,15 +85,15 @@ ant_value_t js_cfunc_length_value(ant_value_t cfunc) {
 
 static void js_note_function_display_name(ant_t *js, ant_value_t fn, ant_value_t name_val) {
   sv_func_t *func = vtype(fn) == kTypeFunction ? js_func_closure(fn)->func : NULL;
-  if (!func || (func->debug->name && func->debug->name[0]) || func->debug->display_name_varies) return;
+  if (!func || (func->name && func->name[0]) || func->display_name_varies) return;
 
   size_t len = 0;
   const char *name = js_getstr(js, name_val, &len);
   if (!name || len == 0) return;
   
   const char *interned = intern_string(js, name, len);
-  if (!func->debug->display_name) func->debug->display_name = interned;
-  else if (func->debug->display_name != interned) func->debug->display_name_varies = true;
+  if (!func->display_name) func->display_name = interned;
+  else if (func->display_name != interned) func->display_name_varies = true;
 }
 
 static ant_value_t js_define_function_name_value(ant_t *js, ant_value_t fn, ant_value_t name_val) {

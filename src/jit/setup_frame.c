@@ -371,7 +371,7 @@ bool jit_setup_frame(jit_compile_t *c) {
   c->hoisted_upvalue_tdz = 0;
   char fname[128];
   snprintf(fname, sizeof(fname), "jit_%s_%p",
-           c->func->debug->name ? c->func->debug->name : "anon", (void *)c->func);
+           c->func->name ? c->func->name : "anon", (void *)c->func);
 
   c->mod = MIR_new_module(c->ctx, fname);
   MIR_type_t ret_type = MIR_JSVAL;
