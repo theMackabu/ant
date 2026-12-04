@@ -12,6 +12,7 @@ void emit_get_length(sv_compiler_t *c);
 void emit(sv_compiler_t *c, uint8_t byte);
 void emit_argc(sv_compiler_t *c, int argc);
 void emit_op(sv_compiler_t *c, sv_op_t op);
+void emit_put_const(sv_compiler_t *c, int idx);
 int emit_jump(sv_compiler_t *c, sv_op_t op);
 void emit_i32(sv_compiler_t *c, int32_t val);
 void emit_u16(sv_compiler_t *c, uint16_t val);
@@ -50,7 +51,7 @@ void patch_jump(sv_compiler_t *c, int offset);
 void patch_list_resolve(sv_compiler_t *c, sv_patch_list_t *pl);
 void patch_list_add(sv_compiler_t *c, sv_patch_list_t *pl, int offset);
 
-bool build_gc_const_tables(ant_t *js, sv_func_t *func);
+bool build_gc_const_tables(const sv_compiler_t *c, sv_func_t *func);
 uint32_t source_line_of(const sv_compiler_t *c, const sv_ast_t *node);
 void compile_expr_with_inferred_name(sv_compiler_t *c, sv_ast_t *node, const char *name, uint32_t len);
 

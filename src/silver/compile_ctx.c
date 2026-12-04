@@ -174,6 +174,8 @@ void sv_compile_ctx_cleanup(sv_compiler_t *ctx) {
   ctx_free(ctx->using_cleanups);
   ctx_free(ctx->shaped_sites);
   ctx_free(ctx->shaped_keys);
+  ctx_free(ctx->object_sites);
+  ctx_free(ctx->put_const_slots);
   for (int i = 0; i < ctx->literal_site_count; i++)
     if (ctx->literal_sites[i].block) gc_shared_elements_release(ctx->js, ctx->literal_sites[i].block);
   ctx_free(ctx->literal_sites);

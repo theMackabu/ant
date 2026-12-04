@@ -148,7 +148,7 @@ static uint16_t function_length_from_params(const sv_ast_t *node) {
   return length;
 }
 
-static bool sv_func_compute_fusable_leaf(sv_func_t *func) {
+static bool sv_func_compute_fusable_leaf(const sv_compiler_t *c, const sv_func_t *func) {
   if (func->is_async || func->is_generator || func->has_dynamic_eval) return false;
   if (func->is_derived_ctor) return false;
   if (func->upvalue_count > SV_CLOSURE_INLINE_UPVALS) return false;
@@ -156,57 +156,7 @@ static bool sv_func_compute_fusable_leaf(sv_func_t *func) {
   for (int i = 0; i < func->upvalue_count; i++)
     if (func->upval_descs[i].is_local && func->upval_descs[i].index != 0) return false;
 
-  const uint8_t *ip = func->code;
-  const uint8_t *end = func->code + func->code_len;
-  while (ip < end) {
-    sv_op_t op = (sv_op_t)*ip;
-    switch (op) {
-      case OP_CLOSURE_EVAL:
-      case OP_CLOSURE_ARGS:
-      case OP_INIT_EVAL_ENV:
-      case OP_CLOSURE:
-      case OP_THIS:
-      case OP_SPECIAL_OBJ:
-      case OP_EVAL:
-      case OP_EXPORT:
-      case OP_EXPORT_ALL:
-      case OP_GET_SUPER_VAL:
-      case OP_PUT_SUPER_VAL:
-      case OP_GET_SUPER_FIELD:
-      case OP_PUT_SUPER_FIELD:
-      case OP_TRY_PUSH:
-      case OP_TRY_PUSH_FINALLY:
-      case OP_CATCH:
-      case OP_FINALLY:
-      case OP_UNWIND_JMP:
-      case OP_AWAIT:
-      case OP_AWAIT_ITER_NEXT:
-      case OP_AWAIT_ITER_RESULT:
-      case OP_FOR_AWAIT_OF:
-      case OP_YIELD:
-      case OP_ASYNC_YIELD:
-        return false;
-      case OP_JMP:
-      case OP_JMP_FALSE:
-      case OP_JMP_TRUE:
-      case OP_JMP_FALSE_PEEK:
-      case OP_JMP_TRUE_PEEK:
-      case OP_JMP_NOT_NULLISH:
-        if (sv_get_i32((uint8_t *)ip + 1) < 0) return false;
-        break;
-      case OP_JMP8:
-      case OP_JMP_FALSE8:
-      case OP_JMP_TRUE8:
-        if ((int8_t)ip[1] < 0) return false;
-        break;
-      default:
-        break;
-    }
-    int sz = sv_op_size[op];
-    if (sz <= 0) return false;
-    ip += sz;
-  }
-  return true;
+  return !c->has_try && !c->reads_this && !c->has_loop && !c->leaf_blocked;
 }
 
 static bool sv_func_compute_curried_step(sv_func_t *func) {
@@ -630,7 +580,7 @@ sv_func_t *compile_function_body(
     func->constants = sv_code_bump(comp.js, (size_t)comp.const_count * sizeof(ant_value_t));
     memcpy(func->constants, comp.constants, (size_t)comp.const_count * sizeof(ant_value_t));
     func->const_count = comp.const_count;
-    if (!build_gc_const_tables(comp.js, func)) js_mkerr(comp.js, "out of memory building constant tables");
+    if (!build_gc_const_tables(&comp, func)) js_mkerr(comp.js, "out of memory building constant tables");
   }
 
   if (comp.atom_count > 0) {
@@ -700,31 +650,9 @@ sv_func_t *compile_function_body(
     func->name = name;
   }
 
-  if (func->is_async || func->is_tla) {
-    const uint8_t *ip = func->code;
-    const uint8_t *end = func->code + func->code_len;
-    
-    while (ip < end) {
-      sv_op_t op = (sv_op_t)*ip;
-      
-      if (
-        op == OP_AWAIT        || 
-        op == OP_AWAIT_RETURN || 
-        op == OP_ASYNC_YIELD  || 
-        op == OP_FOR_AWAIT_OF || 
-        op == OP_AWAIT_ITER_NEXT
-      ) {
-        func->has_await = true;
-        break;
-      }
-      
-      int sz = sv_op_size[op];
-      if (sz <= 0) break;
-      ip += sz;
-    }
-  }
+  if (func->is_async || func->is_tla) func->has_await = comp.has_await;
 
-  func->is_fusable_leaf = sv_func_compute_fusable_leaf(func);
+  func->is_fusable_leaf = sv_func_compute_fusable_leaf(&comp, func);
   func->is_curried_step = sv_func_compute_curried_step(func);
 
   sv_compile_ctx_cleanup(&comp);

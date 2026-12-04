@@ -786,6 +786,7 @@ struct sv_func {
   uint16_t ic_count;
   uint16_t param_count;
   uint16_t function_length;
+  uint16_t op_count;
 
   bool is_strict: 1;
   bool is_arrow: 1;
@@ -820,6 +821,7 @@ struct sv_func {
   bool has_map_templates: 1;
   bool uses_super: 1;
   bool has_loop: 1;
+  bool reads_this: 1;
   bool is_synthetic: 1;
   bool display_name_varies: 1;
 
@@ -830,6 +832,7 @@ struct sv_func {
   bool has_bound_closure: 1;
   bool jit_self_guarded: 1;
   bool opt_closure_pinned: 1;
+  bool opt_inline_scanned: 1;
   uint8_t ctor_slot_class: 2;
 
   uint8_t jit_param_counters_off;
@@ -838,7 +841,13 @@ struct sv_func {
   uint8_t call_target_fb_count;
   uint8_t ctor_props;
   uint8_t jit_async_direct_awaits;
+  uint8_t opt_unsupported_op[2];
 };
+
+static_assert(
+  OP__COUNT <= UINT8_MAX, 
+  "an opcode and the none marker must fit in a byte"
+);
 
 static_assert(
   sizeof(void *) != 8 || sizeof(sv_func_t) <= 304,

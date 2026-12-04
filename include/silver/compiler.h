@@ -416,8 +416,16 @@ typedef struct sv_compiler {
   int super_local;
   bool super_referenced;
   int this_local;
+  
   bool this_bound;
   bool this_checked;
+  bool has_try;
+  bool has_loop;
+  bool reads_this;
+  bool has_await;
+  bool leaf_blocked;
+  
+  uint32_t op_count;
   bool eval_this_binding;
   bool eval_super_binding;
   bool is_derived_ctor;
@@ -428,6 +436,7 @@ typedef struct sv_compiler {
   bool eval_private;
   bool no_arguments_scope;
   int derived_return_local;
+  
   const sv_ast_t *this_bound_stmt;
   bool super_runs_once;
   int this_check_atom;
@@ -469,6 +478,14 @@ typedef struct sv_compiler {
   
   int shaped_site_count;
   int shaped_site_cap;
+
+  uint32_t *object_sites;
+  int object_site_count;
+  int object_site_cap;
+
+  uint32_t *put_const_slots;
+  int put_const_slot_count;
+  int put_const_slot_cap;
   
   uint32_t *shaped_keys;
   int shaped_key_count;

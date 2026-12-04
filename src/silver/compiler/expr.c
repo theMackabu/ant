@@ -342,8 +342,7 @@ static __attribute__((noinline)) void compile_tagged_template(sv_compiler_t *c, 
   emit_op(c, OP_SET_BRAND);
   emit(c, BRAND_TEMPLATE_OBJECT);
   emit_op(c, OP_DUP);
-  emit_op(c, OP_PUT_CONST);
-  emit_u32(c, (uint32_t)cache_idx);
+  emit_put_const(c, cache_idx);
   patch_jump(c, skip_jump);
   for (int i = 0; i < n; i++) {
     sv_ast_t *item = ast_arg(tpl, i);

@@ -1,20 +1,5 @@
 #include "private/scope.h"
 
-static void sv_func_scan_code(sv_func_t *func) {
-  func->has_try = func->has_loop = false;
-  for (const uint8_t *ip = func->code, *end = func->code + func->code_len; ip < end;) {
-    int sz = sv_op_size[*ip];
-    if (sz <= 0) return;
-    uint32_t flags = sv_op_flags[*ip];
-    if (*ip == OP_TRY_PUSH || *ip == OP_TRY_PUSH_FINALLY) func->has_try = true;
-    if (flags & SV_OPF_JIT_OSR_BACKEDGE) {
-      int32_t delta = (flags & SV_OPF_JIT_BRANCH32) ? sv_get_i32(ip + 1) : (int8_t)sv_get_i8(ip + 1);
-      if (delta + sz <= 0) func->has_loop = true;
-    }
-    ip += sz;
-  }
-}
-
 static int sv_func_compute_max_stack(const sv_func_t *func);
 
 void sv_func_init_code_and_map_templates(
@@ -54,7 +39,12 @@ void sv_func_init_code_and_map_templates(
   
   memcpy(func->code, code, (size_t)code_len);
   func->code_len = code_len;
-  sv_func_scan_code(func);
+  if (!c->alloc_failed) {
+    func->has_try = c->has_try;
+    func->has_loop = c->has_loop;
+    func->reads_this = c->reads_this;
+    func->op_count = c->op_count > UINT16_MAX ? UINT16_MAX : (uint16_t)c->op_count;
+  }
   func->jit_osr_threshold = sv_jit_osr_threshold_for(func->code_len);
 
   int max_stack = sv_func_compute_max_stack(func);
@@ -97,28 +87,13 @@ void sv_func_init_literal_sites(sv_compiler_t *c, sv_func_t *func) {
 }
 
 void sv_func_init_obj_sites(const sv_compiler_t *c, sv_func_t *func) {
-  if (!func || !func->code || func->code_len <= 0) return;
-
-  uint32_t count = 0;
-  for (int pc = 0; pc < func->code_len; ) {
-    sv_op_t op = (sv_op_t)func->code[pc];
-    if (op == OP_OBJECT) count++;
-    uint8_t size = (op < OP__COUNT) ? sv_op_size[op] : 1;
-    pc += (size > 0) ? size : 1;
-  }
-  if (count == 0) return;
+  uint32_t count = (uint32_t)c->object_site_count;
+  if (!func || c->alloc_failed || count == 0) return;
 
   func->obj_sites = sv_code_bump(c->js, (size_t)count * sizeof(sv_obj_site_cache_t));
   memset(func->obj_sites, 0, (size_t)count * sizeof(sv_obj_site_cache_t));
   func->obj_site_count = count;
-
-  uint32_t idx = 0;
-  for (int pc = 0; pc < func->code_len && idx < count; ) {
-    sv_op_t op = (sv_op_t)func->code[pc];
-    if (op == OP_OBJECT) func->obj_sites[idx++].bc_off = (uint32_t)pc;
-    uint8_t size = (op < OP__COUNT) ? sv_op_size[op] : 1;
-    pc += (size > 0) ? size : 1;
-  }
+  for (uint32_t i = 0; i < count; i++) func->obj_sites[i].bc_off = c->object_sites[i];
 
   if (c->shaped_site_count > 0) {
     uint32_t i = 0;

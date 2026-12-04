@@ -3194,23 +3194,6 @@ static sv_func_t *opt_call_target(const opt_builder_t *b) {
   return target;
 }
 
-static uint32_t opt_instruction_count(const sv_func_t *func) {
-  uint32_t count = 0;
-  for (uint32_t off = 0; off < (uint32_t)func->code_len;) {
-    sv_op_t op = (sv_op_t)func->code[off];
-    if (op >= OP__COUNT || !sv_op_size[op]) return UINT32_MAX;
-    if (!(sv_op_flags[op] & SV_OPF_MARKER)) count++;
-    off += sv_op_size[op];
-  }
-  return count;
-}
-
-static bool opt_reads_this(const sv_func_t *func) {
-  for (uint32_t off = 0; off < (uint32_t)func->code_len; off += sv_op_size[func->code[off]])
-    if (func->code[off] == OP_THIS) return true;
-  return false;
-}
-
 static const char *opt_inline_try_op(const sv_func_t *func) {
   if (!func->has_try) return NULL;
   int *map = sv_func_try_map(func);
@@ -3226,26 +3209,38 @@ static const char *opt_inline_try_op(const sv_func_t *func) {
   return refused;
 }
 
-static const char *opt_inline_unsupported_op(const sv_func_t *func, bool construct) {
+static bool opt_op_blocks_inline(const sv_func_t *func, uint32_t off, bool construct) {
+  sv_op_t op = (sv_op_t)func->code[off];
+  if (sv_op_flags[op] & SV_OPF_OPT_ROOT_ONLY) return true;
+  if (opt_op_native(op) || (construct && op == OP_CHECK_CTOR)) return false;
+  if (op == OP_SPECIAL_OBJ && func->code[off + 1] == SV_SPECIAL_SUPER) return false;
+  if (op == OP_SPECIAL_OBJ && func->code[off + 1] == SV_SPECIAL_NEW_TARGET && construct) return false;
+  if (op == OP_SPECIAL_OBJ && func->code[off + 1] == SV_SPECIAL_ARGUMENTS && (func->is_strict || !func->param_count)) return false;
+  return true;
+}
+
+static void opt_inline_scan_ops(sv_func_t *func) {
+  uint8_t *found = func->opt_unsupported_op;
+  found[false] = found[true] = OP__COUNT;
+  for (uint32_t off = 0; off < (uint32_t)func->code_len && (found[false] == OP__COUNT || found[true] == OP__COUNT); off += sv_op_size[func->code[off]])
+    for (int construct = 0; construct < 2; construct++)
+      if (found[construct] == OP__COUNT && opt_op_blocks_inline(func, off, construct)) found[construct] = func->code[off];
+  func->opt_inline_scanned = true;
+}
+
+static const char *opt_inline_unsupported_op(sv_func_t *func, bool construct) {
   const char *in_try = opt_inline_try_op(func);
   if (in_try) return in_try;
-  for (uint32_t off = 0; off < (uint32_t)func->code_len; off += sv_op_size[func->code[off]]) {
-    sv_op_t op = (sv_op_t)func->code[off];
-    if (sv_op_flags[op] & SV_OPF_OPT_ROOT_ONLY) return sv_op_names[op];
-    if (opt_op_native(op) || (construct && op == OP_CHECK_CTOR)) continue;
-    if (op == OP_SPECIAL_OBJ && func->code[off + 1] == SV_SPECIAL_SUPER) continue;
-    if (op == OP_SPECIAL_OBJ && func->code[off + 1] == SV_SPECIAL_NEW_TARGET && construct) continue;
-    if (op == OP_SPECIAL_OBJ && func->code[off + 1] == SV_SPECIAL_ARGUMENTS && (func->is_strict || !func->param_count)) continue;
-    return sv_op_names[op];
-  }
-  return NULL;
+  if (!func->opt_inline_scanned) opt_inline_scan_ops(func);
+  uint8_t op = func->opt_unsupported_op[construct];
+  return op == OP__COUNT ? NULL : sv_op_names[op];
 }
 
 static const char *opt_not_inlineable(const opt_builder_t *b, sv_func_t *target, bool construct, bool initializer, uint32_t *count) {
   if (!target) return "no-target";
   if (target->is_async || target->is_generator || (target->is_derived_ctor && !construct) || target->has_dynamic_eval ||
       target->is_eval || target->is_tla || target->code_len <= 0) return "function-kind";
-  if (target->is_arrow && (construct || opt_reads_this(target))) return "arrow-this";
+  if (target->is_arrow && (construct || target->reads_this)) return "arrow-this";
   uint32_t depth = 0, recursion = 0;
   for (const opt_builder_t *caller = b; caller; caller = caller->inline_call ? caller->inline_call->caller : NULL) {
     recursion += caller->func == target;
@@ -3255,7 +3250,7 @@ static const char *opt_not_inlineable(const opt_builder_t *b, sv_func_t *target,
   if (depth > OPT_INLINE_MAX_DEPTH) return "depth";
   for (uint32_t i = 0; i < b->ctx->no_inline.len; i++)
     if (b->ctx->no_inline.items[i] == target) return "failed-before";
-  *count = opt_instruction_count(target);
+  *count = target->op_count;
   bool exempt = *count <= OPT_INLINE_ALWAYS_INSTRUCTIONS || ((construct || initializer) && *count <= OPT_INLINE_MAX_CONSTRUCT_INSTRUCTIONS);
   if (!exempt && *count > OPT_INLINE_MAX_INSTRUCTIONS) return "size";
   uint32_t budget = target->has_loop || recursion ? OPT_INLINE_BUDGET : OPT_INLINE_LEAF_BUDGET;
@@ -3372,7 +3367,7 @@ static bool opt_collect_callees(const opt_builder_t *b, ir_node_id_t node, uint3
 }
 
 static ir_node_id_t opt_inline_receiver(opt_builder_t *b, sv_func_t *target, ir_node_id_t receiver) {
-  if (!opt_reads_this(target)) return opt_constant(b, IR_VALUE_UNDEFINED);
+  if (!target->reads_this) return opt_constant(b, IR_VALUE_UNDEFINED);
   if (target->is_strict) return receiver;
   uint64_t bits;
   if (ir_constant_value(b->graph, receiver, &bits)) {

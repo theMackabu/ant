@@ -77,8 +77,53 @@ void emit_i32(sv_compiler_t *c, int32_t val) {
   emit_u32(c, u);
 }
 
+static void push_u32(sv_compiler_t *c, uint32_t **items, int *count, int *cap, uint32_t value) {
+  if (*count >= *cap) {
+    uint32_t *grown = Silver_Compiler_Grow(c, *items, cap, *count + 1, 8, sizeof(uint32_t));
+    if (!grown) return;
+    *items = grown;
+  }
+  (*items)[(*count)++] = value;
+}
+
 void emit_op(sv_compiler_t *c, sv_op_t op) {
+  if (!(sv_op_flags[op] & SV_OPF_MARKER)) c->op_count++;
+  switch (op) {
+    case OP_TRY_PUSH:
+    case OP_TRY_PUSH_FINALLY: c->has_try = true; break;
+    case OP_THIS: c->reads_this = true; break;
+    case OP_OBJECT: push_u32(c, &c->object_sites, &c->object_site_count, &c->object_site_cap, (uint32_t)c->code_len); break;
+    case OP_AWAIT_RETURN: c->has_await = true; break;
+    case OP_AWAIT:
+    case OP_ASYNC_YIELD:
+    case OP_FOR_AWAIT_OF:
+    case OP_AWAIT_ITER_NEXT: c->has_await = c->leaf_blocked = true; break;
+    case OP_CLOSURE_EVAL:
+    case OP_CLOSURE_ARGS:
+    case OP_INIT_EVAL_ENV:
+    case OP_CLOSURE:
+    case OP_SPECIAL_OBJ:
+    case OP_EVAL:
+    case OP_EXPORT:
+    case OP_EXPORT_ALL:
+    case OP_GET_SUPER_VAL:
+    case OP_PUT_SUPER_VAL:
+    case OP_GET_SUPER_FIELD:
+    case OP_PUT_SUPER_FIELD:
+    case OP_CATCH:
+    case OP_FINALLY:
+    case OP_UNWIND_JMP:
+    case OP_AWAIT_ITER_RESULT:
+    case OP_YIELD: c->leaf_blocked = true; break;
+    default: break;
+  }
   emit(c, (uint8_t)op);
+}
+
+void emit_put_const(sv_compiler_t *c, int idx) {
+  emit_op(c, OP_PUT_CONST);
+  emit_u32(c, (uint32_t)idx);
+  push_u32(c, &c->put_const_slots, &c->put_const_slot_count, &c->put_const_slot_cap, (uint32_t)idx);
 }
 
 uint32_t source_line_of(const sv_compiler_t *c, const sv_ast_t *node) {
@@ -195,8 +240,9 @@ int add_constant_run(sv_compiler_t *c, const ant_value_t *vals, int count) {
   return start;
 }
 
-bool build_gc_const_tables(ant_t *js, sv_func_t *func) {
+bool build_gc_const_tables(const sv_compiler_t *c, sv_func_t *func) {
   if (!func || func->const_count <= 0 || !func->constants) return true;
+  ant_t *js = c->js;
 
   int child_count = 0;
   for (int i = 0; i < func->const_count; i++) {
@@ -222,20 +268,12 @@ bool build_gc_const_tables(ant_t *js, sv_func_t *func) {
   if (!marked_slots) return false;
   int slot_count = 0;
 
-  for (int pc = 0; pc < func->code_len;) {
-    sv_op_t op = (sv_op_t)func->code[pc];
-    int size = (op < OP__COUNT) ? sv_op_size[op] : 0;
-    if (size <= 0) break;
-
-    if (op == OP_PUT_CONST) {
-      uint32_t idx = sv_get_u32(func->code + pc + 1);
-      if (idx < (uint32_t)func->const_count && !marked_slots[idx]) {
-        marked_slots[idx] = 1; 
-        slot_count++;
-      }
+  for (int i = 0; i < c->put_const_slot_count; i++) {
+    uint32_t idx = c->put_const_slots[i];
+    if (idx < (uint32_t)func->const_count && !marked_slots[idx]) {
+      marked_slots[idx] = 1;
+      slot_count++;
     }
-
-    pc += size;
   }
 
   if (func->unit) for (int i = 0; i < func->const_count; i++) {
@@ -501,6 +539,7 @@ void patch_jump(sv_compiler_t *c, int offset) {
 }
 
 void emit_loop(sv_compiler_t *c, int loop_start) {
+  c->has_loop = true;
   emit_op(c, OP_JMP);
   int32_t delta = (int32_t)(loop_start - c->code_len - 4);
   emit_i32(c, delta);

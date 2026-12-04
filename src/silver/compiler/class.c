@@ -580,7 +580,7 @@ static int compile_static_child_function(
     fn->constants = sv_code_bump(c->js, (size_t)comp.const_count * sizeof(ant_value_t));
     memcpy(fn->constants, comp.constants, (size_t)comp.const_count * sizeof(ant_value_t));
     fn->const_count = comp.const_count;
-    if (!build_gc_const_tables(comp.js, fn)) js_mkerr(comp.js, "out of memory building constant tables");
+    if (!build_gc_const_tables(&comp, fn)) js_mkerr(comp.js, "out of memory building constant tables");
   }
   if (comp.atom_count > 0) {
     fn->atoms = sv_code_bump(c->js, (size_t)comp.atom_count * sizeof(sv_atom_t));
@@ -903,7 +903,7 @@ static void compile_class_strict(
       fn->constants = sv_code_bump(c->js, (size_t)comp.const_count * sizeof(ant_value_t));
       memcpy(fn->constants, comp.constants, (size_t)comp.const_count * sizeof(ant_value_t));
       fn->const_count = comp.const_count;
-      if (!build_gc_const_tables(comp.js, fn)) js_mkerr(comp.js, "out of memory building constant tables");
+      if (!build_gc_const_tables(&comp, fn)) js_mkerr(comp.js, "out of memory building constant tables");
     }
     if (comp.atom_count > 0) {
       fn->atoms = sv_code_bump(c->js, (size_t)comp.atom_count * sizeof(sv_atom_t));
