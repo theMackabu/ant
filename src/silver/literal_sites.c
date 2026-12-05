@@ -16,6 +16,22 @@ void Silver_Literal_InitElement(ant_t *js, ant_value_t arr, uint32_t index, ant_
   } else arr_set(js, arr, index, value);
 }
 
+void Silver_ArraySites_Assign(ant_t *js, sv_func_t *func, const uint32_t *offsets, uint32_t count) {
+  uint32_t *sites = sv_func_array_sites(func);
+  for (uint32_t i = 0; i < count; i++) {
+    sites[i] = Ant_ArraySite_Alloc(js);
+    memcpy(func->code + offsets[i] + 3, &sites[i], sizeof sites[i]);
+  }
+  func->array_site_count = (uint16_t)count;
+}
+
+void Silver_ArraySites_Release(ant_t *js, sv_func_t *func) {
+  if (!func->array_site_count) return;
+  uint32_t *sites = sv_func_array_sites(func);
+  for (uint32_t i = 0; i < func->array_site_count; i++) Ant_ArraySite_Release(js, sites[i]);
+  func->array_site_count = 0;
+}
+
 static ant_value_t Literal_FromBlock(ant_t *js, const sv_literal_site_t *site) {
   return Ant_Array_CreateFromBlock(js, site->block, site->flags & SV_LITERAL_HAS_DYNAMIC);
 }

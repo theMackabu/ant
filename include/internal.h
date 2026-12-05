@@ -159,7 +159,7 @@ void Ant_ArgList_Release(ant_arg_list_t *list);
 const ant_value_t *Ant_Array_DenseView(ant_value_t arr, int *len_out);
 
 ant_object_t *Ant_Object_AllocSized(ant_t *js, uint8_t type_tag, ant_shape_t *shape, uint32_t cell_slots);
-ant_object_t *Ant_Array_AllocCell(ant_t *js, ant_value_t proto, uint32_t capacity);
+ant_object_t *Ant_Array_AllocCell(ant_t *js, ant_value_t proto, uint32_t cell_slots);
 ant_object_t *obj_alloc_shaped(ant_t *js, uint8_t type_tag, ant_shape_t *shape);
 ant_object_t *obj_alloc(ant_t *js, uint8_t type_tag, uint8_t inobj_limit);
 
@@ -266,6 +266,8 @@ static inline ant_value_t Ant_Object_CreateBare(ant_t *js) { return mkobj(js, 0)
 ant_value_t js_mkarr_dense_literal(ant_t *js, const ant_value_t *elements, uint32_t count);
 ant_value_t Ant_Array_CreateRest(ant_t *js, const ant_value_t *args, uint32_t argc, uint32_t start);
 ant_value_t js_mkarr_dense_uninit(ant_t *js, uint32_t count, ant_value_t **out_data);
+ant_value_t Ant_Array_CreateAtSite(ant_t *js, const ant_value_t *elements, uint32_t count, uint32_t site);
+ant_value_t Ant_Array_CreateUninitAtSite(ant_t *js, uint32_t count, uint32_t site, ant_value_t **out_data);
 ant_value_t Ant_Array_CreateUninit(ant_t *js, uint32_t count, uint32_t capacity, ant_value_t **out_data);
 ant_value_t js_arr_spread_into_owned(ant_t *js, ant_value_t dst, ant_value_t src);
 

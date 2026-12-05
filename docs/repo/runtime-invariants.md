@@ -292,6 +292,23 @@ major drops registrations of shapes no live object marked. Small dense arrays
 may keep their elements in the cell after the named slots; growth copies them
 to external storage, which sets the release bit.
 
+## Array Allocation Sites
+
+Every `OP_ARRAY` carries an isolate-wide site id (`js->array_sites`) that holds
+a hint: wide, medium, large or external storage. Only a hint selects the
+medium cell; arrays without a site keep the wide and large cells.
+While an array keeps its elements inline and has at most three named
+properties, named slot 3 holds a sentinel-tagged link to its site. Growth out
+of the cell reads the link and raises the hint, so never read named slot 3 of
+an array past `prop_count`, and set it back to `undefined` through the normal
+property paths before it becomes a property. The element count at creation
+also raises the hint to the smallest class that fits. Optimized code reads a
+hint at compile time; for the wide and medium hints it registers on the site,
+stores the link and is invalidated when the hint rises, while large and
+external allocations are final and carry neither.
+Site ids are released with their function and reused, so a stale link can only
+raise another site's hint.
+
 ## Parallel Marking
 
 Major collections with at least 65536 live objects drain the mark stack on

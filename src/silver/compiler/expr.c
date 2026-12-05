@@ -317,8 +317,7 @@ static __attribute__((noinline)) void compile_tagged_template(sv_compiler_t *c, 
       emit_op(c, OP_UNDEF);
     else emit_constant(c, ast_string_const(c, item));
   }
-  emit_op(c, OP_ARRAY);
-  emit_u16(c, (uint16_t)n_strings);
+  emit_array(c, (uint16_t)n_strings);
   for (int i = 0; i < n; i++) {
     sv_ast_t *item = ast_arg(tpl, i);
     if (!is_template_segment(item)) continue;
@@ -326,8 +325,7 @@ static __attribute__((noinline)) void compile_tagged_template(sv_compiler_t *c, 
     uint32_t raw_len = ast_aux(item)->str ? ast_aux(item)->len : ast_len(item);
     emit_constant(c, sv_const_str(c, raw ? raw : "", raw_len));
   }
-  emit_op(c, OP_ARRAY);
-  emit_u16(c, (uint16_t)n_strings);
+  emit_array(c, (uint16_t)n_strings);
   emit_atom_op(c, OP_GET_GLOBAL, "Object", 6);
   emit_atom_op(c, OP_GET_FIELD2, "freeze", 6);
   emit_op(c, OP_ROT3L);

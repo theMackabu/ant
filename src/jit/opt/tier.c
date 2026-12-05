@@ -234,6 +234,7 @@ static void opt_code_invalidate_dependent(void *code) {
 void opt_code_free(opt_code_t *code) {
   if (!code) return;
   for (uint32_t i = 0; i < code->watch_count; i++) ant_proto_watch_forget(code->watches[i], code);
+  if (code->array_sites) Ant_ArraySites_Forget(code->array_sites, code);
   free(code->watches);
   asm_executable_free(&code->executable);
   free(code->sites);
@@ -270,29 +271,40 @@ void opt_tier_destroy(sv_jit_ctx_t *jc) {
   jc->opt = NULL;
 }
 
-static bool opt_hold_roots(opt_code_t *code, const ir_graph_t *graph) {
+static constexpr char OPT_ARRAY_SITE_CHANGED[] = "array-site-changed";
+static constexpr char OPT_OUT_OF_MEMORY[] = "out-of-memory";
+
+static const char *opt_hold_roots(ant_t *js, opt_code_t *code, const ir_graph_t *graph) {
   if (graph->retained.len) {
     code->roots = malloc(graph->retained.len * sizeof *code->roots);
-    if (!code->roots) return false;
+    if (!code->roots) return OPT_OUT_OF_MEMORY;
     memcpy(code->roots, graph->retained.items, graph->retained.len * sizeof *code->roots);
     code->root_count = graph->retained.len;
   }
   if (graph->retained_funcs.len) {
     code->funcs = malloc(graph->retained_funcs.len * sizeof *code->funcs);
-    if (!code->funcs) return false;
+    if (!code->funcs) return OPT_OUT_OF_MEMORY;
     memcpy(code->funcs, graph->retained_funcs.items, graph->retained_funcs.len * sizeof *code->funcs);
     code->func_count = graph->retained_funcs.len;
   }
   if (graph->dependencies.len) {
     code->watches = malloc(graph->dependencies.len * sizeof *code->watches);
-    if (!code->watches) return false;
+    if (!code->watches) return OPT_OUT_OF_MEMORY;
     for (uint32_t i = 0; i < graph->dependencies.len; i++) {
-      ant_proto_watch_t *watch = (ant_proto_watch_t *)(uintptr_t)graph->dependencies.items[i].a;
-      if (!ant_proto_watch_depend(watch, code, opt_code_invalidate_dependent)) return false;
+      opt_dependency_t dependency = graph->dependencies.items[i];
+      if (dependency.kind == OPT_DEPENDENCY_ARRAY_SITE) {
+        uint32_t site = (uint32_t)dependency.a;
+        if (js->array_sites.hints[site] != (uint8_t)(dependency.a >> 32)) return OPT_ARRAY_SITE_CHANGED;
+        code->array_sites = &js->array_sites;
+        if (!Ant_ArraySite_Depend(code->array_sites, site, code, opt_code_invalidate_dependent)) return OPT_OUT_OF_MEMORY;
+        continue;
+      }
+      ant_proto_watch_t *watch = (ant_proto_watch_t *)(uintptr_t)dependency.a;
+      if (!ant_proto_watch_depend(watch, code, opt_code_invalidate_dependent)) return OPT_OUT_OF_MEMORY;
       code->watches[code->watch_count++] = watch;
     }
   }
-  return true;
+  return NULL;
 }
 
 void opt_tier_func_free(ant_t *js, sv_func_t *func) {
@@ -1190,9 +1202,11 @@ void opt_rt_materialize_property(sv_vm_t *vm, ant_value_t object, uint32_t index
   gc_write_barrier_prop(vm->js, ptr, value);
 }
 
-ant_value_t opt_rt_allocate_array(sv_vm_t *vm, uint64_t count, uint64_t reserve) {
+ant_value_t opt_rt_allocate_array(sv_vm_t *vm, uint64_t count, uint64_t reserve, uint64_t site) {
   ant_value_t *data;
-  ant_value_t array = Ant_Array_CreateUninit(vm->js, (uint32_t)count, (uint32_t)reserve, &data);
+  ant_value_t array = site != ANT_ARRAY_SITE_NONE
+    ? Ant_Array_CreateUninitAtSite(vm->js, (uint32_t)count, (uint32_t)site, &data)
+    : Ant_Array_CreateUninit(vm->js, (uint32_t)count, (uint32_t)reserve, &data);
   if (is_err(array)) return array;
   for (uint64_t i = 0; i < count; i++) data[i] = Ant_Value_Undefined;
   return array;
@@ -1202,8 +1216,12 @@ ant_value_t opt_rt_object(sv_vm_t *vm, ant_value_t unused, ant_value_t unused2, 
   return jit_helper_object(vm, vm->js, site->func, sv_obj_site_for_offset(site->func, site->bc_off));
 }
 
-ant_value_t opt_rt_array(sv_vm_t *vm, ant_value_t unused, ant_value_t unused2, ant_value_t *args, int64_t argc, int64_t kind) {
-  return js_mkarr_dense_literal(vm->js, args, (uint32_t)argc);
+ant_value_t opt_rt_array(sv_vm_t *vm, ant_value_t unused, ant_value_t unused2, ant_value_t *args, int64_t argc, uint64_t site) {
+  return Ant_Array_CreateAtSite(vm->js, args, (uint32_t)argc, (uint32_t)site);
+}
+
+ant_value_t opt_rt_new_array(sv_vm_t *vm, ant_value_t unused, ant_value_t unused2, ant_value_t *args, int64_t argc, int64_t unused3) {
+  return Ant_Array_Create(vm->js);
 }
 
 ant_value_t opt_rt_array_literal(sv_vm_t *vm, ant_value_t unused, ant_value_t unused2, ant_value_t *args, int64_t argc, const opt_rt_site_t *site) {
@@ -1689,10 +1707,11 @@ sv_jit_func_t opt_tier_compile(ant_t *js, sv_func_t *func, sv_closure_t *closure
   }
   if (code && !func->unit)
     for (uint32_t i = 0; i < graph.retained_funcs.len; i++) sv_code_depend(js, func, graph.retained_funcs.items[i]);
-  if (code && (!opt_hold_roots(code, &graph) || !opt_register_code(jc, code))) {
+  const char *held = code ? opt_hold_roots(js, code, &graph) : NULL;
+  if (code && (held || !opt_register_code(jc, code))) {
     opt_code_free(code);
     code = NULL;
-    codegen_failure = "out-of-memory";
+    codegen_failure = held ? held : OPT_OUT_OF_MEMORY;
   }
   if (!code) opt_build_release(js, &graph);
   ir_graph_free(&graph);
@@ -1700,7 +1719,8 @@ sv_jit_func_t opt_tier_compile(ant_t *js, sv_func_t *func, sv_closure_t *closure
     if (sv_debug_unlikely(SV_DEBUG_JIT_WARN))
       fprintf(stderr, "jit: opt codegen-failed func=%s reason=%s line=%u\n", opt_func_name(func),
         codegen_failure ? codegen_failure : "-", opt_func_line(func));
-    state->disabled = true;
+    if (codegen_failure == OPT_ARRAY_SITE_CHANGED) state->fruitless++;
+    else state->disabled = true;
     opt_note_rejected(&t0);
     return NULL;
   }

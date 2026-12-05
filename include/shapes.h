@@ -18,6 +18,7 @@ typedef struct ant_shape_heap {
 #endif
 
 #define ANT_INOBJ_WIDE_SLOTS 8u
+#define ANT_INOBJ_MEDIUM_SLOTS 12u
 #define ANT_INOBJ_LARGE_SLOTS 16u
 #define ANT_INOBJ_MAX_SLOTS ANT_INOBJ_LARGE_SLOTS
 

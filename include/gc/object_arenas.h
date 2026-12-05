@@ -3,9 +3,27 @@
 #include "isolate.h"
 #include "gc/objects.h"
 
+static constexpr unsigned ANT_OBJECT_ARENA_COUNT = 4;
+static constexpr uint8_t ANT_OBJECT_ARENA_INDEX[ANT_INOBJ_MAX_SLOTS + 1] = {0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3};
+
+static_assert(
+  offsetof(ant_t, obj_wide_arena) == offsetof(ant_t, obj_arena) + sizeof(ant_fixed_arena_t) &&
+  offsetof(ant_t, obj_medium_arena) == offsetof(ant_t, obj_wide_arena) + sizeof(ant_fixed_arena_t) &&
+  offsetof(ant_t, obj_large_arena) == offsetof(ant_t, obj_medium_arena) + sizeof(ant_fixed_arena_t),
+  "object arenas are indexed from obj_arena"
+);
+
+static_assert(
+  ANT_INOBJ_BASE_SLOTS == 4 && ANT_INOBJ_WIDE_SLOTS == 8 && ANT_INOBJ_MEDIUM_SLOTS == 12 && ANT_INOBJ_LARGE_SLOTS == 16,
+  "ANT_OBJECT_ARENA_INDEX maps slot counts to cell classes"
+);
+
+static inline ant_fixed_arena_t *ant_object_arena_at(ant_t *js, unsigned index) {
+  return &js->obj_arena + index;
+}
+
 static inline ant_fixed_arena_t *ant_object_arena_for(ant_t *js, uint32_t inobj_limit) {
-  if (inobj_limit <= ANT_INOBJ_BASE_SLOTS) return &js->obj_arena;
-  return inobj_limit <= ANT_INOBJ_WIDE_SLOTS ? &js->obj_wide_arena : &js->obj_large_arena;
+  return ant_object_arena_at(js, ANT_OBJECT_ARENA_INDEX[inobj_limit]);
 }
 
 static inline ant_object_t *ant_object_cell_alloc(ant_t *js, uint32_t inobj_limit) {
@@ -70,15 +88,17 @@ static inline size_t ant_object_live_bytes(const ant_t *js) {
   return
     js->obj_arena.live_count * ANT_OBJECT_SIZE +
     js->obj_wide_arena.live_count * (ANT_OBJECT_WIDE_SIZE - ANT_OBJECT_SIZE) +
+    js->obj_medium_arena.live_count * (ANT_OBJECT_MEDIUM_SIZE - ANT_OBJECT_SIZE) +
     js->obj_large_arena.live_count * (ANT_OBJECT_LARGE_SIZE - ANT_OBJECT_SIZE);
 }
 
 static inline size_t ant_object_committed(const ant_t *js) {
-  return js->obj_arena.committed + js->obj_wide_arena.committed + js->obj_large_arena.committed;
+  return js->obj_arena.committed + js->obj_wide_arena.committed + js->obj_medium_arena.committed + js->obj_large_arena.committed;
 }
 
 static inline bool ant_object_arena_contains(const ant_t *js, const void *ptr) {
   return
     ptr && Ant_ObjectHeap_CellAt(js, ptr) == ptr && !object_in_open_run(&js->obj_arena, ptr) &&
-    !object_in_open_run(&js->obj_wide_arena, ptr) && !object_in_open_run(&js->obj_large_arena, ptr);
+    !object_in_open_run(&js->obj_wide_arena, ptr) && !object_in_open_run(&js->obj_medium_arena, ptr) &&
+    !object_in_open_run(&js->obj_large_arena, ptr);
 }

@@ -4,6 +4,7 @@
 #include <errors.h>
 
 #include "arena.h"
+#include "array_sites.h"
 #include "shapes.h"
 #include "pool.h"
 #include "object.h"
@@ -195,6 +196,7 @@ struct ant_isolate_t {
 
   ant_fixed_arena_t obj_arena;
   ant_fixed_arena_t obj_wide_arena;
+  ant_fixed_arena_t obj_medium_arena;
   ant_fixed_arena_t obj_large_arena;
   ant_fixed_arena_t closure_arena;
   ant_fixed_arena_t upvalue_arena;
@@ -425,6 +427,7 @@ struct ant_isolate_t {
   } alloc_bytes;
   
   gc_array_storage_cache_t array_storage;
+  ant_array_sites_t array_sites;
   
   struct {
     size_t last_live;

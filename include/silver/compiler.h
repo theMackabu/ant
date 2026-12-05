@@ -482,6 +482,9 @@ typedef struct sv_compiler {
   uint32_t *object_sites;
   int object_site_count;
   int object_site_cap;
+  uint32_t *array_sites;
+  int array_site_count;
+  int array_site_cap;
 
   uint32_t *put_const_slots;
   int put_const_slot_count;

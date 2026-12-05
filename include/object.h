@@ -227,6 +227,7 @@ typedef struct ant_object {
 
 static constexpr size_t ANT_OBJECT_SIZE = sizeof(ant_object_t) + ANT_INOBJ_BASE_SLOTS * sizeof(ant_value_t);
 static constexpr size_t ANT_OBJECT_WIDE_SIZE = sizeof(ant_object_t) + ANT_INOBJ_WIDE_SLOTS * sizeof(ant_value_t);
+static constexpr size_t ANT_OBJECT_MEDIUM_SIZE = sizeof(ant_object_t) + ANT_INOBJ_MEDIUM_SLOTS * sizeof(ant_value_t);
 static constexpr size_t ANT_OBJECT_LARGE_SIZE = sizeof(ant_object_t) + ANT_INOBJ_LARGE_SLOTS * sizeof(ant_value_t);
 static constexpr size_t ANT_OBJECT_FLAGS_HIGH_BYTE = offsetof(ant_object_t, flags) + 1;
 
@@ -424,7 +425,8 @@ static inline void ant_object_overflow_free(ant_object_t *obj) {
 
 static inline size_t ant_object_cell_size(uint32_t inobj_limit) {
   if (inobj_limit <= ANT_INOBJ_BASE_SLOTS) return ANT_OBJECT_SIZE;
-  return inobj_limit <= ANT_INOBJ_WIDE_SLOTS ? ANT_OBJECT_WIDE_SIZE : ANT_OBJECT_LARGE_SIZE;
+  if (inobj_limit <= ANT_INOBJ_WIDE_SLOTS) return ANT_OBJECT_WIDE_SIZE;
+  return inobj_limit <= ANT_INOBJ_MEDIUM_SLOTS ? ANT_OBJECT_MEDIUM_SIZE : ANT_OBJECT_LARGE_SIZE;
 }
 
 static inline bool Ant_Array_HasInlineElements(const ant_object_t *obj) {
@@ -436,7 +438,8 @@ static inline uint32_t Ant_Object_CellSlots(uint32_t inobj_limit) {
 }
 
 static inline uint32_t Ant_Array_CellSlots(uint32_t named, uint32_t capacity) {
-  return capacity <= ANT_INOBJ_MAX_SLOTS - named ? named + capacity : named;
+  if (capacity > ANT_INOBJ_MAX_SLOTS - named) return named;
+  return named + capacity <= ANT_INOBJ_WIDE_SLOTS ? named + capacity : ANT_INOBJ_LARGE_SLOTS;
 }
 
 static inline uint32_t ant_object_inobj_limit(const ant_object_t *obj) {

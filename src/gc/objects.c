@@ -1807,11 +1807,6 @@ static void gc_object_release(ant_t *js, ant_object_t *obj) {
   GC_VERIFY_POISON_OBJECT(obj);
 }
 
-static constexpr unsigned OBJECT_ARENA_COUNT = 3;
-
-static ant_fixed_arena_t *object_arena_at(ant_t *js, unsigned index) {
-  return index == 0 ? &js->obj_arena : index == 1 ? &js->obj_wide_arena : &js->obj_large_arena;
-}
 
 static inline ant_object_chunk_t *object_chunk_at(const ant_fixed_arena_t *a, uint32_t c) {
   return (ant_object_chunk_t *)a->chunks[c].base;
@@ -1826,8 +1821,8 @@ static inline ant_object_t *object_cell_ptr(const ant_fixed_arena_t *a, ant_obje
 }
 
 ant_object_t *Ant_ObjectHeap_Next(ant_t *js, ant_object_heap_iterator_t *it) {
-  for (; it->arena < OBJECT_ARENA_COUNT; it->arena++, it->chunk = 0) {
-    ant_fixed_arena_t *a = object_arena_at(js, it->arena);
+  for (; it->arena < ANT_OBJECT_ARENA_COUNT; it->arena++, it->chunk = 0) {
+    ant_fixed_arena_t *a = ant_object_arena_at(js, it->arena);
     Ant_Arena_FinishObjectRun(a);
     for (; it->chunk < a->chunk_count; it->chunk++, it->word = 0) {
       ant_object_chunk_t *chunk = object_chunk_at(a, it->chunk);
@@ -1843,8 +1838,8 @@ ant_object_t *Ant_ObjectHeap_Next(ant_t *js, ant_object_heap_iterator_t *it) {
 }
 
 static void object_heap_begin(ant_t *js, bool major) {
-  for (unsigned i = 0; i < OBJECT_ARENA_COUNT; i++) {
-    ant_fixed_arena_t *a = object_arena_at(js, i);
+  for (unsigned i = 0; i < ANT_OBJECT_ARENA_COUNT; i++) {
+    ant_fixed_arena_t *a = ant_object_arena_at(js, i);
     Ant_Arena_FinishObjectRun(a);
     if (!major) continue;
     for (uint32_t c = 0; c < a->chunk_count; c++) {
@@ -1922,8 +1917,8 @@ static void trim_object_arena(ant_fixed_arena_t *a) {
 }
 
 static void sweep_objects(ant_t *js, bool major) {
-  for (unsigned i = 0; i < OBJECT_ARENA_COUNT; i++) {
-    ant_fixed_arena_t *a = object_arena_at(js, i);
+  for (unsigned i = 0; i < ANT_OBJECT_ARENA_COUNT; i++) {
+    ant_fixed_arena_t *a = ant_object_arena_at(js, i);
     for (uint32_t c = 0; c < a->chunk_count; c++) {
       if (!major && !object_chunk_at(a, c)->dirty) continue;
       size_t freed = sweep_chunk_bits(a, c);
@@ -1935,13 +1930,13 @@ static void sweep_objects(ant_t *js, bool major) {
   js->old_live_count = js->obj_arena.live_count;
   js->old_object_bytes = ant_object_live_bytes(js);
 
-  for (unsigned i = 0; i < OBJECT_ARENA_COUNT; i++) {
-    ant_fixed_arena_t *a = object_arena_at(js, i);
+  for (unsigned i = 0; i < ANT_OBJECT_ARENA_COUNT; i++) {
+    ant_fixed_arena_t *a = ant_object_arena_at(js, i);
     for (uint32_t c = 0; c < a->chunk_count; c++)
       if (object_chunk_at(a, c)->pending_release) release_dead_cells(js, a, c);
   }
 
-  if (major) for (unsigned i = 0; i < OBJECT_ARENA_COUNT; i++) trim_object_arena(object_arena_at(js, i));
+  if (major) for (unsigned i = 0; i < ANT_OBJECT_ARENA_COUNT; i++) trim_object_arena(ant_object_arena_at(js, i));
 }
 
 void Ant_ObjectHeap_Destroy(ant_t *js) {

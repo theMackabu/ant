@@ -353,14 +353,12 @@ void compile_array(sv_compiler_t *c, sv_ast_t *node) {
       else compile_expr(c, elem);
     }
     
-    emit_op(c, OP_ARRAY);
-    emit_u16(c, (uint16_t)count);
+    emit_array(c, (uint16_t)count);
     
     return;
   }
 
-  emit_op(c, OP_ARRAY);
-  emit_u16(c, 0);
+  emit_array(c, 0);
   for (int i = 0; i < count; i++) {
     sv_ast_t *elem = ast_arg(node, i);
     if (elem && elem->type == N_SPREAD) compile_concat_spread_to_array(c, elem);

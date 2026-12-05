@@ -13,6 +13,7 @@
 #include "gc.h"
 #include "gc/strings.h"
 #include "gc/objects.h"
+#include "gc/object_arenas.h"
 #include "pool.h"
 #include "object.h"
 #include "realm.h"
@@ -2132,8 +2133,7 @@ static void opt_cg_take_object(opt_cg_t *cg, asm_gpr_t out, asm_gpr_t count, asm
   masm_t *m = &cg->masm;
   const int32_t total = (int32_t)(offsetof(ant_t, obj_arena) + offsetof(ant_fixed_arena_t, live_count));
   bool wide = inobj_limit > ANT_INOBJ_BASE_SLOTS;
-  const int32_t arena = !wide ? (int32_t)offsetof(ant_t, obj_arena)
-    : inobj_limit <= ANT_INOBJ_WIDE_SLOTS ? (int32_t)offsetof(ant_t, obj_wide_arena) : (int32_t)offsetof(ant_t, obj_large_arena);
+  const int32_t arena = (int32_t)((uintptr_t)ant_object_arena_for(cg->js, inobj_limit) - (uintptr_t)cg->js);
   masm_load64(m, count, asm_addr(js, total));
   masm_load64(m, temp, asm_addr(js, (int32_t)offsetof(ant_t, gc.alloc_limit)));
   masm_branch64(m, ASM_COND_ABOVE_OR_EQUAL, count, temp, slow);
@@ -2803,7 +2803,8 @@ static void opt_cg_require_release(opt_cg_t *cg, asm_gpr_t out, asm_gpr_t chunk,
 
 static void opt_cg_allocate_array(opt_cg_t *cg, ir_node_id_t node) {
   masm_t *m = &cg->masm;
-  uint32_t count_elements = ir_node(cg->graph, node)->op.allocate_array.count, reserve = ir_node(cg->graph, node)->op.allocate_array.reserve;
+  const ir_op_t *op = &ir_node(cg->graph, node)->op;
+  uint32_t count_elements = op->allocate_array.count, reserve = op->allocate_array.reserve, site = op->allocate_array.site;
   asm_gpr_t out = opt_cg_output(cg, node), count = opt_cg_temp(cg, node, 0), temp = opt_cg_temp(cg, node, 1);
   asm_gpr_t data = opt_cg_temp(cg, node, 2), js = cg->pinned.scratch;
   opt_cg_allocation_t allocation = {.label = masm_new_label(m), .resume = masm_new_label(m), .node = node};
@@ -2822,7 +2823,8 @@ static void opt_cg_allocate_array(opt_cg_t *cg, ir_node_id_t node) {
   masm_load64(m, temp, asm_addr(js, (int32_t)offsetof(ant_t, sym.array_proto)));
   masm_move_imm64(m, data, array_proto);
   masm_branch64(m, ASM_COND_NOT_EQUAL, temp, data, allocation.label);
-  uint32_t slots = Ant_Array_CellSlots(ANT_INOBJ_BASE_SLOTS, capacity);
+  bool hinted = site != ANT_ARRAY_SITE_NONE && count_elements <= reserve;
+  uint32_t slots = hinted ? Ant_ArraySite_CellSlots(reserve) : Ant_Array_CellSlots(ANT_INOBJ_BASE_SLOTS, capacity);
   bool inline_elements = slots > ANT_INOBJ_BASE_SLOTS;
   if (inline_elements) {
     capacity = Ant_Object_CellSlots(slots) - ANT_INOBJ_BASE_SLOTS;
@@ -2864,6 +2866,7 @@ static void opt_cg_allocate_array(opt_cg_t *cg, ir_node_id_t node) {
   ant_object_t *image = (ant_object_t *)bytes;
   image->shape = shape;
   for (uint32_t i = 0; i < ANT_INOBJ_BASE_SLOTS; i++) image->inobj[i] = IR_VALUE_UNDEFINED;
+  if (op->allocate_array.linked) image->inobj[ANT_ARRAY_SITE_SLOT] = Ant_ArraySite_Link(site);
   image->u.array.len = count_elements;
   image->u.array.cap = capacity;
   image->type_tag = kTypeArray;
@@ -2927,6 +2930,7 @@ static void opt_cg_emit_allocations(opt_cg_t *cg) {
     if (op->code == IR_OP_ALLOCATE_ARRAY) {
       masm_move_imm64(m, a[1], op->allocate_array.count);
       masm_move_imm64(m, a[2], op->allocate_array.reserve);
+      masm_move_imm64(m, a[3], op->allocate_array.site);
       masm_call_absolute(m, (uint64_t)(uintptr_t)opt_rt_allocate_array);
     } else if (op->code == IR_OP_CONCATENATE_STRINGS) {
       opt_cg_slow_argument(cg, a[1], allocation->node, 0);

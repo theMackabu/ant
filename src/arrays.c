@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "ptr.h"
+#include "utils.h"
 #include "arrays.h"
 #include "keys.h"
 #include "props.h"
@@ -305,6 +306,7 @@ ant_offset_t dense_grow(ant_t *js, ant_value_t arr, ant_offset_t needed) {
 
   ant_value_t *next = gc_array_storage_alloc(js, (uint32_t)new_cap);
   if (!next) return 0;
+  if (was_inline) Ant_ArraySite_NoteGrowth(js, obj, needed);
   if (obj->u.array.data) {
     memcpy(next, obj->u.array.data, (size_t)old_cap * sizeof(*next));
     if (!was_inline) gc_array_storage_release(js, obj->u.array.data, (uint32_t)old_cap);
@@ -557,12 +559,88 @@ ant_value_t alloc_array_with_proto_capacity(
   uint32_t overwritten_prefix, bool exact_capacity
 ) {
   uint32_t capacity = array_capacity(minimum_capacity, exact_capacity);
-  ant_object_t *obj = Ant_Array_AllocCell(js, proto, capacity);
+  ant_object_t *obj = Ant_Array_AllocCell(js, proto, Ant_Array_CellSlots(ANT_INOBJ_BASE_SLOTS, capacity));
   return array_init_storage(js, obj, capacity, overwritten_prefix);
 }
 
 ant_value_t Ant_Array_Create(ant_t *js) {
   return alloc_array_with_proto_capacity(js, js->sym.array_proto, MAX_DENSE_INITIAL_CAP, 0, false);
+}
+
+static_assert(ANT_ARRAY_SITE_SLOT == ANT_INOBJ_BASE_SLOTS - 1, "the site link lives in the last named slot");
+
+uint32_t Ant_ArraySite_Alloc(ant_t *js) {
+  ant_array_sites_t *sites = &js->array_sites;
+  if (sites->free_count) return sites->free_ids[--sites->free_count];
+  if (sites->count == ANT_ARRAY_SITE_NONE) return ANT_ARRAY_SITE_NONE;
+
+  uint8_t *hints = vec_grow(sites->hints, &sites->cap, (size_t)sites->count + 1, sizeof(*hints), 256);
+  if (!hints) return ANT_ARRAY_SITE_NONE;
+
+  sites->hints = hints;
+  hints[sites->count] = ANT_ARRAY_SITE_WIDE;
+  return sites->count++;
+}
+
+void Ant_ArraySite_Release(ant_t *js, uint32_t site) {
+  ant_array_sites_t *sites = &js->array_sites;
+  if (site >= sites->count) return;
+
+  uint32_t *ids = vec_grow(sites->free_ids, &sites->free_cap, (size_t)sites->free_count + 1, sizeof(*ids), 64);
+  if (!ids) return;
+
+  sites->free_ids = ids;
+  sites->hints[site] = ANT_ARRAY_SITE_WIDE;
+  ids[sites->free_count++] = site;
+}
+
+static void array_site_raise(ant_t *js, uint32_t site, uint64_t needed) {
+  ant_array_sites_t *sites = &js->array_sites;
+  uint8_t hint = sites->hints[site];
+  while (hint < ANT_ARRAY_SITE_EXTERNAL && ANT_ARRAY_SITE_CAPACITY[hint] < needed) hint++;
+  if (hint == sites->hints[site]) return;
+  sites->hints[site] = hint;
+
+  for (uint32_t i = sites->dependent_count; i-- > 0;) {
+    ant_array_site_dependent_t dependent = sites->dependents[i];
+    if (dependent.site != site) continue;
+    sites->dependents[i] = sites->dependents[--sites->dependent_count];
+    dependent.invalidate(dependent.owner);
+  }
+}
+
+void Ant_ArraySite_NoteGrowth(ant_t *js, const ant_object_t *obj, uint64_t needed) {
+  if (obj->prop_count > ANT_ARRAY_SITE_SLOT) return;
+  ant_value_t link = obj->inobj[ANT_ARRAY_SITE_SLOT];
+
+  uint32_t site = (uint32_t)link;
+  if ((link & ~(ant_value_t)UINT32_MAX) != ANT_ARRAY_SITE_LINK || site >= js->array_sites.count) return;
+  array_site_raise(js, site, needed);
+}
+
+bool Ant_ArraySite_Depend(ant_array_sites_t *sites, uint32_t site, void *owner, ant_array_site_invalidate_fn invalidate) {
+  ant_array_site_dependent_t *dependents = vec_grow(
+    sites->dependents, &sites->dependent_cap,
+    (size_t)sites->dependent_count + 1, sizeof(*dependents), 16
+  );
+
+  if (!dependents) return false;
+  sites->dependents = dependents;
+  dependents[sites->dependent_count++] = (ant_array_site_dependent_t){.owner = owner, .invalidate = invalidate, .site = site};
+
+  return true;
+}
+
+void Ant_ArraySites_Forget(ant_array_sites_t *sites, void *owner) {
+  for (uint32_t i = sites->dependent_count; i-- > 0;)
+    if (sites->dependents[i].owner == owner) sites->dependents[i] = sites->dependents[--sites->dependent_count];
+}
+
+void Ant_ArraySites_Destroy(ant_t *js) {
+  free(js->array_sites.hints);
+  free(js->array_sites.free_ids);
+  free(js->array_sites.dependents);
+  js->array_sites = (ant_array_sites_t){0};
 }
 
 static ant_value_t array_fill_dense(ant_t *js, ant_value_t arr, const ant_value_t *elements, uint32_t count) {
@@ -619,6 +697,22 @@ ant_value_t js_mkarr_dense_literal(ant_t *js, const ant_value_t *elements, uint3
   return mkarr_dense_literal_capacity(js, elements, count, false);
 }
 
+ant_value_t Ant_Array_CreateAtSite(ant_t *js, const ant_value_t *elements, uint32_t count, uint32_t site) {
+  if (site >= js->array_sites.count) return js_mkarr_dense_literal(js, elements, count);
+  if (count > ANT_ARRAY_SITE_CAPACITY[js->array_sites.hints[site]]) array_site_raise(js, site, count);
+  uint8_t hint = js->array_sites.hints[site];
+  uint32_t capacity = ANT_ARRAY_SITE_CAPACITY[hint];
+
+  ant_value_t arr = count > capacity
+    ? js_mkarr_dense_literal(js, elements, count)
+    : array_fill_dense(js, array_init_storage(
+        js, Ant_Array_AllocCell(js, js->sym.array_proto, Ant_ArraySite_CellSlots(capacity)),
+        capacity, count), elements, count);
+
+  if (!is_err(arr) && hint < ANT_ARRAY_SITE_EXTERNAL) ((ant_object_t *)vptr(arr))->inobj[ANT_ARRAY_SITE_SLOT] = Ant_ArraySite_Link(site);
+  return arr;
+}
+
 ant_value_t Ant_Array_CreateUninit(ant_t *js, uint32_t count, uint32_t capacity, ant_value_t **out_data) {
   *out_data = NULL;
   if (count == 0) return Ant_Array_Create(js);
@@ -635,6 +729,25 @@ ant_value_t Ant_Array_CreateUninit(ant_t *js, uint32_t count, uint32_t capacity,
   obj->flags.may_have_dense_elements = 1;
   *out_data = obj->u.array.data;
   
+  return arr;
+}
+
+ant_value_t Ant_Array_CreateUninitAtSite(ant_t *js, uint32_t count, uint32_t site, ant_value_t **out_data) {
+  *out_data = NULL;
+  if (site >= js->array_sites.count) return Ant_Array_CreateUninit(js, count, count, out_data);
+  if (count > ANT_ARRAY_SITE_CAPACITY[js->array_sites.hints[site]]) array_site_raise(js, site, count);
+  uint8_t hint = js->array_sites.hints[site];
+  uint32_t capacity = ANT_ARRAY_SITE_CAPACITY[hint];
+  if (count > capacity) return Ant_Array_CreateUninit(js, count, count, out_data);
+
+  ant_object_t *cell = Ant_Array_AllocCell(js, js->sym.array_proto, Ant_ArraySite_CellSlots(capacity));
+  ant_value_t arr = array_init_storage(js, cell, capacity, count);
+  if (is_err(arr)) return arr;
+
+  cell->u.array.len = count;
+  cell->flags.may_have_dense_elements = count > 0;
+  if (hint < ANT_ARRAY_SITE_EXTERNAL) cell->inobj[ANT_ARRAY_SITE_SLOT] = Ant_ArraySite_Link(site);
+  *out_data = cell->u.array.data;
   return arr;
 }
 

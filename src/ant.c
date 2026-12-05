@@ -12,6 +12,7 @@
 #include "list.h"
 #include "props.h"
 #include "gc/bigints.h"
+#include "gc/object_arenas.h"
 #include "esm/exports.h"
 #include "net/listen_policy.h"
 
@@ -90,9 +91,8 @@ static inline bool isolate_arenas_init(ant_t *js, const ant_isolate_options_t *o
     isolate_arenas_destroy(js);
     return false;
   }
-  ant_fixed_arena_t *arenas[] = { &js->obj_arena, &js->obj_wide_arena, &js->obj_large_arena };
-  for (size_t i = 0; i < 3; i++) {
-    ant_fixed_arena_t *a = arenas[i];
+  for (unsigned i = 0; i < ANT_OBJECT_ARENA_COUNT; i++) {
+    ant_fixed_arena_t *a = ant_object_arena_at(js, i);
     a->object_scales = scales;
     ant_object_chunk_t *chunk = (ant_object_chunk_t *)a->chunks[0].base;
     scales[((uintptr_t)chunk - a->table_base) >> ANT_ARENA_CHUNK_SHIFT] = chunk->reciprocal;
@@ -271,6 +271,7 @@ void Ant_Destroy(ant_t *js) {
   cleanup_regex_module(js);
   Ant_Host_Free(js);
   gc_array_storage_cache_destroy(js);
+  Ant_ArraySites_Destroy(js);
   
   coroutine_pool_destroy(js);
   gc_closures_destroy(js);

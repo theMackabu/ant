@@ -1799,8 +1799,8 @@ void jit_helper_define_slot(
   sv_define_slot(js, obj, val, str, len, slot);
 }
 
-ant_value_t jit_helper_array(sv_vm_t *vm, ant_t *js, ant_value_t *elements, int count) {
-  return js_mkarr_dense_literal(js, elements, (uint32_t)count);
+ant_value_t jit_helper_array(sv_vm_t *vm, ant_t *js, ant_value_t *elements, int count, uint64_t site) {
+  return Ant_Array_CreateAtSite(js, elements, (uint32_t)count, (uint32_t)site);
 }
 
 ant_value_t jit_helper_literal(sv_vm_t *vm, ant_t *js, sv_func_t *func, uint64_t index) {

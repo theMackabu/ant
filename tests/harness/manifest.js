@@ -56,6 +56,7 @@ export function targets() {
     'test_arraybuffer_length.cjs',
     'test_arraybuffer_release.cjs',
     'test_array_literal_site_rules.cjs',
+    'test_array_site_feedback.cjs',
     'test_assert_bigint.cjs',
     'test_assignment_binding_targets.cjs',
     'test_assert_pending_rejections.cjs',

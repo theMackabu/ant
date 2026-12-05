@@ -163,10 +163,10 @@ ant_object_t *obj_alloc_with_proto(ant_t *js, uint8_t type_tag, ant_value_t prot
   return obj_alloc_shaped(js, type_tag, root);
 }
 
-ant_object_t *Ant_Array_AllocCell(ant_t *js, ant_value_t proto, uint32_t capacity) {
+ant_object_t *Ant_Array_AllocCell(ant_t *js, ant_value_t proto, uint32_t cell_slots) {
   ant_shape_t *shape = is_object_type(proto) ? object_proto_root_cached(js, proto) : js->shapes.roots[ANT_INOBJ_BASE_SLOTS];
   if (!shape) return obj_alloc_with_proto(js, kTypeArray, proto);
-  return Ant_Object_AllocSized(js, kTypeArray, shape, Ant_Array_CellSlots(ANT_INOBJ_BASE_SLOTS, capacity));
+  return Ant_Object_AllocSized(js, kTypeArray, shape, cell_slots);
 }
 
 ant_shape_t *ant_object_proto_root(ant_t *js, ant_value_t proto, uint8_t inobj_limit) {

@@ -489,8 +489,7 @@ static void compile_private_instance_methods(
   
   if (method_count == 0) return;
   if (method_count > 1) {
-    emit_op(c, OP_ARRAY);
-    emit_u16(c, (uint16_t)(method_count * 3));
+    emit_array(c, (uint16_t)(method_count * 3));
   }
   emit_put_local(c, methods_local);
 }
@@ -743,8 +742,7 @@ static void compile_class_strict(
     int next_slot = 0;
     if (tabled) {
       table_local = add_hidden_local(c);
-      emit_op(c, OP_ARRAY);
-      emit_u16(c, 0);
+      emit_array(c, 0);
       emit_put_local(c, table_local);
     }
 

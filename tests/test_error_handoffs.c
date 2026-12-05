@@ -127,10 +127,12 @@ static void CheckFunctionAllocationFailure(ant_t *js) {
   js->exception_oom = Ant_Value_Undefined;
   ant_fixed_arena_t objects = ExhaustObjectArena(&js->obj_arena);
   ant_fixed_arena_t wide = ExhaustObjectArena(&js->obj_wide_arena);
+  ant_fixed_arena_t medium = ExhaustObjectArena(&js->obj_medium_arena);
   ant_fixed_arena_t large = ExhaustObjectArena(&js->obj_large_arena);
   ant_value_t result = js_obj_to_func_ex(js, obj, 0);
   js->obj_arena = objects;
   js->obj_wide_arena = wide;
+  js->obj_medium_arena = medium;
   js->obj_large_arena = large;
   assert(is_err(result) && vdata(result) < 2 && Ant_Exception_Peek(js) == result);
   Ant_Exception_Clear(js);
