@@ -11,6 +11,7 @@ libant_tests = [
   'typedarray-from-cleanup',
   'symbol-iterator-isolates',
   'isolate-libraries',
+  'isolate-host-loop',
   'isolate-threads',
   'isolate-teardown',
   'error-handoffs',

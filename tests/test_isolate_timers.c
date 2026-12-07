@@ -3,9 +3,8 @@
 // Timers, microtasks, next ticks and immediates belong to their isolate
 // (js->timers). With one process-wide timer state, the last isolate to start
 // owned every timer callback, and draining one isolate's jobs ran the other's.
-// Each isolate runs its own libuv loop (the first one created owns the
-// default loop), and destroying an isolate must close its timers before
-// that loop can fire them into freed memory.
+// Each isolate runs its own private libuv loop, and destroying an isolate
+// must close its timers before that loop can fire them into freed memory.
 #include "internal.h"
 #include "cfunc.h"
 #include "loop.h"
@@ -73,7 +72,7 @@ int main(void) {
   init_timer_module(b);
 
   // every isolate has its own loop, and the loop leads back to it
-  assert(a->loop == uv_default_loop() && b->loop != a->loop);
+  assert(a->loop != uv_default_loop() && b->loop != uv_default_loop() && b->loop != a->loop);
   assert(Ant_Loop_Isolate(a->loop) == a && Ant_Loop_Isolate(b->loop) == b);
 
   // jobs drain only in their own isolate
