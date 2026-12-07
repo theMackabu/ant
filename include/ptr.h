@@ -21,7 +21,7 @@ static inline void *js_get_native(ant_value_t obj, uint32_t tag) {
   ant_object_sidecar_t *sidecar = ant_object_sidecar(o);
   if (!sidecar) return NULL;
   
-  for (uint8_t i = 0; i < sidecar->native_count; i++)
+  for (uint32_t i = 0; i < sidecar->native_count; i++)
     if (sidecar->native_entries[i].tag == tag) return sidecar->native_entries[i].ptr;
 
   return NULL;
@@ -47,7 +47,7 @@ static inline void js_clear_native(ant_value_t obj, uint32_t tag) {
 
   if (!sidecar) return;
   
-  for (uint8_t i = 0; i < sidecar->native_count; i++) {
+  for (uint32_t i = 0; i < sidecar->native_count; i++) {
     if (sidecar->native_entries[i].tag != tag) continue;
     
     sidecar->native_count--;
@@ -79,7 +79,7 @@ static inline bool js_check_native_tag(ant_value_t obj, uint32_t tag) {
   ant_object_sidecar_t *sidecar = ant_object_sidecar(o);
   if (!sidecar) return false;
   
-  for (uint8_t i = 0; i < sidecar->native_count; i++)
+  for (uint32_t i = 0; i < sidecar->native_count; i++)
     if (sidecar->native_entries[i].tag == tag) return true;
 
   return false;

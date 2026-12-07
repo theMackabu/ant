@@ -134,8 +134,8 @@ typedef struct {
   ant_proto_watch_t *proto_watch;
   ant_shape_roots_t *shape_roots;
   
-  uint8_t native_count;
-  uint8_t native_cap;
+  uint32_t native_count;
+  uint32_t native_cap;
   uint8_t flags;
   uint8_t protector_holder;
 } ant_object_sidecar_t;
