@@ -1867,9 +1867,15 @@ ant_value_t esm_read_file(ant_t *js, const char *path, const char *kind, esm_fil
   FILE *fp = fopen(path, "rb");
   if (!fp) return js_mkerr(js, "Cannot open %s: %s", kind, path);
 
-  fseek(fp, 0, SEEK_END);
+  if (fseek(fp, 0, SEEK_END) != 0) {
+    fclose(fp);
+    return js_mkerr(js, "Cannot seek %s: %s", kind, path);
+  }
   long fsize = ftell(fp);
-  fseek(fp, 0, SEEK_SET);
+  if (fsize < 0 || (uintmax_t)fsize >= SIZE_MAX || fseek(fp, 0, SEEK_SET) != 0) {
+    fclose(fp);
+    return js_mkerr(js, "Cannot determine size of %s: %s", kind, path);
+  }
 
   char *buf = (char *)malloc((size_t)fsize + 1);
   if (!buf) {
@@ -1877,8 +1883,13 @@ ant_value_t esm_read_file(ant_t *js, const char *path, const char *kind, esm_fil
     return js_mkerr(js, "OOM loading %s", kind);
   }
 
-  fread(buf, 1, (size_t)fsize, fp);
+  size_t read = fread(buf, 1, (size_t)fsize, fp);
+  bool failed = read != (size_t)fsize || ferror(fp);
   fclose(fp);
+  if (failed) {
+    free(buf);
+    return js_mkerr(js, "Cannot read %s: %s", kind, path);
+  }
   buf[fsize] = '\0';
 
   out->data = buf;
