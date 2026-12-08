@@ -126,8 +126,9 @@ static ant_t *isolate_init(void *buf, size_t len, const ant_isolate_options_t *o
 
   if (options) {
     js->loop = options->loop;
+    js->cstk.base = options->stack_base;
     js->cstk.limit = options->stack_limit;
-    js_setstackbase(js, options->stack_base);
+    js_cstk_refresh_floor(js);
   }
 
   if (!Ant_Host_Init(js)) return NULL;
