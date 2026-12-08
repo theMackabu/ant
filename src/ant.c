@@ -123,7 +123,13 @@ static ant_t *isolate_init(void *buf, size_t len, const ant_isolate_options_t *o
   js->defaults.net_auto_select_family = true;
   
   if (!isolate_arenas_init(js, options)) return NULL;
-  js->loop = options ? options->loop : NULL;
+
+  if (options) {
+    js->loop = options->loop;
+    js->cstk.limit = options->stack_limit;
+    js_setstackbase(js, options->stack_base);
+  }
+
   if (!Ant_Host_Init(js)) return NULL;
 
   js->young_closure_trigger = GC_CLOSURE_NURSERY_THRESHOLD;

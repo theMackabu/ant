@@ -213,7 +213,12 @@ static int run_in_runtime(ant_t *js, const ant_cli_t *cli, run_plan_t *plan, boo
 
 static int run_runtime(const ant_cli_t *cli, run_plan_t *plan, bool crash_report, ant_watch_t *watch) {
   volatile char stack_base;
-  ant_isolate_options_t options = { .loop = uv_default_loop() };
+  ant_isolate_options_t options = {
+    .loop = uv_default_loop(),
+    .stack_base = (void *)&stack_base,
+    .stack_limit = os_thread_stack_size() * 3 / 4,
+  };
+
   ant_t *js = Ant_Create(&options);
   
   if (!js) {
@@ -221,9 +226,6 @@ static int run_runtime(const ant_cli_t *cli, run_plan_t *plan, bool crash_report
     return EXIT_FAILURE;
   }
 
-  js_setstackbase(js, (void *)&stack_base);
-  js_setstacklimit(js, os_thread_stack_size() * 3 / 4);
-  
   if (cli->jitless) sv_debug_enable(SV_DEBUG_JITLESS);
   if (cli->pending_deprecation) process_set_pending_deprecation(true);
   if (cli->gc_threads >= 0) gc_parallel_set_helpers(cli->gc_threads);

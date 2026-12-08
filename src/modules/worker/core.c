@@ -356,6 +356,8 @@ static void worker_thread_main(void *arg) {
 
   ant_t *js = Ant_Create(&(ant_isolate_options_t){
     .object_arena_bytes = (size_t)(w->limits[WORKER_LIMIT_OLD] * 1024 * 1024),
+    .stack_base = (void *)&stack_base,
+    .stack_limit = (size_t)(w->limits[WORKER_LIMIT_STACK] * 1024 * 1024) * 3 / 4,
   });
 
   if (!js) {
@@ -370,9 +372,6 @@ static void worker_thread_main(void *arg) {
   
   Ant_Net_ListenPolicy_Inherit(js, w->parent);
   uv_loop_configure(js->loop, UV_METRICS_IDLE_TIME);
-  
-  js_setstackbase(js, (void *)&stack_base);
-  js_setstacklimit(js, (size_t)(w->limits[WORKER_LIMIT_STACK] * 1024 * 1024) * 3 / 4);
 
   worker_child_attach(js, w);
   worker_child_boot(js, w);
