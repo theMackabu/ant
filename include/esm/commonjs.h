@@ -6,7 +6,7 @@
 #include <stddef.h>
 
 ant_value_t esm_require_cache(ant_t *js);
-ant_value_t esm_require_cache_lookup(ant_t *js, const char *key);
+ant_value_t esm_require_cache_lookup(ant_t *js, const char *key, size_t len);
 ant_value_t esm_require_cache_store(ant_t *js, const char *key, ant_value_t module);
 ant_value_t esm_require_cached_exports(ant_t *js, ant_value_t cached);
 ant_value_t esm_require_namespace(ant_t *js, ant_value_t exports);

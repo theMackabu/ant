@@ -289,21 +289,27 @@ struct ant_isolate_t {
   struct {
     ant_value_t hooks;
     ant_value_t import_meta;
+    
     struct {
       ant_value_t cache;
       ant_value_t parent;
       ant_value_t main;
       ant_value_t constructor;
       uint64_t generation;
+      
       struct {
         ant_value_t specifier;
         ant_value_t exports;
         bool bare;
       } builtins[CJS_BUILTIN_CACHE_SIZE];
     } cjs;
+    
     ant_esm_state_t *state;
     ant_module_t *module_stack;
     const char *main_path;
+    
+    ant_module_loader_t loader;
+    bool sealed;
   } modules;
 
   struct {

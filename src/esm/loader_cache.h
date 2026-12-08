@@ -31,8 +31,8 @@ struct ant_esm_state {
 
 ant_esm_state_t *esm_state(ant_t *js);
 
-char *esm_resolve_cache_get(ant_t *js, const char *key);
-void esm_resolve_cache_put(ant_t *js, const char *key, const char *resolved_path);
+char *esm_resolve_cache_get(ant_t *js, const char *specifier, const char *base_key, bool prefer_require);
+void esm_resolve_cache_put(ant_t *js, const char *specifier, const char *base_key, bool prefer_require, const char *resolved_path);
 
 bool esm_path_resolve_cache_get(ant_t *js, const char *path, char **resolved_path_out);
 void esm_path_resolve_cache_put(ant_t *js, const char *path, const char *resolved_path);

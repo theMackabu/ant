@@ -8,17 +8,19 @@
  * ./build-embed/embed-example
  */
 
+#include <ant.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "ant.h"
 #include "ant/bootstrap.h"
 #include "ant/cfunc.h"
 #include "ant/errors.h"
 #include "ant/reactor.h"
-#include "ant/silver/call.h"
+
+#include "ant/esm/loader.h"
 #include "ant/silver/vm.h"
+#include "ant/modules/microtasks.h"
 
 #define SEPARATOR "════════════════════════════════════════════════════════════"
 #define SUBSEP    "────────────────────────────────────────────────────────────"
@@ -30,14 +32,16 @@ static void print_header(int num, const char *title) {
 }
 
 static ant_t *create_isolate(void *stack_base) {
-  ant_t *js = Ant_Create(nullptr);
+  ant_isolate_options_t options = {
+    .stack_base = stack_base,
+    .stack_limit = os_thread_stack_size() * 3 / 4,
+  };
+
+  ant_t *js = Ant_Create(&options);
   if (!js) {
     fprintf(stderr, "Failed to create JS runtime\n");
     return NULL;
   }
-
-  js_setstackbase(js, stack_base);
-  js_setstacklimit(js, os_thread_stack_size() * 3 / 4);
 
   static char *default_argv[] = { "embed_example", NULL };
   ant_runtime_init(js, 1, default_argv, NULL);
@@ -465,6 +469,109 @@ static void example_global_this(void) {
   Ant_Destroy(js);
 }
 
+static ant_value_t sandbox_resolve(ant_t *js, const char *specifier, const char *referrer, void *data) {
+  printf("  resolve: '%s' from %s\n", specifier, referrer);
+
+  if (strcmp(specifier, "./math") == 0) return js_mkstr(js, "app:math", 8);
+  if (strcmp(specifier, "node:fs") == 0) return js_mkstr(js, "app:fs", 6);
+  if (strcmp(specifier, "host:config") == 0) return js_mkstr(js, "app:config", 10);
+
+  return Ant_Value_Undefined;
+}
+
+static ant_value_t sandbox_load(ant_t *js, const char *key, void *data) {
+  printf("  load:    %s\n", key);
+
+  if (strcmp(key, "app:math") == 0) {
+    static const char source[] = "export const square = x => x * x;";
+    return js_mkstr(js, source, sizeof(source) - 1);
+  }
+
+  if (strcmp(key, "app:fs") == 0) {
+    static const char source[] =
+      "export function readFileSync() { throw new Error('no filesystem in the sandbox'); }";
+    return js_mkstr(js, source, sizeof(source) - 1);
+  }
+
+  if (strcmp(key, "app:config") == 0) {
+    ant_value_t config = Ant_Object_Create(js);
+    js_set(js, config, "tenant", js_mkstr(js, "acme", 4));
+    js_set(js, config, "limit", Ant_Value_FromNumber(3));
+    return config;
+  }
+
+  return js_mkerr(js, "Cannot load '%s'", key);
+}
+
+static void example_sandboxed_modules(void) {
+  print_header(12, "Sandboxed Modules");
+
+  volatile char stack_base;
+  ant_isolate_options_t options = {
+    .stack_base = (void *)&stack_base,
+    .stack_limit = os_thread_stack_size() * 3 / 4,
+  };
+
+  ant_t *js = Ant_Create(&options);
+  if (!js) return;
+
+  if (!ant_bootstrap_bare(js)) {
+    printf("  Error: bare bootstrap failed\n");
+    Ant_Destroy(js);
+    return;
+  }
+
+  const char *untrusted =
+    "import fs from 'node:fs';"
+    "export const leaked = fs.readFileSync('/etc/passwd', 'utf8');";
+
+  ant_value_t denied = js_esm_eval_module_source(
+    js, "sandbox/untrusted.mjs",
+    untrusted, strlen(untrusted), Ant_Object_CreateBare(js)
+  );
+
+  if (vtype(denied) == kTypeError) {
+    printf("  No loader:   %s\n\n", js_str(js, denied));
+    Ant_Exception_Clear(js);
+  }
+
+  static const ant_module_loader_t loader = {
+    .resolve = sandbox_resolve,
+    .load = sandbox_load,
+  };
+
+  Ant_Module_SetLoader(js, &loader);
+
+  const char *code =
+    "import { square } from './math';"
+    "import config from 'host:config';"
+    "import { readFileSync } from 'node:fs';"
+    "export const area = square(config.limit);"
+    "export const tenant = config.tenant;"
+    "export let fsError;"
+    "try { readFileSync('/etc/passwd'); } catch (e) { fsError = e.message; }"
+    "export let missing = 'pending';"
+    "import('node:child_process').then(() => { missing = 'loaded'; }, e => { missing = e.code; });";
+
+  ant_value_t ns = Ant_Object_CreateBare(js);
+  ant_value_t result = js_esm_eval_module_source(js, "sandbox/main.mjs", code, strlen(code), ns);
+
+  if (vtype(result) == kTypeError) {
+    printf("  Error: %s\n", js_str(js, result));
+    Ant_Destroy(js);
+    return;
+  }
+
+  process_microtasks(js);
+
+  printf("\n  area:        %g\n", Ant_Value_AsNumberUnchecked(js_get(js, ns, "area")));
+  printf("  tenant:      %s\n", js_str(js, js_get(js, ns, "tenant")));
+  printf("  node:fs:     %s\n", js_str(js, js_get(js, ns, "fsError")));
+  printf("  unresolved:  %s\n", js_str(js, js_get(js, ns, "missing")));
+
+  Ant_Destroy(js);
+}
+
 int main(void) {
   printf("\n%s\n", SEPARATOR);
   printf("     Ant JavaScript Engine - Embedding Examples\n");
@@ -481,6 +588,7 @@ int main(void) {
   example_async_event_loop();
   example_console_logging();
   example_global_this();
+  example_sandboxed_modules();
 
   return EXIT_SUCCESS;
 }

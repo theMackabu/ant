@@ -17,6 +17,7 @@ typedef struct esm_package_json_cache_entry {
 
 typedef struct esm_resolve_cache_entry {
   char *key;
+  size_t key_len;
   char *resolved_path;
   UT_hash_handle hh;
 } esm_resolve_cache_entry_t;
@@ -78,37 +79,76 @@ static char *esm_make_pair_cache_key(const char *left, const char *right) {
   return key;
 }
 
-char *esm_resolve_cache_get(ant_t *js, const char *key) {
+typedef struct {
+  char *bytes;
+  size_t len;
+  char inline_bytes[512];
+} resolve_key_t;
+
+static bool ResolveKey_Init(resolve_key_t *key, const char *specifier, const char *base_key, bool prefer_require) {
+  size_t spec_len = strlen(specifier);
+  size_t base_len = strlen(base_key);
+
+  key->len = 1 + spec_len + 1 + base_len;
+  key->bytes = key->len <= sizeof(key->inline_bytes) ? key->inline_bytes : malloc(key->len);
+  if (!key->bytes) return false;
+
+  key->bytes[0] = prefer_require ? 'r' : 'i';
+  memcpy(key->bytes + 1, specifier, spec_len + 1);
+  memcpy(key->bytes + 1 + spec_len + 1, base_key, base_len);
+
+  return true;
+}
+
+static void ResolveKey_Release(resolve_key_t *key) {
+  if (key->bytes != key->inline_bytes) free(key->bytes);
+}
+
+char *esm_resolve_cache_get(ant_t *js, const char *specifier, const char *base_key, bool prefer_require) {
   ant_esm_state_t *st = esm_state(js);
-  if (!st || !key) return NULL;
+  resolve_key_t key;
+  if (!st || !ResolveKey_Init(&key, specifier, base_key, prefer_require)) return NULL;
 
   esm_resolve_cache_entry_t *entry = NULL;
-  HASH_FIND_STR(st->resolve_cache, key, entry);
+  HASH_FIND(hh, st->resolve_cache, key.bytes, key.len, entry);
+  ResolveKey_Release(&key);
+
   return entry ? strdup(entry->resolved_path) : NULL;
 }
 
-void esm_resolve_cache_put(ant_t *js, const char *key, const char *resolved_path) {
-  ant_esm_state_t *st = esm_state(js);
-  if (!st || !key || !resolved_path) return;
+static esm_resolve_cache_entry_t *ResolveEntry_Create(const resolve_key_t *key, const char *resolved_path) {
+  esm_resolve_cache_entry_t *entry = calloc(1, sizeof(*entry));
+  if (!entry) return NULL;
 
-  esm_resolve_cache_entry_t *existing = NULL;
-  HASH_FIND_STR(st->resolve_cache, key, existing);
-  if (existing) return;
-
-  esm_resolve_cache_entry_t *entry = (esm_resolve_cache_entry_t *)calloc(1, sizeof(*entry));
-  if (!entry) return;
-
-  entry->key = strdup(key);
+  entry->key = malloc(key->len);
+  entry->key_len = key->len;
   entry->resolved_path = strdup(resolved_path);
 
-  if (!entry->key || !entry->resolved_path) {
-    free(entry->key);
-    free(entry->resolved_path);
-    free(entry);
-    return;
+  if (entry->key && entry->resolved_path) {
+    memcpy(entry->key, key->bytes, key->len);
+    return entry;
   }
 
-  HASH_ADD_STR(st->resolve_cache, key, entry);
+  free(entry->key);
+  free(entry->resolved_path);
+  free(entry);
+
+  return NULL;
+}
+
+void esm_resolve_cache_put(ant_t *js, const char *specifier, const char *base_key, bool prefer_require, const char *resolved_path) {
+  ant_esm_state_t *st = esm_state(js);
+  resolve_key_t key;
+  if (!st || !ResolveKey_Init(&key, specifier, base_key, prefer_require)) return;
+
+  esm_resolve_cache_entry_t *entry = NULL;
+  HASH_FIND(hh, st->resolve_cache, key.bytes, key.len, entry);
+
+  if (!entry) entry = ResolveEntry_Create(&key, resolved_path);
+  else entry = NULL;
+
+  if (entry) HASH_ADD_KEYPTR(hh, st->resolve_cache, entry->key, entry->key_len, entry);
+  ResolveKey_Release(&key);
 }
 
 bool esm_path_resolve_cache_get(ant_t *js, const char *path, char **resolved_path_out) {

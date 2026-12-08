@@ -19,6 +19,15 @@ typedef struct ant_module_t {
   struct ant_module_t *prev;
 } ant_module_t;
 
+typedef struct ant_module_loader {
+  ant_value_t (*resolve)(ant_t *js, const char *specifier, const char *referrer, void *data);
+  ant_value_t (*load)(ant_t *js, const char *key, void *data);
+  void *data;
+} ant_module_loader_t;
+
+void Ant_Module_SetLoader(ant_t *js, const ant_module_loader_t *loader);
+ant_value_t Ant_Module_ImportBuiltin(ant_t *js, const char *specifier);
+
 void js_esm_cleanup_module_cache(ant_t *js);
 void js_esm_invalidate_files(ant_t *js);
 
