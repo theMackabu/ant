@@ -1,7 +1,7 @@
 import { main as upmMain } from 'upm/src/cli.ts';
 
 import { findProjectDir } from './project.ts';
-import { useDefaultRegistry, useProjectStore } from './registry.ts';
+import { useDefaultRegistry, useProjectStore, useReleaseAge } from './registry.ts';
 import { loadConfig } from './settings.ts';
 import type { PkgConfig } from './settings.ts';
 
@@ -10,14 +10,19 @@ export interface Session {
   dir?: string;
   verbose: boolean;
   projectStore: boolean;
+  projectReleaseAge: boolean;
 }
 
 export async function openSession(dirOption: string | undefined, verbose: boolean): Promise<Session> {
   const settings = loadConfig();
   const dir = await findProjectDir(dirOption);
+  
   useDefaultRegistry(settings);
+  
   const projectStore = useProjectStore(settings, dir);
-  return { settings, dir, verbose, projectStore };
+  const projectReleaseAge = useReleaseAge(dir);
+  
+  return { settings, dir, verbose, projectStore, projectReleaseAge };
 }
 
 export const projectRoot = (session: Session) => session.dir ?? process.cwd();

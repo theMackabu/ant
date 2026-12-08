@@ -21,7 +21,6 @@ function antDir(kind: 'data' | 'cache'): string {
 
 export function useAnt(): void {
   process.env.npm_config_user_agent = `ant/${process.versions.ant}`;
-  process.env.UPM_MIN_RELEASE_AGE ??= '0';
   setProgramName('ant', 'magenta');
   setHome(antDir);
 }

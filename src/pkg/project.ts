@@ -14,6 +14,7 @@ export type Manifest = Record<string, unknown> & {
   optionalDependencies?: Record<string, string>;
   peerDependencies?: Record<string, string>;
   trustedDependencies?: string[];
+  ant?: { minReleaseAge?: unknown };
 };
 
 export const GROUPS = ['dependencies', 'devDependencies', 'optionalDependencies'] as const;

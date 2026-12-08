@@ -79,6 +79,9 @@ ${keys}
   .npmrc: registry, @scope:registry, credentials, save-exact, min-release-age,
   before, min-release-age-exclude[], offline, prefer-offline and hoist are read from
   the project, then ~/.npmrc; npm_config_* variables and flags override them.
+  package.json: "ant": { "minReleaseAge": <days> } in the root sets the project's
+  default release age, under .npmrc; trustedDependencies lists the packages whose
+  lifecycle scripts run.
 
 Paths
   store                ${storeDir(process.env.UPM_STORE)}

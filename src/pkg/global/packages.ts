@@ -16,6 +16,7 @@ function openGlobal(session: Session): string {
   const manifest = path.join(dir, 'package.json');
   if (!fs.existsSync(manifest)) writeJson(manifest, { dependencies: {} });
   if (session.projectStore) delete process.env.UPM_STORE;
+  if (session.projectReleaseAge) process.env.UPM_MIN_RELEASE_AGE = '0';
   return dir;
 }
 
