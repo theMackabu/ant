@@ -370,7 +370,8 @@ int ant_cmd_compile(int argc, char **argv) {
   }
 
   volatile char stack_base;
-  if (!(js = Ant_Create(&(ant_isolate_options_t){ .loop = uv_default_loop() }))) {
+  ant_isolate_options_t options = { .loop = uv_default_loop() };
+  if (!(js = Ant_Create(&options))) {
     crfprintf(stderr, "{error}: failed to allocate runtime\n");
     goto cleanup;
   }

@@ -213,7 +213,8 @@ static int run_in_runtime(ant_t *js, const ant_cli_t *cli, run_plan_t *plan, boo
 
 static int run_runtime(const ant_cli_t *cli, run_plan_t *plan, bool crash_report, ant_watch_t *watch) {
   volatile char stack_base;
-  ant_t *js = Ant_Create(&(ant_isolate_options_t){ .loop = uv_default_loop() });
+  ant_isolate_options_t options = { .loop = uv_default_loop() };
+  ant_t *js = Ant_Create(&options);
   
   if (!js) {
     crfprintf(stderr, msg.ant_allocation_fatal);

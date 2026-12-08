@@ -171,7 +171,8 @@ static int ant_runtime_main(int argc, char *argv[]) {
   ant_t *js;
   volatile char stack_base;
 
-  if (!(js = Ant_Create(&(ant_isolate_options_t){ .loop = uv_default_loop() }))) {
+  ant_isolate_options_t options = { .loop = uv_default_loop() };
+  if (!(js = Ant_Create(&options))) {
     fprintf(stderr, "ant-runtime: failed to allocate runtime\n");
     free(proc_argv);
     ant_bundle_close(&bundle);
