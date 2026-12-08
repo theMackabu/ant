@@ -21,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <uv.h>
 #include <yyjson.h>
 
 #ifndef _WIN32
@@ -369,7 +370,7 @@ int ant_cmd_compile(int argc, char **argv) {
   }
 
   volatile char stack_base;
-  if (!(js = Ant_Create(nullptr))) {
+  if (!(js = Ant_Create(&(ant_isolate_options_t){ .loop = uv_default_loop() }))) {
     crfprintf(stderr, "{error}: failed to allocate runtime\n");
     goto cleanup;
   }

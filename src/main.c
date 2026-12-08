@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <uv.h>
 #include <crprintf.h>
 
 #include "ant.h"
@@ -212,7 +213,7 @@ static int run_in_runtime(ant_t *js, const ant_cli_t *cli, run_plan_t *plan, boo
 
 static int run_runtime(const ant_cli_t *cli, run_plan_t *plan, bool crash_report, ant_watch_t *watch) {
   volatile char stack_base;
-  ant_t *js = Ant_Create(nullptr);
+  ant_t *js = Ant_Create(&(ant_isolate_options_t){ .loop = uv_default_loop() });
   
   if (!js) {
     crfprintf(stderr, msg.ant_allocation_fatal);

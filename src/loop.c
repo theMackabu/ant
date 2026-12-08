@@ -4,13 +4,21 @@
 #include "isolate.h"
 
 bool Ant_Loop_Init(ant_t *js) {
-  uv_loop_t *loop = malloc(sizeof(*loop));
-  if (!loop || uv_loop_init(loop) != 0) {
-    free(loop);
-    return false;
+  if (js->loop) {
+    if (js->loop->data) {
+      js->loop = NULL;
+      return false;
+    }
+  } else {
+    uv_loop_t *loop = malloc(sizeof(*loop));
+    if (!loop || uv_loop_init(loop) != 0) {
+      free(loop);
+      return false;
+    }
+    js->loop = loop;
+    js->owns_loop = true;
   }
-  js->loop = loop;
-  js->owns_loop = true;
+
   js->loop->data = js;
   return true;
 }
