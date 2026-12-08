@@ -13,7 +13,7 @@ Usage
   ant add <spec>... [-D | -O] [-E] [-g] [-w <workspace>]    (also a)
   ant remove <name>... [-g] [-w <workspace>]    (also rm)
   ant update [<name>...]    (also up)
-  ant run [<script> [args...]]
+  ant run [-w <workspace>... | --workspaces] [--if-present] [<script> [args...]]
   ant <script> [args...]
   ant x [--ant] [-p <spec>...] <command> [args...]    (also exec)
   ant x [-p <spec>...] -c '<command line>'
@@ -45,23 +45,40 @@ Options
   --ant                x: run the command's node scripts with ant
   -p, --package <spec> x: install a package for the command (repeatable)
   -c, --call <line>    x: run a shell line with -p packages on PATH
+  --dir <path>         project directory (default: nearest package.json or workspace
+                       root; also -C, --prefix)
   --frozen-lockfile    install: fail if ant.lock is missing or stale
   --production         skip dev-only packages
   --verify             install: check file contents, links, bins and peers
+  --ignore-scripts     install: skip the lifecycle scripts of trusted packages
+  --min-release-age <days>
+                       pick only versions published at least this long ago
+                       (default 0: off)
+  --min-release-age-exclude <name|glob>
+                       exempt from the release age (repeatable)
+  --before <date>      pick only versions published before this date
   --offline            never use the network
   --prefer-offline     pick from kept registry documents without checking for newer ones
   --registry <url>     override the registry
   --store <dir>        package store directory
   -w, --workspace <name|path>
                        add, remove, run: select workspaces (repeatable)
+  --workspaces         run: select all workspaces
+  --include-workspace-root
+                       run --workspaces: run the root first
+  --if-present         run: skip a missing script, or workspaces missing it
   --json               print JSON
-  -s, --silent         no progress, run banner or install summary
+  -s, --silent         no progress, run banner or install summary (also -q)
+  --no-progress        no progress bar (drawn on a terminal, not in CI)
   --verbose            print debug messages
   -h, --help           show help
 
 Config
 ${keys}
   File: ${configPath()}
+  .npmrc: registry, @scope:registry, credentials, save-exact, min-release-age,
+  before, min-release-age-exclude[], offline, prefer-offline and hoist are read from
+  the project, then ~/.npmrc; npm_config_* variables and flags override them.
 
 Paths
   store                ${storeDir(process.env.UPM_STORE)}

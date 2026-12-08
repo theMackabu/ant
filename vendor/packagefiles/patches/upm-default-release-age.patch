@@ -1,0 +1,13 @@
+diff --git a/src/config.ts b/src/config.ts
+--- a/src/config.ts
++++ b/src/config.ts
+@@ -163,7 +163,8 @@
+  * and a higher layer beats a lower one either way. `min-release-age=0` turns it off.
+  */
+ function cutoff(layers: Record<string, string>[]): number | undefined {
+-  let before: number | undefined = Date.now() - MIN_RELEASE_AGE * DAY;
++  const age = Number(globalThis.process?.env?.UPM_MIN_RELEASE_AGE ?? MIN_RELEASE_AGE);
++  let before: number | undefined = age > 0 ? Date.now() - age * DAY : undefined;
+   for (const layer of layers) {
+     if (layer.before) {
+       before = Date.parse(layer.before);
