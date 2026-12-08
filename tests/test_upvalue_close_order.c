@@ -59,6 +59,8 @@ static void rebasing(void) {
 }
 
 static void activation_order(void) {
+  ant_t *js = Ant_Create(nullptr);
+  assert(js);
   ant_value_t slots[64] = {0};
   ant_value_t saved[2] = {0};
   sv_frame_t frames[4] = {0};
@@ -68,7 +70,7 @@ static void activation_order(void) {
   sv_upvalue_t a = {.location = saved};
   sv_upvalue_t b = {.location = saved + 1, .next = &a};
   sv_vm_t vm = {
-    .stack = slots + 16, .stack_size = 32, .sp = 3,
+    .js = js, .stack = slots + 16, .stack_size = 32, .sp = 3,
     .frames = frames, .max_frames = 4, .fp = 0, .open_upvalues = &native
   };
   sv_activation_t act = {
@@ -94,6 +96,7 @@ static void activation_order(void) {
   assert(native.next == &outer && outer.location == slots + 17);
   assert(a.location == &a.closed && b.location == &b.closed);
   free(captured);
+  Ant_Destroy(js);
 }
 
 static void close_barrier(void) {
