@@ -5,11 +5,13 @@ test_c_args = ['-UNDEBUG']
 libant_tests = [
   'keyed-store-policy',
   'json-layout-cache',
+  'native-sidecar-capacity',
   'array-dense-length',
   'array-shared-elements',
   'typedarray-from-cleanup',
   'symbol-iterator-isolates',
   'isolate-libraries',
+  'isolate-host-loop',
   'isolate-threads',
   'isolate-teardown',
   'error-handoffs',
@@ -55,7 +57,7 @@ libant_tests = [
 ]
 
 if host_machine.system() != 'windows'
-  libant_tests += ['download']
+  libant_tests += ['download', 'esm-file-reader']
 endif
 
 libant_test_timeouts = {

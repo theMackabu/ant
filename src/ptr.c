@@ -11,6 +11,7 @@ void js_set_native_slow(ant_object_t *o, void *ptr, uint32_t tag) {
   }
 
   if (sidecar->native_count >= sidecar->native_cap) {
+    if (sidecar->native_cap > UINT8_MAX / 2) return;
     uint8_t next_cap = sidecar->native_cap ? (uint8_t)(sidecar->native_cap * 2) : 2;
     ant_native_entry_t *next = realloc(sidecar->native_entries, next_cap * sizeof(*next));
     

@@ -107,7 +107,9 @@ function linkInputs(buildRoot, target) {
     const arg = params[i];
     if (arg === '-framework') {
       system.push(arg, params[++i]);
-    } else if (arg.startsWith('-l') || arg.startsWith('-L') || arg === '-pthread' || arg === '-no-pie') {
+    } else if (arg.startsWith('-l') || arg.startsWith('-L') || arg.startsWith('-fsanitize=') || arg === '-pthread' || arg === '-no-pie') {
+      system.push(arg);
+    } else if (path.isAbsolute(arg) && /\.(so(?:\.\d+)*|dylib)$/.test(arg)) {
       system.push(arg);
     } else if (ARCHIVE_SUFFIXES.some(s => arg.endsWith(s))) {
       const resolved = realpath(path.resolve(buildRoot, arg));

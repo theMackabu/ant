@@ -121,14 +121,16 @@ static void own_thread_main(void *arg) {
   ant_guest_t *g = arg;
   volatile char stack_base;
 
-  ant_t *child = Ant_Create(&(ant_isolate_options_t){ .object_arena_bytes = g->arena_bytes });
+  ant_t *child = Ant_Create(&(ant_isolate_options_t){
+    .object_arena_bytes = g->arena_bytes,
+    .stack_base = (void *)&stack_base,
+    .stack_limit = GUEST_STACK_BYTES * 3 / 4,
+  });
   bool ok = child != NULL;
 
   if (ok) {
     child->interrupts_armed = true;
     Ant_Net_ListenPolicy_Inherit(child, g->host);
-    js_setstackbase(child, (void *)&stack_base);
-    js_setstacklimit(child, GUEST_STACK_BYTES * 3 / 4);
     ok = guest_child_boot(g, child) && uv_async_init(child->loop, &g->child_async, own_child_wake) == 0;
   }
 

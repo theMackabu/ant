@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <signal.h>
+#include <uv.h>
 #include <crprintf.h>
 
 #include "ant.h"
@@ -170,15 +171,18 @@ static int ant_runtime_main(int argc, char *argv[]) {
   ant_t *js;
   volatile char stack_base;
 
-  if (!(js = Ant_Create(nullptr))) {
+  ant_isolate_options_t options = {
+    .loop = uv_default_loop(),
+    .stack_base = (void *)&stack_base,
+    .stack_limit = os_thread_stack_size() * 3 / 4,
+  };
+
+  if (!(js = Ant_Create(&options))) {
     fprintf(stderr, "ant-runtime: failed to allocate runtime\n");
     free(proc_argv);
     ant_bundle_close(&bundle);
     return EXIT_FAILURE;
   }
-
-  js_setstackbase(js, (void *)&stack_base);
-  js_setstacklimit(js, os_thread_stack_size() * 3 / 4);
 
   ant_runtime_init(js, proc_argc, proc_argv, NULL);
   ant_bootstrap_modules(js);
