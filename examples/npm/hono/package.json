@@ -2,6 +2,7 @@
   "type": "module",
   "main": "src/index.ts",
   "dependencies": {
-    "hono": "^4.12.9"
+    "@hono/ant": "^1.0.0",
+    "hono": "5.0.0"
   }
 }
