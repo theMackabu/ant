@@ -11,7 +11,8 @@ const nativeTests = new Map([
   ['tests/test_string_ascii_scan.c', 'string-ascii-scan'],
   ['tests/test_keyed_store_policy.c', 'keyed-store-policy'],
   ['tests/test_json_layout_cache.c', 'json-layout-cache'],
-  ['tests/test_array_dense_length.c', 'array-dense-length']
+  ['tests/test_array_dense_length.c', 'array-dense-length'],
+  ['tests/test_embed.c', 'embed']
 ]);
 
 function parseArgs(argv) {
@@ -180,6 +181,21 @@ function main() {
         recommendations,
         'cd packages/wasm && npm pack --dry-run',
         'the npm package contents should stay self-contained'
+      );
+    }
+
+    if (
+      filePath === 'include/embed.h' ||
+      filePath === 'src/embed.c' ||
+      filePath === 'meson/embed.mjs' ||
+      filePath.startsWith('examples/embed/') ||
+      filePath.startsWith('packages/embedding/')
+    ) {
+      addRecommendation(recommendations, 'meson test -C build embed --print-errorlogs', 'the embedding ABI or its packaging changed');
+      addRecommendation(
+        recommendations,
+        'meson compile -C build-embed embed embed-check-rust embed-check-zig embed-check-cxx',
+        'the language packages should build and pass against a fresh libant'
       );
     }
 

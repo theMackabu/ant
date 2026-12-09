@@ -18,6 +18,7 @@ typedef struct ant_esm_state      ant_esm_state_t;
 typedef struct ant_regex_state    ant_regex_state_t;
 typedef struct ant_string_builder ant_string_builder_t;
 typedef struct ant_promise_state  ant_promise_state_t;
+typedef struct ant_embed_state    ant_embed_state_t;
 
 typedef struct iterator        iterator_t;
 typedef struct coroutine       coroutine_t;

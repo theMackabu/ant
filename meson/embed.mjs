@@ -124,9 +124,9 @@ function compileSection(target) {
   return target.target_sources.find(s => s.language === 'c');
 }
 
-function definedSymbols(nm, archive) {
+function definedSymbols(nm, archive, partial = false) {
   const result = capture([nm, '-g', '-P', '--defined-only', archive]);
-  if (result.error || result.status !== 0) return null;
+  if (result.error || (result.status !== 0 && !partial)) return null;
   const symbols = new Set();
   for (const line of result.stdout.split('\n')) {
     const fields = line.trim().split(/\s+/);
@@ -225,6 +225,85 @@ function writePc(file, version, defines, systemLibs) {
   );
 }
 
+const RUST_RUNTIME_SYMBOLS = ['rust_eh_personality'];
+
+function isolateRustRuntime(nm, objcopy, archive, scratch) {
+  const symbols = definedSymbols(nm, archive, true);
+  if (symbols === null) return archive;
+  const renames = [];
+  for (const name of RUST_RUNTIME_SYMBOLS) {
+    for (const prefix of ['', '_']) {
+      if (symbols.has(prefix + name)) renames.push('--redefine-sym', `${prefix}${name}=${prefix}ant_${name}`);
+    }
+  }
+  if (renames.length === 0) return archive;
+  if (!objcopy) fail(`${path.basename(archive)} defines ${RUST_RUNTIME_SYMBOLS.join(', ')} and no objcopy was found to rename it`);
+  const isolated = path.join(scratch, 'isolated-' + path.basename(archive));
+  run([objcopy, ...renames, archive, isolated]);
+  return isolated;
+}
+
+function linkFields(systemLibs) {
+  const fields = { libs: [], frameworks: [], search: [], args: [] };
+  for (let i = 0; i < systemLibs.length; i++) {
+    const arg = systemLibs[i];
+    if (arg === '-framework') fields.frameworks.push(systemLibs[++i]);
+    else if (arg.startsWith('-l')) fields.libs.push(arg.slice(2));
+    else if (arg.startsWith('-L')) fields.search.push(arg.slice(2));
+    else fields.args.push(arg);
+  }
+  return fields;
+}
+
+function writeManifest(file, args, archiveName, defines, systemLibs) {
+  const manifest = {
+    version: args.version,
+    archive: `lib/${archiveName}`,
+    include: 'include',
+    defines: defines.map(d => d.slice(2)),
+    cxx_runtime: args['cxx-runtime'] ?? '',
+    target: { system: args.system ?? '', cpu: args.cpu ?? '', deployment: args.deployment ?? '' },
+    link: linkFields(systemLibs),
+  };
+  fs.writeFileSync(file, JSON.stringify(manifest, null, 2) + '\n');
+  return manifest;
+}
+
+function cmakeList(items) {
+  return '"' + items.map(item => item.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll(';', '\\;')).join(';') + '"';
+}
+
+function writeCmake(file, manifest) {
+  const link = manifest.link;
+  const libraries = [
+    ...link.search.map(dir => `-L${dir}`),
+    ...link.libs.map(lib => `-l${lib}`),
+    ...link.frameworks.map(name => `-framework ${name}`),
+    ...link.args,
+  ];
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(
+    file,
+    'get_filename_component(ANT_PREFIX "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)\n' +
+      `set(ANT_VERSION "${manifest.version}")\n` +
+      `set(ANT_DEPLOYMENT_TARGET "${manifest.target.deployment}")\n\n` +
+      'if(NOT TARGET ant::ant)\n' +
+      '  add_library(ant::ant STATIC IMPORTED GLOBAL)\n' +
+      '  set_target_properties(ant::ant PROPERTIES\n' +
+      `    IMPORTED_LOCATION "\${ANT_PREFIX}/${manifest.archive}"\n` +
+      '    IMPORTED_LINK_INTERFACE_LANGUAGES "C;CXX"\n' +
+      `    INTERFACE_INCLUDE_DIRECTORIES "\${ANT_PREFIX}/${manifest.include}"\n` +
+      `    INTERFACE_COMPILE_DEFINITIONS ${cmakeList(manifest.defines)}\n` +
+      `    INTERFACE_LINK_LIBRARIES ${cmakeList(libraries)}\n` +
+      '  )\n' +
+      '  if(APPLE AND ANT_DEPLOYMENT_TARGET AND (NOT CMAKE_OSX_DEPLOYMENT_TARGET OR CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS ANT_DEPLOYMENT_TARGET))\n' +
+      '    set_property(TARGET ant::ant APPEND PROPERTY INTERFACE_COMPILE_OPTIONS "-mmacosx-version-min=${ANT_DEPLOYMENT_TARGET}")\n' +
+      '    set_property(TARGET ant::ant APPEND PROPERTY INTERFACE_LINK_OPTIONS "-mmacosx-version-min=${ANT_DEPLOYMENT_TARGET}")\n' +
+      '  endif()\n' +
+      'endif()\n',
+  );
+}
+
 function bundle(args) {
   const buildRoot = realpath(args['build-root']);
   const sourceRoot = realpath(args['source-root']);
@@ -244,7 +323,8 @@ function bundle(args) {
   const tmp = fs.mkdtempSync(path.join(out, 'tmp'));
   try {
     const staged = path.join(tmp, archiveName);
-    mergeArchives(args['archiver-style'], args.archiver, staged, archives);
+    const isolated = archives.map(archive => isolateRustRuntime(args.nm, args.objcopy, archive, tmp));
+    mergeArchives(args['archiver-style'], args.archiver, staged, isolated);
     fs.renameSync(staged, path.join(out, 'lib', archiveName));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -278,6 +358,8 @@ function bundle(args) {
   const used = new Set(text.join('\n').match(/\b\w+\b/g));
   const defines = section.parameters.filter(p => p.startsWith('-D') && p !== '-DNDEBUG' && used.has(p.slice(2).split('=', 1)[0]));
   writePc(path.join(out, 'lib', 'pkgconfig', 'libant.pc'), args.version, defines, systemLibs);
+  const manifest = writeManifest(path.join(out, 'lib', 'libant.json'), args, archiveName, defines, systemLibs);
+  writeCmake(path.join(out, 'lib', 'cmake', 'ant', 'AntConfig.cmake'), manifest);
 }
 
 function pcFields(file) {
@@ -305,12 +387,50 @@ function example(args) {
   fs.rmSync(obj);
 }
 
+const BINDINGS = {
+  rust(args, env, check) {
+    const manifest = path.join(args.package, 'Cargo.toml');
+    const base = [args.tool, 'build', '--manifest-path', manifest, '--target-dir', args.work];
+    run([...base, '--package', 'ant', '--example', 'embed'], { env });
+    if (check) run([args.tool, 'test', '--manifest-path', manifest, '--target-dir', args.work], { env });
+    return path.join(args.work, 'debug', 'examples', 'embed');
+  },
+  zig(args, env, check) {
+    const prefix = path.join(args.work, 'out');
+    const base = [args.tool, 'build', '--build-file', path.join(args.package, 'build.zig'), `-Dant-embed=${args.dist}`];
+    const dirs = ['--prefix', prefix, '--cache-dir', path.join(args.work, 'cache')];
+    run([...base, ...dirs, 'install', ...(check ? ['test'] : [])], { env, cwd: args.package });
+    return path.join(prefix, 'bin', 'ant-zig-example');
+  },
+  cxx(args, env, check) {
+    const configure = [args.tool, '-S', args.package, '-B', args.work, `-DANT_EMBED_DIR=${args.dist}`, '-DCMAKE_BUILD_TYPE=Release'];
+    if (args.cxx?.length) configure.push(`-DCMAKE_CXX_COMPILER=${args.cxx[0]}`);
+    if (args.generator) configure.push('-G', args.generator);
+    run(configure, { env });
+    run([args.tool, '--build', args.work], { env });
+    if (check) run([path.join(path.dirname(args.tool), 'ctest'), '--test-dir', args.work, '--output-on-failure'], { env });
+    return path.join(args.work, 'ant-cxx-example');
+  },
+};
+
+function binding(args) {
+  const build = BINDINGS[args.lang];
+  if (!build) fail(`unknown binding ${args.lang}`);
+  const dist = realpath(args.dist);
+  const env = { ...process.env, ANT_EMBED_DIR: dist };
+  fs.mkdirSync(args.work, { recursive: true });
+  const built = build({ ...args, dist, package: realpath(args.package), work: path.resolve(args.work) }, env, args.check);
+  const suffix = isFile(built) ? '' : '.exe';
+  if (args.out) fs.copyFileSync(built + suffix, args.out);
+}
+
 const COMMANDS = {
   bundle: {
     run: bundle,
     required: ['build-root', 'source-root', 'exe', 'lib', 'nm', 'archiver', 'archiver-style', 'version', 'out'],
   },
   example: { run: example, required: ['dist', 'source', 'out', 'cc', 'cxx'] },
+  binding: { run: binding, required: ['lang', 'dist', 'package', 'work', 'tool'] },
 };
 
 const { values, positionals } = parseArgs({
@@ -321,6 +441,11 @@ const { values, positionals } = parseArgs({
     exe: { type: 'string' },
     lib: { type: 'string' },
     nm: { type: 'string' },
+    objcopy: { type: 'string' },
+    'cxx-runtime': { type: 'string' },
+    system: { type: 'string' },
+    cpu: { type: 'string' },
+    deployment: { type: 'string' },
     archiver: { type: 'string' },
     'archiver-style': { type: 'string' },
     version: { type: 'string' },
@@ -329,12 +454,18 @@ const { values, positionals } = parseArgs({
     source: { type: 'string' },
     cc: { type: 'string', multiple: true },
     cxx: { type: 'string', multiple: true },
+    lang: { type: 'string' },
+    package: { type: 'string' },
+    work: { type: 'string' },
+    tool: { type: 'string' },
+    generator: { type: 'string' },
+    check: { type: 'boolean', default: false },
     extra: { type: 'string', multiple: true, default: [] },
   },
 });
 
 const command = COMMANDS[positionals[0]];
-if (!command || positionals.length !== 1) fail('usage: embed.mjs <bundle|example> [options]');
+if (!command || positionals.length !== 1) fail('usage: embed.mjs <bundle|example|binding> [options]');
 for (const name of command.required) if (values[name] === undefined) fail(`--${name} is required`);
 if (command.run === bundle && !['libtool', 'mri', 'lib'].includes(values['archiver-style'])) {
   fail(`unknown archiver style ${values['archiver-style']}`);

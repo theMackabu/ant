@@ -1,0 +1,589 @@
+#include "embed.h"
+
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int finalized = 0;
+static const char external_tag = 0;
+
+static ant_value_t Eval(ant_t *js, const char *source) {
+  ant_value_t out = Ant_Embed_Undefined();
+  bool ok = Ant_Embed_Eval(js, source, strlen(source), &out);
+  if (!ok) {
+    ant_value_t text = Ant_Embed_Undefined();
+    Ant_Embed_ToString(js, out, &text);
+    fprintf(stderr, "eval failed: %s\n  %s\n", Ant_Embed_StringData(js, text, NULL), source);
+  }
+  assert(ok);
+  return out;
+}
+
+static ant_value_t Get(ant_t *js, ant_value_t object, const char *key) {
+  ant_value_t out = Ant_Embed_Undefined();
+  assert(Ant_Embed_Get(js, object, key, strlen(key), &out));
+  return out;
+}
+
+static void Set(ant_t *js, ant_value_t object, const char *key, ant_value_t value) {
+  assert(Ant_Embed_Set(js, object, key, strlen(key), value, NULL));
+}
+
+static ant_value_t String(ant_t *js, const char *text) {
+  return Ant_Embed_CreateString(js, text, strlen(text));
+}
+
+static bool StringIs(ant_t *js, ant_value_t value, const char *expected) {
+  size_t len = 0;
+  const char *data = Ant_Embed_StringData(js, value, &len);
+  return data && len == strlen(expected) && memcmp(data, expected, len) == 0;
+}
+
+static void CountFinalize(void *data) {
+  *(int *)data += 1;
+}
+
+static bool Add(ant_t *js, const ant_embed_call_t *call, ant_value_t *result) {
+  if (call->nargs < 2) {
+    static const char message[] = "add expects two numbers";
+    *result = Ant_Embed_CreateError(js, ANT_EMBED_ERROR_TYPE, message, sizeof(message) - 1);
+    return false;
+  }
+
+  double bias = call->data ? (double)*(int *)call->data : 0;
+  *result = Ant_Embed_FromNumber(Ant_Embed_AsNumber(call->args[0]) + Ant_Embed_AsNumber(call->args[1]) + bias);
+  return true;
+}
+
+static bool ReadThis(ant_t *js, const ant_embed_call_t *call, ant_value_t *result) {
+  return Ant_Embed_Get(js, call->this_value, "name", 4, result);
+}
+
+static bool Point(ant_t *js, const ant_embed_call_t *call, ant_value_t *result) {
+  assert(Ant_Embed_TypeOf(call->new_target) == ANT_EMBED_TYPE_FUNCTION);
+  Set(js, call->this_value, "x", call->args[0]);
+  *result = Ant_Embed_Undefined();
+  return true;
+}
+
+static void TestValues(ant_t *js) {
+  assert(Ant_Embed_Version()[0] != '\0');
+
+  ant_value_t number = Eval(js, "1 + 2 * 3");
+  assert(Ant_Embed_TypeOf(number) == ANT_EMBED_TYPE_NUMBER);
+  assert(Ant_Embed_AsNumber(number) == 7);
+  assert(isnan(Ant_Embed_AsNumber(Ant_Embed_Undefined())));
+
+  assert(Ant_Embed_TypeOf(Ant_Embed_Undefined()) == ANT_EMBED_TYPE_UNDEFINED);
+  assert(Ant_Embed_TypeOf(Ant_Embed_Null()) == ANT_EMBED_TYPE_NULL);
+  assert(Ant_Embed_TypeOf(Ant_Embed_FromBoolean(true)) == ANT_EMBED_TYPE_BOOLEAN);
+  assert(Ant_Embed_TypeOf(Eval(js, "10n")) == ANT_EMBED_TYPE_BIGINT);
+  assert(Ant_Embed_TypeOf(Eval(js, "Symbol('s')")) == ANT_EMBED_TYPE_SYMBOL);
+  assert(Ant_Embed_TypeOf(Eval(js, "({})")) == ANT_EMBED_TYPE_OBJECT);
+  assert(Ant_Embed_TypeOf(Eval(js, "new Map()")) == ANT_EMBED_TYPE_OBJECT);
+  assert(Ant_Embed_TypeOf(Eval(js, "(() => 1)")) == ANT_EMBED_TYPE_FUNCTION);
+  assert(Ant_Embed_TypeOf(Eval(js, "Math.max")) == ANT_EMBED_TYPE_FUNCTION);
+  assert(Ant_Embed_TypeOf(Eval(js, "class A {}; A")) == ANT_EMBED_TYPE_FUNCTION);
+
+  assert(Ant_Embed_IsArray(Eval(js, "[1, 2]")));
+  assert(!Ant_Embed_IsArray(Eval(js, "({ length: 2 })")));
+  assert(Ant_Embed_IsPromise(Eval(js, "Promise.resolve(1)")));
+  assert(Ant_Embed_IsError(Eval(js, "new RangeError('x')")));
+  assert(!Ant_Embed_IsError(Eval(js, "({ message: 'x' })")));
+
+  assert(Ant_Embed_ToBoolean(js, Eval(js, "'x'")));
+  assert(!Ant_Embed_ToBoolean(js, Eval(js, "''")));
+  assert(Ant_Embed_StrictEquals(js, String(js, "ab"), Eval(js, "'a' + 'b'")));
+  assert(!Ant_Embed_StrictEquals(js, Ant_Embed_FromNumber(1), String(js, "1")));
+
+  ant_value_t text = String(js, "h\xc3\xa9llo");
+  assert(Ant_Embed_TypeOf(text) == ANT_EMBED_TYPE_STRING);
+  assert(StringIs(js, text, "h\xc3\xa9llo"));
+  assert(Ant_Embed_AsNumber(Get(js, text, "length")) == 5);
+  assert(Ant_Embed_StringData(js, number, NULL) == NULL);
+
+  double converted = 0;
+  assert(Ant_Embed_ToNumber(js, String(js, "42"), &converted, NULL));
+  assert(converted == 42);
+
+  ant_value_t thrown = Ant_Embed_Undefined();
+  assert(!Ant_Embed_ToNumber(js, Eval(js, "Symbol()"), &converted, &thrown));
+  assert(Ant_Embed_IsError(thrown));
+
+  ant_value_t rendered = Ant_Embed_Undefined();
+  assert(Ant_Embed_ToString(js, Eval(js, "[1, [2, 3]]"), &rendered));
+  assert(StringIs(js, rendered, "1,2,3"));
+}
+
+static void TestErrors(ant_t *js) {
+  ant_value_t thrown = Ant_Embed_Undefined();
+
+  assert(!Ant_Embed_Eval(js, "let x = {", 9, &thrown));
+  assert(Ant_Embed_IsError(thrown));
+  assert(StringIs(js, Get(js, thrown, "name"), "SyntaxError"));
+
+  assert(!Ant_Embed_Eval(js, "missing + 1", 11, &thrown));
+  assert(StringIs(js, Get(js, thrown, "name"), "ReferenceError"));
+
+  assert(!Ant_Embed_Eval(js, "throw 42", 8, &thrown));
+  assert(Ant_Embed_AsNumber(thrown) == 42);
+
+  assert(!Ant_Embed_Eval(js, "throw { code: 'E_HOST' }", 24, &thrown));
+  assert(StringIs(js, Get(js, thrown, "code"), "E_HOST"));
+
+  assert(Ant_Embed_AsNumber(Eval(js, "2 + 2")) == 4);
+
+  ant_value_t getter = Eval(js, "({ get boom() { throw new Error('getter failed') } })");
+  assert(!Ant_Embed_Get(js, getter, "boom", 4, &thrown));
+  assert(StringIs(js, Get(js, thrown, "message"), "getter failed"));
+
+  ant_value_t frozen = Eval(js, "'use strict'; Object.freeze({ a: 1 })");
+  ant_value_t setter = Eval(js, "({ set boom(v) { throw new TypeError('setter failed') } })");
+  assert(!Ant_Embed_Set(js, setter, "boom", 4, Ant_Embed_Null(), &thrown));
+  assert(StringIs(js, Get(js, thrown, "message"), "setter failed"));
+  assert(Ant_Embed_AsNumber(Get(js, frozen, "a")) == 1);
+
+  ant_value_t error = Ant_Embed_CreateError(js, ANT_EMBED_ERROR_RANGE, "out of range", 12);
+  assert(Ant_Embed_IsError(error));
+  assert(StringIs(js, Get(js, error, "name"), "RangeError"));
+  assert(StringIs(js, Get(js, error, "message"), "out of range"));
+
+  assert(!Ant_Embed_Get(js, Ant_Embed_Null(), "x", 1, &thrown));
+  assert(StringIs(js, Get(js, thrown, "message"), "Cannot read properties of null"));
+  assert(!Ant_Embed_GetIndex(js, Ant_Embed_Undefined(), 0, &thrown));
+  assert(Ant_Embed_IsError(thrown));
+  assert(!Ant_Embed_Set(js, Ant_Embed_Undefined(), "x", 1, Ant_Embed_Null(), &thrown));
+  assert(StringIs(js, Get(js, thrown, "message"), "Cannot set properties of undefined"));
+  assert(!Ant_Embed_Has(js, Ant_Embed_Null(), "x", 1, &thrown));
+  assert(Ant_Embed_IsError(thrown));
+  assert(!Ant_Embed_Keys(js, Ant_Embed_Null(), &thrown));
+  assert(Ant_Embed_IsError(thrown));
+  assert(Ant_Embed_AsNumber(Get(js, Eval(js, "'abc'"), "length")) == 3);
+
+  assert(!Ant_Embed_Call(js, Ant_Embed_FromNumber(1), Ant_Embed_Undefined(), NULL, 0, &thrown));
+  assert(Ant_Embed_IsError(thrown));
+  assert(!Ant_Embed_Construct(js, Eval(js, "(() => 1)"), NULL, 0, &thrown));
+  assert(Ant_Embed_IsError(thrown));
+}
+
+static void TestObjects(ant_t *js) {
+  ant_value_t object = Ant_Embed_CreateObject(js);
+  ant_value_t found = Ant_Embed_Undefined();
+
+  Set(js, object, "name", String(js, "ant"));
+  Set(js, object, "count", Ant_Embed_FromNumber(3));
+  assert(StringIs(js, Get(js, object, "name"), "ant"));
+  assert(Ant_Embed_TypeOf(Get(js, object, "missing")) == ANT_EMBED_TYPE_UNDEFINED);
+  assert(Ant_Embed_TypeOf(Get(js, object, "toString")) == ANT_EMBED_TYPE_FUNCTION);
+
+  assert(Ant_Embed_Has(js, object, "count", 5, &found) && Ant_Embed_ToBoolean(js, found));
+  assert(Ant_Embed_Has(js, object, "missing", 7, &found) && !Ant_Embed_ToBoolean(js, found));
+  assert(Ant_Embed_Delete(js, object, "count", 5, &found) && Ant_Embed_ToBoolean(js, found));
+  assert(Ant_Embed_Has(js, object, "count", 5, &found) && !Ant_Embed_ToBoolean(js, found));
+
+  ant_value_t symbol = Eval(js, "Symbol.for('embed')");
+  assert(Ant_Embed_SetValue(js, object, symbol, Ant_Embed_FromNumber(9), NULL));
+  assert(Ant_Embed_GetValue(js, object, symbol, &found) && Ant_Embed_AsNumber(found) == 9);
+  assert(Ant_Embed_GetValue(js, object, String(js, "name"), &found) && StringIs(js, found, "ant"));
+
+  Set(js, object, "second", Ant_Embed_Null());
+  ant_value_t keys = Ant_Embed_Undefined();
+  assert(Ant_Embed_Keys(js, object, &keys));
+  assert(Ant_Embed_ArrayLength(js, keys) == 2);
+  assert(Ant_Embed_GetIndex(js, keys, 0, &found) && StringIs(js, found, "name"));
+  assert(Ant_Embed_GetIndex(js, keys, 1, &found) && StringIs(js, found, "second"));
+
+  ant_value_t array = Ant_Embed_CreateArray(js);
+  for (int i = 0; i < 4; i++) Ant_Embed_ArrayPush(js, array, Ant_Embed_FromNumber(i * 10));
+  assert(Ant_Embed_ArrayLength(js, array) == 4);
+  assert(Ant_Embed_GetIndex(js, array, 2, &found) && Ant_Embed_AsNumber(found) == 20);
+  assert(Ant_Embed_GetIndex(js, array, 9, &found) && Ant_Embed_TypeOf(found) == ANT_EMBED_TYPE_UNDEFINED);
+  assert(Ant_Embed_SetIndex(js, array, 5, Ant_Embed_FromNumber(50), NULL));
+  assert(Ant_Embed_ArrayLength(js, array) == 6);
+  assert(Ant_Embed_SetIndex(js, object, 7, Ant_Embed_FromNumber(70), NULL));
+  assert(Ant_Embed_GetIndex(js, object, 7, &found) && Ant_Embed_AsNumber(found) == 70);
+
+  Set(js, Ant_Embed_Global(js), "hostArray", array);
+  assert(Ant_Embed_AsNumber(Eval(js, "hostArray.reduce((a, b) => a + (b ?? 0), 0)")) == 110);
+  assert(Ant_Embed_ArrayLength(js, object) == 0);
+}
+
+static void TestFunctions(ant_t *js) {
+  static int bias = 100;
+  ant_value_t global = Ant_Embed_Global(js);
+  ant_value_t out = Ant_Embed_Undefined();
+
+  ant_value_t add = Ant_Embed_CreateFunction(js, "add", 3, 2, Add, NULL, NULL);
+  assert(Ant_Embed_TypeOf(add) == ANT_EMBED_TYPE_FUNCTION);
+  Set(js, global, "add", add);
+  Set(js, global, "addBiased", Ant_Embed_CreateFunction(js, "addBiased", 9, 2, Add, &bias, NULL));
+
+  assert(Ant_Embed_AsNumber(Eval(js, "add(10, 32)")) == 42);
+  assert(Ant_Embed_AsNumber(Eval(js, "addBiased(1, 2)")) == 103);
+  assert(StringIs(js, Eval(js, "add.name + ':' + add.length"), "add:2"));
+  assert(StringIs(js, Eval(js, "try { add(1) } catch (e) { e.constructor.name + ':' + e.message }"), "TypeError:add expects two numbers"));
+
+  ant_value_t args[] = { Ant_Embed_FromNumber(6), Ant_Embed_FromNumber(7) };
+  assert(Ant_Embed_Call(js, add, Ant_Embed_Undefined(), args, 2, &out));
+  assert(Ant_Embed_AsNumber(out) == 13);
+  assert(!Ant_Embed_Call(js, add, Ant_Embed_Undefined(), args, 1, &out));
+  assert(StringIs(js, Get(js, out, "message"), "add expects two numbers"));
+
+  ant_value_t multiply = Eval(js, "(function (a, b) { return a * b * (this?.scale ?? 1) })");
+  ant_value_t receiver = Eval(js, "({ scale: 2, name: 'receiver' })");
+  assert(Ant_Embed_Call(js, multiply, receiver, args, 2, &out));
+  assert(Ant_Embed_AsNumber(out) == 84);
+
+  Set(js, receiver, "read", Ant_Embed_CreateFunction(js, "read", 4, 0, ReadThis, NULL, NULL));
+  Set(js, global, "receiver", receiver);
+  assert(StringIs(js, Eval(js, "receiver.read()"), "receiver"));
+
+  Set(js, global, "Point", Ant_Embed_CreateFunction(js, "Point", 5, 1, Point, NULL, NULL));
+  assert(Ant_Embed_AsNumber(Eval(js, "const p = new Point(5); p instanceof Point ? p.x : -1")) == 5);
+
+  ant_value_t date = Eval(js, "Date");
+  ant_value_t epoch[] = { Ant_Embed_FromNumber(0) };
+  assert(Ant_Embed_Construct(js, date, epoch, 1, &out));
+  assert(Ant_Embed_AsNumber(Eval(js, "0")) == 0);
+  ant_value_t method = Get(js, out, "getTime");
+  assert(Ant_Embed_Call(js, method, out, NULL, 0, &out));
+  assert(Ant_Embed_AsNumber(out) == 0);
+
+  ant_value_t klass = Eval(js, "(class Box { constructor(v) { this.v = v } })");
+  assert(Ant_Embed_Construct(js, klass, args, 1, &out));
+  assert(Ant_Embed_AsNumber(Get(js, out, "v")) == 6);
+}
+
+static __attribute__((noinline)) ant_embed_handle_t RetainGraph(ant_t *js) {
+  ant_value_t graph = Eval(js, "({ list: Array.from({ length: 64 }, (_, i) => ({ i, text: 'item-' + i })) })");
+  return Ant_Embed_Retain(js, graph);
+}
+
+static __attribute__((noinline)) void Churn(ant_t *js) {
+  volatile char scrub[4096];
+  memset((void *)scrub, 0, sizeof(scrub));
+  Eval(js, "for (let i = 0; i < 20000; i++) ({ junk: [i, 'x' + i] })");
+  Ant_Embed_CollectGarbage(js);
+}
+
+static void TestHandles(ant_t *js) {
+  assert(Ant_Embed_Retain(js, Ant_Embed_FromNumber(1)) == 0);
+  assert(Ant_Embed_Retain(js, Ant_Embed_Undefined()) == 0);
+  assert(Ant_Embed_Retain(js, Ant_Embed_FromBoolean(true)) == 0);
+
+  ant_embed_handle_t graph = RetainGraph(js);
+  assert(graph != 0);
+
+  ant_embed_handle_t extra[200];
+  for (int i = 0; i < 200; i++) {
+    extra[i] = Ant_Embed_Retain(js, Ant_Embed_CreateObject(js));
+    assert(extra[i] != 0);
+  }
+
+  for (int i = 0; i < 3; i++) Churn(js);
+
+  ant_value_t list = Get(js, Ant_Embed_HandleValue(js, graph), "list");
+  assert(Ant_Embed_ArrayLength(js, list) == 64);
+
+  ant_value_t item = Ant_Embed_Undefined();
+  assert(Ant_Embed_GetIndex(js, list, 63, &item));
+  assert(StringIs(js, Get(js, item, "text"), "item-63"));
+
+  for (int i = 0; i < 200; i++) {
+    assert(Ant_Embed_TypeOf(Ant_Embed_HandleValue(js, extra[i])) == ANT_EMBED_TYPE_OBJECT);
+    Ant_Embed_Release(js, extra[i]);
+  }
+
+  Ant_Embed_Release(js, extra[0]);
+  assert(Ant_Embed_TypeOf(Ant_Embed_HandleValue(js, extra[0])) == ANT_EMBED_TYPE_UNDEFINED);
+
+  ant_embed_handle_t reused = Ant_Embed_Retain(js, list);
+  assert(reused == extra[199]);
+  assert(Ant_Embed_ArrayLength(js, Ant_Embed_HandleValue(js, reused)) == 64);
+
+  Ant_Embed_Release(js, reused);
+  Ant_Embed_Release(js, graph);
+  assert(Ant_Embed_TypeOf(Ant_Embed_HandleValue(js, 123456)) == ANT_EMBED_TYPE_UNDEFINED);
+}
+
+static __attribute__((noinline)) void MakeGarbage(ant_t *js) {
+  ant_value_t external = Ant_Embed_CreateExternal(js, &external_tag, &finalized, CountFinalize);
+  assert(Ant_Embed_ExternalData(external, &external_tag) == &finalized);
+  assert(Ant_Embed_ExternalData(external, &finalized) == NULL);
+  assert(Ant_Embed_ExternalData(external, NULL) == NULL);
+  assert(Ant_Embed_ExternalData(Ant_Embed_CreateObject(js), &external_tag) == NULL);
+  assert(Ant_Embed_ExternalData(Ant_Embed_FromNumber(1), &external_tag) == NULL);
+
+  ant_value_t function = Ant_Embed_CreateFunction(js, NULL, 0, 0, Add, &finalized, CountFinalize);
+  assert(Ant_Embed_TypeOf(function) == ANT_EMBED_TYPE_FUNCTION);
+}
+
+static void TestFinalizers(void) {
+  ant_t *js = Ant_Embed_Create(NULL);
+  assert(js);
+
+  finalized = 0;
+  for (int i = 0; i < 8; i++) MakeGarbage(js);
+  for (int i = 0; i < 3; i++) Churn(js);
+  int collected = finalized;
+
+  Set(js, Ant_Embed_Global(js), "kept", Ant_Embed_CreateExternal(js, &external_tag, &finalized, CountFinalize));
+  Churn(js);
+  assert(finalized == collected);
+
+  Ant_Embed_Destroy(js);
+  assert(finalized == 17);
+  assert(collected > 0);
+}
+
+static void TestSourceLifetime(ant_t *js) {
+  static const char source[] =
+    "function lifetimeProbe(n) { if (n > 2) throw new Error('probe ' + n); return 'ok' + n }; lifetimeProbe";
+
+  char *copy = malloc(sizeof(source));
+  char *name = malloc(32);
+  memcpy(copy, source, sizeof(source));
+  strcpy(name, "lifetime/module.mjs");
+
+  ant_value_t probe = Ant_Embed_Undefined();
+  ant_value_t ns = Ant_Embed_Undefined();
+  assert(Ant_Embed_Eval(js, copy, sizeof(source) - 1, &probe));
+
+  static const char module[] = "export function where() { return import.meta.url }";
+  char *module_copy = malloc(sizeof(module));
+  memcpy(module_copy, module, sizeof(module));
+  assert(Ant_Embed_EvalModule(js, name, strlen(name), module_copy, sizeof(module) - 1, &ns));
+
+  ant_embed_handle_t probe_handle = Ant_Embed_Retain(js, probe);
+  ant_embed_handle_t ns_handle = Ant_Embed_Retain(js, ns);
+
+  memset(copy, '#', sizeof(source));
+  memset(module_copy, '#', sizeof(module));
+  memset(name, '#', 31);
+  free(copy);
+  free(module_copy);
+  free(name);
+
+  ant_value_t out = Ant_Embed_Undefined();
+  ant_value_t arg = Ant_Embed_FromNumber(1);
+  assert(Ant_Embed_Call(js, probe, Ant_Embed_Undefined(), &arg, 1, &out));
+  assert(StringIs(js, out, "ok1"));
+
+  arg = Ant_Embed_FromNumber(5);
+  assert(!Ant_Embed_Call(js, probe, Ant_Embed_Undefined(), &arg, 1, &out));
+  assert(StringIs(js, Get(js, out, "message"), "probe 5"));
+
+  ant_value_t text = Ant_Embed_Undefined();
+  assert(Ant_Embed_ToString(js, probe, &text));
+  assert(strstr(Ant_Embed_StringData(js, text, NULL), "lifetimeProbe(n)") != NULL);
+
+  assert(Ant_Embed_Call(js, Get(js, ns, "where"), Ant_Embed_Undefined(), NULL, 0, &out));
+  assert(strstr(Ant_Embed_StringData(js, out, NULL), "lifetime/module.mjs") != NULL);
+
+  Ant_Embed_Release(js, probe_handle);
+  Ant_Embed_Release(js, ns_handle);
+}
+
+static void TestModules(ant_t *js) {
+  static const char source[] =
+    "let counter = 0;"
+    "export function increment() { return ++counter }"
+    "export const label = 'module';";
+
+  ant_value_t ns = Ant_Embed_Undefined();
+  ant_value_t out = Ant_Embed_Undefined();
+  assert(Ant_Embed_EvalModule(js, "embed/counter.mjs", 17, source, sizeof(source) - 1, &ns));
+  assert(StringIs(js, Get(js, ns, "label"), "module"));
+
+  ant_value_t increment = Get(js, ns, "increment");
+  for (int i = 0; i < 3; i++) assert(Ant_Embed_Call(js, increment, Ant_Embed_Undefined(), NULL, 0, &out));
+  assert(Ant_Embed_AsNumber(out) == 3);
+
+  assert(!Ant_Embed_EvalModule(js, "embed/broken.mjs", 16, "export const = 1", 16, &out));
+  assert(Ant_Embed_IsError(out));
+
+  static const char library[] = "export const answer = 42; export default 'host library';";
+  assert(Ant_Embed_RegisterModule(js, "host:library", 12, library, sizeof(library) - 1));
+  assert(!Ant_Embed_RegisterModule(js, "host:library", 12, library, sizeof(library) - 1));
+
+  static const char consumer[] = "import text, { answer } from 'host:library'; export const seen = text + ':' + answer;";
+  assert(Ant_Embed_EvalModule(js, "embed/consumer.mjs", 18, consumer, sizeof(consumer) - 1, &ns));
+  assert(StringIs(js, Get(js, ns, "seen"), "host library:42"));
+
+  assert(!Ant_Embed_RegisterModule(js, "host:nul\0byte", 13, library, sizeof(library) - 1));
+  assert(!Ant_Embed_EvalModule(js, "bad\0name.mjs", 12, "export {}", 9, &out));
+  assert(Ant_Embed_IsError(out));
+
+  assert(Ant_Embed_Import(js, "node:path", 9, &ns));
+  assert(Ant_Embed_TypeOf(Get(js, ns, "join")) == ANT_EMBED_TYPE_FUNCTION);
+  assert(!Ant_Embed_Import(js, "host:missing", 12, &out));
+}
+
+static void TestAsync(ant_t *js) {
+  ant_value_t out = Ant_Embed_Undefined();
+
+  ant_value_t promise = Ant_Embed_CreatePromise(js);
+  assert(Ant_Embed_IsPromise(promise));
+  assert(Ant_Embed_PromiseState(js, promise, &out) == ANT_EMBED_PROMISE_PENDING);
+  assert(Ant_Embed_PromiseState(js, Ant_Embed_Null(), &out) == ANT_EMBED_PROMISE_INVALID);
+
+  Set(js, Ant_Embed_Global(js), "hostPromise", promise);
+  Eval(js, "globalThis.seen = []; hostPromise.then(v => seen.push(v))");
+  Ant_Embed_ResolvePromise(js, promise, String(js, "resolved"));
+  Ant_Embed_RunMicrotasks(js);
+
+  assert(Ant_Embed_PromiseState(js, promise, &out) == ANT_EMBED_PROMISE_FULFILLED);
+  assert(StringIs(js, out, "resolved"));
+  assert(StringIs(js, Eval(js, "seen.join()"), "resolved"));
+
+  ant_value_t rejected = Ant_Embed_CreatePromise(js);
+  Ant_Embed_RejectPromise(js, rejected, Ant_Embed_FromNumber(7));
+  assert(!Ant_Embed_Await(js, rejected, &out));
+  assert(Ant_Embed_AsNumber(out) == 7);
+
+  assert(Ant_Embed_Await(js, Ant_Embed_FromNumber(5), &out));
+  assert(Ant_Embed_AsNumber(out) == 5);
+
+  ant_value_t delayed = Eval(js, "new Promise(resolve => setTimeout(() => resolve('later'), 10))");
+  assert(Ant_Embed_Await(js, delayed, &out));
+  assert(StringIs(js, out, "later"));
+
+  ant_value_t failing = Eval(js, "(async () => { await null; throw new Error('async failure') })()");
+  assert(!Ant_Embed_Await(js, failing, &out));
+  assert(StringIs(js, Get(js, out, "message"), "async failure"));
+
+  Eval(js, "globalThis.order = []; setTimeout(() => order.push('b'), 20); setTimeout(() => order.push('a'), 5);"
+           "queueMicrotask(() => order.push('micro')); order.push('sync')");
+  Ant_Embed_RunLoop(js);
+  assert(StringIs(js, Eval(js, "order.join()"), "sync,micro,a,b"));
+
+  Eval(js, "globalThis.polled = false; setTimeout(() => { polled = true }, 5)");
+  int turns = 0;
+  while (Ant_Embed_Poll(js)) assert(++turns < 100000000);
+  assert(Ant_Embed_ToBoolean(js, Eval(js, "polled")));
+}
+
+typedef struct {
+  int resolved;
+  int loaded;
+} loader_counts_t;
+
+static bool Resolve(ant_t *js, const char *specifier, const char *referrer, void *data, ant_value_t *result) {
+  loader_counts_t *counts = data;
+  counts->resolved++;
+  assert(referrer != NULL);
+
+  if (strcmp(specifier, "./math") == 0) *result = String(js, "app:math");
+  else if (strcmp(specifier, "host:config") == 0) *result = String(js, "app:config");
+  else if (strcmp(specifier, "host:denied") == 0) {
+    *result = Ant_Embed_CreateError(js, ANT_EMBED_ERROR_GENERIC, "denied by host", 14);
+    return false;
+  }
+
+  return true;
+}
+
+static bool Load(ant_t *js, const char *key, void *data, ant_value_t *result) {
+  loader_counts_t *counts = data;
+  counts->loaded++;
+
+  if (strcmp(key, "app:math") == 0) {
+    *result = String(js, "export const square = x => x * x;");
+    return true;
+  }
+
+  if (strcmp(key, "app:config") == 0) {
+    *result = Ant_Embed_CreateObject(js);
+    Set(js, *result, "limit", Ant_Embed_FromNumber(3));
+    return true;
+  }
+
+  *result = Ant_Embed_CreateError(js, ANT_EMBED_ERROR_GENERIC, "unknown key", 11);
+  return false;
+}
+
+static void TestBare(void) {
+  ant_embed_options_t options = { .flags = ANT_EMBED_BARE };
+  ant_t *js = Ant_Embed_Create(&options);
+  assert(js);
+
+  assert(Ant_Embed_AsNumber(Eval(js, "[1, 2, 3].map(x => x * 2).at(-1)")) == 6);
+  assert(Ant_Embed_TypeOf(Eval(js, "typeof process === 'undefined' ? undefined : process")) == ANT_EMBED_TYPE_UNDEFINED);
+
+  static const char untrusted[] = "import fs from 'node:fs'; export const leaked = fs.readFileSync('/etc/passwd', 'utf8');";
+  ant_value_t out = Ant_Embed_Undefined();
+  assert(!Ant_Embed_EvalModule(js, "sandbox/untrusted.mjs", 21, untrusted, sizeof(untrusted) - 1, &out));
+  assert(Ant_Embed_IsError(out));
+
+  loader_counts_t counts = {0};
+  Ant_Embed_SetModuleLoader(js, Resolve, Load, &counts);
+
+  static const char source[] =
+    "import { square } from './math';"
+    "import config from 'host:config';"
+    "export const area = square(config.limit);";
+
+  assert(Ant_Embed_EvalModule(js, "sandbox/main.mjs", 16, source, sizeof(source) - 1, &out));
+  assert(Ant_Embed_AsNumber(Get(js, out, "area")) == 9);
+  assert(counts.resolved == 2 && counts.loaded == 2);
+
+  static const char denied[] = "import 'host:denied';";
+  assert(!Ant_Embed_EvalModule(js, "sandbox/denied.mjs", 18, denied, sizeof(denied) - 1, &out));
+  assert(StringIs(js, Get(js, out, "message"), "denied by host"));
+
+  static const char missing[] = "import 'node:fs';";
+  assert(!Ant_Embed_EvalModule(js, "sandbox/missing.mjs", 19, missing, sizeof(missing) - 1, &out));
+  assert(Ant_Embed_IsError(out));
+
+  Ant_Embed_Destroy(js);
+}
+
+static __attribute__((noinline)) ant_t *CreateDeep(int depth) {
+  volatile char pad[512];
+  pad[0] = (char)depth;
+  if (depth > 0) return CreateDeep(depth - 1 + pad[0] - (char)depth);
+  return Ant_Embed_Create(NULL);
+}
+
+static void TestStackBase(void) {
+  ant_t *js = CreateDeep(32);
+  assert(js);
+
+  ant_value_t kept = Eval(js, "({ survivor: 'above the creation frame' })");
+  for (int i = 0; i < 3; i++) {
+    Eval(js, "for (let i = 0; i < 20000; i++) ({ junk: [i, 'x' + i] })");
+    Ant_Embed_CollectGarbage(js);
+  }
+
+  assert(StringIs(js, Get(js, kept, "survivor"), "above the creation frame"));
+  Ant_Embed_Destroy(js);
+}
+
+int main(void) {
+  ant_t *js = Ant_Embed_Create(NULL);
+  assert(js);
+
+  assert(Ant_Embed_GetData(js) == NULL);
+  Ant_Embed_SetData(js, &finalized);
+  assert(Ant_Embed_GetData(js) == &finalized);
+
+  TestValues(js);
+  TestErrors(js);
+  TestObjects(js);
+  TestFunctions(js);
+  TestHandles(js);
+  TestSourceLifetime(js);
+  TestModules(js);
+  TestAsync(js);
+
+  Ant_Embed_Destroy(js);
+
+  TestFinalizers();
+  TestBare();
+  TestStackBase();
+
+  puts("embed: ok");
+  return 0;
+}

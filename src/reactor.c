@@ -29,6 +29,10 @@ static inline bool event_loop_alive(ant_t *js) {
   return uv_loop_alive(js->loop);
 }
 
+bool Ant_Reactor_Alive(ant_t *js) {
+  return !js->terminating && event_loop_alive(js);
+}
+
 void js_poll_events(ant_t *js) {
   gc_safepoint(js);
 

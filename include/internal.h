@@ -422,9 +422,11 @@ ant_value_t builtin_object_seal(ant_params_t);
 ant_value_t builtin_object_setPrototypeOf(ant_params_t);
 ant_value_t builtin_string_charCodeAt(ant_params_t);
 ant_value_t builtin_object_getOwnPropertyDescriptor(ant_params_t);
+ant_value_t builtin_object_keys(ant_params_t);
 ant_value_t builtin_array_includes(ant_params_t);
 ant_value_t js_builtin_eval(ant_t *js);
 
+void free_embed_module(ant_t *js);
 void js_module_eval_ctx_push(ant_t *js, ant_module_t *ctx);
 void js_module_eval_ctx_pop(ant_t *js, ant_module_t *ctx);
 

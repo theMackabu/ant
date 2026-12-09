@@ -1,0 +1,9 @@
+[package]
+name = "ant-sys"
+description = "Raw bindings to the Ant JavaScript runtime embedding ABI"
+links = "ant"
+build = "build.rs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true

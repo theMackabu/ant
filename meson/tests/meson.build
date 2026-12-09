@@ -12,6 +12,7 @@ libant_tests = [
   'symbol-iterator-isolates',
   'isolate-libraries',
   'module-loader',
+  'embed',
   'isolate-host-loop',
   'isolate-threads',
   'isolate-teardown',

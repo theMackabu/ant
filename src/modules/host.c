@@ -69,6 +69,7 @@ void Ant_Host_Free(ant_t *js) {
   cleanup_events_module(js);
   free_process_module(js);
   free_napi_module(js);
+  free_embed_module(js);
   Ant_Loop_Destroy(js);
   wasm_isolate_destroy(js);
 }

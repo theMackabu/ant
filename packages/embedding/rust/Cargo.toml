@@ -1,0 +1,9 @@
+[workspace]
+resolver = "2"
+members = ["ant-sys", "ant"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false

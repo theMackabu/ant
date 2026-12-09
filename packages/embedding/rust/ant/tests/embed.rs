@@ -1,0 +1,500 @@
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use ant::{Error, ErrorKind, Isolate, ModuleLoader, Persistent, PromiseState, Result, Type, Value};
+
+fn churn(js: &Isolate) {
+    for _ in 0..3 {
+        js.eval("for (let i = 0; i < 20000; i++) ({ junk: [i, 'x' + i] })").unwrap();
+        js.collect_garbage();
+    }
+}
+
+#[test]
+fn values_round_trip() -> Result<()> {
+    let js = Isolate::new()?;
+
+    assert_eq!(js.eval("1 + 2 * 3")?.as_number(), Some(7.0));
+    assert_eq!(js.eval("'a' + 'b'")?.as_string().as_deref(), Some("ab"));
+    assert_eq!(js.eval("true")?.as_bool(), Some(true));
+    assert_eq!(js.eval("'x'")?.as_number(), None);
+    assert_eq!(js.eval("1")?.as_string(), None);
+
+    assert_eq!(js.undefined().type_of(), Type::Undefined);
+    assert_eq!(js.null().type_of(), Type::Null);
+    assert_eq!(js.eval("10n")?.type_of(), Type::BigInt);
+    assert_eq!(js.eval("Symbol()")?.type_of(), Type::Symbol);
+    assert_eq!(js.eval("new Map()")?.type_of(), Type::Object);
+    assert_eq!(js.eval("Math.max")?.type_of(), Type::Function);
+    assert!(js.eval("[1]")?.is_array());
+    assert!(js.eval("Promise.resolve()")?.is_promise());
+    assert!(js.eval("new TypeError('x')")?.is_error());
+
+    let text = js.string("h\u{e9}llo \u{1f41c}");
+    assert_eq!(text.as_string().as_deref(), Some("h\u{e9}llo \u{1f41c}"));
+    assert_eq!(text.get("length")?.as_number(), Some(8.0));
+
+    assert_eq!(js.eval("'42'")?.to_number()?, 42.0);
+    assert!(js.eval("Symbol()")?.to_number().is_err());
+    assert_eq!(js.eval("[1, [2, 3]]")?.coerce_string()?, "1,2,3");
+    assert_eq!(format!("{}", js.eval("({ toString() { return 'custom' } })")?), "custom");
+
+    assert!(js.string("same").strict_equals(&js.eval("'sa' + 'me'")?));
+    assert!(!js.number(1.0).strict_equals(&js.string("1")));
+    assert!(js.value(Some(3)).strict_equals(&js.number(3.0)));
+    assert!(js.value(None::<f64>).is_null());
+    assert!(js.value(()).is_undefined());
+    Ok(())
+}
+
+#[test]
+fn objects_and_arrays() -> Result<()> {
+    let js = Isolate::new()?;
+    let object = js.object();
+
+    object.set("name", "ant")?;
+    object.set("count", 3)?;
+    object.set("nested", js.eval("({ deep: [1, 2, 3] })")?)?;
+
+    assert_eq!(object.get("name")?.as_string().as_deref(), Some("ant"));
+    assert!(object.get("missing")?.is_undefined());
+    assert!(object.has("count")?);
+    assert!(object.delete("count")?);
+    assert!(!object.has("count")?);
+    assert_eq!(object.keys()?, ["name", "nested"]);
+    assert_eq!(object.get("nested")?.get("deep")?.len(), 3);
+
+    let symbol = js.eval("Symbol.for('key')")?;
+    object.set_value(&symbol, 9)?;
+    assert_eq!(object.get_value(&symbol)?.as_number(), Some(9.0));
+
+    let array = js.array();
+    for n in 0..4 {
+        array.push(n * 10);
+    }
+    array.set_index(5, "tail")?;
+    assert_eq!(array.len(), 6);
+    assert_eq!(array.get_index(2)?.as_number(), Some(20.0));
+    assert!(array.get_index(4)?.is_undefined());
+
+    let items = array.to_vec()?;
+    assert_eq!(items[5].as_string().as_deref(), Some("tail"));
+
+    js.global().set("hostArray", &array)?;
+    assert_eq!(js.eval("hostArray.filter(x => typeof x === 'number').length")?.as_number(), Some(4.0));
+    assert!(object.is_empty());
+    Ok(())
+}
+
+#[test]
+fn errors_carry_the_thrown_value() -> Result<()> {
+    let js = Isolate::new()?;
+
+    let syntax = js.eval("let x = {").unwrap_err();
+    assert!(syntax.is_thrown());
+    assert!(syntax.message().starts_with("SyntaxError"), "{syntax}");
+    assert_eq!(syntax.value(&js).unwrap().get("name")?.as_string().as_deref(), Some("SyntaxError"));
+
+    let primitive = js.eval("throw 42").unwrap_err();
+    assert_eq!(primitive.message(), "42");
+    assert_eq!(primitive.value(&js).unwrap().as_number(), Some(42.0));
+
+    let getter = js.eval("({ get boom() { throw new RangeError('getter failed') } })")?;
+    let error = getter.get("boom").unwrap_err();
+    assert_eq!(error.to_string(), "RangeError: getter failed");
+
+    let setter = js.eval("({ set boom(v) { throw new Error('setter failed') } })")?;
+    assert_eq!(setter.set("boom", 1).unwrap_err().to_string(), "Error: setter failed");
+
+    assert_eq!(js.null().get("x").unwrap_err().to_string(), "TypeError: Cannot read properties of null");
+    assert!(js.undefined().set("x", 1).is_err());
+    assert!(js.number(1.0).call(None, &[]).is_err());
+    assert!(js.eval("(() => 1)")?.construct(&[]).is_err());
+    assert_eq!(js.eval("2 + 2")?.as_number(), Some(4.0));
+
+    let host = js.error(ErrorKind::Range, "out of range");
+    assert!(host.is_error());
+    assert_eq!(host.coerce_string()?, "RangeError: out of range");
+
+    let other = Isolate::new()?;
+    assert!(syntax.value(&other).is_none());
+    Ok(())
+}
+
+#[test]
+fn host_functions() -> Result<()> {
+    let js = Isolate::new()?;
+    let global = js.global();
+    let calls = Rc::new(Cell::new(0));
+    let seen = calls.clone();
+
+    let add = js.function("add", 2, move |call| {
+        seen.set(seen.get() + 1);
+        match (call.arg(0).as_number(), call.arg(1).as_number()) {
+            (Some(a), Some(b)) => Ok(call.isolate().number(a + b)),
+            _ => Err(Error::type_error(format!("add() expects two numbers, got {}", call.len()))),
+        }
+    });
+
+    global.set("add", &add)?;
+    assert_eq!(js.eval("add(10, 32)")?.as_number(), Some(42.0));
+    assert_eq!(js.eval("add.name + ':' + add.length")?.as_string().as_deref(), Some("add:2"));
+    assert_eq!(add.call(None, &[&js.number(1.0), &js.number(2.0)])?.as_number(), Some(3.0));
+    assert_eq!(calls.get(), 2);
+
+    let caught = js.eval("try { add(1) } catch (e) { e.constructor.name + ': ' + e.message }")?;
+    assert_eq!(caught.as_string().as_deref(), Some("TypeError: add() expects two numbers, got 1"));
+    assert_eq!(add.call(None, &[]).unwrap_err().to_string(), "TypeError: add() expects two numbers, got 0");
+
+    global.set(
+        "readThis",
+        js.function("readThis", 0, |call| {
+            assert!(!call.is_construct());
+            assert!(call.arg(7).is_undefined());
+            call.this().get("name")
+        }),
+    )?;
+    assert_eq!(js.eval("readThis.call({ name: 'receiver' })")?.as_string().as_deref(), Some("receiver"));
+
+    global.set(
+        "Point",
+        js.function("Point", 1, |call| {
+            assert!(call.is_construct());
+            call.this().set("x", call.arg(0))?;
+            Ok(call.isolate().undefined())
+        }),
+    )?;
+    assert_eq!(js.eval("const p = new Point(5); p instanceof Point ? p.x : -1")?.as_number(), Some(5.0));
+
+    global.set("relay", js.function("relay", 1, |call| call.arg(0).call(None, &[])))?;
+    let identity = js.eval(
+        "const marker = { tag: 'original' };
+         try { relay(() => { throw marker }) } catch (e) { e === marker }",
+    )?;
+    assert_eq!(identity.as_bool(), Some(true));
+
+    global.set("explode", js.function("explode", 0, |_| panic!("kaboom")))?;
+    let panicked = js.eval("try { explode() } catch (e) { e.message }")?;
+    assert_eq!(panicked.as_string().as_deref(), Some("host function panicked: kaboom"));
+    assert_eq!(js.eval("add(1, 1)")?.as_number(), Some(2.0));
+    Ok(())
+}
+
+#[test]
+fn closures_are_dropped_with_their_function() -> Result<()> {
+    let token = Rc::new(());
+
+    {
+        let js = Isolate::new()?;
+        for _ in 0..8 {
+            let captured = token.clone();
+            js.function("temporary", 0, move |call| {
+                let _ = &captured;
+                Ok(call.isolate().undefined())
+            });
+        }
+        assert_eq!(Rc::strong_count(&token), 9);
+
+        churn(&js);
+        let after_collection = Rc::strong_count(&token);
+        assert!(after_collection < 9, "collected functions release their closures");
+
+        let captured = token.clone();
+        js.global().set("kept", js.function("kept", 0, move |call| {
+            let _ = &captured;
+            Ok(call.isolate().undefined())
+        }))?;
+        churn(&js);
+        assert_eq!(Rc::strong_count(&token), after_collection + 1);
+    }
+
+    assert_eq!(Rc::strong_count(&token), 1);
+    Ok(())
+}
+
+#[inline(never)]
+fn build_graph<'js>(js: &'js Isolate, into: &mut Vec<Value<'js>>) -> Result<()> {
+    for index in 0..256 {
+        into.push(js.eval(&format!("({{ index: {index}, label: 'item-' + {index}, items: [{index}] }})"))?);
+    }
+    Ok(())
+}
+
+#[test]
+fn heap_stored_values_survive_collection() -> Result<()> {
+    let js = Isolate::new()?;
+    let mut kept = Vec::new();
+    build_graph(&js, &mut kept)?;
+
+    for _ in 0..200_000 {
+        drop(js.object());
+    }
+    churn(&js);
+
+    for (index, value) in kept.iter().enumerate() {
+        assert_eq!(value.get("label")?.as_string(), Some(format!("item-{index}")));
+        assert_eq!(value.get("items")?.get_index(0)?.as_number(), Some(index as f64));
+    }
+
+    let copies: Vec<Value> = kept.to_vec();
+    drop(kept);
+    churn(&js);
+    assert_eq!(copies[255].get("index")?.as_number(), Some(255.0));
+    Ok(())
+}
+
+#[test]
+fn persistent_values_outlive_scopes_and_isolates() -> Result<()> {
+    let stored: Rc<RefCell<Option<Persistent>>> = Rc::new(RefCell::new(None));
+    let leaked: Persistent;
+
+    {
+        let js = Isolate::new()?;
+        let slot = stored.clone();
+
+        js.global().set(
+            "remember",
+            js.function("remember", 1, move |call| {
+                *slot.borrow_mut() = Some(call.arg(0).persist());
+                Ok(call.isolate().undefined())
+            }),
+        )?;
+
+        js.eval("remember({ secret: 'kept by rust' })")?;
+        churn(&js);
+
+        let persistent = stored.borrow().clone().unwrap();
+        let value = persistent.get(&js).unwrap();
+        assert_eq!(value.get("secret")?.as_string().as_deref(), Some("kept by rust"));
+
+        let other = Isolate::new()?;
+        assert!(persistent.get(&other).is_none());
+        leaked = persistent;
+    }
+
+    let js = Isolate::new()?;
+    assert!(leaked.get(&js).is_none());
+    drop(leaked.clone());
+    drop(leaked);
+    stored.borrow_mut().take();
+    Ok(())
+}
+
+#[test]
+fn closures_may_own_persistent_values() -> Result<()> {
+    let js = Isolate::new()?;
+
+    for round in 0..16 {
+        let held = js.eval(&format!("({{ round: {round} }})"))?.persist();
+        let reader = js.function("reader", 0, move |call| held.get(call.isolate()).unwrap().get("round"));
+        assert_eq!(reader.call(None, &[])?.as_number(), Some(round as f64));
+        if round == 15 {
+            js.global().set("lastReader", &reader)?;
+        }
+    }
+
+    churn(&js);
+    assert_eq!(js.eval("lastReader()")?.as_number(), Some(15.0));
+    Ok(())
+}
+
+#[test]
+fn promises_and_event_loop() -> Result<()> {
+    let js = Isolate::new()?;
+
+    let promise = js.promise();
+    assert!(matches!(promise.promise_state(), Some(PromiseState::Pending)));
+    assert!(js.number(1.0).promise_state().is_none());
+
+    js.global().set("hostPromise", &promise)?;
+    js.eval("globalThis.seen = []; hostPromise.then(v => seen.push(v))")?;
+    promise.resolve("resolved");
+    js.run_microtasks();
+    assert_eq!(js.eval("seen.join()")?.as_string().as_deref(), Some("resolved"));
+    assert!(matches!(promise.promise_state(), Some(PromiseState::Fulfilled(v)) if v.as_string().as_deref() == Some("resolved")));
+
+    let rejected = js.promise();
+    rejected.reject(7);
+    let error = js.wait(&rejected).unwrap_err();
+    assert_eq!(error.value(&js).unwrap().as_number(), Some(7.0));
+
+    assert_eq!(js.wait(&js.number(5.0))?.as_number(), Some(5.0));
+
+    let delayed = js.eval("new Promise(resolve => setTimeout(() => resolve('later'), 10))")?;
+    assert_eq!(js.wait(&delayed)?.as_string().as_deref(), Some("later"));
+
+    let failing = js.eval("(async () => { await null; throw new Error('async failure') })()")?;
+    assert_eq!(js.wait(&failing).unwrap_err().to_string(), "Error: async failure");
+
+    js.eval(
+        "globalThis.order = [];
+         setTimeout(() => order.push('b'), 20);
+         setTimeout(() => order.push('a'), 5);
+         queueMicrotask(() => order.push('micro'));
+         order.push('sync')",
+    )?;
+    js.run_loop();
+    assert_eq!(js.eval("order.join()")?.as_string().as_deref(), Some("sync,micro,a,b"));
+
+    js.eval("globalThis.polled = false; setTimeout(() => { polled = true }, 5)")?;
+    while js.poll() {}
+    assert!(js.eval("polled")?.truthy());
+    Ok(())
+}
+
+#[test]
+fn modules() -> Result<()> {
+    let js = Isolate::new()?;
+
+    let counter = js.eval_module(
+        "embed/counter.mjs",
+        "let count = 0; export function increment() { return ++count } export const label = 'module';",
+    )?;
+    assert_eq!(counter.get("label")?.as_string().as_deref(), Some("module"));
+    for _ in 0..3 {
+        counter.call_method("increment", &[])?;
+    }
+    assert_eq!(counter.call_method("increment", &[])?.as_number(), Some(4.0));
+
+    assert!(js.eval_module("embed/broken.mjs", "export const = 1").is_err());
+    assert!(js.eval_module("bad\0name.mjs", "export {}").is_err());
+
+    js.register_module("host:library", "export const answer = 42; export default 'host library';")?;
+    assert!(js.register_module("host:library", "export {}").is_err());
+
+    let consumer = js.eval_module(
+        "embed/consumer.mjs",
+        "import text, { answer } from 'host:library'; export const seen = text + ':' + answer;",
+    )?;
+    assert_eq!(consumer.get("seen")?.as_string().as_deref(), Some("host library:42"));
+
+    assert!(js.import("node:path")?.get("join")?.is_function());
+    assert!(js.import("host:missing").is_err());
+    Ok(())
+}
+
+struct Sandbox {
+    loads: Rc<Cell<u32>>,
+}
+
+impl ModuleLoader for Sandbox {
+    fn resolve<'js>(&self, js: &'js Isolate, specifier: &str, referrer: &str) -> Result<Option<Value<'js>>> {
+        assert!(referrer.starts_with("sandbox/"), "{referrer}");
+        match specifier {
+            "./math" => Ok(Some(js.string("app:math"))),
+            "host:config" => Ok(Some(js.string("app:config"))),
+            "host:denied" => Err(Error::new("denied by host")),
+            _ => Ok(None),
+        }
+    }
+
+    fn load<'js>(&self, js: &'js Isolate, key: &str) -> Result<Value<'js>> {
+        self.loads.set(self.loads.get() + 1);
+        match key {
+            "app:math" => Ok(js.string("export const square = x => x * x;")),
+            "app:config" => {
+                let config = js.object();
+                config.set("limit", 3)?;
+                Ok(config)
+            }
+            _ => Err(Error::new(format!("unknown key {key}"))),
+        }
+    }
+}
+
+#[test]
+fn bare_isolate_with_loader() -> Result<()> {
+    let loads = Rc::new(Cell::new(0));
+
+    {
+        let js = Isolate::bare()?;
+        assert_eq!(js.eval("typeof process")?.as_string().as_deref(), Some("undefined"));
+        assert!(js.eval_module("sandbox/untrusted.mjs", "import fs from 'node:fs';").is_err());
+
+        js.set_module_loader(Sandbox { loads: loads.clone() });
+
+        let main = js.eval_module(
+            "sandbox/main.mjs",
+            "import { square } from './math'; import config from 'host:config'; export const area = square(config.limit);",
+        )?;
+        assert_eq!(main.get("area")?.as_number(), Some(9.0));
+        assert_eq!(loads.get(), 2);
+
+        let denied = js.eval_module("sandbox/denied.mjs", "import 'host:denied';").unwrap_err();
+        assert_eq!(denied.to_string(), "Error: denied by host");
+        assert!(js.eval_module("sandbox/missing.mjs", "import 'node:fs';").is_err());
+    }
+
+    assert_eq!(Rc::strong_count(&loads), 1);
+    Ok(())
+}
+
+struct Tracked {
+    label: &'static str,
+    dropped: Rc<Cell<u32>>,
+}
+
+impl Drop for Tracked {
+    fn drop(&mut self) {
+        self.dropped.set(self.dropped.get() + 1);
+    }
+}
+
+#[test]
+fn externals() -> Result<()> {
+    let dropped = Rc::new(Cell::new(0));
+
+    {
+        let js = Isolate::new()?;
+        let external = js.external(Tracked { label: "wrapped", dropped: dropped.clone() });
+
+        assert_eq!(external.external::<Tracked>().unwrap().label, "wrapped");
+        assert!(external.external::<String>().is_none());
+        assert!(js.object().external::<Tracked>().is_none());
+        assert!(js.number(1.0).external::<Tracked>().is_none());
+
+        js.global().set("wrapped", &external)?;
+        js.global().set(
+            "labelOf",
+            js.function("labelOf", 1, |call| match call.arg(0).external::<Tracked>() {
+                Some(tracked) => Ok(call.isolate().string(tracked.label)),
+                None => Err(Error::type_error("not a Tracked")),
+            }),
+        )?;
+
+        assert_eq!(js.eval("labelOf(wrapped)")?.as_string().as_deref(), Some("wrapped"));
+        assert!(js.eval("labelOf({})").is_err());
+        assert_eq!(dropped.get(), 0);
+    }
+
+    assert_eq!(dropped.get(), 1);
+    Ok(())
+}
+
+#[test]
+#[should_panic(expected = "value belongs to another isolate")]
+fn values_do_not_cross_isolates() {
+    let first = Isolate::new().unwrap();
+    let second = Isolate::new().unwrap();
+    let foreign = second.object();
+    let _ = first.object().set("foreign", &foreign);
+}
+
+#[test]
+fn isolates_run_on_their_own_threads() {
+    let workers: Vec<_> = (0..4)
+        .map(|worker| {
+            std::thread::spawn(move || {
+                let js = Isolate::new().unwrap();
+                js.global().set("worker", worker).unwrap();
+                let total = js.eval("let t = 0; for (let i = 0; i < 100000; i++) t += i % (worker + 2); t").unwrap();
+                let expected: f64 = (0..100000).map(|i| (i % (worker + 2)) as f64).sum();
+                assert_eq!(total.as_number(), Some(expected));
+            })
+        })
+        .collect();
+
+    for worker in workers {
+        worker.join().unwrap();
+    }
+}

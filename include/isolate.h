@@ -172,6 +172,7 @@ struct ant_isolate_t {
   ant_tls_server_t *tls_servers;
   sandbox_state_t *sandboxes;
   ant_napi_env_t *napi_env;
+  ant_embed_state_t *embed;
   ant_port_binding_t *port_bindings;
   broadcast_member_t *broadcast_members;
   perf_eld_monitor_t *eld_monitors;

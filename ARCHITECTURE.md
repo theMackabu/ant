@@ -144,6 +144,13 @@ properties, including its tag, after Symbol initialization.
 
 ### Embedding packages
 
+- `include/embed.h` and `src/embed.c` are the macro-free C ABI for native
+  hosts (`Ant_Embed_*`): opaque values, out-parameter error reporting, rooted
+  handles, host functions and module loaders. `meson/embed.mjs` packages it
+  with the merged `libant.a` as the `embed` target.
+- `packages/embedding/{rust,zig,cxx}` wrap that ABI for Rust, Zig and C++.
+  They link the packaged archive and include no engine headers other than
+  `embed.h`.
 - `packages/wasm/` builds the Silver parser, bytecode interpreter, and GC as a
   `wasm32-wasip1` reactor. Its Ant-owned JavaScript loader supplies the small
   reviewed WASI/host import set; the CLI, JIT, native modules, and generated
@@ -172,6 +179,9 @@ properties, including its tag, after Symbol initialization.
   build logic in ad-hoc shell scripts.
 - Browser and Node embedding changes belong in `packages/wasm/`; keep the C
   ABI explicit and verify its complete import/export surface during the build.
+- Native host API changes belong in `include/embed.h` and `src/embed.c`. Add
+  the function to all three packages under `packages/embedding/` and to
+  `tests/test_embed.c` in the same change.
 
 ## Boundaries To Preserve
 

@@ -1,0 +1,10 @@
+[package]
+name = "ant"
+description = "Embed the Ant JavaScript runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ant-sys = { path = "../ant-sys" }

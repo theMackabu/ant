@@ -3,6 +3,7 @@
 #include "types.h"
 
 size_t os_thread_stack_size(void);
+void *os_thread_stack_top(void);
 int os_run_main(int (*fn)(int, char **), int argc, char **argv);
 
 extern int sv_user_stack_size_kb;
