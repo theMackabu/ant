@@ -346,7 +346,7 @@ pub const Isolate = struct {
         @memset(argv, null);
         errdefer freeArgs(allocator, argv);
 
-        for (args, 0..) |arg, index| argv[index] = (try allocator.dupeZ(u8, arg)).ptr;
+        for (args, 0..) |arg, index| argv[index] = (try allocator.dupeSentinel(u8, arg, 0)).ptr;
         return argv;
     }
 
@@ -367,9 +367,9 @@ const Binding = struct {
 };
 
 fn CallData(comptime Func: type) type {
-    const params = @typeInfo(Func).@"fn".params;
+    const params = @typeInfo(Func).@"fn".param_types;
     if (params.len != 1) @compileError("host functions take one parameter: *const ant.Call(Data)");
-    const Param = params[0].type orelse @compileError("host function parameter must be *const ant.Call(Data)");
+    const Param = params[0] orelse @compileError("host function parameter must be *const ant.Call(Data)");
     const info = @typeInfo(Param);
     if (info != .pointer or !@hasDecl(info.pointer.child, "UserData")) @compileError("host function parameter must be *const ant.Call(Data)");
     return info.pointer.child.UserData;

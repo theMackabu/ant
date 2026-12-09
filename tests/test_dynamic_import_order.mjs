@@ -65,6 +65,19 @@ assert.strictEqual(await settleOrder('node:string_decoder'), 'first second impor
 assert.strictEqual(await settleOrder('data:text/javascript,export const fresh = 1;'), 'first second import');
 assert.strictEqual(await settleOrder('data:text/javascript,export const fresh = 1;'), 'first second import');
 
+async function settleSlot(specifier) {
+  const order = [];
+  const imported = import(specifier).then(() => order.push('import'));
+  let chain = Promise.resolve();
+  for (const label of ['first', 'second', 'third', 'fourth']) chain = chain.then(() => order.push(label));
+  await Promise.all([imported, chain]);
+  return order.join(' ');
+}
+const awaits = './fixtures/dynamic_import_order/awaits.mjs';
+assert.strictEqual((await import(awaits)).value, 3);
+assert.strictEqual(await settleSlot('./fixtures/dynamic_import_order/dep.mjs'), 'first second import third fourth');
+assert.strictEqual(await settleSlot(awaits), 'first second import third fourth');
+
 await import('data:text/javascript,export const leaked = 1; export default 2; export function alsoLeaked() {}');
 await import('./fixtures/dynamic_import_order/nested.mjs');
 assert.deepStrictEqual(Object.keys(self), ['ownExport']);

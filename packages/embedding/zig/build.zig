@@ -23,8 +23,6 @@ const Manifest = struct {
     };
 };
 
-const CxxRuntime = enum { auto, bundled, system };
-
 pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
     const dist = distDir(b);
@@ -37,7 +35,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .link_libc = true,
     });
-    applyManifest(b, ant, dist, manifest, target);
+    applyManifest(b, ant, dist, manifest);
 
     const example = b.addExecutable(.{
         .name = "ant-zig-example",
@@ -52,7 +50,7 @@ pub fn build(b: *std.Build) void {
 
     const run_example = b.addRunArtifact(example);
     run_example.step.dependOn(b.getInstallStep());
-    if (b.args) |args| run_example.addArgs(args);
+    run_example.addPassthruArgs();
     b.step("run", "Run the embedding example").dependOn(&run_example.step);
 
     const tests = b.addTest(.{
@@ -116,24 +114,10 @@ fn applyManifest(
     module: *std.Build.Module,
     dist: []const u8,
     manifest: Manifest,
-    target: std.Build.ResolvedTarget,
 ) void {
     module.addObjectFile(distPath(b, dist, manifest.archive));
 
-    if (manifest.cxx_runtime.len != 0) {
-        const choice = b.option(CxxRuntime, "ant-cxx", "C++ runtime to link: auto, bundled (Zig's libc++), or system (the macOS SDK's libc++)") orelse .auto;
-        const sdk: ?[]const u8 = switch (choice) {
-            .bundled => null,
-            .system => systemSdk(b, target) orelse fail("-Dant-cxx=system needs an Apple SDK, but xcrun did not report one", .{}),
-            .auto => if (target.query.os_tag == null) systemSdk(b, target) else null,
-        };
-
-        if (sdk) |root| {
-            module.addObjectFile(.{ .cwd_relative = b.pathJoin(&.{ root, "usr", "lib", "libc++.tbd" }) });
-        } else {
-            module.link_libcpp = true;
-        }
-    }
+    if (manifest.cxx_runtime.len != 0) module.link_libcpp = true;
 
     for (manifest.link.search) |dir| module.addLibraryPath(distPath(b, dist, dir));
     for (manifest.link.libs) |lib| module.linkSystemLibrary(lib, .{});
@@ -143,11 +127,6 @@ fn applyManifest(
         const joined = std.mem.join(b.allocator, " ", manifest.link.args) catch @panic("OOM");
         std.log.warn("libant.json lists extra linker arguments that Zig modules cannot carry: {s}", .{joined});
     }
-}
-
-fn systemSdk(b: *std.Build, target: std.Build.ResolvedTarget) ?[]const u8 {
-    if (!target.result.os.tag.isDarwin()) return null;
-    return std.zig.system.darwin.getSdk(b.allocator, b.graph.io, &target.result);
 }
 
 fn distPath(b: *std.Build, dist: []const u8, sub_path: []const u8) std.Build.LazyPath {

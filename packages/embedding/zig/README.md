@@ -2,7 +2,7 @@
 
 Zig bindings for embedding the Ant JavaScript runtime. The package links the
 prebuilt `libant` dist and wraps its C ABI (`ant/embed.h`) in an idiomatic API.
-Requires Zig 0.16.
+Requires Zig 0.17.1 or newer.
 
 ## Pointing at the dist
 
@@ -21,18 +21,6 @@ unless you pass `-Dtarget`.
 
 Steps: `zig build` installs `bin/ant-zig-example`, `zig build run` runs it, and
 `zig build test` runs the behavioral tests.
-
-### C++ runtime
-
-libant contains C++ code. `-Dant-cxx` selects the runtime:
-
-- `auto` (default): on a native macOS build, link the SDK's `libc++`; everywhere
-  else use Zig's bundled libc++ (`linkLibCpp`).
-- `bundled`: always use Zig's bundled libc++.
-- `system`: always link the Apple SDK's `libc++`.
-
-The native macOS default exists because Zig 0.16 cannot compile its bundled
-libc++ against recent macOS SDK headers.
 
 ## Using it from another project
 

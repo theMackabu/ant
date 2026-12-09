@@ -2003,6 +2003,8 @@ static bool esm_evaluation_pending(ant_t *js, ant_value_t ns) {
 }
 
 static void esm_set_evaluation_promise(ant_t *js, ant_value_t ns, ant_value_t promise) {
+  ant_esm_state_t *state = esm_state(js);
+  if (state) state->evaluation_count++;
   js_set_slot_wb(js, ns, SLOT_MODULE_EVALUATION, promise);
   js_mark_promise_rejection_handled_chain(js, promise);
 }
@@ -3148,11 +3150,20 @@ ant_value_t js_esm_import_dynamic_ex(ant_t *js, ant_value_t specifier, const cha
   *out_tla_promise = Ant_Value_Undefined;
   ant_esm_state_t *st = esm_state(js);
   
+  uint32_t evaluations = st ? st->evaluation_count : 0;
   if (st) st->dynamic_import_depth++;
+  
   ant_value_t ns = esm_import_from_attrs(js, specifier, base_path, attrs);
   if (st) st->dynamic_import_depth--;
   
-  if (!is_err(ns)) *out_tla_promise = esm_evaluation_promise(ns);
+  if (is_err(ns)) return ns;
+  ant_value_t evaluation = esm_evaluation_promise(ns);
+
+  bool settled_earlier =
+    st && st->evaluation_count == evaluations &&
+    js_promise_get_settlement(js, evaluation, NULL) == JS_PROMISE_FULFILLED;
+
+  if (!settled_earlier) *out_tla_promise = evaluation;
   return ns;
 }
 

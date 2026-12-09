@@ -7,7 +7,7 @@ prebuilt archive.
 | Directory | Language | Entry point                                   |
 | --------- | -------- | --------------------------------------------- |
 | `rust/`   | Rust     | `ant-sys` and `ant` crates                    |
-| `zig/`    | Zig 0.16 | `ant` module via `build.zig`                  |
+| `zig/`    | Zig 0.17 | `ant` module via `build.zig`                  |
 | `cxx/`    | C++20    | header-only `ant.hpp`, CMake target `ant::cxx` |
 
 C hosts use the ABI directly; see `examples/embed/embed.c`.
