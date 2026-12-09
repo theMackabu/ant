@@ -9,7 +9,7 @@
 #include "internal.h"
 #include "protectors.h"
 #include "gc/roots.h"
-#include "silver/call.h"
+#include "silver/vm.h"
 #include "modules/bigint.h"
 #include "modules/buffer.h"
 #include "modules/symbol.h"
@@ -1100,14 +1100,15 @@ static ant_value_t buffer_make_constants(ant_t *js) {
 }
 
 ant_value_t buffer_library(ant_t *js) {
-  ant_value_t glob = js_glob(js);
   ant_value_t lib = Ant_Object_Create(js);
+  
+  js_set(js, lib, "atob", js->builtins.atob);
+  js_set(js, lib, "btoa", js->builtins.btoa);
 
-  js_set(js, lib, "Buffer", js_get(js, glob, "Buffer"));
-  js_set(js, lib, "Blob", js_get(js, glob, "Blob"));
-  js_set(js, lib, "File", js_get(js, glob, "File"));
-  js_set(js, lib, "atob", js_get(js, glob, "atob"));
-  js_set(js, lib, "btoa", js_get(js, glob, "btoa"));
+  js_set(js, lib, "Buffer", js_get(js, js->builtins.buffer_proto, "constructor"));
+  js_set(js, lib, "Blob", js_get(js, js->builtins.blob_proto, "constructor"));
+  js_set(js, lib, "File", js_get(js, js->builtins.file_proto, "constructor"));
+  
   js_set(js, lib, "constants", buffer_make_constants(js));
   js_set(js, lib, "kMaxLength", Ant_Value_FromNumber(4294967296.0));
   js_set(js, lib, "kStringMaxLength", Ant_Value_FromNumber(ANT_STRING_MAX_LENGTH));

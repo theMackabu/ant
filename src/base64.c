@@ -280,8 +280,12 @@ static ant_value_t builtin_atob(ant_params_t) {
 }
 
 void js_base64_init_globals(ant_t *js, ant_value_t glob) {
-  defmethod(js, glob, "btoa", 4, Ant_Function_CreateWithArity(builtin_btoa, 1));
+  js->builtins.btoa = Ant_Function_CreateWithArity(builtin_btoa, 1);
+  js->builtins.atob = Ant_Function_CreateWithArity(builtin_atob, 1);
+
+  defmethod(js, glob, "btoa", 4, js->builtins.btoa);
   js_set_descriptor(js, glob, "btoa", 4, JS_DESC_W | JS_DESC_E | JS_DESC_C);
-  defmethod(js, glob, "atob", 4, Ant_Function_CreateWithArity(builtin_atob, 1));
+  
+  defmethod(js, glob, "atob", 4, js->builtins.atob);
   js_set_descriptor(js, glob, "atob", 4, JS_DESC_W | JS_DESC_E | JS_DESC_C);
 }

@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "esm/loader.h"
+#include "esm/builtin_bundle.h"
 #include "errors.h"
 #include "gc/roots.h"
 #include "internal.h"
@@ -13,6 +14,13 @@ void Ant_Module_SetLoader(ant_t *js, const ant_module_loader_t *loader) {
   js->modules.sealed = true;
 }
 
+static ant_value_t Hosted_CheckKey(ant_t *js, const char *key) {
+  if (!key) return js_mkerr(js, "oom");
+  if (!key[0]) return js_mkerr_typed(js, JS_ERR_TYPE, "Module loader resolve returned an empty key");
+  if (esm_has_builtin_scheme(key)) return js_mkerr_typed(js, JS_ERR_TYPE, "Module key '%s' is reserved for a built-in module", key);
+  return Ant_Value_Undefined;
+}
+
 ant_value_t esm_hosted_resolve(ant_t *js, const char *specifier, const char *referrer, char **key_out) {
   const ant_module_loader_t *loader = &js->modules.loader;
   if (!loader->load) return Ant_Value_Undefined;
@@ -21,24 +29,19 @@ ant_value_t esm_hosted_resolve(ant_t *js, const char *specifier, const char *ref
   if (!loader->resolve) key = strdup(specifier);
   else {
     ant_value_t resolved = loader->resolve(js, specifier, referrer, loader->data);
-    if (is_err(resolved)) return resolved;
+    if (is_err(resolved) || is_object_type(resolved)) return resolved;
     if (vtype(resolved) == kTypeUndefined || vtype(resolved) == kTypeNull) return Ant_Value_Undefined;
-    if (vtype(resolved) != kTypeString) return js_mkerr_typed(js, JS_ERR_TYPE, "Module loader resolve must return a string");
+    if (vtype(resolved) != kTypeString) return js_mkerr_typed(js, JS_ERR_TYPE, "Module loader resolve must return a key or a module");
 
     size_t len = 0;
     const char *str = js_getstr(js, resolved, &len);
     key = strndup(str, len);
   }
 
-  if (!key) return js_mkerr(js, "oom");
-  ant_value_t err = Ant_Value_Undefined;
-  
-  if (!key[0]) err = js_mkerr_typed(js, JS_ERR_TYPE, "Module loader resolve returned an empty key");
-  else if (esm_module_is_builtin(js, key)) err = js_mkerr(js, "Module key '%s' is taken by a built-in module", key);
-
+  ant_value_t err = Hosted_CheckKey(js, key);
   if (is_err(err)) free(key);
   else *key_out = key;
-  
+
   return err;
 }
 

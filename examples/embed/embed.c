@@ -408,6 +408,7 @@ static void example_global_this(void) {
 static bool sandbox_resolve(ant_t *js, const char *specifier, const char *referrer, void *data, ant_value_t *result) {
   printf("  resolve: '%s' from %s\n", specifier, referrer);
 
+  if (strcmp(specifier, "node:path") == 0) return Ant_Embed_Import(js, specifier, strlen(specifier), result);
   if (strcmp(specifier, "./math") == 0) *result = string(js, "app:math");
   if (strcmp(specifier, "node:fs") == 0) *result = string(js, "app:fs");
   if (strcmp(specifier, "host:config") == 0) *result = string(js, "app:config");
@@ -467,7 +468,9 @@ static void example_sandboxed_modules(void) {
     "import { square } from './math';"
     "import config from 'host:config';"
     "import { readFileSync } from 'node:fs';"
+    "import path from 'node:path';"
     "export const area = square(config.limit);"
+    "export const joined = path.posix.join('/srv', config.tenant, '../shared');"
     "export const tenant = config.tenant;"
     "export let fsError;"
     "try { readFileSync('/etc/passwd'); } catch (e) { fsError = e.message; }"
@@ -485,6 +488,7 @@ static void example_sandboxed_modules(void) {
 
   printf("\n  area:        %g\n", Ant_Embed_AsNumber(get(js, ns, "area")));
   printf("  tenant:      %s\n", text_of(js, get(js, ns, "tenant")));
+  printf("  node:path:   %s\n", text_of(js, get(js, ns, "joined")));
   printf("  node:fs:     %s\n", text_of(js, get(js, ns, "fsError")));
   printf("  unresolved:  %s\n", text_of(js, get(js, ns, "missing")));
 

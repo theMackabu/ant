@@ -1670,12 +1670,10 @@ static ant_value_t esm_eval_module_with_format(
 }
 
 ant_value_t js_esm_eval_module_source(
-  ant_t *js,
-  const char *resolved_path, const char *js_code,
-  size_t js_len, ant_value_t ns
+  ant_t *js, const char *resolved_path, const char *js_code, size_t js_len, ant_value_t ns
 ) {
-  if (js->modules.sealed && esm_module_is_builtin(js, resolved_path))
-    return js_mkerr(js, "Module key '%s' is taken by a built-in module", resolved_path);
+  if (js->modules.sealed && esm_has_builtin_scheme(resolved_path))
+    return js_mkerr_typed(js, JS_ERR_TYPE, "Module key '%s' is reserved for a built-in module", resolved_path);
 
   ant_module_format_t format = esm_decide_module_format(js, resolved_path);
   ant_module_t eval_ctx;
@@ -2176,7 +2174,6 @@ static ant_value_t esm_load_builtin(ant_t *js, const char *specifier, esm_builti
 
   const char *key = builtin.alias->source_name;
   esm_module_t *mod = esm_find_module(js, key);
-  if (mod && !mod->builtin) return js_mkerr(js, "Module key '%s' is taken by a host module", key);
 
   if (!mod) {
     mod = esm_create_module(
@@ -2203,11 +2200,13 @@ typedef enum {
   ESM_TARGET_MISSING,
   ESM_TARGET_BUILTIN,
   ESM_TARGET_MODULE,
+  ESM_TARGET_NAMESPACE,
 } esm_target_kind_t;
 
 typedef struct {
   esm_target_kind_t kind;
   esm_builtin_t builtin;
+  ant_value_t ns;
   char *specifier;
   char *path;
 } esm_target_t;
@@ -2286,15 +2285,25 @@ static ant_value_t esm_locate(
     return Ant_Value_Undefined;
   }
 
-  ant_value_t err = esm_hosted_resolve(js, target->specifier, base_path, &target->path);
-  if (is_err(err)) esm_target_free(target);
-  else if (target->path) target->kind = ESM_TARGET_MODULE;
+  ant_value_t hosted = esm_hosted_resolve(js, target->specifier, base_path, &target->path);
+  if (is_err(hosted)) {
+    esm_target_free(target);
+    return hosted;
+  }
 
-  return err;
+  if (target->path) target->kind = ESM_TARGET_MODULE;
+  else if (is_object_type(hosted)) {
+    target->kind = ESM_TARGET_NAMESPACE;
+    target->ns = hosted;
+  }
+
+  return Ant_Value_Undefined;
 }
 
 static ant_value_t esm_load_target(ant_t *js, const esm_target_t *target) {
+  if (target->kind == ESM_TARGET_NAMESPACE) return target->ns;
   if (target->kind == ESM_TARGET_BUILTIN) return esm_load_builtin(js, target->specifier, target->builtin);
+  
   return esm_get_or_load_ex(
     js, target->specifier, target->path, target->path,
     MODULE_EVAL_FORMAT_UNKNOWN, NULL, 0, false, ESM_MODULE_KIND_NONE
@@ -2866,6 +2875,8 @@ static ant_value_t esm_import_target(
       checked = esm_import_type_check(js, attrs, target->path, esm_classify_module_kind(target->path) == ESM_MODULE_KIND_JSON);
       if (is_err(checked)) return checked;
       break;
+
+    case ESM_TARGET_NAMESPACE: break;
   }
 
   return esm_load_target(js, target);
@@ -3098,8 +3109,9 @@ static ant_value_t esm_require_target(ant_t *js, const esm_target_t *target) {
   ant_value_t ns = Ant_Value_Undefined;
 
   switch (target->kind) {
-    case ESM_TARGET_MISSING: return esm_module_not_found_error(js, target->specifier);
-    case ESM_TARGET_MODULE:  return esm_require_file(js, target->specifier, target->path);
+    case ESM_TARGET_MISSING:   return esm_module_not_found_error(js, target->specifier);
+    case ESM_TARGET_MODULE:    return esm_require_file(js, target->specifier, target->path);
+    case ESM_TARGET_NAMESPACE: return target->ns;
     case ESM_TARGET_BUILTIN:
       ns = esm_require_cached_builtin(js, target, &cached);
       return cached ? ns : esm_load_builtin(js, target->specifier, target->builtin);
@@ -3244,7 +3256,8 @@ static ant_value_t esm_resolve_target(ant_t *js, const esm_target_t *target, con
   const char *name = target->specifier;
 
   switch (target->kind) {
-    case ESM_TARGET_MODULE: return esm_resolved_url(js, target->path);
+    case ESM_TARGET_MODULE:    return esm_resolved_url(js, target->path);
+    case ESM_TARGET_NAMESPACE: return js_mkstr(js, name, strlen(name));
     case ESM_TARGET_BUILTIN:
       if (!require) name = esm_builtin_name(target->builtin);
       return js_mkstr(js, name, strlen(name));

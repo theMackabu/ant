@@ -8,6 +8,7 @@ ANT_LIBRARY(ANT, "sandbox", sandbox_library)
 
 ANT_LIBRARY(ANT, "internal/shell_ops", shell_ops_library)
 ANT_LIBRARY(ANT, "internal/primordials", primordial_library)
+ANT_LIBRARY(ANT, "internal/platform", os_platform_library)
 ANT_LIBRARY(ANT, "internal/realm", realm_internal_library)
 ANT_LIBRARY(ANT, "internal/http_parser", internal_http_parser_library)
 ANT_LIBRARY(ANT, "internal/http_writer", internal_http_writer_library)

@@ -4,6 +4,7 @@ import tls from 'node:tls';
 import httpParser from 'ant:internal/http_parser';
 import httpWriter from 'ant:internal/http_writer';
 
+import { Buffer } from 'node:buffer';
 import { Readable } from 'node:stream';
 import { EventEmitter } from 'node:events';
 import { STATUS_CODES } from 'ant:internal/http_metadata';
