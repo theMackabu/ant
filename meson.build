@@ -371,6 +371,15 @@ if embed_archiver.found() and embed_nm.found()
   if host_machine.system() == 'darwin'
     embed_target_args += ['--deployment', deployment_flag.split('=')[1]]
   endif
+  if not get_option('b_lto') and get_option('b_staticpic')
+    embed_target_args += ['--shared']
+    foreach arg : cpp.cmd_array()
+      embed_target_args += ['--cxx', arg]
+    endforeach
+    if host_machine.system() == 'darwin'
+      embed_target_args += ['--extra=' + deployment_flag]
+    endif
+  endif
 
   embed_dist = custom_target('embed_dist',
     output: 'libant',
@@ -420,6 +429,16 @@ if embed_archiver.found() and embed_nm.found()
       'rust': find_program('cargo', required: false),
       'zig': find_program('zig', required: false),
       'cxx': find_program('cmake', required: false),
+      'go': find_program('go', required: false),
+      'swift': find_program('swift', required: false),
+    }
+
+    embed_scripted_tools = {
+      'python': find_program('python3', required: false),
+      'ruby': find_program('ruby', required: false),
+      'lua': find_program('luajit', required: false),
+      'java': find_program('javac', required: false),
+      'dotnet': find_program('dotnet', required: false),
     }
 
     foreach lang, tool : embed_binding_tools
@@ -452,6 +471,26 @@ if embed_archiver.found() and embed_nm.found()
         depends: embed_dist,
       )
     endforeach
+
+    if embed_target_args.contains('--shared')
+      foreach lang, tool : embed_scripted_tools
+        if not tool.found()
+          continue
+        endif
+
+        run_target('embed-check-' + lang,
+          command: [
+            node, files('meson/embed.mjs'), 'binding', '--check',
+            '--lang', lang,
+            '--dist', embed_dist,
+            '--package', meson.project_source_root() / 'packages' / 'embedding' / lang,
+            '--work', meson.project_build_root() / 'embed-' + lang,
+            '--tool', tool.full_path(),
+          ],
+          depends: embed_dist,
+        )
+      endforeach
+    endif
   endif
 
   alias_target('embed', embed_targets)

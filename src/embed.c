@@ -2,7 +2,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#pragma GCC visibility push(default)
 #include "embed.h"
+#pragma GCC visibility pop
+
 #include "gc.h"
 #include "ptr.h"
 #include "cfunc.h"
@@ -420,12 +423,17 @@ bool Ant_Embed_DeleteValue(ant_t *js, ant_value_t object, ant_value_t key, ant_v
   return Finish(js, is_err(deleted) ? deleted : Ant_Value_FromBool(js_truthy(js, deleted)), out);
 }
 
+static ant_value_t Key_Normalize(ant_t *js, ant_value_t key) {
+  uint8_t type = vtype(key);
+  return type == kTypeString || type == kTypeSymbol || is_err(key) ? key : coerce_to_str(js, key);
+}
+
 bool Ant_Embed_GetValue(ant_t *js, ant_value_t object, ant_value_t key, ant_value_t *out) {
   if (!Receiver_Check(js, object, "read", out)) return false;
-  if (vtype(key) == kTypeSymbol) return Finish(js, js_get_sym(js, object, key), out);
 
-  if (vtype(key) != kTypeString) key = coerce_to_str(js, key);
+  key = Key_Normalize(js, key);
   if (is_err(key)) return Finish(js, key, out);
+  if (vtype(key) == kTypeSymbol) return Finish(js, js_get_sym(js, object, key), out);
 
   size_t len = 0;
   const char *name = js_getstr(js, key, &len);
@@ -435,7 +443,10 @@ bool Ant_Embed_GetValue(ant_t *js, ant_value_t object, ant_value_t key, ant_valu
 
 bool Ant_Embed_SetValue(ant_t *js, ant_value_t object, ant_value_t key, ant_value_t value, ant_value_t *out) {
   if (!Receiver_Check(js, object, "set", out)) return false;
+
+  key = Key_Normalize(js, key);
   if (is_err(key)) return Finish(js, key, out);
+
   ant_value_t stored = js_setprop(js, object, key, value);
   return Finish(js, is_err(stored) ? stored : Ant_Value_Undefined, out);
 }

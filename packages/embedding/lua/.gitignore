@@ -1,0 +1,5 @@
+*.rock
+*.src.rock
+luarocks/
+lua_modules/
+.luarocks/

@@ -194,6 +194,16 @@ static void TestObjects(ant_t *js) {
   assert(!Ant_Embed_HasValue(js, Ant_Embed_FromNumber(1), symbol, &found) && Ant_Embed_IsError(found));
   assert(Ant_Embed_SetValue(js, object, symbol, Ant_Embed_FromNumber(9), NULL));
 
+  ant_value_t fraction = Ant_Embed_FromNumber(1.5);
+  assert(Ant_Embed_SetValue(js, object, fraction, Ant_Embed_FromNumber(4), NULL));
+  assert(Ant_Embed_GetValue(js, object, fraction, &found) && Ant_Embed_AsNumber(found) == 4);
+  assert(Ant_Embed_Get(js, object, "1.5", 3, &found) && Ant_Embed_AsNumber(found) == 4);
+  assert(Ant_Embed_HasValue(js, object, fraction, &found) && Ant_Embed_ToBoolean(js, found));
+  assert(Ant_Embed_DeleteValue(js, object, fraction, &found) && Ant_Embed_ToBoolean(js, found));
+  assert(Ant_Embed_SetValue(js, object, Ant_Embed_FromBoolean(true), Ant_Embed_FromNumber(5), NULL));
+  assert(Ant_Embed_Get(js, object, "true", 4, &found) && Ant_Embed_AsNumber(found) == 5);
+  assert(Ant_Embed_Delete(js, object, "true", 4, &found) && Ant_Embed_ToBoolean(js, found));
+
   ant_value_t shown = Ant_Embed_Undefined();
   assert(Ant_Embed_Inspect(js, Eval(js, "[1, 'two']"), &shown));
   assert(StringIs(js, shown, "[ 1, 'two' ]"));

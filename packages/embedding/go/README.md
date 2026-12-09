@@ -1,0 +1,209 @@
+# Ant for Go
+
+Package `ant` embeds the Ant JavaScript runtime in a Go program. It is a cgo
+binding over the embedding ABI in `<ant/embed.h>` and links the prebuilt
+`libant` archive.
+
+```
+import ant "github.com/theMackabu/ant/packages/embedding/go"
+```
+
+## Building
+
+Build the archive once from the Ant repository and point `ANT_EMBED_DIR` at it:
+
+```bash
+meson setup build-embed -Db_lto=false
+meson compile -C build-embed embed
+export ANT_EMBED_DIR=$PWD/build-embed/libant
+```
+
+The package finds `libant` through pkg-config (`#cgo pkg-config: libant`), so a
+plain build only needs the search path:
+
+```bash
+export PKG_CONFIG_PATH=$ANT_EMBED_DIR/lib/pkgconfig
+go build ./...
+```
+
+`embed.sh` wraps any command with the environment the archive needs, and is
+what the example and the tests are run with:
+
+```bash
+./embed.sh go run ./example
+./embed.sh go test -count=1 ./...
+```
+
+It does three things that a bare `PKG_CONFIG_PATH` does not:
+
+- **Sets the deployment target.** On macOS it exports
+  `MACOSX_DEPLOYMENT_TARGET` from `lib/libant.json`, so the linker does not warn
+  that the archive was built for a newer macOS than the program.
+- **Picks the system C compiler on macOS.** Go needs the Xcode toolchain to
+  link; a `CC` that points at another clang (a Nix wrapper, for instance) fails
+  with `library not found for -lresolv`. Set `ANT_GO_CC` to choose a compiler
+  yourself.
+- **Keeps the Go build cache honest.** Go does not hash pkg-config output or
+  the archive it links, so a rebuilt `libant.a` can be paired with stale cached
+  objects. The script adds a search path named after a checksum of the archive
+  to `CGO_LDFLAGS`, which is part of the cache key. Without the script, run
+  `go clean -cache` after rebuilding `libant`.
+
+## Usage
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+
+	ant "github.com/theMackabu/ant/packages/embedding/go"
+)
+
+func main() {
+	err := ant.Run(func(js *ant.Isolate) error {
+		add := js.Function("add", 2, func(call *ant.Call) (ant.Value, error) {
+			a, okA := call.Arg(0).AsNumber()
+			b, okB := call.Arg(1).AsNumber()
+			if !okA || !okB {
+				return ant.Value{}, ant.Errorf(ant.TypeError, "add() expects two numbers")
+			}
+			return call.Isolate().Number(a + b), nil
+		})
+		if err := js.Global().Set("add", add); err != nil {
+			return err
+		}
+
+		total, err := js.Eval("add(10, 32)")
+		if err != nil {
+			return err
+		}
+		fmt.Println(total)
+
+		module, err := js.EvalModule("app.mjs", "export const greet = name => `hello ${name}`;")
+		if err != nil {
+			return err
+		}
+		greeting, err := module.CallMethod("greet", "ant")
+		if err != nil {
+			return err
+		}
+		fmt.Println(greeting)
+		return nil
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+`example/main.go` covers host functions, objects, errors, modules, the event
+loop, and a sandboxed isolate with a host module loader.
+
+Anywhere the API takes `any` for a JavaScript value (`Set`, `Push`, `Call`
+arguments, `Resolve`, `ValueOf`) it accepts an `ant.Value`, `nil` (null), a
+bool, a string, any integer or float type, an `ant.Func`, `[]any`, `[]ant.Value`
+and `map[string]any`. Anything else panics, as `syscall/js.ValueOf` does.
+
+## Rules of the API
+
+### One thread per isolate
+
+An isolate belongs to the OS thread that created it. `ant.NewIsolate` calls
+`runtime.LockOSThread`, so the calling goroutine stays on that thread, and
+`Close` destroys the isolate and unlocks it. `ant.Run` does both around a
+function and is the easiest way to get it right:
+
+```go
+go func() {
+	err := ant.Run(func(js *ant.Isolate) error {
+		_, err := js.Eval("1 + 1")
+		return err
+	})
+	...
+}()
+```
+
+Every method on `Isolate`, `Value` and `Call` checks that it runs on the owning
+thread and panics with `ant: isolate used from a thread other than the one that
+created it` if it does not. To use an isolate from other goroutines, send work
+to the goroutine that owns it over a channel. Different isolates run on
+different goroutines at the same time without any locking.
+
+`Close` must be called on the owning goroutine. An isolate that is never closed
+is leaked together with its thread; the Go garbage collector cannot destroy it
+from another thread.
+
+On macOS, threads started by the Go runtime have a 512 KiB stack and Ant sizes
+its recursion limit from the thread it is created on. Deeply recursive
+JavaScript reaches `RangeError: Maximum call stack size exceeded` sooner on a
+goroutine's thread than on the main thread; it does not crash.
+
+### Values are rooted
+
+Ant's collector scans the native stack, but it cannot see memory owned by Go.
+Every `ant.Value` that refers to a heap value therefore holds a root in the
+isolate, and is safe to keep in a slice, a struct, a closure or a channel for
+as long as the isolate is open, across any number of collections.
+
+The root is dropped when the last copy of the `Value` becomes unreachable. Go
+runs that cleanup on another thread, so it only queues the root; the isolate
+releases queued roots at the start of its next call on its own thread, and on
+`Close`. A JavaScript object can therefore outlive its last Go reference by one
+Go collection cycle. When that matters, for a large buffer or a tight loop,
+call `value.Release()`. Copies of a `Value` share one root: releasing one
+releases all of them, and using a released value panics.
+
+Numbers, booleans, `undefined` and `null` need no root and cost nothing to
+keep. The zero `Value` is not a JavaScript value: it reads as `undefined` when
+passed as an argument or returned from a host function, and panics when used
+as a receiver.
+
+### Errors carry the thrown value
+
+A failed call returns an `*ant.Error`. `Message` is the JavaScript `ToString`
+of what was thrown and `Value` is the thrown value itself:
+
+```go
+_, err := js.Eval("throw new RangeError('too far')")
+var thrown *ant.Error
+if errors.As(err, &thrown) {
+	name, _ := thrown.Value.Get("name")
+}
+```
+
+### Host functions
+
+A host function is a `func(call *ant.Call) (ant.Value, error)`. The `Call` and
+its arguments are valid until the function returns; `Value`s taken from it stay
+valid afterwards.
+
+- Returning an `*ant.Error` that came from JavaScript rethrows the same value,
+  so an exception passing through Go keeps its identity.
+- Returning `ant.Errorf(kind, ...)` throws a new error of that kind, and
+  `ant.Throw(value)` throws any value.
+- Any other `error` is thrown as a JavaScript `Error` with its message.
+- A panic is recovered and thrown as an `Error`. It never unwinds through the
+  engine.
+
+`runtime.Goexit` cannot be recovered, so do not call it, or `t.Fatal` and
+`t.FailNow`, inside a host function or module loader. Return an error instead.
+
+The closure is released when its function object is collected or the isolate
+is closed, whichever comes first. The same holds for the Go value inside an
+external made with `js.External(value)`; read it back with `value.External()`
+or `ant.ExternalOf[T](value)`.
+
+### Bare isolates are sealed
+
+`ant.NewIsolate(ant.Bare())`, `ant.NewBareIsolate()` or
+`ant.Run(fn, ant.Bare())` create an isolate with no file, URL or `node_modules`
+loading and no `process`. `SetModuleLoader` installs an `ant.ModuleLoader` that
+decides what every import resolves to:
+
+- `Resolve` returns a string key, an exports object, or the zero `Value` (or
+  `undefined`) when the specifier does not exist.
+- `Load` returns module source as a string, or an exports object, for a key.
+
+Each static or dynamic import calls `Resolve` once, and `Load` once per key.

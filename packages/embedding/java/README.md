@@ -1,0 +1,134 @@
+# ant JVM embedding
+
+A Java API (package `dev.ant.embed`, usable from Kotlin) over the stable Ant C embedding ABI
+(`<ant/embed.h>`). It binds the shared library with the Foreign Function & Memory API: no JNI, no compiled
+shim and no third-party dependencies. Java 22 or newer is required.
+
+## Setup
+
+Build the dist as described in [`../README.md`](../README.md), then point `ANT_EMBED_DIR` at it:
+
+```sh
+export ANT_EMBED_DIR=/path/to/ant/build-embed/libant
+./build.sh build            # build/ant-embed.jar
+./build.sh example          # Java example
+./build.sh test             # test runner; optional arguments: [name filter] [rounds]
+./build.sh kotlin-example   # Kotlin example (needs kotlinc on PATH, or mise to fetch it)
+```
+
+`build.sh` drives plain `javac`, `java` and `jar`; nothing is downloaded for the Java targets.
+
+The library is located at run time, in this order:
+
+1. the system property `ant.embed.library` (full path of the shared library);
+2. the system property `ant.embed.dir`, or the environment variable `ANT_EMBED_DIR`: the `shared` entry of
+   `lib/libant.json` in that directory (`lib/shared/libant.dylib` on macOS, `lib/shared/libant.so` on Linux).
+
+Run with native access enabled for the code that holds the jar:
+
+```sh
+java --enable-native-access=ALL-UNNAMED -cp build/ant-embed.jar:your-classes your.Main
+```
+
+## Usage from Java
+
+```java
+import dev.ant.embed.Isolate;
+import dev.ant.embed.JsException;
+import dev.ant.embed.Value;
+
+try (Isolate js = Isolate.create()) {
+  js.global().set("add", js.function("add", 2, call -> {
+    Double a = call.arg(0).asNumber();
+    Double b = call.arg(1).asNumber();
+    if (a == null || b == null) throw JsException.typeError("add() expects two numbers");
+    return call.isolate().number(a + b);
+  }));
+
+  Value sum = js.eval("add(40, 2)");
+  System.out.println(sum.asNumber());
+
+  Value module = js.evalModule("app/math.mjs", "export const square = x => x * x;");
+  System.out.println(module.callMethod("square", 7));
+
+  try {
+    js.eval("add(1)");
+  } catch (JsException error) {
+    System.out.println(error.getMessage() + " / " + error.value().get("name"));
+  }
+
+  Value later = js.eval("new Promise(resolve => setTimeout(() => resolve('done'), 10))");
+  System.out.println(js.await(later));
+}
+```
+
+## Usage from Kotlin
+
+```kotlin
+import dev.ant.embed.Isolate
+import dev.ant.embed.JsException
+
+Isolate.create().use { js ->
+    val global = js.global()
+
+    global["add"] = js.function("add", 2) { call ->
+        val a = call.arg(0).asNumber() ?: throw JsException.typeError("add() expects two numbers")
+        val b = call.arg(1).asNumber() ?: throw JsException.typeError("add() expects two numbers")
+        call.isolate().number(a + b)
+    }
+
+    println(js.eval("add(40, 2)").asNumber())
+
+    val config = js.`object`()
+    config["limit"] = 3
+    println(config["limit"])
+}
+```
+
+`get` and `set` work as index operators. `object` is a Kotlin keyword, so `Isolate.object()` is written
+`` js.`object`() ``.
+
+## Rules
+
+- **One thread per isolate.** An isolate belongs to the platform thread that created it, and the collector scans
+  that thread's native stack. Every call on an `Isolate`, a `Value` or a `CallInfo` from another thread throws
+  `IllegalStateException`. Virtual threads are always rejected, for creation and for use: they move between
+  carrier threads and have their own stacks. Run each isolate on a dedicated platform thread; any number of
+  isolates can run in parallel on different threads. Two calls are safe from any thread: `Value.close()`, which
+  queues the release for the owning thread, and `Value.toString()`, which returns a placeholder there.
+- **Values are rooted.** Ant cannot see references held by Java objects, so every `Value` that refers to a heap
+  object owns a handle. `close()` releases it immediately. A `Value` that is dropped without `close()` is
+  released by a `Cleaner`: the handle is queued and freed at the start of the isolate's next call on its own
+  thread. Numbers, booleans, `undefined` and `null` hold no handle. Close values in hot loops; rely on the
+  cleaner elsewhere.
+- **Close the isolate** on its own thread (`try`-with-resources). It cannot be closed from inside one of its own
+  callbacks. Afterwards its values are inert: using one throws `IllegalStateException`, closing one does nothing.
+  An isolate that is never closed is not reclaimed.
+- **Errors.** A failed call throws `JsException`; `value()` is the thrown JavaScript value and `getMessage()` its
+  string form.
+- **Host functions.** Whatever a `HostFunction` or `ModuleLoader` throws becomes a JavaScript exception:
+  `JsException.of(value)` or a caught `JsException` rethrows that exact value, `JsException.typeError(...)` and
+  friends create that error kind, and any other `Throwable` becomes an `Error` with its message. Returning
+  `null` returns `undefined`. Values read from a `CallInfo` stay valid after the call; the
+  `CallInfo` itself does not.
+- **Conversions.** Methods that take `Object` accept a `Value`, `String`, `Boolean`, any `Number`, or `null`
+  (JavaScript `null`). `asNumber()`, `asString()` and `asBoolean()` return `null` when the value has another
+  type; `toNumber()` and `coerceString()` coerce and can throw.
+- **Sandboxing.** `Isolate.bare()` creates an isolate with no module loader and no host globals. Install a
+  `ModuleLoader` to decide what every import resolves to: `resolve` returns a string key, an exports object, or
+  `null` for not found; `load` returns module source or an exports object.
+
+## API
+
+| Type           | Members |
+| -------------- | ------- |
+| `Isolate`      | `create(args...)`, `bare()`, `version()`, `close()`, `eval`, `evalModule(name, source)`, `importModule`, `registerModule`, `setModuleLoader`, `global`, `undefined`, `nullValue`, `bool`, `number`, `string`, `object`, `array`, `promise`, `error(kind, message)`, `value(Object)`, `function(name, arity, fn)`, `external(Object)`, `await`, `runLoop`, `poll`, `runMicrotasks`, `collectGarbage`, `thread`, `isBare`, `isClosed`, `handleCount`, `bindingCount` |
+| `Value`        | `type`, `isUndefined` ... `isFunction`, `isArray`, `isPromise`, `isError`, `truthy`, `asBoolean`, `asNumber`, `asString`, `toNumber`, `coerceString`, `inspect`, `strictEquals`, `get`/`set`/`has`/`delete` by `String` or `Value` key, `get`/`set` by index, `keys`, `length`, `push`, `toList`, `call(thisValue, args...)`, `callMethod(name, args...)`, `construct(args...)`, `resolve`, `reject`, `promiseState`, `promiseResult`, `external()`, `external(Class)`, `close`, `isClosed`, `isolate` |
+| `CallInfo`     | `isolate`, `thisValue`, `newTarget`, `isConstruct`, `length`, `arg(index)`, `args` |
+| `HostFunction` | `Value call(CallInfo info) throws Exception` |
+| `ModuleLoader` | `resolve(isolate, specifier, referrer)`, `load(isolate, key)` |
+| `JsException`  | `value`, `isThrown`, `kind`, `of(Value)`, `typeError`, `rangeError`, `referenceError`, `syntaxError` |
+| enums          | `JsType`, `ErrorKind`, `PromiseState` |
+
+`handleCount()` and `bindingCount()` report the live value handles and the live host functions plus externals;
+they exist for tests and leak hunting.
