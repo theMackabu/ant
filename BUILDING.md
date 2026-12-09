@@ -54,11 +54,13 @@ produced for each platform listed below.
 Ant is built with the GNU C23 standard (`-std=gnu23`). A compiler with
 C23 support is required.
 
-| Operating System | Compiler Versions                     |
-| ---------------- | ------------------------------------- |
-| Linux            | GCC >= 14 or Clang >= 18              |
-| macOS            | Xcode CLT (Apple Clang) or LLVM >= 18 |
-| Windows          | MinGW-w64 GCC via MSYS2 (MINGW64)     |
+| Operating System | Compiler Versions                           |
+| ---------------- | ------------------------------------------- |
+| Linux            | GCC >= 14 or Clang >= 19                    |
+| macOS            | Xcode CLT (Apple Clang >= 17) or LLVM >= 19 |
+| Windows          | MinGW-w64 GCC via MSYS2 (MINGW64)           |
+
+Meson stops at configure time when the compiler is older than these versions.
 
 ### Official binary platforms and toolchains
 
@@ -80,7 +82,7 @@ CI binaries are produced using:
 
 The following tools are required to build Ant regardless of platform:
 
-- **C compiler** with C23 support (GCC >= 14 or Clang >= 18)
+- **C compiler** with C23 support (GCC >= 14 or Clang >= 19)
 - **[Meson](https://mesonbuild.com/)** build system (and Ninja backend)
 - **[CMake](https://cmake.org/)** (for the tlsuv subproject)
 - **pkg-config**

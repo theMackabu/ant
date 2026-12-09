@@ -2191,6 +2191,20 @@ static bool opt_cg_store_image_pairs(opt_cg_t *cg, asm_gpr_t out, const uint64_t
 #endif
 }
 
+static constexpr uint32_t OPT_OBJECT_IMAGE_WORDS = ANT_OBJECT_LARGE_SIZE / 8;
+
+static_assert(
+  sizeof(ant_object_t) == offsetof(ant_object_t, inobj) && sizeof(ant_object_t) % 8 == 0,
+  "object images place in-object slots in the words after the header"
+);
+
+static uint32_t opt_cg_object_image(uint64_t words[static OPT_OBJECT_IMAGE_WORDS], const ant_object_t *header, uint32_t inobj_limit) {
+  memset(words, 0, OPT_OBJECT_IMAGE_WORDS * sizeof *words);
+  memcpy(words, header, sizeof *header);
+  for (uint32_t i = 0; i < inobj_limit; i++) words[sizeof *header / 8 + i] = IR_VALUE_UNDEFINED;
+  return (uint32_t)(ant_object_cell_size(inobj_limit) / 8);
+}
+
 static void opt_cg_allocate_object(opt_cg_t *cg, ir_node_id_t node) {
   masm_t *m = &cg->masm;
   const ir_op_t *op = &ir_node(cg->graph, node)->op;
@@ -2206,20 +2220,17 @@ static void opt_cg_allocate_object(opt_cg_t *cg, ir_node_id_t node) {
   ant_shape_t *shape = (ant_shape_t *)(uintptr_t)op->allocate_object.shape;
   opt_cg_take_object(cg, out, count, temp, js, allocation.label, ant_shape_get_inobj_limit(shape));
 
-  alignas(ant_object_t) unsigned char bytes[ANT_OBJECT_LARGE_SIZE] = {0};
-  ant_object_t *image = (ant_object_t *)bytes;
-  image->shape = shape;
-  uint32_t inobj_limit = ant_shape_get_inobj_limit(shape);
-  for (uint32_t i = 0; i < inobj_limit; i++) image->inobj[i] = IR_VALUE_UNDEFINED;
-  image->u.data.value = IR_VALUE_UNDEFINED;
-  image->u.array.len = image->u.array.cap = 0;
-  image->prop_count = op->allocate_object.property_count;
-  image->type_tag = kTypeObject;
-  image->flags.raw = ANT_OBJECT_FLAG_EXTENSIBLE;
-  uint64_t words[ANT_OBJECT_LARGE_SIZE / 8];
-  uint32_t word_count = (uint32_t)(ant_object_cell_size(inobj_limit) / 8);
-  memcpy(words, bytes, sizeof words);
-  bool stored[ANT_OBJECT_LARGE_SIZE / 8] = {0};
+  ant_object_t image = {
+    .shape = shape,
+    .prop_count = op->allocate_object.property_count,
+    .type_tag = kTypeObject,
+    .flags.raw = ANT_OBJECT_FLAG_EXTENSIBLE,
+  };
+  image.u.data.value = IR_VALUE_UNDEFINED;
+  image.u.array.len = image.u.array.cap = 0;
+  uint64_t words[OPT_OBJECT_IMAGE_WORDS];
+  uint32_t word_count = opt_cg_object_image(words, &image, ant_shape_get_inobj_limit(shape));
+  bool stored[OPT_OBJECT_IMAGE_WORDS] = {0};
   stored[offsetof(ant_object_t, next) / 8] = true;
   stored[offsetof(ant_object_t, shape) / 8] = true;
   masm_move_imm64(m, temp, (uint64_t)(uintptr_t)shape);
@@ -2831,17 +2842,15 @@ static void opt_cg_allocate_array(opt_cg_t *cg, ir_node_id_t node) {
     return;
   }
   ant_shape_release(shape);
-  alignas(ant_object_t) unsigned char bytes[ANT_OBJECT_SIZE] = {0};
-  ant_object_t *image = (ant_object_t *)bytes;
-  image->shape = shape;
-  for (uint32_t i = 0; i < ANT_INOBJ_BASE_SLOTS; i++) image->inobj[i] = IR_VALUE_UNDEFINED;
-  image->u.array.len = count_elements;
-  image->u.array.cap = capacity;
-  image->type_tag = kTypeArray;
-  image->flags = (ant_object_flags_t){.extensible = 1, .fast_array = 1, .dense_length_fits = 1, .may_have_dense_elements = count_elements > 0};
-  uint64_t words[ANT_OBJECT_SIZE / 8];
-  memcpy(words, bytes, sizeof words);
-  bool stored[ANT_OBJECT_SIZE / 8] = {0};
+  ant_object_t image = {
+    .shape = shape,
+    .u.array = {.len = count_elements, .cap = capacity},
+    .type_tag = kTypeArray,
+    .flags = {.extensible = 1, .fast_array = 1, .dense_length_fits = 1, .may_have_dense_elements = count_elements > 0},
+  };
+  uint64_t words[OPT_OBJECT_IMAGE_WORDS];
+  uint32_t word_count = opt_cg_object_image(words, &image, ANT_INOBJ_BASE_SLOTS);
+  bool stored[OPT_OBJECT_IMAGE_WORDS] = {0};
   stored[offsetof(ant_object_t, next) / 8] = true;
   stored[offsetof(ant_object_t, shape) / 8] = true;
   stored[offsetof(ant_object_t, u.array.data) / 8] = true;
@@ -2849,10 +2858,10 @@ static void opt_cg_allocate_array(opt_cg_t *cg, ir_node_id_t node) {
   masm_move_imm64(m, temp, (uint64_t)(uintptr_t)shape);
   masm_store64(m, asm_addr(out, (int32_t)offsetof(ant_object_t, shape)), temp);
   masm_add32_to_memory_imm(m, asm_addr(temp, (int32_t)ANT_SHAPE_REF_COUNT_OFFSET), 1);
-  for (uint32_t w = 0; w < sizeof words / sizeof *words; w++) {
+  for (uint32_t w = 0; w < word_count; w++) {
     if (stored[w]) continue;
     masm_move_imm64(m, temp, words[w]);
-    for (uint32_t v = w; v < sizeof words / sizeof *words; v++) {
+    for (uint32_t v = w; v < word_count; v++) {
       if (stored[v] || words[v] != words[w]) continue;
       masm_store64(m, asm_addr(out, (int32_t)(8 * v)), temp);
       stored[v] = true;
