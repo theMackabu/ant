@@ -675,10 +675,13 @@ static size_t strregexp(ant_t *js, ant_value_t obj, char *buf, size_t len) {
 }
 
 static size_t strobj_body(ant_t *js, ant_value_t obj, char *buf, size_t len, size_t n) {
-  if (js_get_slot(obj, SLOT_ERROR_BRAND) == Ant_Value_True || vtype(js_get_slot(obj, SLOT_ERR_TYPE)) == kTypeNumber)
-    return strobj_error(js, obj, buf, len, n);
-  if (is_date_instance(obj)) return strobj_trailing_props(js, obj, buf, len, n + strdate(js, obj, buf + n, Ant_Remaining(n, len)));
-  if (js_obj_ptr(obj)->flags.regexp_brand) return strobj_trailing_props(js, obj, buf, len, n + strregexp(js, obj, buf + n, Ant_Remaining(n, len)));
+  if (Ant_Error_IsInstance(js, obj)) return strobj_error(js, obj, buf, len, n);
+  
+  if (is_date_instance(obj)) 
+    return strobj_trailing_props(js, obj, buf, len, n + strdate(js, obj, buf + n, Ant_Remaining(n, len)));
+  
+  if (js_obj_ptr(obj)->flags.regexp_brand) 
+    return strobj_trailing_props(js, obj, buf, len, n + strregexp(js, obj, buf + n, Ant_Remaining(n, len)));
   
   TypedArrayData *ta = buffer_get_typedarray_data(obj);
   if (ta && ta->buffer) return n + stringify_typedarray(js, obj, ta, buf + n, Ant_Remaining(n, len));

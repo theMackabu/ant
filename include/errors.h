@@ -57,6 +57,7 @@ void print_error_value(ant_t *js, ant_value_t value, ant_value_t fallback_stack,
 
 char *js_error_render_pretty(ant_t *js, ant_value_t err, ant_value_t stack, size_t *out_len, size_t *header_at);
 bool js_mark_errorlike_no_stack(ant_t *js, ant_value_t value);
+bool Ant_Error_IsInstance(ant_t *js, ant_value_t value);
 
 void js_print_stack_trace_vm(ant_t *js, FILE *stream);
 void js_capture_stack(ant_t *js, ant_value_t err_obj);

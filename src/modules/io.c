@@ -598,7 +598,7 @@ void print_repl_value(ant_t *js, ant_value_t val, FILE *stream) {
     return;
   }
 
-  if (vtype(val) == kTypeObject && vtype(js_get_slot(val, SLOT_ERR_TYPE)) != kTypeUndefined) {
+  if (Ant_Error_IsInstance(js, val)) {
     ant_value_t stack = js_getprop_fallback_len(js, val, "stack", 5);
   
     if (vtype(stack) == kTypeString) {
@@ -885,7 +885,7 @@ static bool console_write_args_to_stream(
   for (int i = start; i < nargs; i++) {
     if ((i || start) && !ant_output_stream_putc(out, ' ')) return false;
 
-    ant_value_t stack = vtype(args[i]) == kTypeObject
+    ant_value_t stack = Ant_Error_IsInstance(js, args[i])
       ? js_getprop_fallback_len(js, args[i], "stack", 5)
       : Ant_Value_Undefined;
 
