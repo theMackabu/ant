@@ -7,6 +7,7 @@
 #include "cli/options.h"
 
 typedef enum {
+  ANT_INPUT_DETECT,
   ANT_INPUT_COMMONJS,
   ANT_INPUT_MODULE,
 } ant_input_mode_t;

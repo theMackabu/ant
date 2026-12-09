@@ -65,11 +65,13 @@ static bool check_location(const char *location) {
 }
 
 static bool parse_input_type(const ant_cli_t *cli, bool stdin_mode, ant_input_mode_t *out) {
-  *out = ANT_INPUT_COMMONJS;
+  *out = ANT_INPUT_DETECT;
   if (!cli->input_type) return true;
 
   if (strcmp(cli->input_type, "module") == 0) *out = ANT_INPUT_MODULE;
-  else if (strcmp(cli->input_type, "commonjs") != 0) {
+  else if (strcmp(cli->input_type, "commonjs") == 0) *out = ANT_INPUT_COMMONJS;
+  
+  else {
     fprintf(stderr, "Error: --input-type must be either \"commonjs\" or \"module\".\n");
     return false;
   }

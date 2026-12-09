@@ -23,6 +23,7 @@
 #include "modules/server.h"
 #include "modules/process.h"
 #include "cli/entry.h"
+#include "silver/ast.h"
 
 _Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
 
@@ -67,7 +68,21 @@ static ant_value_t set_commonjs_globals(ant_t *js, const char *tag) {
   return result;
 }
 
+static bool source_has_module_syntax(ant_t *js, const char *source, size_t len) {
+  code_arena_mark_t mark = parse_arena_mark(js);
+  sv_ast_t *program = sv_parse(js, source, (ant_offset_t)len, SV_PARSE_DETECT, false);
+  bool module = program && (program->flags & FN_MODULE_SYNTAX);
+
+  parse_arena_rewind(js, mark);
+  Ant_Exception_Clear(js);
+  
+  return module;
+}
+
 static ant_value_t eval_source(ant_t *js, const char *source, size_t len, const char *tag, ant_input_mode_t mode) {
+  if (mode == ANT_INPUT_DETECT)
+    mode = source_has_module_syntax(js, source, len) ? ANT_INPUT_MODULE : ANT_INPUT_COMMONJS;
+
   if (mode == ANT_INPUT_MODULE) {
     ant_value_t ns = Ant_Object_CreateBare(js);
     return is_err(ns) ? ns : js_esm_eval_module_source(js, tag, source, len, ns);
