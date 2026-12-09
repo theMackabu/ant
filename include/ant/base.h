@@ -7,9 +7,11 @@
 #include <stdio.h>
 #include <inttypes.h>
 
-#include "types.h"  // IWYU pragma: export
-#include "common.h" // IWYU pragma: export
-#include "value.h"  // IWYU pragma: export
+// IWYU pragma: begin_exports
+#include "types.h"
+#include "common.h"
+#include "value.h"
+// IWYU pragma: end_exports
 
 typedef enum: uint8_t {
   CFUNC_HAS_PROTOTYPE  = 0x01u,

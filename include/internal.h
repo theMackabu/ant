@@ -1,19 +1,21 @@
 #pragma once
 
-#include "ant.h"     // IWYU pragma: export
-#include "value.h"   // IWYU pragma: export
-#include "masks.h"   // IWYU pragma: export
-#include "object.h"  // IWYU pragma: export
-#include "errors.h"  // IWYU pragma: export
-#include "isolate.h" // IWYU pragma: export
-#include "hash.h"    // IWYU pragma: export
+// IWYU pragma: begin_exports
+#include "ant.h"
+#include "value.h"
+#include "masks.h"
+#include "object.h"
+#include "errors.h"
+#include "isolate.h"
+#include "hash.h"
 
-#include "gc/strings.h"  // IWYU pragma: export
-#include "gc/roots.h"    // IWYU pragma: export
-#include "silver/ast.h"  // IWYU pragma: export
-#include "descriptors.h" // IWYU pragma: export
-#include "esm/loader.h"  // IWYU pragma: export
-#include "protectors.h"  // IWYU pragma: export
+#include "gc/strings.h"
+#include "gc/roots.h"
+#include "silver/ast.h"
+#include "descriptors.h"
+#include "esm/loader.h"
+#include "protectors.h"
+// IWYU pragma: end_exports
 
 #include <assert.h>
 #include <string.h>

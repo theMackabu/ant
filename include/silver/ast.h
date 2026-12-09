@@ -165,24 +165,24 @@ static inline void *sv_ast_field_mut(sv_ast_t *node, unsigned field) {
   return (char *)node + offset;
 }
 
-#define SV_AST_CHILD(NAME, name)                                       \
-  static inline sv_ast_t *ast_##name(const sv_ast_t *node) {           \
-    sv_ast_t *const *slot = sv_ast_field(node, AST_FIELD_##NAME);      \
-    return slot ? *slot : NULL;                                        \
-  }                                                                    \
-  static inline void ast_set_##name(sv_ast_t *node, sv_ast_t *child) { \
-    *(sv_ast_t **)sv_ast_field_mut(node, AST_FIELD_##NAME) = child;    \
+#define SV_AST_CHILD(NAME, name)                                                     \
+  static inline sv_ast_t *ast_##name(const sv_ast_t *node) {                         \
+    sv_ast_t *const *slot = (sv_ast_t *const *)sv_ast_field(node, AST_FIELD_##NAME); \
+    return slot ? *slot : NULL;                                                      \
+  }                                                                                  \
+  static inline void ast_set_##name(sv_ast_t *node, sv_ast_t *child) {               \
+    *(sv_ast_t **)sv_ast_field_mut(node, AST_FIELD_##NAME) = child;                  \
   }
 #include "silver/ast_children.h"
 
-#define SV_AST_PAYLOAD(NAME, name, T)                        \
-  static inline const T *ast_##name(const sv_ast_t *node) {  \
-    static const T absent = {};                              \
-    const T *payload = sv_ast_field(node, AST_FIELD_##NAME); \
-    return payload ? payload : &absent;                      \
-  }                                                          \
-  static inline T *ast_##name##_mut(sv_ast_t *node) {        \
-    return sv_ast_field_mut(node, AST_FIELD_##NAME);         \
+#define SV_AST_PAYLOAD(NAME, name, T)                                   \
+  static inline const T *ast_##name(const sv_ast_t *node) {             \
+    static const T absent = {};                                         \
+    const T *payload = (const T *)sv_ast_field(node, AST_FIELD_##NAME); \
+    return payload ? payload : &absent;                                 \
+  }                                                                     \
+  static inline T *ast_##name##_mut(sv_ast_t *node) {                   \
+    return (T *)sv_ast_field_mut(node, AST_FIELD_##NAME);               \
   }
 #include "silver/ast_payloads.h"
 
@@ -239,8 +239,8 @@ static inline bool sv_program_has_syntax(const sv_ast_t *program, uint8_t syntax
 static inline sv_ast_children_t sv_ast_children(const sv_ast_t *node) {
   return (sv_ast_children_t){
     .children = (const sv_ast_cell_t *)(node + 1),
-    .pending = sv_ast_layouts[node->type].fields & AST_CHILDREN,
-    .args = sv_ast_field(node, AST_FIELD_ARGS),
+    .args = (const sv_ast_list_t *)sv_ast_field(node, AST_FIELD_ARGS),
+    .pending = (uint16_t)(sv_ast_layouts[node->type].fields & AST_CHILDREN),
   };
 }
 

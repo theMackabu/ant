@@ -5,8 +5,10 @@
 #include "eval_env.h"
 #include "silver/engine.h"
 
-#include "protectors.h"    // IWYU pragma: keep
-#include "modules/regex.h" // IWYU pragma: keep
+// IWYU pragma: begin_keep
+#include "protectors.h"
+#include "modules/regex.h"
+// IWYU pragma: end_keep
 
 bool sv_global_try_store_own_data(
   ant_t *js, ant_value_t obj, const char *interned, uint32_t len, ant_value_t val

@@ -4,9 +4,11 @@
 #include "property.h"
 #include "descriptors.h"
 
-#include "arrays.h"    // IWYU pragma: keep
-#include "gc/roots.h"  // IWYU pragma: keep
-#include "iteration.h" // IWYU pragma: keep
+// IWYU pragma: begin_keep
+#include "arrays.h"
+#include "gc/roots.h"
+#include "iteration.h"
+// IWYU pragma: end_keep
 
 ant_value_t sv_define_field(
   ant_t *js, uint8_t flags,

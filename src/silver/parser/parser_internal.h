@@ -4,8 +4,11 @@
 #include "tokens.h"
 #include "silver/ast.h"
 #include "silver/lexer.h"
-#include "silver/call.h"       // IWYU pragma: export
-#include "silver/directives.h" // IWYU pragma: export
+
+// IWYU pragma: begin_exports
+#include "silver/call.h"
+#include "silver/directives.h"
+// IWYU pragma: end_exports
 
 typedef struct {
   ant_t *js;

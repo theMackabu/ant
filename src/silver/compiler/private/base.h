@@ -1,16 +1,18 @@
 #pragma once
 
-#include "hash.h"    // IWYU pragma: export
-#include "numbers.h" // IWYU pragma: export
-#include "tokens.h"  // IWYU pragma: export
+// IWYU pragma: begin_exports
+#include "hash.h"
+#include "numbers.h"
+#include "tokens.h"
 
-#include "silver/jit.h"  // IWYU pragma: export
-#include "silver/call.h" // IWYU pragma: export
+#include "silver/jit.h"
+#include "silver/call.h"
 
-#include "silver/compile_ctx.h" // IWYU pragma: export
-#include "silver/compiler.h"    // IWYU pragma: export
-#include "silver/directives.h"  // IWYU pragma: export
-#include "silver/eval_env.h"    // IWYU pragma: export
+#include "silver/compile_ctx.h"
+#include "silver/compiler.h"
+#include "silver/directives.h"
+#include "silver/eval_env.h"
+// IWYU pragma: end_exports
 
 static constexpr int SV_TYPE_INFER_DEPTH = 48;
 static constexpr int SV_SPILL_THRESHOLD = 32768;

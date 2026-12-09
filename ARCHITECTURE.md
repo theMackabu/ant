@@ -173,6 +173,11 @@ properties, including its tag, after Symbol initialization.
 - Built-in API behavior should land in `src/modules/`, `src/builtins/`, or
   `src/esm/` depending on whether the change is C runtime code, bundled JS, or
   module-loader plumbing.
+- A native module may be written in C++ against `include/native.hh`, which
+  wraps the C API without adding cost: a word-sized `Value`, scoped GC roots,
+  `Ant_Try` error propagation, typed native state with destructors, and
+  function entry points generated from plain C++ functions.
+  `tests/test_native_module.cc` is the reference module.
 - Networking and protocol work should stay in `src/http/`, `src/net/`, or
   `src/streams/` unless it is only wiring.
 - Build graph changes should prefer `meson/` or `meson.build`; avoid burying

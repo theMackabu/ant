@@ -86,6 +86,15 @@ foreach name : libant_tests
   endif
 endforeach
 
+native_module_test = executable(
+  'test-native-module',
+  files(tests_root / 'test_native_module.cc'),
+  dependencies: libant_dep,
+  cpp_args: test_c_args,
+  build_by_default: false
+)
+test('native-module', native_module_test)
+
 shape_transition_test = executable(
   'test-shape-transition-identity',
   files(tests_root / 'test_shape_transition_identity.c', src_root / 'shapes.c'),

@@ -12,7 +12,8 @@ const nativeTests = new Map([
   ['tests/test_keyed_store_policy.c', 'keyed-store-policy'],
   ['tests/test_json_layout_cache.c', 'json-layout-cache'],
   ['tests/test_array_dense_length.c', 'array-dense-length'],
-  ['tests/test_embed.c', 'embed']
+  ['tests/test_embed.c', 'embed'],
+  ['tests/test_native_module.cc', 'native-module']
 ]);
 
 function parseArgs(argv) {
