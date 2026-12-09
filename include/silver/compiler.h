@@ -284,10 +284,13 @@ typedef struct sv_compiler {
   int local_count;
   int local_cap;
   sv_local_t local_sink;
+  
   int *local_lookup_heads;
   int local_lookup_cap;
   int max_local_count;
   int scope_depth;
+  int local_floor;
+  int with_floor;
   int param_locals;
   int param_bind_end;
   bool param_split;

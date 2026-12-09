@@ -88,6 +88,8 @@ bool ast_has_own_eval(sv_compiler_t *c, const sv_ast_t *node);
 bool ast_literal_eval_mentions_arguments(sv_compiler_t *c, const sv_ast_t *node);
 
 void pop_loop(sv_compiler_t *c);
+void class_scope_enter(sv_compiler_t *c, sv_compiler_t *owner);
+void class_scope_leave(sv_compiler_t *c, sv_compiler_t *owner);
 void end_scope(sv_compiler_t *c);
 void begin_scope(sv_compiler_t *c);
 uint8_t iter_hint_for_type(uint8_t type);

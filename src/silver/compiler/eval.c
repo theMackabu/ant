@@ -114,10 +114,15 @@ static inline bool eval_local_is_visible(const sv_local_t *local) {
   return local && local->name && local->name_len > 0;
 }
 
+static inline bool eval_local_in_scope(const sv_compiler_t *c, int local) {
+  return local >= c->local_floor || local == c->this_local || local == c->super_local;
+}
+
 static bool eval_scope_builder_capture_local(
   sv_compiler_t *c, sv_eval_scope_builder_t *scope,
   sv_eval_binding_set_t *set, sv_local_t *local, int local_index
 ) {
+  if (!eval_local_in_scope(c, local_index)) return true;
   if (!eval_local_is_visible(local) || eval_scope_builder_has_binding(
         set, scope, local->name, local->name_len)) return true;
 
@@ -189,12 +194,12 @@ static bool eval_scope_builder_capture_locals(
 ) {
   int with = c->with_depth - 1;
   for (int i = c->local_count - 1; i >= 0; i--) {
-    for (; with >= 0 && c->with_scopes[with].depth > c->locals[i].depth; with--)
+    for (; with >= c->with_floor && c->with_scopes[with].depth > c->locals[i].depth; with--)
       if (!eval_scope_builder_capture_with(c, scope, set, c, &c->with_scopes[with])) return false;
     if (!eval_scope_builder_capture_local(
           c, scope, set, &c->locals[i], i)) return false;
   }
-  for (; with >= 0; with--)
+  for (; with >= c->with_floor; with--)
     if (!eval_scope_builder_capture_with(c, scope, set, c, &c->with_scopes[with])) return false;
   return true;
 }
@@ -210,12 +215,12 @@ static bool eval_scope_builder_capture_upvalues(
 ) {
   int with = enclosing->with_depth - 1;
   for (int i = enclosing->local_count - 1; i >= 0; i--) {
-    for (; with >= 0 && enclosing->with_scopes[with].depth > enclosing->locals[i].depth; with--)
+    for (; with >= enclosing->with_floor && enclosing->with_scopes[with].depth > enclosing->locals[i].depth; with--)
       if (!eval_scope_builder_capture_with(c, scope, set, enclosing, &enclosing->with_scopes[with])) return false;
     if (!eval_scope_builder_capture_upvalue(
           c, scope, set, &enclosing->locals[i], own_arguments)) return false;
   }
-  for (; with >= 0; with--)
+  for (; with >= enclosing->with_floor; with--)
     if (!eval_scope_builder_capture_with(c, scope, set, enclosing, &enclosing->with_scopes[with])) return false;
   return true;
 }
