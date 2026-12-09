@@ -562,14 +562,14 @@ int resolve_spill_slow(const sv_compiler_t *c, const char *name, uint32_t len) {
   uint32_t hash = sv_compile_ctx_hash_local_name(name, len);
   for (int i = c->spill_heads[hash & (uint32_t)(c->spill_head_cap - 1)]; i != -1; i = c->spills[i].next) {
     const sv_spill_binding_t *spill = &c->spills[i];
-    if (spill->hash == hash && spill->len == len && memcmp(spill->name, name, len) == 0) return i;
+    if (spill->scope >= c->with_floor && spill->hash == hash && spill->len == len && memcmp(spill->name, name, len) == 0) return i;
   }
   return -1;
 }
 
 static int spill_scope_for(sv_compiler_t *c) {
   int block_depth = c->scope_depth;
-  for (int i = c->with_depth - 1; i >= 0; i--) {
+  for (int i = c->with_depth - 1; i >= c->with_floor; i--) {
     if (c->with_scopes[i].implicit && c->with_scopes[i].block_depth == block_depth) return i;
     if (c->with_scopes[i].block_depth < block_depth) break;
   }
@@ -643,7 +643,6 @@ static const sv_spill_binding_t *nearest_spill(sv_compiler_t *c, const char *nam
   for (sv_compiler_t *cur = c; cur; cur = cur->enclosing) {
     int local = resolve_local(cur, name, len);
     int spill = resolve_spill(cur, name, len);
-    if (spill >= 0 && cur->spills[spill].scope < cur->with_floor) spill = -1;
     if (spill >= 0 && (local < 0 || cur->locals[local].depth < cur->spills[spill].depth)) return &cur->spills[spill];
     if (local >= 0 || cur->owns_eval_env) break;
   }
