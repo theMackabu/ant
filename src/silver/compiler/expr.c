@@ -939,9 +939,9 @@ static bool is_direct_length_member(sv_ast_t *node) {
 
 static int resolve_raw_length_local(sv_compiler_t *c, sv_ast_t *base) {
   if (c->with_depth != 0 || base->type != N_IDENT) return -1;
-
   int local = resolve_local(c, ast_str(base), ast_len(base));
   if (local < 0 || c->locals[local].is_tdz) return -1;
+  if (c->locals[local].binding.import_kind != SV_IMPORT_BIND_NONE) return -1;
   return local_to_frame_slot(c, local);
 }
 

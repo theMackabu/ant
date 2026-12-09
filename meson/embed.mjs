@@ -199,7 +199,7 @@ function resolveInclude(dirs, including, quote, name) {
 
 function namespaced(dirs, names, header) {
   const { text, encoding } = readHeader(header);
-  const wrapped = PRAGMA_ONCE_RE.test(text);
+  const wrapped = !header.endsWith('.hh') && PRAGMA_ONCE_RE.test(text);
   const rewritten = text.replace(INCLUDE_RE, (match, prefix, quote, name) => {
     const target = resolveInclude(dirs, header, quote, name);
     if (names.has(target)) return `${prefix}<${names.get(target)}>`;
@@ -340,6 +340,10 @@ function bundle(args) {
     if (placed.has(name) && placed.get(name) !== header) fail(`${header} and ${placed.get(name)} both map to ${name}`);
     placed.set(name, header);
     names.set(header, name);
+  }
+
+  for (const header of glob(path.join(sourceRoot, 'include', '**', '*.hh')).map(realpath).sort()) {
+    names.set(header, distName(dirs, header));
   }
 
   const text = [];
