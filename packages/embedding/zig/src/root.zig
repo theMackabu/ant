@@ -471,6 +471,12 @@ pub const Value = struct {
         return self.js.wrap(out);
     }
 
+    pub fn inspect(self: Value) Error!Value {
+        var out = c.Ant_Embed_Undefined();
+        if (!c.Ant_Embed_Inspect(self.js.ptr, self.raw, &out)) return self.js.fail(out);
+        return self.js.wrap(out);
+    }
+
     pub fn slice(self: Value) ?[]const u8 {
         var size: usize = 0;
         const data = c.Ant_Embed_StringData(self.js.ptr, self.raw, &size) orelse return null;
@@ -501,6 +507,18 @@ pub const Value = struct {
     pub fn delete(self: Value, key: []const u8) Error!bool {
         var out = c.Ant_Embed_Undefined();
         if (!c.Ant_Embed_Delete(self.js.ptr, self.raw, key.ptr, key.len, &out)) return self.js.fail(out);
+        return c.Ant_Embed_ToBoolean(self.js.ptr, out);
+    }
+
+    pub fn hasValue(self: Value, key: Value) Error!bool {
+        var out = c.Ant_Embed_Undefined();
+        if (!c.Ant_Embed_HasValue(self.js.ptr, self.raw, key.raw, &out)) return self.js.fail(out);
+        return c.Ant_Embed_ToBoolean(self.js.ptr, out);
+    }
+
+    pub fn deleteValue(self: Value, key: Value) Error!bool {
+        var out = c.Ant_Embed_Undefined();
+        if (!c.Ant_Embed_DeleteValue(self.js.ptr, self.raw, key.raw, &out)) return self.js.fail(out);
         return c.Ant_Embed_ToBoolean(self.js.ptr, out);
     }
 

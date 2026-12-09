@@ -97,11 +97,14 @@ pub extern fn Ant_Embed_StringData(js: *Isolate, value: Value, len: ?*usize) ?[*
 
 pub extern fn Ant_Embed_ToNumber(js: *Isolate, value: Value, number: ?*f64, out: ?*Value) bool;
 pub extern fn Ant_Embed_ToString(js: *Isolate, value: Value, out: ?*Value) bool;
+pub extern fn Ant_Embed_Inspect(js: *Isolate, value: Value, out: ?*Value) bool;
 
 pub extern fn Ant_Embed_Get(js: *Isolate, object: Value, key: ?[*]const u8, key_len: usize, out: ?*Value) bool;
 pub extern fn Ant_Embed_Set(js: *Isolate, object: Value, key: ?[*]const u8, key_len: usize, value: Value, out: ?*Value) bool;
 pub extern fn Ant_Embed_Has(js: *Isolate, object: Value, key: ?[*]const u8, key_len: usize, out: ?*Value) bool;
 pub extern fn Ant_Embed_Delete(js: *Isolate, object: Value, key: ?[*]const u8, key_len: usize, out: ?*Value) bool;
+pub extern fn Ant_Embed_HasValue(js: *Isolate, object: Value, key: Value, out: ?*Value) bool;
+pub extern fn Ant_Embed_DeleteValue(js: *Isolate, object: Value, key: Value, out: ?*Value) bool;
 
 pub extern fn Ant_Embed_GetValue(js: *Isolate, object: Value, key: Value, out: ?*Value) bool;
 pub extern fn Ant_Embed_SetValue(js: *Isolate, object: Value, key: Value, value: Value, out: ?*Value) bool;

@@ -83,6 +83,14 @@ test "objects and arrays are readable and writable from Zig" {
     try object.setValue(symbol, js.number(9));
     try expectNumber(9, try object.getValue(symbol));
     try expectString("ant", try object.getValue(js.string("name")));
+    try expect(try object.hasValue(symbol));
+    try expectString("'quoted'", try js.string("quoted").inspect());
+    try expectString("[ 1, 'two' ]", try (try js.eval("[1, 'two']")).inspect());
+
+    const scratch = js.object();
+    try scratch.setValue(symbol, js.number(1));
+    try expect(try scratch.deleteValue(symbol));
+    try expect(!try scratch.hasValue(symbol));
 
     try object.set("second", js.null());
     const keys = try object.keys();

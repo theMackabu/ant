@@ -115,6 +115,14 @@ void test_values() {
   ant::Value symbol = isolate.eval("Symbol.for('embed')");
   object.set(symbol, 9);
   CHECK(object.get(symbol).as_number() == 9);
+  CHECK(object.has(symbol));
+  CHECK(isolate.string("quoted").inspect() == "'quoted'");
+  CHECK(isolate.eval("[1, 'two']").inspect() == "[ 1, 'two' ]");
+
+  ant::Value scratch = isolate.object();
+  scratch.set(symbol, 1);
+  CHECK(scratch.remove(symbol));
+  CHECK(!scratch.has(symbol));
   CHECK(object[isolate.string("name")].string_view() == "ant");
   CHECK(object.keys().size() == 5);
 

@@ -206,6 +206,7 @@ public:
   double as_number() const noexcept { return Ant_Embed_AsNumber(raw_); }
   double to_number() const;
   std::string to_string() const;
+  std::string inspect() const;
 
   std::string_view string_view() const {
     if (!ctx_ || !is_string()) return {};
@@ -236,7 +237,9 @@ public:
   void set(const Value &key, V &&value) const;
 
   bool has(std::string_view key) const;
+  bool has(const Value &key) const;
   bool remove(std::string_view key) const;
+  bool remove(const Value &key) const;
   std::vector<std::string> keys() const;
 
   std::size_t length() const {
@@ -675,6 +678,30 @@ void Value::set(const Value &key, V &&value) const {
   ant_value_t stored = detail::to_raw(ctx_, std::forward<V>(value));
   ant_value_t out = Ant_Embed_Undefined();
   if (!Ant_Embed_SetValue(js, raw_, key.raw_, stored, &out)) throw Exception(Value(ctx_, out));
+}
+
+inline std::string Value::inspect() const {
+  ant_t *js = this->js();
+  ant_value_t out = Ant_Embed_Undefined();
+  if (!Ant_Embed_Inspect(js, raw_, &out)) throw Exception(Value(ctx_, out));
+
+  std::size_t length = 0;
+  const char *data = Ant_Embed_StringData(js, out, &length);
+  return data ? std::string(data, length) : std::string();
+}
+
+inline bool Value::has(const Value &key) const {
+  ant_t *js = this->js();
+  ant_value_t out = Ant_Embed_Undefined();
+  if (!Ant_Embed_HasValue(js, raw_, key.raw(), &out)) throw Exception(Value(ctx_, out));
+  return Ant_Embed_ToBoolean(js, out);
+}
+
+inline bool Value::remove(const Value &key) const {
+  ant_t *js = this->js();
+  ant_value_t out = Ant_Embed_Undefined();
+  if (!Ant_Embed_DeleteValue(js, raw_, key.raw(), &out)) throw Exception(Value(ctx_, out));
+  return Ant_Embed_ToBoolean(js, out);
 }
 
 inline bool Value::has(std::string_view key) const {

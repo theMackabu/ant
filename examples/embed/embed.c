@@ -35,7 +35,7 @@ static ant_value_t string(ant_t *js, const char *text) {
 
 static const char *text_of(ant_t *js, ant_value_t value) {
   ant_value_t text = Ant_Embed_Undefined();
-  if (!Ant_Embed_ToString(js, value, &text)) return "<exception>";
+  if (!Ant_Embed_Inspect(js, value, &text)) return "<exception>";
   return Ant_Embed_StringData(js, text, NULL);
 }
 
@@ -221,7 +221,7 @@ static void example_iterate_properties(void) {
   for (size_t i = 0; i < count; i++) {
     ant_value_t key, value;
     if (!Ant_Embed_GetIndex(js, keys, (uint32_t)i, &key) || !Ant_Embed_GetValue(js, obj, key, &value)) continue;
-    printf("    • %s = ", text_of(js, key));
+    printf("    • %s = ", Ant_Embed_StringData(js, key, NULL));
     printf("%s\n", text_of(js, value));
   }
 
@@ -230,8 +230,9 @@ static void example_iterate_properties(void) {
 
 static bool method_get_full_name(ant_t *js, const ant_embed_call_t *call, ant_value_t *result) {
   char buf[256];
-  int written = snprintf(buf, sizeof(buf), "%s ", text_of(js, get(js, call->this_value, "firstName")));
-  snprintf(buf + written, sizeof(buf) - (size_t)written, "%s", text_of(js, get(js, call->this_value, "lastName")));
+  const char *first = Ant_Embed_StringData(js, get(js, call->this_value, "firstName"), NULL);
+  const char *last = Ant_Embed_StringData(js, get(js, call->this_value, "lastName"), NULL);
+  snprintf(buf, sizeof(buf), "%s %s", first ? first : "", last ? last : "");
 
   *result = string(js, buf);
   return true;

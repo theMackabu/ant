@@ -14,112 +14,114 @@ static const char kRendererSource[] = {
 #embed "../builtins/page/bridge.js"
 };
 
+using ant::native::Call;
+using ant::native::Roots;
+using ant::native::Value;
+using ant::native::expose;
+
 static ant_t *runtime;
 static ant_value_t native;
 
-static std::string Text(ant_t *js, ant_value_t value) {
-  if (vtype(value) != kTypeString) return {};
-  size_t length = 0;
-  const char *text = js_getstr(js, value, &length);
-  return std::string(text, length);
+static std::string Text(ant_t *js, Value value) {
+  return std::string(value.as_text(js).value_or(""));
 }
 
-static ant_value_t Value(ant_t *js, const std::string &text) {
-  return js_mkstr(js, text.data(), text.size());
+static bool Flag(ant_t *js, Value object, const char *name) {
+  return object.get(js, name).truthy(js);
 }
 
-static bool Flag(ant_t *js, ant_value_t object, const char *name) {
-  return js_truthy(js, js_get(js, object, name));
-}
-
-static int64_t WindowArgument(ant_value_t *args, int nargs) {
-  return nargs > 0 && vtype(args[0]) == kTypeNumber ? static_cast<int64_t>(Ant_Value_AsNumberUnchecked(args[0])) : 0;
+static int64_t WindowArgument(const Call &call) {
+  return static_cast<int64_t>(call.number(0).value_or(0));
 }
 
 template <size_t Count> static void Dispatch(ant_value_t (&args)[Count]) {
   ant_t *js = runtime;
   if (!js) return;
-  ant_value_t dispatch = js_get(js, native, "dispatch");
-  if (!is_callable(dispatch)) return;
-  ant_value_t result = sv_vm_call_explicit_this(js->vm, js, dispatch, Ant_Value_Undefined, args, Count);
-  if (is_err(result)) fprintf(stderr, "desktop dispatch failed: %s\n", js_str(js, result));
+  Value dispatch = Value(native).get(js, "dispatch");
+  if (!dispatch.is_callable()) return;
+  Value result = sv_vm_call_explicit_this(js->vm, js, dispatch, Ant_Value_Undefined, args, Count);
+  if (result.is_error()) fprintf(stderr, "desktop dispatch failed: %s\n", js_str(js, result));
 }
 
-static ant_value_t Native_CreateWindow(ant_params_t) {
-  if (nargs < 2 || vtype(args[0]) != kTypeString || !is_object_type(args[1])) return js_mkerr(js, "invalid BrowserWindow options");
+static Value Native_CreateWindow(Call &call) {
+  auto url = call.text(0);
+  Value options = call[1];
+  if (!url || !options.is_object()) return call.type_error("invalid BrowserWindow options");
+
   WindowConfig config;
-  config.capabilities = Text(js, js_get(js, args[1], "capabilities"));
-  config.preload = Text(js, js_get(js, args[1], "preload"));
-  config.sandbox = Flag(js, args[1], "sandbox");
-  config.integration = Flag(js, args[1], "integration");
-  config.context_isolation = Flag(js, args[1], "contextIsolation");
-  config.transparent = Flag(js, args[1], "transparent");
-  int64_t window = OpenWindow(Text(js, args[0]).c_str(), std::move(config));
-  if (!window) return js_mkerr(js, "failed to create BrowserWindow");
-  return Ant_Value_FromNumber(static_cast<double>(window));
+  config.capabilities = Text(call.js, options.get(call.js, "capabilities"));
+  config.preload = Text(call.js, options.get(call.js, "preload"));
+  config.sandbox = Flag(call.js, options, "sandbox");
+  config.integration = Flag(call.js, options, "integration");
+  config.context_isolation = Flag(call.js, options, "contextIsolation");
+  config.transparent = Flag(call.js, options, "transparent");
+
+  int64_t window = OpenWindow(std::string(*url).c_str(), std::move(config));
+  if (!window) return call.type_error("failed to create BrowserWindow");
+  return Value::number(static_cast<double>(window));
 }
 
-static ant_value_t Native_Load(ant_params_t) {
-  if (nargs < 3) return js_mkerr(js, "invalid BrowserWindow load");
+static Value Native_Load(Call &call) {
+  if (call.size() < 3) return call.type_error("invalid BrowserWindow load");
   const char *error = nullptr;
-  if (!LoadWindow(WindowArgument(args, nargs), Text(js, args[1]), Text(js, args[2]), &error)) return js_mkerr(js, "%s", error);
-  return Ant_Value_Undefined;
+  if (!LoadWindow(WindowArgument(call), Text(call.js, call[1]), Text(call.js, call[2]), &error))
+    return call.type_error(error ? error : "failed to load BrowserWindow");
+  return Value::undefined();
 }
 
-static ant_value_t Native_Call(ant_params_t) {
-  int64_t window = WindowArgument(args, nargs);
-  std::string operation = nargs > 1 ? Text(js, args[1]) : std::string();
-  ant_value_t argument = nargs > 2 ? args[2] : Ant_Value_Undefined;
+static Value Native_Call(Call &call) {
+  int64_t window = WindowArgument(call);
+  std::string operation = Text(call.js, call[1]);
+  Value argument = call[2];
 
   if (operation == "close") {
     CloseWindow(window);
-    return Ant_Value_True;
+    return Value::boolean(true);
   }
   if (operation == "getBounds") {
     double bounds[4];
-    if (!AntDesktop_Window_Bounds(window, bounds)) return js_mkerr(js, "BrowserWindow is closed");
-    ant_value_t result = Ant_Object_Create(js);
-    js_set(js, result, "x", Ant_Value_FromNumber(bounds[0]));
-    js_set(js, result, "y", Ant_Value_FromNumber(bounds[1]));
-    js_set(js, result, "width", Ant_Value_FromNumber(bounds[2]));
-    js_set(js, result, "height", Ant_Value_FromNumber(bounds[3]));
+    if (!AntDesktop_Window_Bounds(window, bounds)) return call.type_error("BrowserWindow is closed");
+    Value result = call.object();
+    result.set(call.js, "x", Value::number(bounds[0]));
+    result.set(call.js, "y", Value::number(bounds[1]));
+    result.set(call.js, "width", Value::number(bounds[2]));
+    result.set(call.js, "height", Value::number(bounds[3]));
     return result;
   }
 
-  bool flag = vtype(argument) == kTypeBool && js_truthy(js, argument);
-  if (AntDesktop_Window_Perform(window, operation.c_str(), Text(js, argument).c_str(), flag)) return Ant_Value_True;
+  bool flag = argument.as_boolean().value_or(false);
+  if (AntDesktop_Window_Perform(window, operation.c_str(), Text(call.js, argument).c_str(), flag)) return Value::boolean(true);
 
-  int x = vtype(argument) == kTypeNumber ? static_cast<int>(Ant_Value_AsNumberUnchecked(argument)) : 0;
-  int y = nargs > 3 && vtype(args[3]) == kTypeNumber ? static_cast<int>(Ant_Value_AsNumberUnchecked(args[3])) : 0;
+  int x = static_cast<int>(argument.as_number().value_or(0));
+  int y = static_cast<int>(call.number(3).value_or(0));
   bool result = false;
-  if (!BrowserCommand(window, operation, x, y, &result)) return Ant_Value_False;
-  return operation == "isDevToolsOpened" ? Ant_Value_FromBool(result) : Ant_Value_True;
+  if (!BrowserCommand(window, operation, x, y, &result)) return Value::boolean(false);
+  return Value::boolean(operation == "isDevToolsOpened" ? result : true);
 }
 
-static ant_value_t Native_Send(ant_params_t) {
+static Value Native_Send(Call &call) {
   const uint8_t *bytes;
   size_t size;
-  if (nargs < 3 || vtype(args[1]) != kTypeNumber || !buffer_source_get_bytes(js, args[2], &bytes, &size))
-    return js_mkerr(js, "invalid IPC message");
-  int64_t query = static_cast<int64_t>(Ant_Value_AsNumberUnchecked(args[1]));
-  return Ant_Value_FromBool(SendIpc(WindowArgument(args, nargs), query, bytes, size));
+  auto query = call.number(1);
+  if (call.size() < 3 || !query || !buffer_source_get_bytes(call.js, call[2], &bytes, &size))
+    return call.type_error("invalid IPC message");
+  return Value::boolean(SendIpc(WindowArgument(call), static_cast<int64_t>(*query), bytes, size));
 }
 
-static ant_value_t Native_SetMenu(ant_params_t) {
-  if (nargs > 0 && vtype(args[0]) == kTypeString) AntDesktop_Menu_Set(Text(js, args[0]).c_str());
-  else AntDesktop_Menu_Set(nullptr);
-  return Ant_Value_Undefined;
+static void Native_SetMenu(Call &call) {
+  auto menu = call.text(0);
+  AntDesktop_Menu_Set(menu ? std::string(*menu).c_str() : nullptr);
 }
 
-static ant_value_t Native_Path(ant_params_t) {
-  if (nargs < 1 || vtype(args[0]) != kTypeString) return Ant_Value_Undefined;
-  char *path = AntDesktop_App_Path(Text(js, args[0]).c_str());
-  return path ? Value(js, Owned(path)) : Ant_Value_Undefined;
+static Value Native_Path(Call &call) {
+  auto name = call.text(0);
+  if (!name) return Value::undefined();
+  char *path = AntDesktop_App_Path(std::string(*name).c_str());
+  return path ? call.string(Owned(path)) : Value::undefined();
 }
 
-static ant_value_t Native_Quit(ant_params_t) {
+static void Native_Quit(Call &) {
   Quit();
-  return Ant_Value_Undefined;
 }
 
 std::string RendererBridgeSource() {
@@ -131,22 +133,24 @@ std::string RendererBridgeSource() {
   return source;
 }
 
-static ant_value_t CreateBindings(ant_t *js) {
-  ant_value_t names = Ant_Object_Create(js);
-  js_set(js, names, "ant", Value(js, versions.ant));
-  js_set(js, names, "desktop", Value(js, versions.desktop));
-  js_set(js, names, "chrome", Value(js, versions.chrome));
+static Value CreateBindings(ant_t *js) {
+  Value names = ant::native::object(js);
+  Value bindings = ant::native::object(js);
+  Roots roots(js, names, bindings);
 
-  ant_value_t bindings = Ant_Object_Create(js);
-  js_set(js, bindings, "versions", names);
-  js_set(js, bindings, "resourcesPath", Value(js, Owned(AntDesktop_App_Path("resources"))));
-  js_set(js, bindings, "createWindow", Ant_Function_Create(Native_CreateWindow));
-  js_set(js, bindings, "load", Ant_Function_Create(Native_Load));
-  js_set(js, bindings, "call", Ant_Function_Create(Native_Call));
-  js_set(js, bindings, "send", Ant_Function_Create(Native_Send));
-  js_set(js, bindings, "setMenu", Ant_Function_Create(Native_SetMenu));
-  js_set(js, bindings, "path", Ant_Function_Create(Native_Path));
-  js_set(js, bindings, "quit", Ant_Function_Create(Native_Quit));
+  names.set(js, "ant", ant::native::string(js, versions.ant));
+  names.set(js, "desktop", ant::native::string(js, versions.desktop));
+  names.set(js, "chrome", ant::native::string(js, versions.chrome));
+
+  bindings.set(js, "versions", names);
+  bindings.set(js, "resourcesPath", ant::native::string(js, Owned(AntDesktop_App_Path("resources"))));
+  expose<Native_CreateWindow, "createWindow", 2>(js, bindings);
+  expose<Native_Load, "load", 3>(js, bindings);
+  expose<Native_Call, "call", 2>(js, bindings);
+  expose<Native_Send, "send", 3>(js, bindings);
+  expose<Native_SetMenu, "setMenu", 1>(js, bindings);
+  expose<Native_Path, "path", 1>(js, bindings);
+  expose<Native_Quit, "quit">(js, bindings);
 
   runtime = js;
   native = bindings;
@@ -154,15 +158,16 @@ static ant_value_t CreateBindings(ant_t *js) {
 }
 
 bool InstallModule(ant_t *js) {
-  versions.ant = Text(js, js_get(js, js_get(js, js_glob(js), "Ant"), "version"));
+  Value global = js_glob(js);
+  versions.ant = Text(js, global.get(js, "Ant").get(js, "version"));
 
-  ant_value_t process_versions = js_get(js, js_get(js, js_glob(js), "process"), "versions");
-  if (is_object_type(process_versions)) {
-    js_set(js, process_versions, "ant-desktop", Value(js, versions.desktop));
-    js_set(js, process_versions, "chrome", Value(js, versions.chrome));
+  Value process_versions = global.get(js, "process").get(js, "versions");
+  if (process_versions.is_object()) {
+    process_versions.set(js, "ant-desktop", ant::native::string(js, versions.desktop));
+    process_versions.set(js, "chrome", ant::native::string(js, versions.chrome));
   }
 
-  return Ant_Module_Register(js, "ant:internal/desktop", CreateBindings) &&
+  return ant::native::register_module<CreateBindings>(js, "ant:internal/desktop") &&
          Ant_Module_RegisterSource(js, "ant:desktop", kModuleSource, sizeof(kModuleSource));
 }
 
@@ -170,7 +175,7 @@ void EmitWindowEvent(int64_t window, const char *type, const std::string &detail
   if (!runtime) return;
   ant_value_t args[] = {
     Ant_String_FromLiteral(runtime, "event"), Ant_Value_FromNumber(static_cast<double>(window)),
-    js_mkstr(runtime, type, strlen(type)),    Value(runtime, detail),
+    js_mkstr(runtime, type, strlen(type)),    ant::native::string(runtime, detail),
     Ant_Value_FromNumber(static_cast<double>(code)),
   };
   Dispatch(args);

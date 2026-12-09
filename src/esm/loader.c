@@ -2152,10 +2152,6 @@ static const char *esm_builtin_name(esm_builtin_t builtin) {
   return ant_library_name(builtin.host ? &builtin.host->entry : builtin.library);
 }
 
-static const char *esm_builtin_module_key(esm_builtin_t builtin) {
-  return builtin.host ? builtin.host->entry.name : builtin.alias->source_name;
-}
-
 static ant_value_t esm_load_builtin(ant_t *js, const char *specifier, esm_builtin_t builtin) {
   if (builtin.library) return ant_library_namespace(js, builtin.library);
 
@@ -2836,42 +2832,19 @@ static ant_value_t esm_import_type_check(ant_t *js, ant_value_t attrs, const cha
   return js_mkerr_typed(js, JS_ERR_TYPE, "Module \"%s\" is not of type \"json\"", display);
 }
 
-static ant_value_t esm_loaded_namespace(ant_t *js, const char *module_key) {
-  esm_module_t *mod = esm_find_module(js, module_key);
-  if (!mod || mod->status < ESM_MODULE_LOADED) return Ant_Value_Undefined;
-  if (mod->status == ESM_MODULE_EVALUATED) return mod->namespace_obj;
-  
-  ant_value_t value;
-  if (esm_evaluation_settlement(js, mod->namespace_obj, &value) != JS_PROMISE_FULFILLED) return Ant_Value_Undefined;
-  mod->status = ESM_MODULE_EVALUATED;
-  
-  return mod->namespace_obj;
-}
-
-static ant_value_t esm_loaded_builtin(ant_t *js, esm_builtin_t builtin) {
-  if (builtin.library) return ant_library_loaded_namespace(js, builtin.library);
-  return esm_loaded_namespace(js, esm_builtin_module_key(builtin));
-}
-
-static ant_value_t esm_import_target(
-  ant_t *js, const esm_target_t *target,
-  const char *base_path, ant_value_t attrs, bool loaded_only
-) {
+static ant_value_t esm_import_target(ant_t *js, const esm_target_t *target, const char *base_path, ant_value_t attrs) {
   ant_value_t checked = Ant_Value_Undefined;
 
   switch (target->kind) {
     case ESM_TARGET_MISSING:
-      if (loaded_only) return Ant_Value_Undefined;
       return esm_import_not_found_error(js, target->specifier, esm_referrer_path(js, base_path));
 
     case ESM_TARGET_BUILTIN:
       checked = esm_import_type_check(js, attrs, target->specifier, false);
       if (is_err(checked)) return checked;
-      if (loaded_only) return esm_loaded_builtin(js, target->builtin);
       break;
 
     case ESM_TARGET_MODULE:
-      if (loaded_only) return esm_loaded_namespace(js, target->path);
       checked = esm_import_type_check(js, attrs, target->path, esm_classify_module_kind(target->path) == ESM_MODULE_KIND_JSON);
       if (is_err(checked)) return checked;
       break;
@@ -2884,10 +2857,8 @@ static ant_value_t esm_import_target(
 
 static ant_value_t esm_import_cstr_attrs(
   ant_t *js, const char *specifier, size_t spec_len, 
-  const char *base_path, ant_value_t attrs, bool loaded_only, int flags
+  const char *base_path, ant_value_t attrs, int flags
 ) {
-  if (loaded_only && (vtype(attrs) != kTypeUndefined || esm_hooks_present(js))) return Ant_Value_Undefined;
-  
   ant_value_t type_err = esm_import_type_check(js, attrs, NULL, true);
   if (is_err(type_err)) return type_err;
 
@@ -2901,14 +2872,14 @@ static ant_value_t esm_import_cstr_attrs(
   ant_value_t ns = esm_locate(js, specifier, spec_len, base_path, flags | esm_referrer_trust(js, base_path), &target);
   if (is_err(ns)) return ns;
 
-  ns = esm_import_target(js, &target, base_path, attrs, loaded_only);
+  ns = esm_import_target(js, &target, base_path, attrs);
   esm_target_free(&target);
 
   return ns;
 }
 
 ant_value_t js_esm_import_sync_cstr_from(ant_t *js, const char *specifier, size_t spec_len, const char *base_path) {
-  return esm_import_cstr_attrs(js, specifier, spec_len, base_path, Ant_Value_Undefined, false, 0);
+  return esm_import_cstr_attrs(js, specifier, spec_len, base_path, Ant_Value_Undefined, 0);
 }
 
 static ant_value_t esm_coded_error(ant_t *js, const char *code, const char *message) {
@@ -3138,12 +3109,10 @@ ant_value_t esm_require_cstr(ant_t *js, const char *specifier, size_t spec_len, 
 }
 
 ant_value_t js_esm_import_sync_cstr(ant_t *js, const char *specifier, size_t spec_len) {
-  return esm_import_cstr_attrs(js, specifier, spec_len, NULL, Ant_Value_Undefined, false, ESM_LOCATE_TRUSTED);
+  return esm_import_cstr_attrs(js, specifier, spec_len, NULL, Ant_Value_Undefined, ESM_LOCATE_TRUSTED);
 }
 
-static ant_value_t esm_import_value_attrs(
-  ant_t *js, ant_value_t specifier, const char *base_path, ant_value_t attrs, bool loaded_only
-) {
+static ant_value_t esm_import_from_attrs(ant_t *js, ant_value_t specifier, const char *base_path, ant_value_t attrs) {
   if (vtype(specifier) != kTypeString)
     return js_mkerr(js, "import() requires a string specifier");
 
@@ -3151,15 +3120,7 @@ static ant_value_t esm_import_value_attrs(
   ant_offset_t spec_off = vstr(js, specifier, &spec_len);
   const char *spec_str = (const char *)(uintptr_t)(spec_off);
 
-  return esm_import_cstr_attrs(js, spec_str, (size_t)spec_len, base_path, attrs, loaded_only, 0);
-}
-
-static ant_value_t esm_import_from_attrs(ant_t *js, ant_value_t specifier, const char *base_path, ant_value_t attrs) {
-  return esm_import_value_attrs(js, specifier, base_path, attrs, false);
-}
-
-ant_value_t js_esm_import_loaded(ant_t *js, ant_value_t specifier, const char *base_path, ant_value_t attrs) {
-  return esm_import_value_attrs(js, specifier, base_path, attrs, true);
+  return esm_import_cstr_attrs(js, spec_str, (size_t)spec_len, base_path, attrs, 0);
 }
 
 ant_value_t js_esm_import_sync_from(ant_t *js, ant_value_t specifier, const char *base_path) {

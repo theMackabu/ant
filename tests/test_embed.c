@@ -184,8 +184,23 @@ static void TestObjects(ant_t *js) {
   assert(Ant_Embed_Has(js, object, "count", 5, &found) && !Ant_Embed_ToBoolean(js, found));
 
   ant_value_t symbol = Eval(js, "Symbol.for('embed')");
+  assert(Ant_Embed_HasValue(js, object, symbol, &found) && !Ant_Embed_ToBoolean(js, found));
   assert(Ant_Embed_SetValue(js, object, symbol, Ant_Embed_FromNumber(9), NULL));
   assert(Ant_Embed_GetValue(js, object, symbol, &found) && Ant_Embed_AsNumber(found) == 9);
+  assert(Ant_Embed_HasValue(js, object, symbol, &found) && Ant_Embed_ToBoolean(js, found));
+  assert(Ant_Embed_HasValue(js, object, String(js, "name"), &found) && Ant_Embed_ToBoolean(js, found));
+  assert(Ant_Embed_DeleteValue(js, object, symbol, &found) && Ant_Embed_ToBoolean(js, found));
+  assert(Ant_Embed_HasValue(js, object, symbol, &found) && !Ant_Embed_ToBoolean(js, found));
+  assert(!Ant_Embed_HasValue(js, Ant_Embed_FromNumber(1), symbol, &found) && Ant_Embed_IsError(found));
+  assert(Ant_Embed_SetValue(js, object, symbol, Ant_Embed_FromNumber(9), NULL));
+
+  ant_value_t shown = Ant_Embed_Undefined();
+  assert(Ant_Embed_Inspect(js, Eval(js, "[1, 'two']"), &shown));
+  assert(StringIs(js, shown, "[ 1, 'two' ]"));
+  assert(Ant_Embed_Inspect(js, Eval(js, "new RangeError('bad')"), &shown));
+  assert(strstr(Ant_Embed_StringData(js, shown, NULL), "RangeError: bad\n    at ") != NULL);
+  assert(Ant_Embed_Inspect(js, String(js, "quoted"), &shown) && StringIs(js, shown, "'quoted'"));
+  assert(Ant_Embed_Inspect(js, Ant_Embed_FromNumber(1.5), &shown) && StringIs(js, shown, "1.5"));
   assert(Ant_Embed_GetValue(js, object, String(js, "name"), &found) && StringIs(js, found, "ant"));
 
   Set(js, object, "second", Ant_Embed_Null());
@@ -351,7 +366,9 @@ static void TestSourceLifetime(ant_t *js) {
   ant_value_t ns = Ant_Embed_Undefined();
   assert(Ant_Embed_Eval(js, copy, sizeof(source) - 1, &probe));
 
-  static const char module[] = "export function where() { return import.meta.url }";
+  static const char module[] =
+    "export function where() { return import.meta.url }\n"
+    "export function trace() { return new Error('here').stack }";
   char *module_copy = malloc(sizeof(module));
   memcpy(module_copy, module, sizeof(module));
   assert(Ant_Embed_EvalModule(js, name, strlen(name), module_copy, sizeof(module) - 1, &ns));
@@ -381,6 +398,9 @@ static void TestSourceLifetime(ant_t *js) {
 
   assert(Ant_Embed_Call(js, Get(js, ns, "where"), Ant_Embed_Undefined(), NULL, 0, &out));
   assert(strstr(Ant_Embed_StringData(js, out, NULL), "lifetime/module.mjs") != NULL);
+
+  assert(Ant_Embed_Call(js, Get(js, ns, "trace"), Ant_Embed_Undefined(), NULL, 0, &out));
+  assert(strstr(Ant_Embed_StringData(js, out, NULL), "at trace (lifetime/module.mjs:2:") != NULL);
 
   Ant_Embed_Release(js, probe_handle);
   Ant_Embed_Release(js, ns_handle);
@@ -532,6 +552,19 @@ static void TestBare(void) {
   static const char denied[] = "import 'host:denied';";
   assert(!Ant_Embed_EvalModule(js, "sandbox/denied.mjs", 18, denied, sizeof(denied) - 1, &out));
   assert(StringIs(js, Get(js, out, "message"), "denied by host"));
+
+  static const char dynamic[] =
+    "export let seen = [];"
+    "import('./math').then(m => seen.push(m.square(4)));"
+    "import('host:unknown').catch(e => seen.push(e.constructor.name));";
+
+  counts = (loader_counts_t){0};
+  assert(Ant_Embed_EvalModule(js, "sandbox/dynamic.mjs", 19, dynamic, sizeof(dynamic) - 1, &out));
+  for (int i = 0; i < 8; i++) Ant_Embed_RunMicrotasks(js);
+
+  ant_value_t seen = Get(js, out, "seen");
+  assert(Ant_Embed_ArrayLength(js, seen) == 2);
+  assert(counts.resolved == 2 && counts.loaded == 0);
 
   static const char missing[] = "import 'node:fs';";
   assert(!Ant_Embed_EvalModule(js, "sandbox/missing.mjs", 19, missing, sizeof(missing) - 1, &out));

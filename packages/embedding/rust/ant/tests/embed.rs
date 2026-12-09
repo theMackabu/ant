@@ -65,8 +65,17 @@ fn objects_and_arrays() -> Result<()> {
     assert_eq!(object.get("nested")?.get("deep")?.len(), 3);
 
     let symbol = js.eval("Symbol.for('key')")?;
+    assert!(!object.has_value(&symbol)?);
     object.set_value(&symbol, 9)?;
     assert_eq!(object.get_value(&symbol)?.as_number(), Some(9.0));
+    assert!(object.has_value(&symbol)?);
+    assert!(object.delete_value(&symbol)?);
+    assert!(!object.has_value(&symbol)?);
+    assert!(js.number(1.0).has_value(&symbol).is_err());
+
+    assert_eq!(js.string("quoted").inspect()?, "'quoted'");
+    assert_eq!(format!("{:?}", js.eval("[1, 'two']")?), "[ 1, 'two' ]");
+    assert_eq!(format!("{}", js.eval("[1, 'two']")?), "1,two");
 
     let array = js.array();
     for n in 0..4 {
@@ -355,6 +364,10 @@ fn modules() -> Result<()> {
         counter.call_method("increment", &[])?;
     }
     assert_eq!(counter.call_method("increment", &[])?.as_number(), Some(4.0));
+
+    let traced = js.eval_module("embed/traced.mjs", "export function trace() {\n  return new Error('here').stack\n}")?;
+    let stack = traced.call_method("trace", &[])?.as_string().unwrap();
+    assert!(stack.contains("at trace (embed/traced.mjs:2:"), "{stack}");
 
     assert!(js.eval_module("embed/broken.mjs", "export const = 1").is_err());
     assert!(js.eval_module("bad\0name.mjs", "export {}").is_err());

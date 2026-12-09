@@ -156,6 +156,12 @@ impl<'js> Value<'js> {
         Ok(self.js.finish(ok, out)?.as_string().unwrap_or_default())
     }
 
+    pub fn inspect(&self) -> Result<String> {
+        let mut out = 0;
+        let ok = unsafe { sys::Ant_Embed_Inspect(self.js.raw(), self.raw, &mut out) };
+        Ok(self.js.finish(ok, out)?.as_string().unwrap_or_default())
+    }
+
     pub fn strict_equals(&self, other: &Value<'js>) -> bool {
         unsafe { sys::Ant_Embed_StrictEquals(self.js.raw(), self.raw, self.js.check(other)) }
     }
@@ -198,6 +204,18 @@ impl<'js> Value<'js> {
         let mut out = 0;
         let ok = unsafe { sys::Ant_Embed_SetValue(self.js.raw(), self.raw, self.js.check(key), value.raw, &mut out) };
         self.js.finish(ok, out).map(drop)
+    }
+
+    pub fn has_value(&self, key: &Value<'js>) -> Result<bool> {
+        let mut out = 0;
+        let ok = unsafe { sys::Ant_Embed_HasValue(self.js.raw(), self.raw, self.js.check(key), &mut out) };
+        Ok(self.js.finish(ok, out)?.truthy())
+    }
+
+    pub fn delete_value(&self, key: &Value<'js>) -> Result<bool> {
+        let mut out = 0;
+        let ok = unsafe { sys::Ant_Embed_DeleteValue(self.js.raw(), self.raw, self.js.check(key), &mut out) };
+        Ok(self.js.finish(ok, out)?.truthy())
     }
 
     pub fn get_index(&self, index: u32) -> Result<Value<'js>> {
@@ -308,7 +326,10 @@ impl fmt::Display for Value<'_> {
 
 impl fmt::Debug for Value<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:?}({})", self.type_of(), self)
+        match self.inspect() {
+            Ok(text) => f.write_str(&text),
+            Err(error) => write!(f, "<{error}>"),
+        }
     }
 }
 

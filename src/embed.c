@@ -385,6 +385,12 @@ bool Ant_Embed_ToString(ant_t *js, ant_value_t value, ant_value_t *out) {
   return Finish(js, js_tostring_val(js, value), out);
 }
 
+bool Ant_Embed_Inspect(ant_t *js, ant_value_t value, ant_value_t *out) {
+  const char *text = js_str(js, value);
+  if (Ant_Exception_Pending(js)) return Finish(js, Ant_Value_Undefined, out);
+  return Finish(js, js_mkstr(js, text ? text : "", text ? strlen(text) : 0), out);
+}
+
 bool Ant_Embed_Get(ant_t *js, ant_value_t object, const char *key, size_t key_len, ant_value_t *out) {
   if (!Receiver_Check(js, object, "read", out)) return false;
   return Finish(js, js_getprop_fallback_len(js, object, key ? key : "", key_len), out);
@@ -395,12 +401,22 @@ bool Ant_Embed_Set(ant_t *js, ant_value_t object, const char *key, size_t key_le
 }
 
 bool Ant_Embed_Has(ant_t *js, ant_value_t object, const char *key, size_t key_len, ant_value_t *out) {
-  ant_value_t found = do_in(js, Key_FromName(js, key, key_len), object);
-  return Finish(js, is_err(found) ? found : Ant_Value_FromBool(js_truthy(js, found)), out);
+  return Ant_Embed_HasValue(js, object, Key_FromName(js, key, key_len), out);
 }
 
 bool Ant_Embed_Delete(ant_t *js, ant_value_t object, const char *key, size_t key_len, ant_value_t *out) {
-  ant_value_t deleted = Ant_Object_DeleteProperty(js, object, Key_FromName(js, key, key_len));
+  return Ant_Embed_DeleteValue(js, object, Key_FromName(js, key, key_len), out);
+}
+
+bool Ant_Embed_HasValue(ant_t *js, ant_value_t object, ant_value_t key, ant_value_t *out) {
+  if (is_err(key)) return Finish(js, key, out);
+  ant_value_t found = do_in(js, key, object);
+  return Finish(js, is_err(found) ? found : Ant_Value_FromBool(js_truthy(js, found)), out);
+}
+
+bool Ant_Embed_DeleteValue(ant_t *js, ant_value_t object, ant_value_t key, ant_value_t *out) {
+  if (is_err(key)) return Finish(js, key, out);
+  ant_value_t deleted = Ant_Object_DeleteProperty(js, object, key);
   return Finish(js, is_err(deleted) ? deleted : Ant_Value_FromBool(js_truthy(js, deleted)), out);
 }
 
@@ -464,9 +480,14 @@ bool Ant_Embed_EvalModule(ant_t *js, const char *name, size_t name_len, const ch
   GC_ROOT_SAVE(root_mark, js);
   GC_ROOT_PIN(js, ns);
 
+  const char *previous = js->filename;
+  const char *filename = intern_string(js, path, name_len);
+  if (filename) js_set_filename(js, filename);
+
   ant_value_t result = js_esm_eval_module_source(js, path, source ? source : "", len, ns);
   bool ok = Finish(js, is_err(result) ? result : ns, out);
 
+  js_set_filename(js, previous);
   GC_ROOT_RESTORE(js, root_mark);
   free(path);
 

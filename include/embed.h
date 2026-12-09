@@ -100,6 +100,7 @@ const char *Ant_Embed_StringData(ant_t *js, ant_value_t value, size_t *len);
 
 bool Ant_Embed_ToNumber(ant_t *js, ant_value_t value, double *number, ant_value_t *out);
 bool Ant_Embed_ToString(ant_t *js, ant_value_t value, ant_value_t *out);
+bool Ant_Embed_Inspect(ant_t *js, ant_value_t value, ant_value_t *out);
 
 bool Ant_Embed_Get(ant_t *js, ant_value_t object, const char *key, size_t key_len, ant_value_t *out);
 bool Ant_Embed_Set(ant_t *js, ant_value_t object, const char *key, size_t key_len, ant_value_t value, ant_value_t *out);
@@ -108,6 +109,8 @@ bool Ant_Embed_Delete(ant_t *js, ant_value_t object, const char *key, size_t key
 
 bool Ant_Embed_GetValue(ant_t *js, ant_value_t object, ant_value_t key, ant_value_t *out);
 bool Ant_Embed_SetValue(ant_t *js, ant_value_t object, ant_value_t key, ant_value_t value, ant_value_t *out);
+bool Ant_Embed_HasValue(ant_t *js, ant_value_t object, ant_value_t key, ant_value_t *out);
+bool Ant_Embed_DeleteValue(ant_t *js, ant_value_t object, ant_value_t key, ant_value_t *out);
 bool Ant_Embed_GetIndex(ant_t *js, ant_value_t object, uint32_t index, ant_value_t *out);
 bool Ant_Embed_SetIndex(ant_t *js, ant_value_t object, uint32_t index, ant_value_t value, ant_value_t *out);
 bool Ant_Embed_Keys(ant_t *js, ant_value_t object, ant_value_t *out);

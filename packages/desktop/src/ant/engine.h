@@ -14,3 +14,4 @@
 #include <ant/reactor.h>
 #include <ant/runtime.h>
 #include <ant/silver/vm.h>
+#include <ant/native.hh>

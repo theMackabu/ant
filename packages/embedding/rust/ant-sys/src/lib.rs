@@ -130,6 +130,7 @@ extern "C" {
 
     pub fn Ant_Embed_ToNumber(js: *mut ant_t, value: ant_value_t, number: *mut f64, out: *mut ant_value_t) -> bool;
     pub fn Ant_Embed_ToString(js: *mut ant_t, value: ant_value_t, out: *mut ant_value_t) -> bool;
+    pub fn Ant_Embed_Inspect(js: *mut ant_t, value: ant_value_t, out: *mut ant_value_t) -> bool;
 
     pub fn Ant_Embed_Get(
         js: *mut ant_t,
@@ -169,6 +170,9 @@ extern "C" {
         value: ant_value_t,
         out: *mut ant_value_t,
     ) -> bool;
+    pub fn Ant_Embed_HasValue(js: *mut ant_t, object: ant_value_t, key: ant_value_t, out: *mut ant_value_t) -> bool;
+    pub fn Ant_Embed_DeleteValue(js: *mut ant_t, object: ant_value_t, key: ant_value_t, out: *mut ant_value_t)
+        -> bool;
     pub fn Ant_Embed_GetIndex(js: *mut ant_t, object: ant_value_t, index: u32, out: *mut ant_value_t) -> bool;
     pub fn Ant_Embed_SetIndex(
         js: *mut ant_t,
