@@ -1,5 +1,6 @@
 #include <ant.hpp>
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -8,6 +9,8 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -769,6 +772,162 @@ void test_outliving_values() {
   CHECK(another.handle() == 0);
 }
 
+ant::Options interruptible(bool bare = false) {
+  ant::Options options;
+  options.bare = bare;
+  options.interruptible = true;
+  return options;
+}
+
+template <class Body>
+bool interrupted_in(ant::Isolate &isolate, Body &&body) {
+  isolate.clear_interrupt();
+
+  bool delivered = false;
+  std::thread watchdog([handle = isolate.interrupt_handle(), &delivered] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    delivered = handle.interrupt();
+  });
+
+  bool stopped = false;
+  try {
+    body();
+  } catch (const ant::Exception &error) {
+    stopped = error.is_interrupt() && error.value().is_interrupt();
+  }
+
+  watchdog.join();
+  return stopped && delivered;
+}
+
+bool interrupted(ant::Isolate &isolate, std::string_view source) {
+  return interrupted_in(isolate, [&] { isolate.eval(source); });
+}
+
+void test_interrupt() {
+  static_assert(std::is_copy_constructible_v<ant::InterruptHandle>);
+  static_assert(std::is_nothrow_move_constructible_v<ant::InterruptHandle>);
+
+  ant::Isolate isolate(interruptible());
+
+  std::string message;
+  CHECK(interrupted_in(isolate, [&] {
+    try {
+      isolate.eval("while (true) {}");
+    } catch (const ant::Exception &error) {
+      message = error.what();
+      throw;
+    }
+  }));
+  CHECK(message == "Script execution interrupted");
+  CHECK(isolate.eval("1 + 1").as_number() == 2);
+
+  CHECK(interrupted(isolate, "for (;;) { try { for (;;) {} } catch {} finally { globalThis.ranFinally = true } }"));
+  CHECK(interrupted(isolate, "function step(i) { return i + 1 } let total = 0; for (;;) total = step(total);"));
+  CHECK(isolate.eval("[1, 2, 3].length").as_number() == 3);
+
+  bool inner = false;
+  isolate.global().set("spin", isolate.function("spin", [&inner](const ant::CallInfo &info) -> ant::Value {
+    try {
+      info.isolate().eval("for (;;) {}");
+    } catch (const ant::Exception &error) {
+      inner = error.is_interrupt();
+    }
+    return info.isolate().number(1);
+  }));
+
+  CHECK(interrupted(isolate, "spin(); globalThis.afterSpin = true"));
+  CHECK(inner);
+  CHECK(isolate.eval("globalThis.afterSpin").is_undefined());
+
+  isolate.global().set("rethrow", isolate.function("rethrow", [](const ant::CallInfo &info) -> ant::Value {
+    return info.isolate().eval("for (;;) {}");
+  }));
+
+  CHECK(interrupted(isolate, "try { rethrow() } catch {} globalThis.afterRethrow = true"));
+  CHECK(isolate.eval("globalThis.afterRethrow").is_undefined());
+
+  isolate.eval("Promise.resolve().then(() => { for (;;) {} }); 0");
+  {
+    std::thread watchdog([handle = isolate.interrupt_handle()] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(30));
+      handle.interrupt();
+    });
+    isolate.run_microtasks();
+    watchdog.join();
+  }
+  CHECK(isolate.eval("2 + 2").as_number() == 4);
+
+  CHECK(!isolate.eval("new Error('plain')").is_interrupt());
+  CHECK(!isolate.number(1).is_interrupt());
+
+  bool plain = true;
+  try {
+    isolate.eval("throw new Error('plain')");
+  } catch (const ant::Exception &error) {
+    plain = error.is_interrupt();
+  }
+  CHECK(!plain);
+}
+
+void test_pending_interrupt() {
+  ant::Isolate isolate(interruptible());
+  ant::InterruptHandle handle = isolate.interrupt_handle();
+
+  CHECK(handle.interrupt());
+  bool stopped = false;
+  try {
+    isolate.eval("for (;;) {}");
+  } catch (const ant::Exception &error) {
+    stopped = error.is_interrupt();
+  }
+  CHECK(stopped);
+  CHECK(isolate.eval("1 + 2").as_number() == 3);
+
+  CHECK(handle.interrupt());
+  isolate.clear_interrupt();
+  CHECK(isolate.eval("let n = 0; for (let i = 0; i < 1000; i++) n += i; n").as_number() == 499500);
+
+  ant::Isolate plain;
+  CHECK(plain.interrupt_handle().interrupt());
+  CHECK(plain.eval("let n = 0; for (let i = 0; i < 10; i++) n += i; n").as_number() == 45);
+  plain.clear_interrupt();
+
+  ant::Isolate sealed(interruptible(true));
+  CHECK(sealed.eval("typeof process").as_string() == "undefined");
+  CHECK(interrupted(sealed, "for (;;) {}"));
+  CHECK(sealed.eval("6 * 7").as_number() == 42);
+}
+
+void test_interrupt_handle_lifetime() {
+  ant::InterruptHandle empty;
+  CHECK(!empty.alive());
+  CHECK(!empty.interrupt());
+
+  ant::InterruptHandle handle;
+  std::thread hammer;
+
+  {
+    ant::Isolate isolate(interruptible());
+    handle = isolate.interrupt_handle();
+    CHECK(handle.alive());
+
+    hammer = std::thread([copy = handle] {
+      while (copy.interrupt()) {}
+    });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+
+  hammer.join();
+  CHECK(!handle.alive());
+  CHECK(!handle.interrupt());
+
+  ant::Isolate next(interruptible());
+  CHECK(!handle.interrupt());
+  CHECK(next.eval("let n = 0; for (let i = 0; i < 10; i++) n += i; n").as_number() == 45);
+}
+
 void test_options() {
   ant::Options options;
   options.argv = {"host-program", "--flag", "value"};
@@ -798,6 +957,9 @@ int main() {
     {"externals", test_externals},
     {"outliving values", test_outliving_values},
     {"options", test_options},
+    {"interrupt", test_interrupt},
+    {"pending interrupt", test_pending_interrupt},
+    {"interrupt handle lifetime", test_interrupt_handle_lifetime},
   };
 
   for (const auto &test : tests) {

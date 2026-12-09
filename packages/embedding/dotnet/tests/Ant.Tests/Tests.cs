@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
 namespace Ant.Tests;
@@ -894,5 +895,298 @@ internal static class Tests
 
         Check.Contains("RangeError", Check.Throws<JsException>(() => js.Eval("(function deep() { return deep() + 1 })()")).Message);
         Check.Equal(3.0, js.Eval("1 + 2").AsNumber());
+    }
+
+    private static Isolate Interruptible() => new(new IsolateOptions { Interruptible = true });
+
+    private static JsException Interrupted(Isolate js, Action action, [CallerLineNumber] int line = 0)
+    {
+        Thread watchdog = new(() =>
+        {
+            Thread.Sleep(30);
+            js.Interrupt();
+        });
+
+        watchdog.Start();
+
+        try
+        {
+            JsException error = Check.Throws<JsException>(action, line);
+            if (!error.IsInterrupt) throw new CheckException($"line {line}: expected an interrupt, got {error.Message}");
+            return error;
+        }
+        finally
+        {
+            watchdog.Join();
+        }
+    }
+
+    public static void InterruptStopsRunningScripts()
+    {
+        using Isolate js = Interruptible();
+        Check.True(js.IsInterruptible);
+
+        JsException error = Interrupted(js, () => js.Eval("while (true) {}"));
+        Check.Contains("Script execution interrupted", error.Message);
+        Check.True(error.Value is not null);
+        Check.Equal(2.0, js.Eval("1 + 1").AsNumber());
+
+        Interrupted(js, () => js.Eval("for (;;) { try { for (;;) {} } catch {} finally { globalThis.ranFinally = true } }"));
+        Interrupted(js, () => js.Eval("function step(i) { return i + 1 } let total = 0; for (;;) total = step(total);"));
+        Check.Equal(3.0, js.Eval("[1, 2, 3].length").AsNumber());
+
+        Value spin = js.Eval("(function spin() { for (;;) {} })");
+        Interrupted(js, () => spin.Call());
+        Interrupted(js, () => js.EvalModule("embed/spin.mjs", "for (;;) {}"));
+
+        js.Eval("Promise.resolve().then(() => { for (;;) {} }); 0");
+        Check.True(OnThread(js.Interrupt) is null);
+        js.RunMicrotasks();
+        js.ClearInterrupt();
+        Check.Equal(4.0, js.Eval("2 + 2").AsNumber());
+
+        Check.False(Check.Throws<JsException>(() => js.Eval("throw new Error('plain')")).IsInterrupt);
+        Check.False(new JsException(js.Eval("new Error('made')")).IsInterrupt);
+        Check.False(JsException.TypeError("host").IsInterrupt);
+    }
+
+    public static void PendingInterrupts()
+    {
+        using Isolate js = Interruptible();
+
+        js.Interrupt();
+        Check.True(Check.Throws<JsException>(() => js.Eval("for (;;) {}")).IsInterrupt);
+        Check.Equal(6.0, js.Eval("let a = 0; for (let i = 0; i < 4; i++) a += i; a").AsNumber());
+
+        js.Interrupt();
+        js.ClearInterrupt();
+        Check.Equal(45.0, js.Eval("let n = 0; for (let i = 0; i < 10; i++) n += i; n").AsNumber());
+    }
+
+    public static void InterruptNeedsAnInterruptibleIsolate()
+    {
+        using (Isolate js = new())
+        {
+            Check.False(js.IsInterruptible);
+            js.Interrupt();
+            Check.True(OnThread(js.Interrupt) is null);
+            Check.Equal(45.0, js.Eval("let n = 0; for (let i = 0; i < 10; i++) n += i; n").AsNumber());
+            js.ClearInterrupt();
+            Check.Throws<InvalidOperationException>(() => js.Eval("1", TimeSpan.FromSeconds(1)));
+            Check.Throws<InvalidOperationException>(() => js.Eval("1", CancellationToken.None));
+            Check.True(OnThread(js.ClearInterrupt) is InvalidOperationException);
+        }
+
+        using (Isolate js = Isolate.CreateBare())
+        {
+            Check.False(js.IsInterruptible);
+            js.Interrupt();
+            Check.Equal(10.0, js.Eval("let b = 0; for (let i = 0; i < 5; i++) b += i; b").AsNumber());
+        }
+
+        using (Isolate js = new(new IsolateOptions { Bare = true, Interruptible = true }))
+        {
+            Check.True(js.IsInterruptible);
+            Check.Equal("undefined", js.Eval("typeof process").AsString());
+            Interrupted(js, () => js.Eval("for (;;) {}"));
+            Check.Equal(2.0, js.Eval("1 + 1").AsNumber());
+        }
+
+        using (Isolate js = new(new IsolateOptions { Interruptible = true, Arguments = ["ant", "script.js", "--flag"] }))
+        {
+            Check.True(js.IsInterruptible);
+            Check.Equal("--flag", js.Eval("process.argv[process.argv.length - 1]").AsString());
+        }
+    }
+
+    public static void InterruptAfterDisposeDoesNothing()
+    {
+        Isolate disposed = Interruptible();
+        disposed.Dispose();
+        disposed.Interrupt();
+        Check.True(OnThread(disposed.Interrupt) is null);
+        Check.True(Task.Run(disposed.Interrupt).Wait(TimeSpan.FromSeconds(30)));
+        Check.Throws<ObjectDisposedException>(disposed.ClearInterrupt);
+
+        for (int round = 0; round < 40; round++)
+        {
+            Isolate js = Interruptible();
+            Exception? failure = null;
+            bool stop = false;
+            bool started = false;
+
+            Thread hammer = new(() =>
+            {
+                try
+                {
+                    while (!Volatile.Read(ref stop))
+                    {
+                        js.Interrupt();
+                        Volatile.Write(ref started, true);
+                    }
+                }
+                catch (Exception error)
+                {
+                    failure = error;
+                }
+            });
+
+            hammer.Start();
+            SpinWait.SpinUntil(() => Volatile.Read(ref started));
+
+            try
+            {
+                js.Eval("let h = 0; for (let i = 0; i < 1000; i++) h += i; h");
+            }
+            catch (JsException error)
+            {
+                Check.True(error.IsInterrupt, error.Message);
+            }
+
+            js.Dispose();
+            Thread.Sleep(1);
+            Volatile.Write(ref stop, true);
+            hammer.Join();
+            Check.True(failure is null, $"interrupt racing dispose: {failure}");
+        }
+    }
+
+    public static void EvalWithATimeout()
+    {
+        using Isolate js = Interruptible();
+
+        Stopwatch watch = Stopwatch.StartNew();
+        JsException error = Check.Throws<JsException>(() => js.Eval("for (;;) {}", TimeSpan.FromMilliseconds(50)));
+        long elapsed = watch.ElapsedMilliseconds;
+        Check.True(error.IsInterrupt, error.Message);
+        Check.True(elapsed >= 40 && elapsed < 20_000, $"timeout fired after {elapsed} ms");
+        Check.Equal(2.0, js.Eval("1 + 1").AsNumber());
+
+        Check.Equal(42.0, js.Eval("6 * 7", TimeSpan.FromSeconds(30)).AsNumber());
+        Check.Equal(42.0, js.Eval("6 * 7", Timeout.InfiniteTimeSpan).AsNumber());
+        Check.True(Check.Throws<JsException>(() => js.Eval("for (;;) {}", TimeSpan.Zero)).IsInterrupt);
+        Check.Throws<ArgumentOutOfRangeException>(() => js.Eval("1", TimeSpan.FromMilliseconds(-5)));
+        Check.Throws<ArgumentNullException>(() => js.Eval(null!, TimeSpan.FromSeconds(1)));
+        Check.False(Check.Throws<JsException>(() => js.Eval("throw new TypeError('x')", TimeSpan.FromSeconds(30))).IsInterrupt);
+
+        for (int round = 0; round < 300; round++)
+        {
+            try
+            {
+                js.Eval("let s = 0; for (let i = 0; i < 20000; i++) s += i; s", TimeSpan.FromMicroseconds(round * 10)).Dispose();
+            }
+            catch (JsException late)
+            {
+                Check.True(late.IsInterrupt, late.Message);
+            }
+
+            Check.Equal(190.0, js.Eval("let q = 0; for (let i = 0; i < 20; i++) q += i; q").AsNumber());
+        }
+
+        js.Interrupt();
+        Check.Equal(1.0, js.Eval("1", TimeSpan.FromSeconds(30)).AsNumber());
+        Check.True(Check.Throws<JsException>(() => js.Eval("for (;;) {}")).IsInterrupt);
+        Check.Equal(2.0, js.Eval("1 + 1").AsNumber());
+    }
+
+    public static void EvalWithACancellationToken()
+    {
+        using Isolate js = Interruptible();
+
+        using (CancellationTokenSource source = new(TimeSpan.FromMilliseconds(50)))
+        {
+            Check.True(Check.Throws<JsException>(() => js.Eval("for (;;) {}", source.Token)).IsInterrupt);
+            Check.Equal(2.0, js.Eval("1 + 1").AsNumber());
+            Check.True(Check.Throws<JsException>(() => js.Eval("for (;;) {}", source.Token)).IsInterrupt);
+            Check.Equal(2.0, js.Eval("1 + 1").AsNumber());
+        }
+
+        using (CancellationTokenSource source = new())
+        {
+            Check.Equal(42.0, js.Eval("6 * 7", source.Token).AsNumber());
+            Check.Equal(42.0, js.Eval("6 * 7", CancellationToken.None).AsNumber());
+
+            Thread canceller = new(() =>
+            {
+                Thread.Sleep(30);
+                source.Cancel();
+            });
+
+            canceller.Start();
+            Check.True(Check.Throws<JsException>(() => js.Eval("for (;;) {}", source.Token)).IsInterrupt);
+            canceller.Join();
+            Check.Equal(2.0, js.Eval("1 + 1").AsNumber());
+        }
+
+        for (int round = 0; round < 200; round++)
+        {
+            using CancellationTokenSource source = new();
+            Thread canceller = new(source.Cancel);
+            canceller.Start();
+
+            try
+            {
+                js.Eval("let s = 0; for (let i = 0; i < 20000; i++) s += i; s", source.Token).Dispose();
+            }
+            catch (JsException late)
+            {
+                Check.True(late.IsInterrupt, late.Message);
+            }
+
+            canceller.Join();
+            Check.Equal(190.0, js.Eval("let q = 0; for (let i = 0; i < 20; i++) q += i; q").AsNumber());
+        }
+    }
+
+    public static void HostFunctionsCannotSwallowAnInterrupt()
+    {
+        using Isolate js = Interruptible();
+        bool inner = false;
+        int calls = 0;
+
+        js.Global["spin"] = js.Function("spin", call =>
+        {
+            calls++;
+
+            try
+            {
+                call.Isolate.Eval("for (;;) {}");
+            }
+            catch (JsException error)
+            {
+                inner = error.IsInterrupt;
+            }
+
+            return call.Isolate.Number(1);
+        });
+
+        Interrupted(js, () => js.Eval("spin(); globalThis.afterSpin = true"));
+        Check.True(inner);
+        Check.Equal(1, calls);
+        Check.True(js.Eval("globalThis.afterSpin").IsUndefined);
+
+        inner = false;
+        Interrupted(js, () => js.Eval("try { spin() } catch {} globalThis.afterSpin = true"));
+        Check.True(inner);
+        Check.True(js.Eval("globalThis.afterSpin").IsUndefined);
+
+        js.Global["slow"] = js.Function("slow", call =>
+        {
+            try
+            {
+                return call.Isolate.Eval("for (;;) {}", TimeSpan.FromMilliseconds(30));
+            }
+            catch (JsException error)
+            {
+                inner = error.IsInterrupt;
+                return null;
+            }
+        });
+
+        inner = false;
+        JsException outer = Check.Throws<JsException>(() => js.Eval("slow(); globalThis.afterSlow = true"));
+        Check.True(outer.IsInterrupt && inner);
+        Check.True(js.Eval("globalThis.afterSlow").IsUndefined);
+        Check.Equal(2.0, js.Eval("1 + 1").AsNumber());
     }
 }

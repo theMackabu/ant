@@ -911,6 +911,107 @@ test("isolate options", function()
   raises(function() ant.new("nope") end, "options must be a table")
 end)
 
+local SPIN = "for (;;) {}"
+local COUNT = "let n = 0; for (let i = 0; i < 1000000; i++) n += 1; n"
+
+local function interrupted(body, label)
+  local problem = raises(body, "Script execution interrupted", label)
+  check(ant.is_error(problem) and problem:is_interrupt(), (label or "error") .. " is an interrupt")
+  check(problem:is_thrown(), (label or "error") .. " carries the thrown value")
+  return problem
+end
+
+test("a host function stops the calling script", with_isolate(function(js)
+  check(js:is_interruptible(), "isolate is interruptible")
+  local calls = 0
+  js:global():set("stop", function()
+    calls = calls + 1
+    js:interrupt()
+  end)
+
+  interrupted(function() js:eval("stop(); for (;;) {} globalThis.after = true") end, "loop")
+  eq(calls, 1)
+  check(js:eval("globalThis.after"):is_undefined(), "nothing ran after the loop")
+  eq(js:eval("1 + 1"):number(), 2)
+
+  interrupted(function() js:eval("function step(i) { return i + 1 } let total = 0; stop(); for (;;) total = step(total);") end, "calls")
+  interrupted(function() js:eval("stop(); stop(); globalThis.after = true") end, "second host call")
+  check(js:eval("globalThis.after"):is_undefined(), "nothing ran after the second host call")
+  eq(js:eval(COUNT):number(), 1000000)
+
+  local plain = raises(function() js:eval("throw new Error('plain')") end, "plain")
+  check(not plain:is_interrupt(), "an ordinary error is not an interrupt")
+  check(not raises(function() js:eval(1) end, "source must be a string"):is_interrupt(), "a usage error is not an interrupt")
+end, { interruptible = true }))
+
+test("try/catch cannot swallow an interrupt", with_isolate(function(js)
+  js:global():set("stop", function() js:interrupt() end)
+  interrupted(function()
+    js:eval("globalThis.caught = 0; stop(); for (;;) { try { for (;;) {} } catch { caught++ } finally { caught++ } }")
+  end)
+  eq(js:eval("caught"):number(), 0)
+  eq(js:eval(COUNT):number(), 1000000)
+end, { interruptible = true }))
+
+test("host functions cannot swallow an interrupt", with_isolate(function(js)
+  local seen
+  js:global():set("stop", function() js:interrupt() end)
+  js:global():set("spin", function()
+    local ok, problem = pcall(js.eval, js, "stop(); for (;;) {}")
+    seen = not ok and problem:is_interrupt()
+    return 1
+  end)
+
+  interrupted(function() js:eval("spin(); globalThis.afterSpin = true") end)
+  eq(seen, true)
+  check(js:eval("globalThis.afterSpin"):is_undefined(), "the outer script stopped")
+
+  js:global():set("rethrow", function()
+    local _, problem = pcall(js.eval, js, "stop(); for (;;) {}")
+    error(problem, 0)
+  end)
+  interrupted(function() js:eval("try { rethrow() } catch { globalThis.afterSpin = true }") end, "rethrown")
+  check(js:eval("globalThis.afterSpin"):is_undefined(), "a rethrown interrupt is not catchable")
+  eq(js:eval(COUNT):number(), 1000000)
+end, { interruptible = true }))
+
+test("pending interrupts and clear", with_isolate(function(js)
+  js:interrupt()
+  interrupted(function() js:eval(SPIN) end)
+  eq(js:eval(COUNT):number(), 1000000)
+
+  js:interrupt()
+  js:clear_interrupt()
+  eq(js:eval(COUNT):number(), 1000000)
+end, { interruptible = true }))
+
+test("interrupt needs an interruptible isolate", with_isolate(function(js)
+  check(not js:is_interruptible(), "isolate is not interruptible")
+  js:global():set("stop", function() js:interrupt() end)
+  js:interrupt()
+  eq(js:eval("stop(); " .. COUNT):number(), 1000000)
+  js:clear_interrupt()
+end))
+
+test("interrupt after close does nothing", function()
+  local js = ant.new({ interruptible = true })
+  check(ffi.istype("ant_t *", js:pointer()), "pointer is an ant_t *")
+  js:close()
+  js:interrupt()
+  eq(js:pointer(), nil)
+  raises(function() js:clear_interrupt() end, "isolate is closed")
+end)
+
+test("bare isolates can be interruptible", function()
+  for _, js in ipairs({ ant.bare({ interruptible = true }), ant.new({ bare = true, interruptible = true }) }) do
+    eq(js:eval("typeof process"):string(), "undefined")
+    js:interrupt()
+    interrupted(function() js:eval(SPIN) end)
+    eq(js:eval("1 + 1"):number(), 2)
+    js:close()
+  end
+end)
+
 local passed, failed = 0, 0
 local filter = arg and arg[1]
 

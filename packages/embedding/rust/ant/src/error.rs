@@ -31,6 +31,7 @@ pub struct Error {
     kind: ErrorKind,
     message: String,
     thrown: Option<Persistent>,
+    interrupt: bool,
 }
 
 impl Error {
@@ -47,11 +48,16 @@ impl Error {
     }
 
     pub fn with_kind(kind: ErrorKind, message: impl Into<String>) -> Error {
-        Error { kind, message: message.into(), thrown: None }
+        Error { kind, message: message.into(), thrown: None, interrupt: false }
     }
 
     pub fn throw(value: &Value<'_>) -> Error {
-        Error { kind: ErrorKind::Error, message: describe(value), thrown: Some(value.persist()) }
+        Error {
+            kind: ErrorKind::Error,
+            message: describe(value),
+            thrown: Some(value.persist()),
+            interrupt: value.is_interrupt(),
+        }
     }
 
     pub fn kind(&self) -> ErrorKind {
@@ -64,6 +70,10 @@ impl Error {
 
     pub fn is_thrown(&self) -> bool {
         self.thrown.is_some()
+    }
+
+    pub fn is_interrupt(&self) -> bool {
+        self.interrupt
     }
 
     pub fn value<'js>(&self, js: &'js Isolate) -> Option<Value<'js>> {
@@ -105,6 +115,7 @@ impl fmt::Debug for Error {
             .field("kind", &self.kind)
             .field("message", &self.message)
             .field("thrown", &self.thrown.is_some())
+            .field("interrupt", &self.interrupt)
             .finish()
     }
 }

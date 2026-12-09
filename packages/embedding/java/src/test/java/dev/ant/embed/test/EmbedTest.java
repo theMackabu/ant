@@ -9,10 +9,12 @@ import dev.ant.embed.ModuleLoader;
 import dev.ant.embed.PromiseState;
 import dev.ant.embed.Value;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 public final class EmbedTest {
@@ -751,6 +753,233 @@ public final class EmbedTest {
     Check.thrown(IllegalArgumentException.class, () -> Isolate.create("bad\0arg"));
   }
 
+  private static Isolate interruptible() {
+    return Isolate.create(new Isolate.Options().interruptible());
+  }
+
+  private static JsException interrupted(Isolate js, Check.Action action) throws InterruptedException {
+    Thread watchdog = Thread.ofPlatform().name("watchdog").start(() -> {
+      try {
+        Thread.sleep(30);
+      } catch (InterruptedException error) {
+        Thread.currentThread().interrupt();
+      }
+      js.interrupt();
+    });
+
+    try {
+      JsException error = Check.thrown(JsException.class, action);
+      Check.that(error.isInterrupt(), "expected an interrupt but caught " + error);
+      return error;
+    } finally {
+      watchdog.join();
+    }
+  }
+
+  private static void interruptStopsRunningScripts() throws InterruptedException {
+    try (Isolate js = interruptible()) {
+      Check.that(js.isInterruptible(), "interruptible");
+      Check.that(!js.isBare(), "not bare");
+
+      JsException error = interrupted(js, () -> js.eval("while (true) {}"));
+      Check.that(error.getMessage().contains("Script execution interrupted"), error.getMessage());
+      Check.that(error.isThrown(), "an interrupt carries its value");
+      Check.number(2, js.eval("1 + 1").asNumber());
+
+      interrupted(js, () -> js.eval(
+        "for (;;) { try { for (;;) {} } catch {} finally { globalThis.ranFinally = true } }"
+      ));
+      interrupted(js, () -> js.eval("function step(i) { return i + 1 } let total = 0; for (;;) total = step(total);"));
+      Check.number(3, js.eval("[1, 2, 3].length").asNumber());
+
+      Value spin = js.eval("(function spin() { for (;;) {} })");
+      interrupted(js, () -> spin.call(null));
+      interrupted(js, () -> js.evalModule("embed/spin.mjs", "for (;;) {}"));
+
+      js.eval("Promise.resolve().then(() => { for (;;) {} }); 0");
+      Thread watchdog = Thread.ofPlatform().start(js::interrupt);
+      js.runMicrotasks();
+      watchdog.join();
+      js.clearInterrupt();
+      Check.number(4, js.eval("2 + 2").asNumber());
+
+      JsException plain = Check.thrown(JsException.class, () -> js.eval("throw new Error('plain')"));
+      Check.that(!plain.isInterrupt(), "an ordinary error is not an interrupt");
+      Check.that(!JsException.of(js.eval("new Error('made')")).isInterrupt(), "a wrapped error is not an interrupt");
+      Check.that(!JsException.typeError("host").isInterrupt(), "a host error is not an interrupt");
+    }
+  }
+
+  private static void pendingInterrupts() {
+    try (Isolate js = interruptible()) {
+      js.interrupt();
+      JsException error = Check.thrown(JsException.class, () -> js.eval("for (;;) {}"));
+      Check.that(error.isInterrupt(), "a pending interrupt stops the next script");
+      Check.number(6, js.eval("let a = 0; for (let i = 0; i < 4; i++) a += i; a").asNumber());
+
+      js.interrupt();
+      js.clearInterrupt();
+      Check.number(45, js.eval("let n = 0; for (let i = 0; i < 10; i++) n += i; n").asNumber());
+    }
+  }
+
+  private static void interruptNeedsAnInterruptibleIsolate() throws InterruptedException {
+    try (Isolate js = Isolate.create()) {
+      Check.that(!js.isInterruptible(), "create() is not interruptible");
+      js.interrupt();
+      Check.that(on(Thread.ofPlatform(), js::interrupt) == null, "interrupt is safe from another thread");
+      Check.number(45, js.eval("let n = 0; for (let i = 0; i < 10; i++) n += i; n").asNumber());
+      js.clearInterrupt();
+      Check.thrown(IllegalStateException.class, () -> js.eval("1", Duration.ofSeconds(1)));
+      Check.that(on(Thread.ofPlatform(), js::clearInterrupt) instanceof IllegalStateException, "clear is owner only");
+    }
+
+    try (Isolate js = Isolate.bare()) {
+      Check.that(!js.isInterruptible(), "bare() is not interruptible");
+      js.interrupt();
+      Check.number(10, js.eval("let b = 0; for (let i = 0; i < 5; i++) b += i; b").asNumber());
+    }
+
+    try (Isolate js = Isolate.create(new Isolate.Options().bare().interruptible())) {
+      Check.that(js.isBare() && js.isInterruptible(), "bare and interruptible");
+      Check.equal("undefined", js.eval("typeof process").asString());
+      interrupted(js, () -> js.eval("for (;;) {}"));
+      Check.number(2, js.eval("1 + 1").asNumber());
+    }
+
+    try (Isolate js = Isolate.create(new Isolate.Options().interruptible().args("ant", "script.js", "--flag"))) {
+      Check.equal("--flag", js.eval("process.argv[process.argv.length - 1]").asString());
+      Check.that(js.isInterruptible() && !js.isBare(), "options with arguments");
+    }
+
+    Check.thrown(NullPointerException.class, () -> Isolate.create((Isolate.Options) null));
+    Check.thrown(IllegalArgumentException.class, () -> Isolate.create(new Isolate.Options().args("bad\0arg")));
+  }
+
+  private static void interruptAfterCloseDoesNothing() throws InterruptedException {
+    Isolate closed = interruptible();
+    closed.close();
+    closed.interrupt();
+    Check.that(on(Thread.ofPlatform(), closed::interrupt) == null, "interrupt after close from another thread");
+    Check.that(on(Thread.ofVirtual(), closed::interrupt) == null, "interrupt after close from a virtual thread");
+    Check.thrown(IllegalStateException.class, closed::clearInterrupt);
+
+    for (int round = 0; round < 40; round++) {
+      Isolate js = interruptible();
+      AtomicBoolean stop = new AtomicBoolean();
+      AtomicBoolean started = new AtomicBoolean();
+      AtomicReference<Throwable> failure = new AtomicReference<>();
+
+      Thread hammer = Thread.ofPlatform().start(() -> {
+        try {
+          while (!stop.get()) {
+            js.interrupt();
+            started.set(true);
+          }
+        } catch (Throwable error) {
+          failure.set(error);
+        }
+      });
+
+      while (!started.get()) Thread.onSpinWait();
+      try {
+        js.eval("let h = 0; for (let i = 0; i < 1000; i++) h += i; h");
+      } catch (JsException error) {
+        Check.that(error.isInterrupt(), "only an interrupt may stop the script: " + error);
+      }
+
+      js.close();
+      Thread.sleep(1);
+      stop.set(true);
+      hammer.join();
+      Check.that(failure.get() == null, "interrupt racing close: " + failure.get());
+    }
+  }
+
+  private static void evalWithTimeout() {
+    try (Isolate js = interruptible()) {
+      long started = System.nanoTime();
+      JsException error = Check.thrown(JsException.class, () -> js.eval("for (;;) {}", Duration.ofMillis(50)));
+      long elapsed = (System.nanoTime() - started) / 1_000_000;
+      Check.that(error.isInterrupt(), "a timeout is an interrupt: " + error);
+      Check.that(elapsed >= 40 && elapsed < 20_000, "timeout fired after " + elapsed + "ms");
+      Check.number(2, js.eval("1 + 1").asNumber());
+
+      Check.number(42, js.eval("6 * 7", Duration.ofSeconds(30)).asNumber());
+      Check.number(42, js.eval("6 * 7", Duration.ofSeconds(Long.MAX_VALUE)).asNumber());
+      Check.that(
+        Check.thrown(JsException.class, () -> js.eval("for (;;) {}", Duration.ZERO)).isInterrupt(), "zero timeout"
+      );
+      Check.that(
+        Check.thrown(JsException.class, () -> js.eval("for (;;) {}", Duration.ofMillis(-5))).isInterrupt(),
+        "negative timeout"
+      );
+
+      JsException plain = Check.thrown(JsException.class, () -> js.eval("throw new TypeError('x')", Duration.ofSeconds(30)));
+      Check.that(!plain.isInterrupt(), "a script error inside a timeout is not an interrupt");
+      Check.thrown(NullPointerException.class, () -> js.eval("1", null));
+
+      for (int round = 0; round < 300; round++) {
+        try {
+          js.eval("let s = 0; for (let i = 0; i < 20000; i++) s += i; s", Duration.ofNanos(round * 2_000L));
+        } catch (JsException late) {
+          Check.that(late.isInterrupt(), "only the timeout may stop the script: " + late);
+        }
+        Check.number(190, js.eval("let q = 0; for (let i = 0; i < 20; i++) q += i; q").asNumber());
+      }
+
+      js.interrupt();
+      Check.number(1, js.eval("1", Duration.ofSeconds(30)).asNumber());
+      Check.that(
+        Check.thrown(JsException.class, () -> js.eval("for (;;) {}")).isInterrupt(),
+        "a timed call that did not fire leaves a requested interrupt pending"
+      );
+      Check.number(2, js.eval("1 + 1").asNumber());
+    }
+  }
+
+  private static void hostFunctionsCannotSwallowAnInterrupt() throws InterruptedException {
+    try (Isolate js = interruptible()) {
+      boolean[] inner = {false};
+      int[] calls = {0};
+
+      js.global().set("spin", js.function("spin", 0, call -> {
+        calls[0]++;
+        try {
+          call.isolate().eval("for (;;) {}");
+        } catch (JsException error) {
+          inner[0] = error.isInterrupt();
+        }
+        return call.isolate().number(1);
+      }));
+
+      interrupted(js, () -> js.eval("spin(); globalThis.afterSpin = true"));
+      Check.that(inner[0], "the nested call saw the interrupt");
+      Check.equal(1, calls[0]);
+      Check.that(js.eval("globalThis.afterSpin").isUndefined(), "the outer script stopped");
+
+      inner[0] = false;
+      interrupted(js, () -> js.eval("try { spin() } catch {} globalThis.afterSpin = true"));
+      Check.that(inner[0], "the nested call saw the second interrupt");
+      Check.that(js.eval("globalThis.afterSpin").isUndefined(), "try/catch around the host call does not help");
+
+      js.global().set("slow", js.function("slow", 0, call -> {
+        try {
+          return call.isolate().eval("for (;;) {}", Duration.ofMillis(30));
+        } catch (JsException error) {
+          inner[0] = error.isInterrupt();
+          return null;
+        }
+      }));
+
+      inner[0] = false;
+      JsException outer = Check.thrown(JsException.class, () -> js.eval("slow(); globalThis.afterSlow = true"));
+      Check.that(outer.isInterrupt() && inner[0], "a nested timeout ends the whole script");
+      Check.that(js.eval("globalThis.afterSlow").isUndefined(), "the outer script stopped after the timeout");
+      Check.number(2, js.eval("1 + 1").asNumber());
+    }
+  }
+
   static {
     TESTS.put("values round trip", EmbedTest::valuesRoundTrip);
     TESTS.put("objects and arrays", EmbedTest::objectsAndArrays);
@@ -769,6 +998,12 @@ public final class EmbedTest {
     TESTS.put("cleaner releases forgotten values", EmbedTest::cleanerReleasesForgottenValues);
     TESTS.put("deep recursion is a RangeError", EmbedTest::deepRecursionIsARangeError);
     TESTS.put("isolate arguments", EmbedTest::isolateArguments);
+    TESTS.put("interrupt stops running scripts", EmbedTest::interruptStopsRunningScripts);
+    TESTS.put("pending interrupts", EmbedTest::pendingInterrupts);
+    TESTS.put("interrupt needs an interruptible isolate", EmbedTest::interruptNeedsAnInterruptibleIsolate);
+    TESTS.put("interrupt after close does nothing", EmbedTest::interruptAfterCloseDoesNothing);
+    TESTS.put("eval with a timeout", EmbedTest::evalWithTimeout);
+    TESTS.put("host functions cannot swallow an interrupt", EmbedTest::hostFunctionsCannotSwallowAnInterrupt);
   }
 
   public static void main(String[] args) {

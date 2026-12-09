@@ -51,6 +51,10 @@ C++, Go, Swift) next to the C one when its toolchain is installed.
   the next time its isolate is used.
 - Host functions and externals are released by the collector, or when the
   isolate is destroyed.
+- An isolate created as interruptible can be stopped from another thread. The
+  running script unwinds past every `try`, the outermost call fails with an
+  interrupt error, and the isolate stays usable. This is the one call that is
+  safe off the isolate's thread.
 - A bare isolate has no module loader of its own; the host decides what every
   import resolves to.
 

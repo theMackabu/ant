@@ -288,18 +288,19 @@ class Value:
                 return
             yield step.get("value")
 
-    def call(self, *args: Any, this: Any = UNDEFINED) -> "Value":
+    def call(self, *args: Any, this: Any = UNDEFINED, timeout: Optional[float] = None) -> "Value":
         js = self._use()
         if this is UNDEFINED and self._receiver is not None:
             this = self._receiver
         receiver = js.value(this)
         held, array = js._arguments(args)
         out = c_uint64()
-        ok = js._lib.Ant_Embed_Call(js._ptr, self._raw, receiver._raw, array, len(held), byref(out))
+        with js._limit(timeout):
+            ok = js._lib.Ant_Embed_Call(js._ptr, self._raw, receiver._raw, array, len(held), byref(out))
         return js._finish(ok, out)
 
-    def call_method(self, name: Any, *args: Any) -> "Value":
-        return self.get(name).call(*args, this=self)
+    def call_method(self, name: Any, *args: Any, timeout: Optional[float] = None) -> "Value":
+        return self.get(name).call(*args, this=self, timeout=timeout)
 
     def construct(self, *args: Any) -> "Value":
         js = self._use()
@@ -392,8 +393,8 @@ class Value:
     def attrs(self) -> Attributes:
         return Attributes(self)
 
-    def __call__(self, *args: Any, this: Any = UNDEFINED) -> "Value":
-        return self.call(*args, this=this)
+    def __call__(self, *args: Any, this: Any = UNDEFINED, timeout: Optional[float] = None) -> "Value":
+        return self.call(*args, this=this, timeout=timeout)
 
     def __getitem__(self, key: Any) -> "Value":
         return self.get(key)

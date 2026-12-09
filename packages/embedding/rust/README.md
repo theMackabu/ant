@@ -62,7 +62,49 @@ fn main() -> Result<()> {
 ```
 
 `examples/embed.rs` covers host functions, objects, errors, modules, the event
-loop, and a sandboxed isolate with a host module loader.
+loop, a sandboxed isolate with a host module loader, and stopping a script.
+
+## Stopping a script
+
+An isolate created with `Options { interruptible: true, .. }` (or
+`Isolate::interruptible()`) can be stopped from another thread. The option makes
+compiled code poll a flag, which costs a little speed, so it is off by default;
+it combines with `bare`.
+
+```rust
+use std::{thread, time::Duration};
+use ant::Isolate;
+
+let js = Isolate::interruptible()?;
+let handle = js.interrupt_handle();
+
+js.clear_interrupt();
+let watchdog = thread::spawn(move || {
+    thread::sleep(Duration::from_millis(100));
+    handle.interrupt();
+});
+
+let error = js.eval("for (;;) {}").unwrap_err();
+assert!(error.is_interrupt());
+watchdog.join().unwrap();
+
+assert_eq!(js.eval("1 + 1")?.as_number(), Some(2.0));
+```
+
+- `InterruptHandle` is `Send + Sync + Clone` and is the only part of the API
+  that may be used from another thread. `interrupt()` returns `false` and does
+  nothing once the isolate has been dropped, so a late watchdog is harmless.
+- Running JavaScript unwinds at its next loop back-edge or call. `try`/`catch`
+  cannot swallow the interrupt, and a host function that swallows it from a
+  nested call has it raised again when the function returns. The outermost call
+  returns an `Error` whose `is_interrupt()` is true (`Value::is_interrupt` does
+  the same for a value); after that the isolate is usable again.
+- An interrupt requested while nothing is running stays pending and stops the
+  next script. `js.clear_interrupt()` drops a pending one: clear, start the
+  watchdog, run, stop the watchdog.
+- Only JavaScript is interrupted. A script blocked inside a host function keeps
+  waiting until that function returns.
+- On an isolate created without the option, `interrupt()` has no effect.
 
 ## Rules of the API
 
@@ -75,6 +117,7 @@ loop, and a sandboxed isolate with a host module loader.
   is harmless.
 - **One thread per isolate.** `Isolate` and everything borrowed from it are
   `!Send`. Different isolates can run on different threads at the same time.
+  `InterruptHandle` is the one exception.
 - **Errors carry the thrown value.** A failed call returns `ant::Error`; its
   `Display` is the JavaScript `ToString` of what was thrown and
   `error.value(&js)` gives the value back. Returning `Err` from a host function

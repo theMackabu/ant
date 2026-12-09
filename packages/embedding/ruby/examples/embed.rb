@@ -217,6 +217,21 @@ def sandboxed_modules
   end
 end
 
+def stopping_a_script
+  header(9, "Stopping a Script")
+  Ant::Isolate.open(interruptible: true) do |js|
+    stopped = begin
+      js.eval("for (;;) {}", timeout: 0.05)
+      "ran to completion"
+    rescue Ant::Interrupted => error
+      error.message
+    end
+
+    puts "  for (;;) {}: #{expect(stopped, 'TypeError: Script execution interrupted')}"
+    puts "  afterwards:  #{expect(js.eval('6 * 7').to_ruby, 42)}"
+  end
+end
+
 basic_eval
 host_functions
 objects_and_arrays
@@ -225,3 +240,4 @@ call_js_from_ruby
 rooted_values
 async_and_event_loop
 sandboxed_modules
+stopping_a_script

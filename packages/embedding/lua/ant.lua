@@ -66,6 +66,10 @@ if not pcall(ffi.typeof, "ant_embed_call_t") then
     void *Ant_Embed_GetData(ant_t *js);
     void Ant_Embed_CollectGarbage(ant_t *js);
 
+    void Ant_Embed_Interrupt(ant_t *js);
+    void Ant_Embed_ClearInterrupt(ant_t *js);
+    bool Ant_Embed_IsInterrupt(ant_value_t value);
+
     ant_value_t Ant_Embed_Undefined(void);
     ant_value_t Ant_Embed_Null(void);
     ant_value_t Ant_Embed_FromBoolean(bool value);
@@ -190,6 +194,7 @@ local T_UNDEFINED, T_NULL, T_BOOLEAN, T_NUMBER, T_STRING, T_SYMBOL, T_OBJECT, T_
 local P_PENDING, P_FULFILLED, P_REJECTED = 1, 2, 3
 local MAX_DEPTH = 128
 local BARE = 1
+local INTERRUPTIBLE = 2
 
 local TYPE_NAMES = {
   [0] = "undefined", "null", "boolean", "number", "bigint", "string", "symbol", "object", "function",
@@ -218,6 +223,10 @@ end
 
 function Error:is_thrown()
   return self.value ~= nil
+end
+
+function Error:is_interrupt()
+  return self.interrupt == true
 end
 
 local function new_error(message, kind, value)
@@ -302,7 +311,9 @@ local function describe(S, raw)
 end
 
 local function throw(S, thrown)
-  error(new_error(describe(S, thrown._raw), nil, thrown), 0)
+  local problem = new_error(describe(S, thrown._raw), nil, thrown)
+  if C.Ant_Embed_IsInterrupt(thrown._raw) then problem.interrupt = true end
+  error(problem, 0)
 end
 
 local function finish(S, ok, mark)
@@ -1034,6 +1045,23 @@ function Isolate:is_closed()
   return self._ptr == nil
 end
 
+function Isolate:is_interruptible()
+  return self._interruptible
+end
+
+function Isolate:pointer()
+  return self._ptr
+end
+
+function Isolate:interrupt()
+  local ptr = self._ptr
+  if ptr then C.Ant_Embed_Interrupt(ptr) end
+end
+
+function Isolate:clear_interrupt()
+  C.Ant_Embed_ClearInterrupt(open(self))
+end
+
 function Isolate:close()
   local ptr = self._ptr
   if not ptr then return end
@@ -1225,7 +1253,8 @@ local function create(options)
   local raw_options = ffi.new("ant_embed_options_t")
   local anchors
 
-  if options.bare then raw_options.flags = BARE end
+  local interruptible = options.interruptible and true or false
+  raw_options.flags = (options.bare and BARE or 0) + (interruptible and INTERRUPTIBLE or 0)
   if options.stack_limit then raw_options.stack_limit = options.stack_limit end
 
   if options.args and #options.args > 0 then
@@ -1246,7 +1275,7 @@ local function create(options)
   end
 
   local ptr = C.Ant_Embed_Create(raw_options)
-  if ptr == nil then fail("could not create an isolate") end
+  if ptr == nil then fail("could not create an isolate; it must be created on the thread's own C stack") end
 
   next_isolate = next_isolate + 1
   local S = setmetatable({
@@ -1260,6 +1289,7 @@ local function create(options)
     _temps = {},
     _ntemps = 0,
     _depth = 0,
+    _interruptible = interruptible,
     _argv = anchors,
   }, Isolate)
 

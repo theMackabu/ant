@@ -314,6 +314,38 @@ func externals() throws {
   try expect(rejected.asString == "touch() expects a session", "plain objects are not externals")
 }
 
+func stoppingAScript() throws {
+  header(10, "Stopping a Script")
+  let js = try Isolate(options: Isolate.Options(bare: true, interruptible: true))
+
+  do {
+    try js.eval("for (;;) { try { for (;;) {} } catch {} }", timeout: .milliseconds(50))
+    try expect(false, "the loop must not finish")
+  } catch let error as AntError {
+    print("  Stopped:       \(error) (interrupt: \(error.isInterrupt))")
+    try expect(error.isInterrupt, "the loop ends with an interrupt")
+  }
+
+  let handle = js.interruptHandle
+  let watchdog = Thread {
+    Thread.sleep(forTimeInterval: 0.05)
+    handle.interrupt()
+  }
+  watchdog.start()
+
+  do {
+    try js.eval("while (true) {}")
+    try expect(false, "the loop must not finish")
+  } catch let error as AntError {
+    print("  From a thread: \(error)")
+    try expect(error.isInterrupt, "the loop ends with an interrupt")
+  }
+
+  let after = try js.eval("6 * 7")
+  print("  Still usable:  6 * 7 = \(after)")
+  try expect(after.asNumber == 42, "the isolate works after an interrupt")
+}
+
 @main
 struct Example {
   static func main() {
@@ -328,6 +360,7 @@ struct Example {
       try asyncAndEventLoop()
       try sandboxedModules()
       try externals()
+      try stoppingAScript()
       print("\nAll examples completed.")
     } catch {
       FileHandle.standardError.write(Data("error: \(error)\n".utf8))

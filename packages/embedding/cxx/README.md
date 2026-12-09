@@ -91,10 +91,49 @@ int main() {
   an exports object, or an undefined value (`return {};`) for "not found"; `load` returns a source string or
   an exports object.
 
+## Stopping a script
+
+An isolate created with `Options::interruptible` set can be stopped from another thread. The option
+makes compiled code poll a flag, which costs a little speed, so it is off by default; it combines with `bare`.
+
+```cpp
+ant::Options options;
+options.interruptible = true;
+ant::Isolate isolate(options);
+
+isolate.clear_interrupt();
+std::thread watchdog([handle = isolate.interrupt_handle()] {
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  handle.interrupt();
+});
+
+try {
+  isolate.eval("for (;;) {}");
+} catch (const ant::Exception &error) {
+  if (!error.is_interrupt()) throw;
+}
+
+watchdog.join();
+isolate.eval("1 + 1");
+```
+
+- `ant::InterruptHandle` is copyable and is the only part of the API that may be used from another thread.
+  `interrupt()` returns `false` and does nothing once the isolate has been destroyed (or on a
+  default-constructed handle), so a late watchdog is harmless.
+- Running JavaScript unwinds at its next loop back-edge or call. `try`/`catch` cannot swallow the interrupt,
+  and a host function that catches it from a nested call has it raised again when the function returns. The
+  outermost call throws an `ant::Exception` whose `is_interrupt()` is true (`Value::is_interrupt()` does the
+  same for a value); after that the isolate is usable again.
+- An interrupt requested while nothing is running stays pending and stops the next script.
+  `isolate.clear_interrupt()` drops a pending one: clear, start the watchdog, run, stop the watchdog.
+- Only JavaScript is interrupted. A script blocked inside a host function keeps waiting until that function
+  returns.
+- On an isolate created without the option, `interrupt()` has no effect.
+
 ## Rules
 
 - **One thread.** An isolate, and every `ant::Value` and `ant::Exception` that came from it, must be used and
-  destroyed on the thread that created the isolate. `ant::Isolate` is neither copyable nor movable (host
+  destroyed on the thread that created the isolate; `ant::InterruptHandle` is the one exception. `ant::Isolate` is neither copyable nor movable (host
   functions and the module loader keep a pointer back to it); hold it in a `std::unique_ptr` if it has to
   change owners.
 - **Finalizers must not call into the isolate.** A host callable is destroyed when its function object is

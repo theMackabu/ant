@@ -5,7 +5,12 @@ package ant
 */
 import "C"
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
+
+var ErrInterrupted = errors.New("ant: script execution interrupted")
 
 type ErrorKind int
 
@@ -35,6 +40,8 @@ type Error struct {
 	Kind    ErrorKind
 	Message string
 	Value   Value
+
+	interrupted bool
 }
 
 func (e *Error) Error() string {
@@ -43,6 +50,14 @@ func (e *Error) Error() string {
 
 func (e *Error) Thrown() bool {
 	return e.Value.js != nil
+}
+
+func (e *Error) Interrupted() bool {
+	return e.interrupted
+}
+
+func (e *Error) Is(target error) bool {
+	return target == ErrInterrupted && e.interrupted
 }
 
 func Errorf(kind ErrorKind, format string, args ...any) *Error {
@@ -62,7 +77,7 @@ func (js *Isolate) thrown(value Value) *Error {
 			message = described
 		}
 	}
-	return &Error{Message: message, Value: value}
+	return &Error{Message: message, Value: value, interrupted: bool(C.Ant_Embed_IsInterrupt(value.raw))}
 }
 
 func (js *Isolate) errorRaw(kind ErrorKind, message string) C.ant_value_t {

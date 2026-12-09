@@ -75,6 +75,10 @@ class JSError(Exception):
         return self.message
 
 
+class Interrupted(JSError):
+    pass
+
+
 class Call:
     __slots__ = ("isolate", "this", "new_target", "args")
 

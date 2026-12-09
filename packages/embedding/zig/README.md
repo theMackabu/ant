@@ -117,6 +117,51 @@ js.setModuleLoader(Loader, &loader);
 `load` returns a source string or an exports object. A bare isolate has no
 `node:` or host modules, so the loader is the only way to import anything.
 
+### Stopping a script
+
+An isolate created with `.interruptible = true` can be stopped from another
+thread. The option makes compiled code poll a flag, which costs a little speed,
+so it is off by default; it combines with `.bare`.
+
+```zig
+fn watchdog(handle: ant.InterruptHandle) void {
+    defer handle.deinit();
+    sleepMs(100);
+    _ = handle.interrupt();
+}
+
+const js = try ant.Isolate.init(.{ .interruptible = true });
+defer js.deinit();
+
+js.clearInterrupt();
+const thread = try std.Thread.spawn(.{}, watchdog, .{js.interruptHandle()});
+const result = js.eval("for (;;) {}");
+thread.join();
+
+if (result) |_| {} else |_| {
+    if (js.exception().?.isInterrupt()) std.debug.print("stopped\n", .{});
+}
+```
+
+- `js.interruptHandle()` returns an `ant.InterruptHandle`, the only part of the
+  API that may be used from another thread. Every handle, and every
+  `handle.clone()`, is released with `deinit()`, on any thread, before or after
+  the isolate is destroyed. `interrupt()` returns `false` and does nothing once
+  the isolate is gone, so a late watchdog is harmless. The handle's shared state
+  comes from the isolate's allocator, which therefore has to be thread-safe
+  when handles are released on other threads (the default `c_allocator` is).
+- Running JavaScript unwinds at its next loop back-edge or call. `try`/`catch`
+  cannot swallow the interrupt, and a host function that swallows it from a
+  nested call has it raised again when the function returns. The outermost call
+  returns `error.JsException` and `js.exception().?.isInterrupt()` is true;
+  after that the isolate is usable again.
+- An interrupt requested while nothing is running stays pending and stops the
+  next script. `js.clearInterrupt()` drops a pending one: clear, start the
+  watchdog, run, stop the watchdog.
+- Only JavaScript is interrupted. A script blocked inside a host function keeps
+  waiting until that function returns.
+- On an isolate created without the option, `interrupt()` has no effect.
+
 ## Rules
 
 **`Value` is stack-only.** The collector scans the native stack conservatively,
@@ -128,5 +173,5 @@ call stack, use `value.persist()` and keep the `Persistent`; read it back with
 slices from `value.slice()` are valid only while the string value is alive.
 
 **One thread per isolate.** An isolate must be used on the thread that created
-it. `Isolate.init` returns a heap-allocated isolate whose address is stable;
+it; `ant.InterruptHandle` is the one exception. `Isolate.init` returns a heap-allocated isolate whose address is stable;
 every `Value` points back at it.

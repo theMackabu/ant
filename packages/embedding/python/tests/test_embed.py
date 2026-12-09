@@ -6,6 +6,7 @@ import math
 import os
 import tempfile
 import threading
+import time
 import unittest
 import weakref
 from typing import Any, Callable, List, Optional
@@ -936,6 +937,154 @@ class BareTests(unittest.TestCase):
 
         gc.collect()
         self.assertIsNone(sandbox_ref())
+
+
+class InterruptTests(unittest.TestCase):
+    SPIN = "for (;;) {}"
+    COUNT = "let n = 0; for (let i = 0; i < 1000000; i++) n += 1; n"
+
+    def interrupted(self, js: ant.Isolate, source: str) -> ant.Interrupted:
+        watchdog = threading.Timer(0.03, js.interrupt)
+        watchdog.start()
+        try:
+            with self.assertRaises(ant.Interrupted) as caught:
+                js.eval(source)
+        finally:
+            watchdog.join()
+        return caught.exception
+
+    def test_another_thread_stops_a_running_script(self) -> None:
+        with ant.Isolate(interruptible=True) as js:
+            self.assertTrue(js.is_interruptible)
+            error = self.interrupted(js, self.SPIN)
+            self.assertIsInstance(error, ant.JSError)
+            self.assertIn("Script execution interrupted", error.message)
+            self.assertEqual(js.eval("1 + 1").to_python(), 2)
+
+            self.interrupted(js, "function step(i) { return i + 1 } let total = 0; for (;;) total = step(total);")
+            self.assertEqual(js.eval(self.COUNT).to_python(), 1000000)
+
+            with self.assertRaises(ant.JSError) as plain:
+                js.eval("throw new Error('plain')")
+            self.assertNotIsInstance(plain.exception, ant.Interrupted)
+
+    def test_try_catch_cannot_swallow_an_interrupt(self) -> None:
+        with ant.Isolate(interruptible=True) as js:
+            self.interrupted(
+                js,
+                "globalThis.caught = 0;"
+                "for (;;) { try { for (;;) {} } catch { caught++ } finally { caught++ } }",
+            )
+            self.assertEqual(js.eval("caught").to_python(), 0)
+            self.assertEqual(js.eval(self.COUNT).to_python(), 1000000)
+
+    def test_host_functions_cannot_swallow_an_interrupt(self) -> None:
+        with ant.Isolate(interruptible=True) as js:
+            seen: List[BaseException] = []
+
+            def spin() -> int:
+                try:
+                    js.eval(self.SPIN)
+                except ant.Interrupted as error:
+                    seen.append(error)
+                return 1
+
+            js.globals["spin"] = spin
+            self.interrupted(js, "spin(); globalThis.afterSpin = true")
+            self.assertEqual(len(seen), 1)
+            self.assertTrue(js.eval("globalThis.afterSpin").is_undefined())
+
+            js.globals["stop"] = js.interrupt
+            with self.assertRaises(ant.Interrupted):
+                js.eval("stop(); for (;;) {}")
+            self.assertEqual(js.eval(self.COUNT).to_python(), 1000000)
+
+    def test_pending_interrupts_and_clear(self) -> None:
+        with ant.Isolate(interruptible=True) as js:
+            js.interrupt()
+            with self.assertRaises(ant.Interrupted):
+                js.eval(self.SPIN)
+            self.assertEqual(js.eval(self.COUNT).to_python(), 1000000)
+
+            js.interrupt()
+            js.clear_interrupt()
+            self.assertEqual(js.eval(self.COUNT).to_python(), 1000000)
+
+            with self.assertRaisesRegex(RuntimeError, "thread that created it"):
+                run_in_thread(js.clear_interrupt)
+
+    def test_interrupt_needs_an_interruptible_isolate(self) -> None:
+        with ant.Isolate() as js:
+            self.assertFalse(js.is_interruptible)
+            js.interrupt()
+            run_in_thread(js.interrupt)
+            self.assertEqual(js.eval(self.COUNT).to_python(), 1000000)
+            js.clear_interrupt()
+            with self.assertRaisesRegex(ValueError, "interruptible=True"):
+                js.eval("1", timeout=1)
+            self.assertEqual(js.eval("1", timeout=None).to_python(), 1)
+
+    def test_interrupt_after_close_does_nothing(self) -> None:
+        js = ant.Isolate(interruptible=True)
+        js.close()
+        js.interrupt()
+        run_in_thread(js.interrupt)
+        with self.assertRaisesRegex(RuntimeError, "closed"):
+            js.clear_interrupt()
+
+        for _ in range(20):
+            racing = ant.Isolate(interruptible=True)
+            started = threading.Event()
+            done = threading.Event()
+
+            def hammer() -> None:
+                while not done.is_set():
+                    racing.interrupt()
+                    started.set()
+
+            worker = threading.Thread(target=hammer)
+            worker.start()
+            started.wait(timeout=30)
+            racing.close()
+            done.set()
+            worker.join()
+            self.assertTrue(racing.closed)
+
+    def test_timeouts(self) -> None:
+        with ant.Isolate(interruptible=True) as js:
+            with self.assertRaises(ant.Interrupted):
+                js.eval(self.SPIN, timeout=0.03)
+            self.assertEqual(js.eval(self.COUNT, timeout=60).to_python(), 1000000)
+            self.assertEqual(js.eval(self.COUNT).to_python(), 1000000)
+
+            with self.assertRaises(ant.Interrupted):
+                js.eval_module("spin.mjs", self.SPIN, timeout=0.03)
+
+            spin = js.eval("(function () { for (;;) {} })")
+            with self.assertRaises(ant.Interrupted):
+                spin(timeout=0.03)
+            with self.assertRaises(ant.Interrupted):
+                js.object({"spin": spin}).call_method("spin", timeout=0.03)
+            self.assertEqual(js.eval("(a, b) => a + b")(40, 2, timeout=60).to_python(), 42)
+
+            for bad in (0, -1, float("nan"), float("inf")):
+                with self.assertRaises(ValueError):
+                    js.eval("1", timeout=bad)
+
+    def test_a_timeout_during_a_host_call_lands_when_it_returns(self) -> None:
+        with ant.Isolate(interruptible=True) as js:
+            js.globals["block"] = lambda: time.sleep(0.3) or True
+            with self.assertRaises(ant.Interrupted):
+                js.eval("block(); globalThis.afterBlock = true", timeout=0.03)
+            self.assertIsNone(js.eval("globalThis.afterBlock").to_python())
+            self.assertEqual(js.eval(self.COUNT).to_python(), 1000000)
+
+    def test_bare_isolates_can_be_interruptible(self) -> None:
+        with ant.Isolate(bare=True, interruptible=True) as js:
+            self.assertTrue(js.is_bare)
+            with self.assertRaises(ant.Interrupted):
+                js.eval(self.SPIN, timeout=0.03)
+            self.assertEqual(js.eval("1 + 1").to_python(), 2)
 
 
 class ThreadTests(unittest.TestCase):

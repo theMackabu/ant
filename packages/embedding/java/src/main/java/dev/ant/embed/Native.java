@@ -30,6 +30,9 @@ final class Native {
   private static final MethodHandle CREATE = link("Create", P, P);
   private static final MethodHandle DESTROY = link("Destroy", null, P);
   private static final MethodHandle COLLECT_GARBAGE = link("CollectGarbage", null, P);
+  private static final MethodHandle INTERRUPT = link("Interrupt", null, P);
+  private static final MethodHandle CLEAR_INTERRUPT = link("ClearInterrupt", null, P);
+  private static final MethodHandle IS_INTERRUPT = link("IsInterrupt", Z, J);
   private static final MethodHandle UNDEFINED = link("Undefined", J);
   private static final MethodHandle NULL = link("Null", J);
   private static final MethodHandle FROM_BOOLEAN = link("FromBoolean", J, Z);
@@ -171,6 +174,30 @@ final class Native {
   static void collectGarbage(MemorySegment js) {
     try {
       COLLECT_GARBAGE.invokeExact(js);
+    } catch (Throwable error) {
+      throw failure(error);
+    }
+  }
+
+  static void interrupt(MemorySegment js) {
+    try {
+      INTERRUPT.invokeExact(js);
+    } catch (Throwable error) {
+      throw failure(error);
+    }
+  }
+
+  static void clearInterrupt(MemorySegment js) {
+    try {
+      CLEAR_INTERRUPT.invokeExact(js);
+    } catch (Throwable error) {
+      throw failure(error);
+    }
+  }
+
+  static boolean isInterrupt(long value) {
+    try {
+      return (boolean) IS_INTERRUPT.invokeExact(value);
     } catch (Throwable error) {
       throw failure(error);
     }

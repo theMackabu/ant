@@ -64,10 +64,12 @@ stack:
 
 - Every call on an `Isolate` or one of its `Value`s must come from the `Thread`
   that created the isolate. Any other thread gets `Ant::WrongThreadError`.
+  `js.interrupt` is the one exception.
 - Calls must not come from inside a `Fiber`. That includes an `Enumerator`
   driven with `next`, which runs its block on a fiber, and fiber schedulers.
   The call raises `Ant::WrongThreadError`. Creating an isolate inside a fiber
-  raises too.
+  raises too: the engine refuses to start on a stack that is not the thread's
+  own.
 - Different isolates may run on different threads at the same time.
 
 The reason is the collector: Ant scans the native stack of the creating thread
@@ -134,6 +136,9 @@ Equality: `==` and `strict_equal?` are JavaScript `===`.
 A failed call raises `Ant::JSError`. Its message is the JavaScript `ToString`
 of what was thrown and `error.value` is the thrown value itself.
 
+A script stopped by `js.interrupt` or a timeout raises `Ant::Interrupted`, a
+subclass of `Ant::JSError`.
+
 Misuse of the binding raises `Ant::Error` (`Ant::JSError` is a subclass):
 `Ant::WrongThreadError` for the thread and fiber rule, `Ant::ClosedError` for a
 closed isolate or a released value. After `close`, every value of that isolate
@@ -177,8 +182,55 @@ queue.
 
 `eval`, `eval_module`, `import`, `wait` and `run_loop` release Ruby's global VM
 lock while JavaScript runs, so other Ruby threads keep going; host functions
-take it back for the duration of the callback. JavaScript that never returns
-cannot be interrupted from Ruby.
+take it back for the duration of the callback.
+
+## Stopping a script
+
+An isolate created with `interruptible: true` can have its running JavaScript
+stopped. The flag is opt-in because it makes compiled code poll for the
+request, which costs a little speed.
+
+```ruby
+Ant::Isolate.open(interruptible: true) do |js|
+  begin
+    js.eval("for (;;) {}", timeout: 0.5)
+  rescue Ant::Interrupted
+    puts "too slow"
+  end
+  js.eval("1 + 1")
+end
+```
+
+- `timeout: seconds` on `eval`, `eval_module` and `import` starts a watchdog
+  thread that interrupts the isolate, stops it when the call returns, and
+  clears an interrupt that fired too late to stop anything. It raises
+  `ArgumentError` on an isolate that is not interruptible.
+- `js.interrupt` may be called from any thread or fiber. The script unwinds at
+  its next loop iteration or call into a built-in or host function, so a
+  statement or two may still run first. `try`/`catch` does not catch the
+  interrupt and `finally` blocks do not run. The outermost call into the
+  isolate raises `Ant::Interrupted`, a subclass of `Ant::JSError`, and the
+  isolate is usable again afterwards. On an isolate without
+  `interruptible: true`, and after `close`, `interrupt` does nothing.
+- An interrupt stops the whole stack of calls. If a host function rescues
+  `Ant::Interrupted` from a nested `eval` and returns normally, the engine
+  raises the interrupt again in the script that called the host function. A
+  timeout on a nested call therefore ends the outer script too.
+- An interrupt requested while nothing runs stays pending and stops a later
+  script. `js.clear_interrupt`, on the isolate's thread, cancels it. When you
+  drive your own watchdog, clear first, start the watchdog, run, stop the
+  watchdog.
+- Another Ruby thread can only call `interrupt` while the isolate's thread has
+  released the global VM lock: inside `eval`, `eval_module`, `import`, `wait`
+  and `run_loop`. Every other entry point (`value.call`, `construct`, property
+  access that runs a getter, `run_microtasks`, `poll`) holds the lock while
+  JavaScript runs, so a loop entered that way cannot be stopped from Ruby
+  unless it calls a host function that sleeps or does I/O. Run untrusted code
+  through `eval` with a `timeout:`.
+- Only JavaScript is interrupted. A script blocked inside a host function
+  keeps going until that function returns, and `js.wait` or `js.run_loop`
+  sitting idle in the event loop is not woken: an interrupt ends the callback
+  that is running, not the wait. For that reason `wait` takes no timeout.
 
 ## Modules
 

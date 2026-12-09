@@ -7,8 +7,10 @@ namespace Ant;
 public sealed unsafe class Isolate : IDisposable
 {
     private readonly ConcurrentQueue<uint> _released = new();
+    private readonly Lock _gate = new();
     private readonly int _threadId;
     private nint _raw;
+    private nint _interruptTarget;
     private byte** _argv;
     private int _argc;
     private int _depth;
@@ -45,7 +47,7 @@ public sealed unsafe class Isolate : IDisposable
 
             NativeOptions native = new()
             {
-                Flags = options.Bare ? Native.Bare : 0,
+                Flags = (options.Bare ? Native.Bare : 0) | (options.Interruptible ? Native.Interruptible : 0),
                 Argc = _argc,
                 Argv = _argv,
             };
@@ -58,6 +60,9 @@ public sealed unsafe class Isolate : IDisposable
             FreeArguments();
             throw;
         }
+
+        IsInterruptible = options.Interruptible;
+        lock (_gate) _interruptTarget = _raw;
     }
 
     public static string Version => Marshal.PtrToStringUTF8((nint)Native.Ant_Embed_Version()) ?? string.Empty;
@@ -65,6 +70,8 @@ public sealed unsafe class Isolate : IDisposable
     public static Isolate CreateBare() => new(new IsolateOptions { Bare = true });
 
     public bool IsDisposed => _raw == 0;
+
+    public bool IsInterruptible { get; }
 
     public int PendingReleaseCount => _released.Count;
 
@@ -184,6 +191,42 @@ public sealed unsafe class Isolate : IDisposable
         fixed (byte* text = utf8) return Finish(Native.Ant_Embed_Eval(js, text, utf8.Length, &result), result);
     }
 
+    public Value Eval(string source, TimeSpan timeout)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        nint js = Watched();
+        Watchdog watchdog = new(this);
+        Timer timer = new(Watchdog.Fire, watchdog, timeout, Timeout.InfiniteTimeSpan);
+
+        try
+        {
+            return Eval(source);
+        }
+        finally
+        {
+            timer.Dispose();
+            if (watchdog.Finish()) Native.Ant_Embed_ClearInterrupt(js);
+        }
+    }
+
+    public Value Eval(string source, CancellationToken cancellation)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        nint js = Watched();
+        Watchdog watchdog = new(this);
+        CancellationTokenRegistration registration = cancellation.UnsafeRegister(Watchdog.Fire, watchdog);
+
+        try
+        {
+            return Eval(source);
+        }
+        finally
+        {
+            registration.Dispose();
+            if (watchdog.Finish()) Native.Ant_Embed_ClearInterrupt(js);
+        }
+    }
+
     public Value EvalModule(string name, string source)
     {
         ArgumentNullException.ThrowIfNull(name);
@@ -257,6 +300,16 @@ public sealed unsafe class Isolate : IDisposable
 
     public void CollectGarbage() => Native.Ant_Embed_CollectGarbage(Enter());
 
+    public void Interrupt()
+    {
+        lock (_gate)
+        {
+            if (_interruptTarget != 0) Native.Ant_Embed_Interrupt(_interruptTarget);
+        }
+    }
+
+    public void ClearInterrupt() => Native.Ant_Embed_ClearInterrupt(Enter());
+
     public void Dispose()
     {
         if (_raw == 0) return;
@@ -267,6 +320,7 @@ public sealed unsafe class Isolate : IDisposable
             throw new InvalidOperationException("An isolate cannot be disposed from inside one of its host callbacks.");
 
         nint js = _raw;
+        lock (_gate) _interruptTarget = 0;
         Native.Ant_Embed_Destroy(js);
         _raw = 0;
 
@@ -317,7 +371,14 @@ public sealed unsafe class Isolate : IDisposable
     internal JsException Thrown(ulong raw)
     {
         Value value = Wrap(raw);
-        return new JsException(value, Describe(value));
+        return new JsException(value, Describe(value), Native.Ant_Embed_IsInterrupt(raw) != 0);
+    }
+
+    internal bool IsInterrupt(Value value)
+    {
+        bool interrupt = Native.Ant_Embed_IsInterrupt(Raw(value)) != 0;
+        GC.KeepAlive(value);
+        return interrupt;
     }
 
     internal string Describe(Value value)
@@ -446,6 +507,47 @@ public sealed unsafe class Isolate : IDisposable
         catch
         {
             return Native.Ant_Embed_Undefined();
+        }
+    }
+
+    private nint Watched()
+    {
+        nint js = Enter();
+        if (!IsInterruptible)
+        {
+            throw new InvalidOperationException(
+                "A timeout or a cancellation token needs an isolate created with IsolateOptions.Interruptible.");
+        }
+
+        return js;
+    }
+
+    private sealed class Watchdog(Isolate isolate)
+    {
+        private readonly Lock _lock = new();
+        private readonly Isolate _isolate = isolate;
+        private bool _finished;
+        private bool _fired;
+
+        public static void Fire(object? state)
+        {
+            Watchdog watchdog = (Watchdog)state!;
+
+            lock (watchdog._lock)
+            {
+                if (watchdog._finished) return;
+                watchdog._fired = true;
+                watchdog._isolate.Interrupt();
+            }
+        }
+
+        public bool Finish()
+        {
+            lock (_lock)
+            {
+                _finished = true;
+                return _fired;
+            }
         }
     }
 

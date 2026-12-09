@@ -246,6 +246,25 @@ local function sandboxed_modules()
   js:close()
 end
 
+local function stopping_a_script()
+  header(9, "Stopping a Script")
+  local js = ant.new({ interruptible = true })
+
+  local budget = 1000
+  js:global():set("tick", function()
+    budget = budget - 1
+    if budget == 0 then js:interrupt() end
+  end)
+
+  local ok, problem = pcall(js.eval, js, "for (;;) tick()")
+  expect(not ok and problem:is_interrupt(), "the loop is interrupted")
+  expect(js:eval("6 * 7"):number() == 42, "eval after an interrupt")
+
+  print("  for (;;) tick(): " .. tostring(problem))
+  print("  afterwards:      " .. tostring(js:eval("6 * 7")))
+  js:close()
+end
+
 local sections = {
   basic_eval,
   host_functions,
@@ -255,6 +274,7 @@ local sections = {
   rooted_values,
   async_and_event_loop,
   sandboxed_modules,
+  stopping_a_script,
 }
 
 for _, section in ipairs(sections) do

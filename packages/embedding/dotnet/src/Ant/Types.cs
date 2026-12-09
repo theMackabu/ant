@@ -38,6 +38,8 @@ public sealed class IsolateOptions
 {
     public bool Bare { get; init; }
 
+    public bool Interruptible { get; init; }
+
     public IReadOnlyList<string> Arguments { get; init; } = [];
 }
 

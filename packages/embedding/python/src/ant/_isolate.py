@@ -7,12 +7,13 @@ import threading
 import warnings
 import weakref
 from collections import deque
+from contextlib import contextmanager
 from ctypes import byref, c_char, c_char_p, c_size_t, c_uint64
 from types import TracebackType
-from typing import Any, Callable, Deque, Dict, Iterable, List, Mapping, Optional, Protocol, Sequence, Set, Tuple, Type as Class
+from typing import Any, Callable, Deque, Dict, Iterable, Iterator, List, Mapping, Optional, Protocol, Sequence, Set, Tuple, Type as Class
 
 from . import _lib
-from ._types import UNDEFINED, Call, ErrorKind, JSError, Type, Undefined
+from ._types import UNDEFINED, Call, ErrorKind, Interrupted, JSError, Type, Undefined
 from ._value import Value
 
 _EXTERNAL_TAG = c_char()
@@ -72,11 +73,13 @@ def _load_callback(owner: "weakref.ref[Isolate]") -> Any:
 
 
 class Isolate:
-    def __init__(self, *, bare: bool = False, args: Sequence[str] = ()) -> None:
+    def __init__(self, *, bare: bool = False, interruptible: bool = False, args: Sequence[str] = ()) -> None:
         self._ptr: Optional[int] = None
         self._lib = _lib.library()
         self._thread = threading.get_ident()
         self._bare = bare
+        self._interruptible = interruptible
+        self._guard = threading.Lock()
         self._pending: Deque[int] = deque()
         self._bindings: Dict[int, Any] = {}
         self._dead: List[Any] = []
@@ -99,7 +102,7 @@ class Isolate:
         self._on_load = _load_callback(owner)
 
         options = _lib.Options(
-            flags=_lib.BARE if bare else 0,
+            flags=(_lib.BARE if bare else 0) | (_lib.INTERRUPTIBLE if interruptible else 0),
             argc=len(encoded),
             argv=self._argv,
             stack_base=None,
@@ -107,7 +110,10 @@ class Isolate:
         )
         pointer = self._lib.Ant_Embed_Create(byref(options))
         if not pointer:
-            raise RuntimeError("failed to create an isolate")
+            raise RuntimeError(
+                "failed to create an isolate; it must be created on the thread's own stack, "
+                "not on a greenlet or another switched stack"
+            )
         self._ptr = pointer
 
     def __enter__(self) -> "Isolate":
@@ -149,6 +155,47 @@ class Isolate:
     def is_bare(self) -> bool:
         return self._bare
 
+    @property
+    def is_interruptible(self) -> bool:
+        return self._interruptible
+
+    def interrupt(self) -> None:
+        with self._guard:
+            pointer = self._ptr
+            if pointer is not None:
+                self._lib.Ant_Embed_Interrupt(pointer)
+
+    def clear_interrupt(self) -> None:
+        self._enter()
+        self._lib.Ant_Embed_ClearInterrupt(self._ptr)
+
+    @contextmanager
+    def _limit(self, timeout: Optional[float]) -> Iterator[None]:
+        if timeout is None:
+            yield
+            return
+        if not self._interruptible:
+            raise ValueError("a timeout needs an isolate created with interruptible=True")
+        if not 0 < timeout <= threading.TIMEOUT_MAX:
+            raise ValueError("timeout must be a positive number of seconds")
+
+        fired = threading.Event()
+
+        def expire() -> None:
+            fired.set()
+            self.interrupt()
+
+        watchdog = threading.Timer(timeout, expire)
+        watchdog.daemon = True
+        watchdog.start()
+        try:
+            yield
+        finally:
+            watchdog.cancel()
+            watchdog.join()
+            if fired.is_set():
+                self._lib.Ant_Embed_ClearInterrupt(self._ptr)
+
     def close(self) -> None:
         pointer = self._ptr
         if pointer is None:
@@ -158,7 +205,8 @@ class Isolate:
         if self._depth:
             raise RuntimeError("an isolate cannot be closed from inside a host callback")
 
-        self._ptr = None
+        with self._guard:
+            self._ptr = None
         self._iterator = None
         self._lib.Ant_Embed_Destroy(pointer)
 
@@ -208,6 +256,8 @@ class Isolate:
         self._settle()
         if ok:
             return value
+        if self._lib.Ant_Embed_IsInterrupt(out.value):
+            raise Interrupted(value)
         raise JSError(value)
 
     def _check(self, ok: bool, out: c_uint64) -> None:
@@ -490,26 +540,29 @@ class Isolate:
             raise MemoryError("failed to create an external")
         return self._wrap(raw)
 
-    def eval(self, source: str) -> Value:
+    def eval(self, source: str, *, timeout: Optional[float] = None) -> Value:
         self._enter()
         encoded = self._encode(source)
         out = c_uint64()
-        ok = self._lib.Ant_Embed_Eval(self._ptr, encoded, len(encoded), byref(out))
+        with self._limit(timeout):
+            ok = self._lib.Ant_Embed_Eval(self._ptr, encoded, len(encoded), byref(out))
         return self._finish(ok, out)
 
-    def eval_module(self, name: str, source: str) -> Value:
+    def eval_module(self, name: str, source: str, *, timeout: Optional[float] = None) -> Value:
         self._enter()
         label = self._encode(name)
         encoded = self._encode(source)
         out = c_uint64()
-        ok = self._lib.Ant_Embed_EvalModule(self._ptr, label, len(label), encoded, len(encoded), byref(out))
+        with self._limit(timeout):
+            ok = self._lib.Ant_Embed_EvalModule(self._ptr, label, len(label), encoded, len(encoded), byref(out))
         return self._finish(ok, out)
 
-    def import_module(self, specifier: str) -> Value:
+    def import_module(self, specifier: str, *, timeout: Optional[float] = None) -> Value:
         self._enter()
         encoded = self._encode(specifier)
         out = c_uint64()
-        ok = self._lib.Ant_Embed_Import(self._ptr, encoded, len(encoded), byref(out))
+        with self._limit(timeout):
+            ok = self._lib.Ant_Embed_Import(self._ptr, encoded, len(encoded), byref(out))
         return self._finish(ok, out)
 
     def register_module(self, specifier: str, source: str) -> None:

@@ -10,6 +10,7 @@ typedef uint32_t ant_embed_handle_t;
 
 enum {
   ANT_EMBED_BARE = 1u << 0,
+  ANT_EMBED_INTERRUPTIBLE = 1u << 1,
 };
 
 typedef struct ant_embed_options {
@@ -68,6 +69,10 @@ void Ant_Embed_SetStackBase(ant_t *js, void *stack_base);
 void Ant_Embed_SetData(ant_t *js, void *data);
 void *Ant_Embed_GetData(ant_t *js);
 void Ant_Embed_CollectGarbage(ant_t *js);
+
+void Ant_Embed_Interrupt(ant_t *js);
+void Ant_Embed_ClearInterrupt(ant_t *js);
+bool Ant_Embed_IsInterrupt(ant_value_t value);
 
 ant_value_t Ant_Embed_Undefined(void);
 ant_value_t Ant_Embed_Null(void);

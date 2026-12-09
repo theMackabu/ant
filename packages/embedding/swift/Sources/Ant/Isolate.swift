@@ -1,12 +1,15 @@
 internal import CAnt
+import Foundation
 
 public final class Isolate {
   public struct Options {
     public var bare: Bool
+    public var interruptible: Bool
     public var arguments: [String]
 
-    public init(bare: Bool = false, arguments: [String] = []) {
+    public init(bare: Bool = false, interruptible: Bool = false, arguments: [String] = []) {
       self.bare = bare
+      self.interruptible = interruptible
       self.arguments = arguments
     }
   }
@@ -15,7 +18,7 @@ public final class Isolate {
   private let owner: Bool
 
   public init(options: Options = Options()) throws {
-    core = try Core(bare: options.bare, arguments: options.arguments)
+    core = try Core(bare: options.bare, interruptible: options.interruptible, arguments: options.arguments)
     owner = true
   }
 
@@ -44,6 +47,18 @@ public final class Isolate {
 
   public func close() {
     core.destroy()
+  }
+
+  public var isInterruptible: Bool {
+    core.interruptible
+  }
+
+  public var interruptHandle: InterruptHandle {
+    core.interrupts
+  }
+
+  public func clearInterrupt() {
+    Ant_Embed_ClearInterrupt(core.enter())
   }
 
   public var global: Value {
@@ -131,6 +146,32 @@ public final class Isolate {
     var out: ant_value_t = 0
     let ok = source.withAntUTF8 { Ant_Embed_Eval(js, $0, $1, &out) }
     return try core.finish(js, ok, out)
+  }
+
+  @discardableResult
+  public func eval(_ source: String, timeout: Duration) throws -> Value {
+    let js = core.enter()
+    precondition(core.interruptible, "eval(_:timeout:) needs an isolate created with Options(interruptible: true)")
+
+    let watchdog = Watchdog(core.interrupts)
+    let timer = DispatchWorkItem { watchdog.fire() }
+    let (seconds, attoseconds) = timeout.components
+    let deadline = DispatchTime.now() + .seconds(Int(clamping: seconds)) + .nanoseconds(Int(attoseconds / 1_000_000_000))
+    DispatchQueue.global().asyncAfter(deadline: deadline, execute: timer)
+    defer { timer.cancel() }
+
+    do {
+      let value = try eval(source)
+      if watchdog.disarm() {
+        Ant_Embed_ClearInterrupt(js)
+      }
+      return value
+    } catch let error as AntError {
+      if watchdog.disarm(), !error.isInterrupt {
+        Ant_Embed_ClearInterrupt(js)
+      }
+      throw error
+    }
   }
 
   @discardableResult

@@ -22,6 +22,13 @@ using Ant.Tests;
     ("isolates_run_on_their_own_threads", Tests.IsolatesRunOnTheirOwnThreads),
     ("finalizer_queued_handles_are_drained", Tests.FinalizerQueuedHandlesAreDrained),
     ("hot_loops_and_host_calls", Tests.HotLoopsAndHostCalls),
+    ("interrupt_stops_running_scripts", Tests.InterruptStopsRunningScripts),
+    ("pending_interrupts", Tests.PendingInterrupts),
+    ("interrupt_needs_an_interruptible_isolate", Tests.InterruptNeedsAnInterruptibleIsolate),
+    ("interrupt_after_dispose_does_nothing", Tests.InterruptAfterDisposeDoesNothing),
+    ("eval_with_a_timeout", Tests.EvalWithATimeout),
+    ("eval_with_a_cancellation_token", Tests.EvalWithACancellationToken),
+    ("host_functions_cannot_swallow_an_interrupt", Tests.HostFunctionsCannotSwallowAnInterrupt),
 ];
 
 string? filter = args.Length > 0 ? args[0] : null;

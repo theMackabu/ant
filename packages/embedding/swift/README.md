@@ -120,7 +120,61 @@ do {
 - **Externals.** `isolate.external(payload)` wraps any Swift value in a
   JavaScript object; `value.external(as: T.self)` gives it back, or `nil` for
   anything else. The payload is released like a host function's closure.
+- **Interrupts.** `InterruptHandle` is the one type that is `Sendable`, and
+  `interrupt()` on it is the one call that may come from any thread. See
+  [Stopping a script](#stopping-a-script).
 - **Sandboxing.** `Isolate.bare()` creates an isolate with no built-in modules
   and no loader. Install a `ModuleLoader` to decide what every import resolves
   to: `resolve` returns a string key, an exports object, or `nil` for "not
   found", and `load` returns module source or an exports object for a key.
+
+## Stopping a script
+
+An isolate created with `Options(interruptible: true)` can have its running
+JavaScript stopped from another thread. The option makes compiled code poll a
+flag, which costs a little speed, so it is off by default; on an isolate
+created without it an interrupt does nothing. It combines with `bare`.
+
+```swift
+let js = try Isolate(options: Isolate.Options(interruptible: true))
+let handle = js.interruptHandle
+
+Thread.detachNewThread {
+  Thread.sleep(forTimeInterval: 1)
+  handle.interrupt()
+}
+
+do {
+  try js.eval("while (true) {}")
+} catch let error as AntError where error.isInterrupt {
+  print("stopped")
+}
+```
+
+- `isolate.interruptHandle` is a `Sendable` handle that can be passed to any
+  thread or task. It does not keep the isolate alive, and `interrupt()` on it
+  does nothing once the isolate is closed or deinitialized.
+- The script unwinds at its next loop back-edge or call. `try`/`catch` in
+  JavaScript cannot swallow the interrupt. The outermost call into the isolate
+  throws an `AntError` whose `isInterrupt` is true, and the isolate is usable
+  again afterwards.
+- A host function that catches the interrupt from a nested call cannot swallow
+  it either: the engine raises it again when the host function returns.
+- An interrupt only stops JavaScript. A script blocked inside a host function
+  is stopped when that function returns.
+- An interrupt requested while nothing runs stays pending and stops the next
+  script. `isolate.clearInterrupt()`, on the isolate's thread, cancels a
+  pending one. A watchdog of your own should follow the pattern: clear, start
+  the watchdog, run, stop the watchdog.
+- `runMicrotasks()` and `runLoop()` do not throw; an interrupted job is
+  stopped and they return.
+
+`eval(_:timeout:)` does all of that for one script:
+
+```swift
+try js.eval(untrusted, timeout: .seconds(2))
+```
+
+It interrupts the script when the timeout passes and throws the interrupt
+error. A timeout that fires after the script has finished is discarded, so it
+never stops a later call. It traps on an isolate that is not interruptible.

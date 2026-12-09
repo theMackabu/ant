@@ -10,11 +10,15 @@ import java.lang.invoke.MethodType;
 import java.lang.ref.Cleaner;
 import java.lang.ref.Reference;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public final class Isolate implements AutoCloseable {
@@ -23,6 +27,7 @@ public final class Isolate implements AutoCloseable {
   static final Cleaner CLEANER = Cleaner.create();
 
   private static final int FLAG_BARE = 1;
+  private static final int FLAG_INTERRUPTIBLE = 2;
   private static final int TYPE_OBJECT = JsType.OBJECT.ordinal();
   private static final int TYPE_FUNCTION = JsType.FUNCTION.ordinal();
 
@@ -57,6 +62,8 @@ public final class Isolate implements AutoCloseable {
 
   private final int id;
   private final boolean bare;
+  private final boolean interruptible;
+  private final Object gate = new Object();
   private final Arena arena;
   private final Map<Integer, Object> bindings = new HashMap<>();
   private final Value undefined;
@@ -64,13 +71,79 @@ public final class Isolate implements AutoCloseable {
   private final Value trueValue;
   private final Value falseValue;
 
+  private volatile MemorySegment target;
   private MemorySegment js;
   private ModuleLoader loader;
   private int nextBinding = 1;
   private int handles;
   private int depth;
 
-  private Isolate(boolean bare, String[] args) {
+  public static final class Options {
+    private boolean bare;
+    private boolean interruptible;
+    private String[] args = new String[0];
+
+    public Options bare() {
+      bare = true;
+      return this;
+    }
+
+    public Options interruptible() {
+      interruptible = true;
+      return this;
+    }
+
+    public Options args(String... args) {
+      this.args = args == null ? new String[0] : args.clone();
+      return this;
+    }
+  }
+
+  private static final class Watchdog implements Runnable {
+    static final ScheduledThreadPoolExecutor TIMER = timer();
+
+    private final Isolate isolate;
+    private boolean finished;
+    private boolean fired;
+
+    Watchdog(Isolate isolate) {
+      this.isolate = isolate;
+    }
+
+    private static ScheduledThreadPoolExecutor timer() {
+      ScheduledThreadPoolExecutor timer = new ScheduledThreadPoolExecutor(1, task -> {
+        Thread thread = new Thread(task, "ant-embed-watchdog");
+        thread.setDaemon(true);
+        return thread;
+      });
+      timer.setRemoveOnCancelPolicy(true);
+      timer.setKeepAliveTime(10, TimeUnit.SECONDS);
+      timer.allowCoreThreadTimeOut(true);
+      return timer;
+    }
+
+    static long nanos(Duration timeout) {
+      try {
+        return Math.max(0, timeout.toNanos());
+      } catch (ArithmeticException overflow) {
+        return timeout.isNegative() ? 0 : Long.MAX_VALUE;
+      }
+    }
+
+    @Override
+    public synchronized void run() {
+      if (finished) return;
+      fired = true;
+      isolate.interrupt();
+    }
+
+    synchronized boolean finish() {
+      finished = true;
+      return fired;
+    }
+  }
+
+  private Isolate(boolean bare, boolean interruptible, String[] args) {
     Thread current = Thread.currentThread();
     if (current.isVirtual()) {
       throw new IllegalStateException("an isolate cannot be created on a virtual thread; use a platform thread");
@@ -84,6 +157,7 @@ public final class Isolate implements AutoCloseable {
 
     this.owner = current;
     this.bare = bare;
+    this.interruptible = interruptible;
     this.id = NEXT_ID.getAndIncrement();
     if (id <= 0) throw new IllegalStateException("isolate ids are exhausted");
 
@@ -95,7 +169,7 @@ public final class Isolate implements AutoCloseable {
       this.length = arena.allocate(ValueLayout.JAVA_LONG);
 
       MemorySegment options = arena.allocate(32, 8);
-      options.set(ValueLayout.JAVA_INT, 0, bare ? FLAG_BARE : 0);
+      options.set(ValueLayout.JAVA_INT, 0, (bare ? FLAG_BARE : 0) | (interruptible ? FLAG_INTERRUPTIBLE : 0));
 
       if (args.length > 0) {
         MemorySegment argv = arena.allocate(ValueLayout.ADDRESS, args.length + 1L);
@@ -120,14 +194,20 @@ public final class Isolate implements AutoCloseable {
     this.trueValue = new Value(this, Native.fromBoolean(true));
     this.falseValue = new Value(this, Native.fromBoolean(false));
     ISOLATES.put(id, this);
+    this.target = js;
   }
 
   public static Isolate create(String... args) {
-    return new Isolate(false, args == null ? new String[0] : args.clone());
+    return new Isolate(false, false, args == null ? new String[0] : args.clone());
+  }
+
+  public static Isolate create(Options options) {
+    Objects.requireNonNull(options, "options");
+    return new Isolate(options.bare, options.interruptible, options.args.clone());
   }
 
   public static Isolate bare() {
-    return new Isolate(true, new String[0]);
+    return new Isolate(true, false, new String[0]);
   }
 
   public static String version() {
@@ -354,8 +434,12 @@ public final class Isolate implements AutoCloseable {
   }
 
   JsException thrown(long raw) {
-    Value value = wrap(raw);
-    return new JsException(describe(value), value);
+    return thrown(wrap(raw));
+  }
+
+  JsException thrown(Value value) {
+    String message = describe(value);
+    return new JsException(message, value, Native.isInterrupt(value.raw()));
   }
 
   Value finish(boolean ok) {
@@ -438,6 +522,10 @@ public final class Isolate implements AutoCloseable {
 
   public boolean isBare() {
     return bare;
+  }
+
+  public boolean isInterruptible() {
+    return interruptible;
   }
 
   public boolean isClosed() {
@@ -586,6 +674,23 @@ public final class Isolate implements AutoCloseable {
     }
   }
 
+  public Value eval(String source, Duration timeout) {
+    MemorySegment raw = enter();
+    Objects.requireNonNull(source, "source");
+    long delay = Watchdog.nanos(Objects.requireNonNull(timeout, "timeout"));
+    if (!interruptible) throw new IllegalStateException("a timeout needs an isolate created with interruptible()");
+
+    Watchdog watchdog = new Watchdog(this);
+    ScheduledFuture<?> pending = Watchdog.TIMER.schedule(watchdog, delay, TimeUnit.NANOSECONDS);
+
+    try {
+      return eval(source);
+    } finally {
+      pending.cancel(false);
+      if (watchdog.finish()) Native.clearInterrupt(raw);
+    }
+  }
+
   public Value evalModule(String name, String source) {
     MemorySegment raw = enter();
 
@@ -657,6 +762,17 @@ public final class Isolate implements AutoCloseable {
     Native.collectGarbage(enter());
   }
 
+  public void interrupt() {
+    synchronized (gate) {
+      MemorySegment raw = target;
+      if (raw != null) Native.interrupt(raw);
+    }
+  }
+
+  public void clearInterrupt() {
+    Native.clearInterrupt(enter());
+  }
+
   @Override
   public void close() {
     Thread current = Thread.currentThread();
@@ -665,6 +781,10 @@ public final class Isolate implements AutoCloseable {
     MemorySegment raw = js;
     if (raw == null) return;
     if (depth > 0) throw new IllegalStateException("an isolate cannot be closed from inside one of its callbacks");
+
+    synchronized (gate) {
+      target = null;
+    }
 
     drain(raw);
     Native.destroy(raw);

@@ -6,6 +6,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef _WIN32
+#include <pthread.h>
+#include <signal.h>
+#include <unistd.h>
+#endif
+
 static int finalized = 0;
 static const char external_tag = 0;
 
@@ -604,6 +610,104 @@ static void TestStackBase(void) {
   Ant_Embed_Destroy(js);
 }
 
+#ifndef _WIN32
+static void *InterruptLater(void *arg) {
+  usleep(30000);
+  Ant_Embed_Interrupt(arg);
+  return NULL;
+}
+
+static bool EvalInterrupted(ant_t *js, const char *source) {
+  pthread_t watchdog;
+  assert(pthread_create(&watchdog, NULL, InterruptLater, js) == 0);
+
+  ant_value_t out = Ant_Embed_Undefined();
+  bool ok = Ant_Embed_Eval(js, source, strlen(source), &out);
+  pthread_join(watchdog, NULL);
+
+  return !ok && Ant_Embed_IsInterrupt(out);
+}
+
+static bool Spin(ant_t *js, const ant_embed_call_t *call, ant_value_t *result) {
+  static const char source[] = "for (;;) {}";
+  ant_value_t out = Ant_Embed_Undefined();
+
+  bool ok = Ant_Embed_Eval(js, source, sizeof(source) - 1, &out);
+  *(bool *)call->data = !ok && Ant_Embed_IsInterrupt(out);
+  *result = Ant_Embed_FromNumber(1);
+
+  return true;
+}
+
+static void TestInterrupt(void) {
+  ant_embed_options_t options = { .flags = ANT_EMBED_INTERRUPTIBLE };
+  ant_t *js = Ant_Embed_Create(&options);
+  assert(js);
+
+  assert(EvalInterrupted(js, "while (true) {}"));
+  assert(Ant_Embed_AsNumber(Eval(js, "1 + 1")) == 2);
+
+  assert(EvalInterrupted(js, "for (;;) { try { for (;;) {} } catch {} finally { globalThis.ranFinally = true } }"));
+  assert(EvalInterrupted(js, "function step(i) { return i + 1 } let total = 0; for (;;) total = step(total);"));
+  assert(Ant_Embed_AsNumber(Eval(js, "[1, 2, 3].length")) == 3);
+
+  bool inner = false;
+  Set(js, Ant_Embed_Global(js), "spin", Ant_Embed_CreateFunction(js, "spin", 4, 0, Spin, &inner, NULL));
+  assert(EvalInterrupted(js, "spin(); globalThis.afterSpin = true"));
+  assert(inner);
+  assert(Ant_Embed_TypeOf(Eval(js, "globalThis.afterSpin")) == ANT_EMBED_TYPE_UNDEFINED);
+
+  Eval(js, "Promise.resolve().then(() => { for (;;) {} }); 0");
+  pthread_t watchdog;
+  assert(pthread_create(&watchdog, NULL, InterruptLater, js) == 0);
+  Ant_Embed_RunMicrotasks(js);
+  pthread_join(watchdog, NULL);
+  assert(Ant_Embed_AsNumber(Eval(js, "2 + 2")) == 4);
+
+  ant_value_t out = Ant_Embed_Undefined();
+  Ant_Embed_Interrupt(js);
+  assert(!Ant_Embed_Eval(js, "for (;;) {}", 11, &out) && Ant_Embed_IsInterrupt(out));
+  Ant_Embed_Interrupt(js);
+  Ant_Embed_ClearInterrupt(js);
+  assert(Ant_Embed_AsNumber(Eval(js, "3 + 3")) == 6);
+  assert(!Ant_Embed_IsInterrupt(Eval(js, "new Error('plain')")));
+
+  Ant_Embed_Destroy(js);
+
+  js = Ant_Embed_Create(NULL);
+  assert(js);
+  Ant_Embed_Interrupt(js);
+  assert(Ant_Embed_AsNumber(Eval(js, "let n = 0; for (let i = 0; i < 10; i++) n += i; n")) == 45);
+  Ant_Embed_Destroy(js);
+}
+
+static ant_t *created_on_signal_stack = (ant_t *)1;
+
+static void CreateOnSignalStack(int signal_number) {
+  (void)signal_number;
+  created_on_signal_stack = Ant_Embed_Create(NULL);
+}
+
+static void TestForeignStack(void) {
+  enum { ALTERNATE_STACK_SIZE = 1 << 20 };
+  stack_t alternate = { .ss_sp = malloc(ALTERNATE_STACK_SIZE), .ss_size = ALTERNATE_STACK_SIZE };
+  stack_t previous;
+  assert(alternate.ss_sp && sigaltstack(&alternate, &previous) == 0);
+
+  struct sigaction action = { .sa_handler = CreateOnSignalStack, .sa_flags = SA_ONSTACK };
+  struct sigaction restore;
+  sigemptyset(&action.sa_mask);
+  assert(sigaction(SIGUSR1, &action, &restore) == 0);
+
+  raise(SIGUSR1);
+  assert(created_on_signal_stack == NULL);
+
+  sigaction(SIGUSR1, &restore, NULL);
+  sigaltstack(&previous, NULL);
+  free(alternate.ss_sp);
+}
+#endif
+
 int main(void) {
   ant_t *js = Ant_Embed_Create(NULL);
   assert(js);
@@ -626,6 +730,11 @@ int main(void) {
   TestFinalizers();
   TestBare();
   TestStackBase();
+
+#ifndef _WIN32
+  TestInterrupt();
+  TestForeignStack();
+#endif
 
   puts("embed: ok");
   return 0;

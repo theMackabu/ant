@@ -260,6 +260,40 @@ static void SandboxedModules()
     Expect(module["fsError"].AsString() == "no filesystem in the sandbox", "fs shim");
 }
 
+static void StoppingAScript()
+{
+    Header(9, "Stopping a Script");
+    using Isolate js = new(new IsolateOptions { Interruptible = true });
+
+    try
+    {
+        js.Eval("try { for (;;) {} } catch { globalThis.swallowed = true }", TimeSpan.FromMilliseconds(50));
+        throw new InvalidOperationException("the loop returned");
+    }
+    catch (JsException error)
+    {
+        Console.WriteLine($"  Timed out:   {error.Message} (interrupt: {error.IsInterrupt})");
+        Expect(error.IsInterrupt, "timeout is an interrupt");
+    }
+
+    Value after = js.Eval("typeof swallowed + ', ' + (20 + 22)");
+    Console.WriteLine($"  Afterwards:  {after}");
+    Expect(after.AsString() == "undefined, 42", "usable after an interrupt");
+
+    using CancellationTokenSource source = new(TimeSpan.FromMilliseconds(50));
+
+    try
+    {
+        js.Eval("globalThis.spins = 0; for (;;) spins++", source.Token);
+        throw new InvalidOperationException("the loop returned");
+    }
+    catch (JsException error)
+    {
+        Console.WriteLine($"  Cancelled:   stopped after {js.Eval("spins")} iterations");
+        Expect(error.IsInterrupt, "cancellation is an interrupt");
+    }
+}
+
 try
 {
     BasicEval();
@@ -270,6 +304,7 @@ try
     RootedValues();
     AsyncAndEventLoop();
     SandboxedModules();
+    StoppingAScript();
     return 0;
 }
 catch (Exception error)

@@ -6,11 +6,13 @@ public final class JsException extends RuntimeException {
   private static final long serialVersionUID = 1L;
 
   private final ErrorKind kind;
+  private final boolean interrupt;
   private final transient Value value;
 
-  JsException(String message, Value value) {
+  JsException(String message, Value value, boolean interrupt) {
     super(message);
     this.kind = ErrorKind.ERROR;
+    this.interrupt = interrupt;
     this.value = value;
   }
 
@@ -21,12 +23,13 @@ public final class JsException extends RuntimeException {
   public JsException(ErrorKind kind, String message) {
     super(message);
     this.kind = Objects.requireNonNull(kind, "kind");
+    this.interrupt = false;
     this.value = null;
   }
 
   public static JsException of(Value value) {
     Objects.requireNonNull(value, "value");
-    return new JsException(value.isolate().describe(value), value);
+    return value.isolate().thrown(value);
   }
 
   public static JsException typeError(String message) {
@@ -51,6 +54,10 @@ public final class JsException extends RuntimeException {
 
   public boolean isThrown() {
     return value != null;
+  }
+
+  public boolean isInterrupt() {
+    return interrupt;
   }
 
   public Value value() {

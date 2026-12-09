@@ -9,6 +9,7 @@
 #include <exception>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -53,10 +54,16 @@ enum class PromiseState {
 
 struct Options {
   bool bare = false;
+  bool interruptible = false;
   std::vector<std::string> argv;
 };
 
 namespace detail {
+
+struct InterruptTarget {
+  std::mutex lock;
+  ant_t *js = nullptr;
+};
 
 struct Context {
   ant_t *js = nullptr;
@@ -82,6 +89,37 @@ struct Context {
     return js;
   }
 };
+
+}
+
+class InterruptHandle {
+public:
+  InterruptHandle() noexcept = default;
+
+  bool interrupt() const noexcept {
+    if (!target_) return false;
+    std::lock_guard<std::mutex> guard(target_->lock);
+    if (!target_->js) return false;
+
+    Ant_Embed_Interrupt(target_->js);
+    return true;
+  }
+
+  bool alive() const noexcept {
+    if (!target_) return false;
+    std::lock_guard<std::mutex> guard(target_->lock);
+    return target_->js != nullptr;
+  }
+
+private:
+  friend class Isolate;
+
+  explicit InterruptHandle(std::shared_ptr<detail::InterruptTarget> target) noexcept : target_(std::move(target)) {}
+
+  std::shared_ptr<detail::InterruptTarget> target_;
+};
+
+namespace detail {
 
 template <class T>
 concept Character =
@@ -196,6 +234,7 @@ public:
   bool is_array() const noexcept { return Ant_Embed_IsArray(raw_); }
   bool is_promise() const noexcept { return Ant_Embed_IsPromise(raw_); }
   bool is_error() const noexcept { return Ant_Embed_IsError(raw_); }
+  bool is_interrupt() const noexcept { return Ant_Embed_IsInterrupt(raw_); }
   bool is_external() const noexcept { return Ant_Embed_ExternalData(raw_, &detail::external_abi_tag) != nullptr; }
 
   bool to_boolean() const {
@@ -299,6 +338,7 @@ public:
 
   const Value &value() const noexcept { return value_; }
   std::string_view message() const noexcept { return what(); }
+  bool is_interrupt() const noexcept { return value_.is_interrupt(); }
 
 private:
   static std::shared_ptr<const std::string> describe(const Value &value) noexcept {
@@ -433,12 +473,14 @@ public:
   using ResolveFn = std::function<Value(std::string_view specifier, std::string_view referrer)>;
   using LoadFn = std::function<Value(std::string_view key)>;
 
-  explicit Isolate(const Options &options = {}) : argv_(options.argv) {
+  explicit Isolate(const Options &options = {})
+    : interrupt_(std::make_shared<detail::InterruptTarget>()), argv_(options.argv) {
     for (std::string &arg : argv_) argv_pointers_.push_back(arg.data());
     argv_pointers_.push_back(nullptr);
 
     ant_embed_options_t native = {};
     if (options.bare) native.flags |= ANT_EMBED_BARE;
+    if (options.interruptible) native.flags |= ANT_EMBED_INTERRUPTIBLE;
     native.argc = static_cast<int>(argv_.size());
     native.argv = argv_pointers_.data();
 
@@ -450,6 +492,8 @@ public:
       ctx_->unref();
       throw std::runtime_error("ant: failed to create the isolate");
     }
+
+    interrupt_->js = ctx_->js;
   }
 
   Isolate(const Isolate &) = delete;
@@ -461,6 +505,11 @@ public:
     ant_t *js = ctx_->js;
     ctx_->js = nullptr;
     ctx_->isolate = nullptr;
+
+    {
+      std::lock_guard<std::mutex> guard(interrupt_->lock);
+      interrupt_->js = nullptr;
+    }
 
     Ant_Embed_Destroy(js);
     ctx_->unref();
@@ -588,6 +637,9 @@ public:
 
   void collect_garbage() { Ant_Embed_CollectGarbage(ctx_->js); }
 
+  InterruptHandle interrupt_handle() const noexcept { return InterruptHandle(interrupt_); }
+  void clear_interrupt() { Ant_Embed_ClearInterrupt(ctx_->js); }
+
 private:
   friend class Value;
 
@@ -611,6 +663,7 @@ private:
   }
 
   detail::Context *ctx_ = nullptr;
+  std::shared_ptr<detail::InterruptTarget> interrupt_;
   std::vector<std::string> argv_;
   std::vector<char *> argv_pointers_;
   ResolveFn resolve_;

@@ -1,5 +1,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
+use std::thread;
+use std::time::Duration;
 
 use ant::{Error, Isolate, ModuleLoader, Result, Value};
 
@@ -237,6 +239,26 @@ fn sandboxed_modules() -> Result<()> {
     Ok(())
 }
 
+fn stopping_a_script() -> Result<()> {
+    header(9, "Stopping a Script");
+    let js = Isolate::interruptible()?;
+    let handle = js.interrupt_handle();
+
+    js.clear_interrupt();
+    let watchdog = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(50));
+        handle.interrupt()
+    });
+
+    let error = js.eval("globalThis.spins = 0; for (;;) spins++").unwrap_err();
+    watchdog.join().unwrap();
+
+    println!("  Stopped:     {error}");
+    println!("  Interrupt:   {}", error.is_interrupt());
+    println!("  Still alive: {}", js.eval("spins > 0")?);
+    Ok(())
+}
+
 fn main() -> Result<()> {
     basic_eval()?;
     host_functions()?;
@@ -246,5 +268,6 @@ fn main() -> Result<()> {
     rooted_values()?;
     async_and_event_loop()?;
     sandboxed_modules()?;
+    stopping_a_script()?;
     Ok(())
 }

@@ -89,11 +89,51 @@ queue, or a single-threaded `SynchronizationContext`. JavaScript promises do not
 `Isolate.Wait` blocks while it drives the event loop, and `RunLoop`, `Poll` and `RunMicrotasks` let the
 host drive it step by step.
 
-Two things are allowed from any thread: `Value.Dispose()`, which hands the release to the owning thread,
-and `Isolate.PendingReleaseCount`.
+Three things are allowed from any thread: `Value.Dispose()`, which hands the release to the owning thread,
+`Isolate.PendingReleaseCount`, and `Isolate.Interrupt()`.
 
 Dispose an isolate on its own thread. There is no finalizer for it, because the collector's finalizer
 thread is the wrong thread; an isolate that is never disposed stays alive until the process exits.
+
+## Stopping a script
+
+A script that never returns can be stopped, from any thread, if its isolate was created with
+`IsolateOptions.Interruptible`:
+
+```csharp
+using Isolate js = new(new IsolateOptions { Interruptible = true });
+
+try
+{
+    js.Eval("for (;;) {}", TimeSpan.FromMilliseconds(100));
+}
+catch (JsException error)
+{
+    Console.WriteLine(error.IsInterrupt);
+}
+
+Console.WriteLine(js.Eval("1 + 1"));
+```
+
+- `Interruptible` combines with `Bare` and `Arguments`. Interruptible isolates run slightly slower code
+  because loops and calls poll a flag, so it is opt-in. On any other isolate `Interrupt()` does nothing,
+  and the two `Eval` overloads below throw `InvalidOperationException`.
+- `Eval(source, timeout)` stops the script when the time is up, and `Eval(source, cancellationToken)`
+  when the token is cancelled. Both throw a `JsException` whose `IsInterrupt` is true, not an
+  `OperationCanceledException`. Neither starts a thread: the first uses a `System.Threading.Timer`, the
+  second a registration on the token.
+- `Interrupt()` is the one member that acts on a running isolate from another thread, and it does nothing
+  once the isolate is disposed. The running JavaScript unwinds at its next loop iteration or call;
+  `try`/`catch` in the script cannot swallow it. The outermost call into the isolate throws the
+  `JsException`, and the isolate is usable again afterwards.
+- A host function that catches the interrupt from a nested call cannot swallow it either: the script that
+  called it is stopped when the host function returns.
+- An interrupt requested while nothing runs stays pending and stops the next script. `ClearInterrupt()`,
+  on the isolate's own thread, cancels it. A hand-written watchdog is therefore: `ClearInterrupt()`, start
+  the watchdog, run, stop the watchdog. The two `Eval` overloads clear the interrupt of their own watchdog
+  when it fires too late.
+- Only JavaScript is interrupted. A script blocked inside a host function is not stopped until that
+  function returns.
 
 ## Values and garbage collection
 
@@ -111,7 +151,8 @@ isolate for as long as it lives. Numbers, booleans, `undefined` and `null` need 
 ## Errors
 
 A failed call throws `JsException`. `Value` is the thrown JavaScript value, whatever it was, and
-`Message` is its string form (`"RangeError: too far"`, or `"42"` for `throw 42`).
+`Message` is its string form (`"RangeError: too far"`, or `"42"` for `throw 42`). `IsInterrupt` is true
+when the script was stopped by `Isolate.Interrupt()`, a timeout or a cancellation token.
 
 Inside a host function or a module loader:
 
@@ -127,8 +168,8 @@ No managed exception crosses into native code.
 
 | Area        | Members |
 | ----------- | ------- |
-| Isolate     | `new Isolate()`, `new Isolate(IsolateOptions)`, `Isolate.CreateBare()`, `Isolate.Version`, `Dispose`, `IsDisposed` |
-| Running     | `Eval`, `EvalModule(name, source)`, `Import`, `Global`, `RegisterModule`, `SetModuleLoader` |
+| Isolate     | `new Isolate()`, `new Isolate(IsolateOptions)`, `Isolate.CreateBare()`, `Isolate.Version`, `Dispose`, `IsDisposed`, `IsInterruptible` |
+| Running     | `Eval(source)`, `Eval(source, timeout)`, `Eval(source, cancellationToken)`, `Interrupt`, `ClearInterrupt`, `EvalModule(name, source)`, `Import`, `Global`, `RegisterModule`, `SetModuleLoader` |
 | Creating    | `Undefined`, `Null`, `Boolean`, `Number`, `String`, `Object`, `Array`, `Promise`, `Error(kind, message)`, `Function(name, arity, callback)`, `External(object)` |
 | Event loop  | `Wait`, `RunLoop`, `Poll`, `RunMicrotasks`, `CollectGarbage`, `PendingReleaseCount` |
 | Inspecting  | `Type`, `IsUndefined` ... `IsFunction`, `IsArray`, `IsPromise`, `IsError`, `Truthy`, `StrictEquals` |

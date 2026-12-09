@@ -1,7 +1,24 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::thread;
+use std::time::Duration;
 
-use ant::{Error, ErrorKind, Isolate, ModuleLoader, Persistent, PromiseState, Result, Type, Value};
+use ant::{Error, ErrorKind, InterruptHandle, Isolate, ModuleLoader, Options, Persistent, PromiseState, Result, Type, Value};
+
+fn interrupt_later(handle: InterruptHandle) -> thread::JoinHandle<bool> {
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(30));
+        handle.interrupt()
+    })
+}
+
+fn interrupted(js: &Isolate, source: &str) -> Error {
+    js.clear_interrupt();
+    let watchdog = interrupt_later(js.interrupt_handle());
+    let error = js.eval(source).unwrap_err();
+    assert!(watchdog.join().unwrap());
+    error
+}
 
 fn churn(js: &Isolate) {
     for _ in 0..3 {
@@ -510,4 +527,129 @@ fn isolates_run_on_their_own_threads() {
     for worker in workers {
         worker.join().unwrap();
     }
+}
+
+#[test]
+fn interrupt_stops_a_running_script() -> Result<()> {
+    let js = Isolate::interruptible()?;
+
+    let error = interrupted(&js, "while (true) {}");
+    assert!(error.is_interrupt());
+    assert!(error.is_thrown());
+    assert!(error.message().contains("Script execution interrupted"), "{error}");
+    assert!(error.value(&js).unwrap().is_interrupt());
+    assert_eq!(js.eval("1 + 1")?.as_number(), Some(2.0));
+
+    let caught = "for (;;) { try { for (;;) {} } catch {} finally { globalThis.ranFinally = true } }";
+    assert!(interrupted(&js, caught).is_interrupt());
+    assert!(interrupted(&js, "function step(i) { return i + 1 } let total = 0; for (;;) total = step(total);")
+        .is_interrupt());
+    assert_eq!(js.eval("[1, 2, 3].length")?.as_number(), Some(3.0));
+
+    let plain = js.eval("throw new Error('plain')").unwrap_err();
+    assert!(!plain.is_interrupt());
+    assert!(!js.eval("new Error('plain')")?.is_interrupt());
+    assert!(!Error::new("host").is_interrupt());
+    Ok(())
+}
+
+#[test]
+fn interrupt_passes_through_host_functions() -> Result<()> {
+    let js = Isolate::interruptible()?;
+    let inner = Rc::new(Cell::new(false));
+    let seen = inner.clone();
+
+    js.global().set(
+        "spin",
+        js.function("spin", 0, move |call| {
+            let error = call.isolate().eval("for (;;) {}").unwrap_err();
+            seen.set(error.is_interrupt());
+            Ok(call.isolate().number(1.0))
+        }),
+    )?;
+
+    assert!(interrupted(&js, "spin(); globalThis.afterSpin = true").is_interrupt());
+    assert!(inner.get());
+    assert!(js.eval("globalThis.afterSpin")?.is_undefined());
+
+    js.global().set("rethrow", js.function("rethrow", 0, |call| call.isolate().eval("for (;;) {}")))?;
+    assert!(interrupted(&js, "try { rethrow() } catch {} globalThis.afterRethrow = true").is_interrupt());
+    assert!(js.eval("globalThis.afterRethrow")?.is_undefined());
+
+    js.eval("Promise.resolve().then(() => { for (;;) {} }); 0")?;
+    let watchdog = interrupt_later(js.interrupt_handle());
+    js.run_microtasks();
+    assert!(watchdog.join().unwrap());
+    assert_eq!(js.eval("2 + 2")?.as_number(), Some(4.0));
+    Ok(())
+}
+
+#[test]
+fn pending_interrupt_stops_the_next_script_unless_cleared() -> Result<()> {
+    let js = Isolate::interruptible()?;
+    let handle = js.interrupt_handle();
+
+    assert!(handle.interrupt());
+    assert!(js.eval("for (;;) {}").unwrap_err().is_interrupt());
+    assert_eq!(js.eval("1 + 2")?.as_number(), Some(3.0));
+
+    assert!(handle.interrupt());
+    js.clear_interrupt();
+    assert_eq!(js.eval("let n = 0; for (let i = 0; i < 1000; i++) n += i; n")?.as_number(), Some(499500.0));
+    Ok(())
+}
+
+#[test]
+fn interrupt_is_ignored_without_the_option() -> Result<()> {
+    let js = Isolate::new()?;
+    let handle = js.interrupt_handle();
+
+    assert!(handle.interrupt());
+    assert_eq!(js.eval("let n = 0; for (let i = 0; i < 10; i++) n += i; n")?.as_number(), Some(45.0));
+    js.clear_interrupt();
+    Ok(())
+}
+
+#[test]
+fn bare_isolates_can_be_interruptible() -> Result<()> {
+    let js = Isolate::with_options(Options { bare: true, interruptible: true, ..Options::default() })?;
+
+    assert_eq!(js.eval("typeof process")?.as_string().as_deref(), Some("undefined"));
+    assert!(interrupted(&js, "for (;;) {}").is_interrupt());
+    assert_eq!(js.eval("6 * 7")?.as_number(), Some(42.0));
+    Ok(())
+}
+
+#[test]
+fn interrupt_handle_is_inert_after_the_isolate_is_gone() -> Result<()> {
+    let js = Isolate::interruptible()?;
+    let handle = js.interrupt_handle();
+    let copy = handle.clone();
+    assert!(handle.is_alive());
+
+    fn thread_safe<T: Send + Sync + Clone + 'static>(_: &T) {}
+    thread_safe(&handle);
+
+    let (ready, start) = std::sync::mpsc::channel::<()>();
+    let hammer = thread::spawn(move || {
+        start.recv().unwrap();
+        let mut delivered = 0u32;
+        while copy.interrupt() {
+            delivered += 1;
+        }
+        delivered
+    });
+
+    ready.send(()).unwrap();
+    thread::sleep(Duration::from_millis(10));
+    drop(js);
+    hammer.join().unwrap();
+
+    assert!(!handle.is_alive());
+    assert!(!handle.interrupt());
+
+    let next = Isolate::interruptible()?;
+    assert!(!handle.interrupt());
+    assert_eq!(next.eval("let n = 0; for (let i = 0; i < 10; i++) n += i; n")?.as_number(), Some(45.0));
+    Ok(())
 }

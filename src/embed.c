@@ -13,6 +13,7 @@
 #include "reactor.h"
 #include "runtime.h"
 #include "internal.h"
+#include "interrupt.h"
 #include "bootstrap.h"
 
 #include "gc/roots.h"
@@ -44,6 +45,7 @@ struct ant_embed_state {
   ant_embed_load_fn load;
   void *loader_data;
   void *data;
+  uint32_t host_depth;
 };
 
 static ant_embed_state_t *State_Get(ant_t *js) {
@@ -64,8 +66,15 @@ static char *Name_Copy(const char *name, size_t len) {
   return copy;
 }
 
+static void Interrupt_Settle(ant_t *js) {
+  if (!js->terminating || (js->embed && js->embed->host_depth)) return;
+  js->terminating = false;
+  atomic_store_explicit(&js->interrupt_pending, 0, memory_order_relaxed);
+}
+
 static bool Finish(ant_t *js, ant_value_t result, ant_value_t *out) {
   if (!is_err(result) && !Ant_Exception_Pending(js)) {
+    Interrupt_Settle(js);
     if (out) *out = result;
     return true;
   }
@@ -73,6 +82,7 @@ static bool Finish(ant_t *js, ant_value_t result, ant_value_t *out) {
   ant_value_t completion = is_err(result) ? result : Ant_Exception_Current(js);
   ant_value_t thrown = Ant_Exception_Value(js, completion);
   Ant_Exception_Clear(js);
+  Interrupt_Settle(js);
 
   if (out) *out = thrown;
   return false;
@@ -137,8 +147,15 @@ static ant_value_t Function_Trampoline(ant_params_t) {
     .data = binding->data,
   };
 
+  ant_embed_state_t *state = State_Get(js);
   ant_value_t result = Ant_Value_Undefined;
-  if (!binding->fn(js, &call, &result)) return Rethrow(js, result);
+
+  state->host_depth++;
+  bool returned = binding->fn(js, &call, &result);
+  state->host_depth--;
+
+  if (js->terminating || js_interrupt_pending(js)) return js_interrupt_raise(js);
+  if (!returned) return Rethrow(js, result);
   if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
 
   return is_err(result) ? Ant_Value_Undefined : result;
@@ -149,7 +166,13 @@ static ant_value_t Loader_Resolve(ant_t *js, const char *specifier, const char *
   ant_value_t result = Ant_Value_Undefined;
 
   if (!state->resolve) return Ant_Value_Undefined;
-  if (!state->resolve(js, specifier, referrer, state->loader_data, &result)) return Rethrow(js, result);
+
+  state->host_depth++;
+  bool resolved = state->resolve(js, specifier, referrer, state->loader_data, &result);
+  state->host_depth--;
+
+  if (js->terminating || js_interrupt_pending(js)) return js_interrupt_raise(js);
+  if (!resolved) return Rethrow(js, result);
 
   return is_err(result) ? Ant_Value_Undefined : result;
 }
@@ -159,7 +182,13 @@ static ant_value_t Loader_Load(ant_t *js, const char *key, void *data) {
   ant_value_t result = Ant_Value_Undefined;
 
   if (!state->load) return js_mkerr(js, "Cannot load '%s'", key);
-  if (!state->load(js, key, state->loader_data, &result)) return Rethrow(js, result);
+
+  state->host_depth++;
+  bool loaded = state->load(js, key, state->loader_data, &result);
+  state->host_depth--;
+
+  if (js->terminating || js_interrupt_pending(js)) return js_interrupt_raise(js);
+  if (!loaded) return Rethrow(js, result);
 
   return is_err(result) ? Ant_Value_Undefined : result;
 }
@@ -185,10 +214,18 @@ const char *Ant_Embed_Version(void) {
   return ANT_VERSION;
 }
 
+static bool Stack_IsThreadStack(void) {
+  uintptr_t top = (uintptr_t)os_thread_stack_top();
+  uintptr_t here = (uintptr_t)__builtin_frame_address(0);
+  return here <= top && top - here <= os_thread_stack_size();
+}
+
 ant_t *Ant_Embed_Create(const ant_embed_options_t *options) {
   static char *default_argv[] = { "ant", NULL };
   static const ant_embed_options_t defaults = {0};
   if (!options) options = &defaults;
+
+  if (!options->stack_base && !Stack_IsThreadStack()) return NULL;
 
   ant_isolate_options_t isolate = {
     .stack_base = options->stack_base ? options->stack_base : os_thread_stack_top(),
@@ -197,6 +234,7 @@ ant_t *Ant_Embed_Create(const ant_embed_options_t *options) {
 
   ant_t *js = Ant_Create(&isolate);
   if (!js) return NULL;
+  if (options->flags & ANT_EMBED_INTERRUPTIBLE) js->interrupts_armed = true;
 
   if (options->flags & ANT_EMBED_BARE) {
     if (ant_bootstrap_bare(js)) return js;
@@ -580,6 +618,7 @@ bool Ant_Embed_Await(ant_t *js, ant_value_t value, ant_value_t *out) {
   if (status != JS_REACTOR_AWAIT_REJECTED) return Finish(js, js_mkerr(js, "await was interrupted"), out);
 
   Ant_Exception_Clear(js);
+  Interrupt_Settle(js);
   if (out) *out = settled;
 
   return false;
@@ -587,15 +626,30 @@ bool Ant_Embed_Await(ant_t *js, ant_value_t value, ant_value_t *out) {
 
 void Ant_Embed_RunMicrotasks(ant_t *js) {
   process_microtasks(js);
+  Interrupt_Settle(js);
 }
 
 void Ant_Embed_RunLoop(ant_t *js) {
   js_run_event_loop(js);
+  Interrupt_Settle(js);
 }
 
 bool Ant_Embed_Poll(ant_t *js) {
   js_reactor_pump_repl_nowait(js);
+  Interrupt_Settle(js);
   return Ant_Reactor_Alive(js);
+}
+
+void Ant_Embed_Interrupt(ant_t *js) {
+  if (js->interrupts_armed) atomic_store_explicit(&js->interrupt_pending, 1, memory_order_relaxed);
+}
+
+void Ant_Embed_ClearInterrupt(ant_t *js) {
+  atomic_store_explicit(&js->interrupt_pending, 0, memory_order_relaxed);
+}
+
+bool Ant_Embed_IsInterrupt(ant_value_t value) {
+  return js_is_termination(value);
 }
 
 ant_embed_handle_t Ant_Embed_Retain(ant_t *js, ant_value_t value) {

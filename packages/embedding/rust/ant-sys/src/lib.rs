@@ -17,6 +17,7 @@ pub type ant_embed_error_t = c_int;
 pub type ant_embed_promise_state_t = c_int;
 
 pub const ANT_EMBED_BARE: u32 = 1 << 0;
+pub const ANT_EMBED_INTERRUPTIBLE: u32 = 1 << 1;
 
 pub const ANT_EMBED_TYPE_UNDEFINED: ant_embed_type_t = 0;
 pub const ANT_EMBED_TYPE_NULL: ant_embed_type_t = 1;
@@ -84,6 +85,10 @@ extern "C" {
     pub fn Ant_Embed_SetData(js: *mut ant_t, data: *mut c_void);
     pub fn Ant_Embed_GetData(js: *mut ant_t) -> *mut c_void;
     pub fn Ant_Embed_CollectGarbage(js: *mut ant_t);
+
+    pub fn Ant_Embed_Interrupt(js: *mut ant_t);
+    pub fn Ant_Embed_ClearInterrupt(js: *mut ant_t);
+    pub fn Ant_Embed_IsInterrupt(value: ant_value_t) -> bool;
 
     pub fn Ant_Embed_Undefined() -> ant_value_t;
     pub fn Ant_Embed_Null() -> ant_value_t;

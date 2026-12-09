@@ -47,6 +47,7 @@ class Options(Structure):
 
 
 BARE = 1
+INTERRUPTIBLE = 2
 
 FunctionFn = CFUNCTYPE(c_bool, c_void_p, POINTER(CallInfo), POINTER(c_uint64))
 ResolveFn = CFUNCTYPE(c_bool, c_void_p, c_char_p, c_char_p, c_void_p, POINTER(c_uint64))
@@ -63,6 +64,9 @@ _PROTOTYPES: Dict[str, Tuple[Any, Sequence[Any]]] = {
     "Ant_Embed_Create": (_js, (POINTER(Options),)),
     "Ant_Embed_Destroy": (None, (_js,)),
     "Ant_Embed_CollectGarbage": (None, (_js,)),
+    "Ant_Embed_Interrupt": (None, (_js,)),
+    "Ant_Embed_ClearInterrupt": (None, (_js,)),
+    "Ant_Embed_IsInterrupt": (c_bool, (_value,)),
     "Ant_Embed_Undefined": (_value, ()),
     "Ant_Embed_Null": (_value, ()),
     "Ant_Embed_FromBoolean": (_value, (c_bool,)),

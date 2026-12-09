@@ -676,9 +676,168 @@ class TestEmbed < Minitest::Test
       assert_raises(Ant::WrongThreadError) { Fiber.new { Ant::Isolate.new }.resume }
       created = Enumerator.new { |yielder| yielder << Ant::Isolate.new }
       assert_raises(Ant::WrongThreadError) { created.next }
+      blocking = Fiber.new(blocking: true) { Ant::Isolate.new }
+      assert_match(/thread's own stack/, assert_raises(Ant::Error) { blocking.resume }.message)
+      assert_raises(Ant::WrongThreadError) { Fiber.new { js.clear_interrupt }.resume }
 
       assert_equal [1, 2, 3], value.map(&:to_ruby)
       assert_equal 2, value.each.with_index.to_a[1][0].to_ruby
+    end
+  end
+
+  SPIN = "for (;;) {}"
+  COUNT = "let n = 0; for (let i = 0; i < 1000000; i++) n += 1; n"
+
+  def interrupted(js, source)
+    watchdog = Thread.new do
+      sleep 0.03
+      js.interrupt
+    end
+    assert_raises(Ant::Interrupted) { js.eval(source) }
+  ensure
+    watchdog.join
+  end
+
+  def test_another_thread_stops_a_running_script
+    isolate(interruptible: true) do |js|
+      assert_predicate js, :interruptible?
+      error = interrupted(js, SPIN)
+      assert_kind_of Ant::JSError, error
+      assert_match(/Script execution interrupted/, error.message)
+      assert_equal 2, js.eval("1 + 1").to_ruby
+
+      interrupted(js, "function step(i) { return i + 1 } let total = 0; for (;;) total = step(total);")
+      assert_equal 1_000_000, js.eval(COUNT).to_ruby
+
+      refute_instance_of Ant::Interrupted, thrown { js.eval("throw new Error('plain')") }
+    end
+  end
+
+  def test_try_catch_cannot_swallow_an_interrupt
+    isolate(interruptible: true) do |js|
+      interrupted(js, "globalThis.caught = 0; for (;;) { try { for (;;) {} } catch { caught++ } finally { caught++ } }")
+      assert_equal 0, js.eval("caught").to_ruby
+      assert_equal 1_000_000, js.eval(COUNT).to_ruby
+    end
+  end
+
+  def test_host_functions_cannot_swallow_an_interrupt
+    isolate(interruptible: true) do |js|
+      seen = []
+      js.global["spin"] = lambda do
+        js.eval(SPIN)
+      rescue Ant::Interrupted => error
+        seen << error
+        1
+      end
+      interrupted(js, "spin(); globalThis.afterSpin = true")
+      assert_equal 1, seen.length
+      assert_predicate js.eval("globalThis.afterSpin"), :undefined?
+
+      js.global["stop"] = -> { js.interrupt; nil }
+      assert_raises(Ant::Interrupted) { js.eval("stop(); for (;;) {}") }
+      assert_equal 1_000_000, js.eval(COUNT).to_ruby
+
+      js.global["pause"] = -> { sleep 0.001 }
+      busy = js.eval("(function () { for (;;) pause() })")
+      watchdog = Thread.new do
+        sleep 0.03
+        js.interrupt
+      end
+      assert_raises(Ant::Interrupted) { busy.call }
+      watchdog.join
+      assert_equal 2, js.eval("1 + 1").to_ruby
+    end
+  end
+
+  def test_pending_interrupts_and_clear
+    isolate(interruptible: true) do |js|
+      assert_same js, js.interrupt
+      assert_raises(Ant::Interrupted) { js.eval(SPIN) }
+      assert_equal 1_000_000, js.eval(COUNT).to_ruby
+
+      js.interrupt
+      assert_same js, js.clear_interrupt
+      assert_equal 1_000_000, js.eval(COUNT).to_ruby
+
+      stray = Thread.new do
+        js.clear_interrupt
+      rescue Ant::Error => error
+        error
+      end
+      assert_instance_of Ant::WrongThreadError, stray.value
+    end
+  end
+
+  def test_interrupt_needs_an_interruptible_isolate
+    isolate do |js|
+      refute_predicate js, :interruptible?
+      js.interrupt
+      Thread.new { js.interrupt }.join
+      assert_equal 1_000_000, js.eval(COUNT).to_ruby
+      js.clear_interrupt
+      assert_match(/interruptible: true/, assert_raises(ArgumentError) { js.eval("1", timeout: 1) }.message)
+      assert_equal 1, js.eval("1", timeout: nil).to_ruby
+    end
+  end
+
+  def test_interrupt_after_close_does_nothing
+    js = Ant::Isolate.new(interruptible: true)
+    js.close
+    js.interrupt
+    Thread.new { js.interrupt }.join
+    assert_raises(Ant::ClosedError) { js.clear_interrupt }
+
+    20.times do
+      racing = Ant::Isolate.new(interruptible: true)
+      started = Thread::Queue.new
+      done = false
+      worker = Thread.new do
+        until done
+          racing.interrupt
+          started << true if started.empty?
+          Thread.pass
+        end
+      end
+      started.pop
+      racing.close
+      done = true
+      worker.join
+      assert_predicate racing, :closed?
+    end
+  end
+
+  def test_timeouts
+    isolate(interruptible: true) do |js|
+      assert_raises(Ant::Interrupted) { js.eval(SPIN, timeout: 0.03) }
+      assert_equal 1_000_000, js.eval(COUNT, timeout: 60).to_ruby
+      assert_equal 1_000_000, js.eval(COUNT).to_ruby
+
+      assert_raises(Ant::Interrupted) { js.eval_module("spin.mjs", SPIN, timeout: 0.03) }
+      js.register_module("app:spin", SPIN)
+      assert_raises(Ant::Interrupted) { js.import("app:spin", timeout: 0.03) }
+      assert_equal 2, js.eval("1 + 1").to_ruby
+
+      [0, -1, Float::NAN, Float::INFINITY].each do |bad|
+        assert_raises(ArgumentError) { js.eval("1", timeout: bad) }
+      end
+    end
+  end
+
+  def test_a_timeout_during_a_host_call_lands_when_it_returns
+    isolate(interruptible: true) do |js|
+      js.global["block"] = -> { sleep 0.3 }
+      assert_raises(Ant::Interrupted) { js.eval("block(); globalThis.afterBlock = true", timeout: 0.03) }
+      assert_nil js.eval("globalThis.afterBlock").to_ruby
+      assert_equal 1_000_000, js.eval(COUNT).to_ruby
+    end
+  end
+
+  def test_bare_isolates_can_be_interruptible
+    isolate(bare: true, interruptible: true) do |js|
+      assert_equal "undefined", js.eval("typeof process").to_ruby
+      assert_raises(Ant::Interrupted) { js.eval(SPIN, timeout: 0.03) }
+      assert_equal 2, js.eval("1 + 1").to_ruby
     end
   end
 

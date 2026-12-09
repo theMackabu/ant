@@ -69,7 +69,7 @@ collection, the event loop, and a sandboxed isolate with a host module loader.
 | Call | Result |
 | ---- | ------ |
 | `ant.version()` | engine version string |
-| `ant.new(options)` | a full isolate; `options` may carry `args` (becomes `process.argv`), `stack_limit`, `loader` |
+| `ant.new(options)` | a full isolate; `options` may carry `args` (becomes `process.argv`), `stack_limit`, `loader`, `interruptible` |
 | `ant.bare(options)` | a sealed isolate: no `process`, no `node:` modules, no loader of its own |
 | `ant.null`, `ant.undefined` | sentinels for JavaScript `null` and `undefined` |
 | `ant.array(t)`, `ant.object(t)` | mark a table so it always converts to an array or an object |
@@ -85,7 +85,8 @@ collection, the event loop, and a sandboxed isolate with a host module loader.
 `js:null()`, `js:undefined()`, `js:object(t)`, `js:array(t)`, `js:promise()`,
 `js:error(message, kind)`, `js:func([name, [arity,]] fn)`, `js:external(x)`,
 `js:wait(value)`, `js:run_loop()`, `js:poll()`, `js:run_microtasks()`,
-`js:collect_garbage()`, `js:close()`, `js:is_closed()`.
+`js:collect_garbage()`, `js:interrupt()`, `js:clear_interrupt()`,
+`js:is_interruptible()`, `js:pointer()`, `js:close()`, `js:is_closed()`.
 
 `js:wait(value)` blocks, running the event loop, until a promise settles: it
 returns the fulfilment value or raises the rejection. `js:poll()` runs one
@@ -142,8 +143,54 @@ Functions, promises, symbols and bigints stay values. Cyclic data raises.
 
 Every failure raises a Lua error object, so wrap calls in `pcall`. The object
 has `message` (JavaScript `ToString` of what was thrown), `value` (the thrown
-value, absent for usage errors raised by the binding), `err:is_thrown()`, and a
-`__tostring`.
+value, absent for usage errors raised by the binding), `err:is_thrown()`,
+`err:is_interrupt()`, and a `__tostring`.
+
+### Stopping a script
+
+An isolate created with `interruptible = true` (it combines with `bare`) can
+have its running JavaScript stopped. The flag is opt-in because it makes
+compiled code poll for the request, which costs a little speed.
+
+```lua
+local js = ant.new({ interruptible = true })
+
+local budget = 1000
+js:global():set("tick", function()
+  budget = budget - 1
+  if budget == 0 then js:interrupt() end
+end)
+
+local ok, problem = pcall(js.eval, js, "for (;;) tick()")
+print(ok, problem:is_interrupt())
+print(js:eval("1 + 1"))
+```
+
+- `js:interrupt()` asks the script to stop. It unwinds at its next loop
+  iteration or call into a built-in or host function, so a statement or two
+  after the host function returns may still run. `try`/`catch` does not catch
+  the interrupt and `finally` blocks do not run. The outermost call into the
+  isolate raises an error whose `err:is_interrupt()` is true, and the isolate
+  is usable again afterwards. On an isolate without `interruptible = true`,
+  and after `js:close()`, `js:interrupt()` does nothing.
+- An interrupt stops the whole stack of calls. If a host function catches the
+  error from a nested `js:eval` and returns normally, the engine raises the
+  interrupt again in the script that called the host function.
+- An interrupt requested while nothing runs stays pending and stops a later
+  script. `js:clear_interrupt()` cancels it.
+- **There is no timeout helper.** A Lua state runs on one OS thread, and while
+  JavaScript runs that thread is inside the engine: no Lua code, and no debug
+  hook, gets a turn unless the script calls a host function. Stopping a script
+  that calls nothing, such as `for (;;) {}`, takes a second OS thread in the
+  host program. `Ant_Embed_Interrupt(ant_t *)` is the one function of the C ABI
+  that is safe to call from any thread, and `js:pointer()` returns the
+  `ant_t *` (a cdata, `nil` once closed) to hand to it. The host owns the
+  lifetime: the watchdog thread must be stopped before `js:close()`, because
+  the pointer dangles afterwards. Call `js:clear_interrupt()` after stopping
+  the watchdog so a late interrupt cannot stop the next script.
+- Only JavaScript is interrupted. A script blocked inside a host function
+  keeps going until that function returns, and `js:wait()` or `js:run_loop()`
+  sitting idle in the event loop is not woken.
 
 ### Host functions
 
@@ -194,7 +241,8 @@ released when the object is collected or the isolate closes.
 
 **One OS thread per isolate.** An isolate belongs to the thread that created it
 and uses that thread's stack for garbage collection. Coroutines are fine: they
-run on the same C stack. Never hand an isolate or its values to a `lua_State`
+run on the same C stack. `Ant_Embed_Interrupt` on `js:pointer()` is the only
+thing another thread may do to an isolate. Never hand an isolate or its values to a `lua_State`
 running on another OS thread; create a separate isolate there instead.
 
 **Do not yield across the engine.** A host function or loader callback cannot

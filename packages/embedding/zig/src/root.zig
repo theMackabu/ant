@@ -9,6 +9,7 @@ pub const ErrorKind = c.ErrorKind;
 
 pub const Options = struct {
     bare: bool = false,
+    interruptible: bool = false,
     args: []const []const u8 = &.{},
     stack_base: ?*anyopaque = null,
     stack_limit: usize = 0,
@@ -40,6 +41,7 @@ pub const Isolate = struct {
     pending: ?Pending = null,
     loader_data: ?*anyopaque = null,
     argv: []?[*:0]u8 = &.{},
+    interrupt_target: *InterruptHandle.Target,
 
     const Pending = struct {
         raw: u64,
@@ -56,8 +58,15 @@ pub const Isolate = struct {
         const argv = try copyArgs(allocator, options.args);
         errdefer freeArgs(allocator, argv);
 
+        const target = try InterruptHandle.Target.create(allocator);
+        errdefer target.unref();
+
+        var flags: u32 = 0;
+        if (options.bare) flags |= c.flag_bare;
+        if (options.interruptible) flags |= c.flag_interruptible;
+
         const raw_options: c.Options = .{
-            .flags = if (options.bare) c.flag_bare else 0,
+            .flags = flags,
             .argc = @intCast(options.args.len),
             .argv = if (options.args.len == 0) null else argv.ptr,
             .stack_base = options.stack_base,
@@ -65,14 +74,17 @@ pub const Isolate = struct {
         };
 
         const ptr = c.Ant_Embed_Create(&raw_options) orelse return error.IsolateCreateFailed;
-        self.* = .{ .ptr = ptr, .allocator = allocator, .argv = argv };
+        target.attach(ptr);
+        self.* = .{ .ptr = ptr, .allocator = allocator, .argv = argv, .interrupt_target = target };
         return self;
     }
 
     pub fn deinit(self: *Isolate) void {
         const allocator = self.allocator;
         self.clearException();
+        self.interrupt_target.attach(null);
         c.Ant_Embed_Destroy(self.ptr);
+        self.interrupt_target.unref();
         freeArgs(allocator, self.argv);
         allocator.destroy(self);
     }
@@ -83,6 +95,14 @@ pub const Isolate = struct {
 
     pub fn collectGarbage(self: *Isolate) void {
         c.Ant_Embed_CollectGarbage(self.ptr);
+    }
+
+    pub fn interruptHandle(self: *Isolate) InterruptHandle {
+        return .{ .target = self.interrupt_target.ref() };
+    }
+
+    pub fn clearInterrupt(self: *Isolate) void {
+        c.Ant_Embed_ClearInterrupt(self.ptr);
     }
 
     pub fn eval(self: *Isolate, source: []const u8) Error!Value {
@@ -361,6 +381,69 @@ pub const Isolate = struct {
 
 const root_version = version;
 
+pub const InterruptHandle = struct {
+    target: *Target,
+
+    const Target = struct {
+        allocator: std.mem.Allocator,
+        refs: std.atomic.Value(usize) = .init(1),
+        locked: std.atomic.Value(bool) = .init(false),
+        isolate: ?*c.Isolate = null,
+
+        fn create(allocator: std.mem.Allocator) error{OutOfMemory}!*Target {
+            const self = try allocator.create(Target);
+            self.* = .{ .allocator = allocator };
+            return self;
+        }
+
+        fn ref(self: *Target) *Target {
+            _ = self.refs.fetchAdd(1, .monotonic);
+            return self;
+        }
+
+        fn unref(self: *Target) void {
+            if (self.refs.fetchSub(1, .acq_rel) == 1) self.allocator.destroy(self);
+        }
+
+        fn lock(self: *Target) void {
+            while (self.locked.swap(true, .acquire)) std.atomic.spinLoopHint();
+        }
+
+        fn unlock(self: *Target) void {
+            self.locked.store(false, .release);
+        }
+
+        fn attach(self: *Target, isolate: ?*c.Isolate) void {
+            self.lock();
+            defer self.unlock();
+            self.isolate = isolate;
+        }
+    };
+
+    pub fn interrupt(self: InterruptHandle) bool {
+        self.target.lock();
+        defer self.target.unlock();
+
+        const isolate = self.target.isolate orelse return false;
+        c.Ant_Embed_Interrupt(isolate);
+        return true;
+    }
+
+    pub fn isAlive(self: InterruptHandle) bool {
+        self.target.lock();
+        defer self.target.unlock();
+        return self.target.isolate != null;
+    }
+
+    pub fn clone(self: InterruptHandle) InterruptHandle {
+        return .{ .target = self.target.ref() };
+    }
+
+    pub fn deinit(self: InterruptHandle) void {
+        self.target.unref();
+    }
+};
+
 const Binding = struct {
     js: *Isolate,
     data: ?*anyopaque,
@@ -443,6 +526,10 @@ pub const Value = struct {
 
     pub fn isError(self: Value) bool {
         return c.Ant_Embed_IsError(self.raw);
+    }
+
+    pub fn isInterrupt(self: Value) bool {
+        return c.Ant_Embed_IsInterrupt(self.raw);
     }
 
     pub fn strictEquals(self: Value, other: Value) bool {

@@ -1,11 +1,13 @@
 #include <ant.hpp>
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -310,12 +312,39 @@ void sandboxed_modules() {
   }
 }
 
+void stopping_a_script() {
+  header(11, "Stopping a Script");
+  ant::Options options;
+  options.interruptible = true;
+  ant::Isolate isolate(options);
+
+  isolate.clear_interrupt();
+  std::thread watchdog([handle = isolate.interrupt_handle()] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    handle.interrupt();
+  });
+
+  bool stopped = false;
+  try {
+    isolate.eval("globalThis.spins = 0; for (;;) spins++");
+  } catch (const ant::Exception &error) {
+    stopped = error.is_interrupt();
+    std::printf("  stopped:      %s\n", error.what());
+  }
+  watchdog.join();
+
+  std::printf("  interrupt:    %s\n", stopped ? "true" : "false");
+  std::printf("  still alive:  %s\n", isolate.eval("spins > 0").to_string().c_str());
+  expect(stopped, "the script must be interrupted");
+}
+
 }
 
 int main() {
   void (*examples[])() = {
     basic_evaluation, host_functions, objects_and_arrays, error_handling, calling_js,
     stateful_module, async_event_loop, rooted_values, externals, sandboxed_modules,
+    stopping_a_script,
   };
 
   try {

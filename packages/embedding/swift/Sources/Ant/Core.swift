@@ -2,9 +2,59 @@ internal import CAnt
 import Foundation
 import Synchronization
 
+public final class InterruptHandle: Sendable {
+  private let target = Mutex<UInt>(0)
+
+  init() {}
+
+  func open(_ raw: OpaquePointer) {
+    let address = UInt(bitPattern: raw)
+    target.withLock { $0 = address }
+  }
+
+  func close() {
+    target.withLock { $0 = 0 }
+  }
+
+  public func interrupt() {
+    target.withLock { address in
+      if let raw = OpaquePointer(bitPattern: address) {
+        Ant_Embed_Interrupt(raw)
+      }
+    }
+  }
+}
+
+final class Watchdog: Sendable {
+  private let handle: InterruptHandle
+  private let state = Mutex<(armed: Bool, fired: Bool)>((true, false))
+
+  init(_ handle: InterruptHandle) {
+    self.handle = handle
+  }
+
+  func fire() {
+    state.withLock { state in
+      if state.armed {
+        handle.interrupt()
+        state.fired = true
+      }
+    }
+  }
+
+  func disarm() -> Bool {
+    state.withLock { state in
+      state.armed = false
+      return state.fired
+    }
+  }
+}
+
 final class Core {
   private(set) var raw: OpaquePointer?
   var loader: (any ModuleLoader)?
+  let interruptible: Bool
+  let interrupts = InterruptHandle()
 
   private let thread: pthread_t
   private var view: Isolate?
@@ -13,8 +63,9 @@ final class Core {
   private let hasPending = Atomic<Bool>(false)
   private let pending = Mutex<[ant_embed_handle_t]>([])
 
-  init(bare: Bool, arguments: [String]) throws {
+  init(bare: Bool, interruptible: Bool, arguments: [String]) throws {
     thread = pthread_self()
+    self.interruptible = interruptible
 
     if !arguments.isEmpty {
       let storage = UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>.allocate(capacity: arguments.count + 1)
@@ -27,15 +78,16 @@ final class Core {
     }
 
     var options = ant_embed_options_t()
-    options.flags = bare ? UInt32(ANT_EMBED_BARE) : 0
+    options.flags = (bare ? UInt32(ANT_EMBED_BARE) : 0) | (interruptible ? UInt32(ANT_EMBED_INTERRUPTIBLE) : 0)
     options.argc = Int32(argc)
     options.argv = argv
 
-    raw = Ant_Embed_Create(&options)
-    if raw == nil {
+    guard let created = Ant_Embed_Create(&options) else {
       freeArguments()
       throw AntError("failed to create an isolate")
     }
+    raw = created
+    interrupts.open(created)
   }
 
   deinit {
@@ -102,6 +154,7 @@ final class Core {
     guard let raw else { return }
 
     drain(raw)
+    interrupts.close()
     Ant_Embed_Destroy(raw)
 
     self.raw = nil

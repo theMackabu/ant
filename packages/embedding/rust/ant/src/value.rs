@@ -118,6 +118,10 @@ impl<'js> Value<'js> {
         unsafe { sys::Ant_Embed_IsError(self.raw) }
     }
 
+    pub fn is_interrupt(&self) -> bool {
+        unsafe { sys::Ant_Embed_IsInterrupt(self.raw) }
+    }
+
     pub fn truthy(&self) -> bool {
         unsafe { sys::Ant_Embed_ToBoolean(self.js.raw(), self.raw) }
     }

@@ -17,9 +17,7 @@ module Ant
       end
     end
 
-    def initialize(bare: false, args: [])
-      raise WrongThreadError, "an isolate cannot be created inside a Fiber; create it on the thread itself" if Stack.foreign?
-
+    def initialize(bare: false, interruptible: false, args: [])
       @thread = Thread.current
       @fiber = Fiber.current
       @released = Thread::Queue.new
@@ -32,6 +30,8 @@ module Ant
       @loader = nil
       @global = nil
       @closing = false
+      @interruptible = interruptible ? true : false
+      @guard = Thread::Mutex.new
 
       @function_closure = Native.closure(Native::FUNCTION_SIGNATURE) { |_js, call, result| invoke_function(call, result) }
       @resolve_closure = Native.closure(Native::RESOLVE_SIGNATURE) { |_js, specifier, referrer, _data, result| invoke_resolve(specifier, referrer, result) }
@@ -49,6 +49,20 @@ module Ant
       @raw.nil?
     end
 
+    def interruptible?
+      @interruptible
+    end
+
+    def interrupt
+      @guard.synchronize { Native::Interrupt.call(@raw) unless @raw.nil? || @closing }
+      self
+    end
+
+    def clear_interrupt
+      Native::ClearInterrupt.call(enter)
+      self
+    end
+
     def close
       return if @raw.nil?
 
@@ -56,7 +70,7 @@ module Ant
       raise Error, "an isolate cannot be closed from inside one of its host functions" if @depth.positive? || @closing
 
       drain
-      @closing = true
+      @guard.synchronize { @closing = true }
       Native::Destroy.call(@raw)
       @raw = nil
       @released.close
@@ -146,23 +160,23 @@ module Ant
       convert(object, nil)
     end
 
-    def eval(source)
+    def eval(source, timeout: nil)
       handle = enter
       text = Native.utf8(source)
-      finish(Native::Eval.call(handle, text, text.bytesize, @scratch))
+      finish(limit(timeout) { Native::Eval.call(handle, text, text.bytesize, @scratch) })
     end
 
-    def eval_module(name, source)
+    def eval_module(name, source, timeout: nil)
       handle = enter
       label = Native.utf8(name)
       text = Native.utf8(source)
-      finish(Native::EvalModule.call(handle, label, label.bytesize, text, text.bytesize, @scratch))
+      finish(limit(timeout) { Native::EvalModule.call(handle, label, label.bytesize, text, text.bytesize, @scratch) })
     end
 
-    def import(specifier)
+    def import(specifier, timeout: nil)
       handle = enter
       text = Native.utf8(specifier)
-      finish(Native::Import.call(handle, text, text.bytesize, @scratch))
+      finish(limit(timeout) { Native::Import.call(handle, text, text.bytesize, @scratch) })
     end
 
     def register_module(specifier, source)
@@ -240,7 +254,11 @@ module Ant
       check_pending
       return result if ok
 
-      raise JSError.new(value: result)
+      raise failed(result)
+    end
+
+    def failed(value)
+      (Native::IsInterrupt.call(value.raw) ? Interrupted : JSError).new(value: value)
     end
 
     def describe(value)
@@ -288,11 +306,38 @@ module Ant
       argv[0, (cells.length + 1) * Fiddle::SIZEOF_VOIDP] = (cells.map(&:to_i) + [0]).pack("J*")
       @arguments = [cells, argv]
 
-      options = [bare ? Native::BARE : 0, cells.length, argv.to_i, 0, 0].pack(Native::OPTIONS_PACK)
+      flags = (bare ? Native::BARE : 0) | (@interruptible ? Native::INTERRUPTIBLE : 0)
+      options = [flags, cells.length, argv.to_i, 0, 0].pack(Native::OPTIONS_PACK)
       created = Native::Create.call(options)
-      raise Error, "failed to create an isolate" if created.null?
+      return created unless created.null?
 
-      created
+      unless Fiber.current.blocking?
+        raise WrongThreadError, "an isolate cannot be created inside a Fiber; create it on the thread itself"
+      end
+      raise Error, "failed to create an isolate; it must be created on a thread's own stack, not inside a Fiber"
+    end
+
+    def limit(timeout)
+      return yield if timeout.nil?
+      raise ArgumentError, "a timeout needs an isolate created with interruptible: true" unless @interruptible
+
+      seconds = Float(timeout)
+      raise ArgumentError, "timeout must be a positive number of seconds" unless seconds.positive? && seconds.finite?
+
+      fired = false
+      watchdog = Thread.new do
+        sleep(seconds)
+        fired = true
+        interrupt
+      end
+
+      begin
+        yield
+      ensure
+        watchdog.kill
+        watchdog.join
+        Native::ClearInterrupt.call(@raw) if fired
+      end
     end
 
     def owner?
@@ -387,7 +432,7 @@ module Ant
           name = Native.utf8(property_key(key))
           converted = convert(item, inner)
           ok = Native::Set.call(@raw, created.raw, name, name.bytesize, converted.raw, @scratch)
-          raise JSError.new(value: take) unless ok
+          raise failed(take) unless ok
         end
         created
       end

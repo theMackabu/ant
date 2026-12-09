@@ -14,16 +14,20 @@ public sealed class JsException : Exception
     public JsException(Value value) : base(Describe(value))
     {
         Value = value;
+        IsInterrupt = value.Isolate.IsInterrupt(value);
     }
 
-    internal JsException(Value value, string message) : base(message)
+    internal JsException(Value value, string message, bool interrupt) : base(message)
     {
         Value = value;
+        IsInterrupt = interrupt;
     }
 
     public ErrorKind Kind { get; }
 
     public Value? Value { get; }
+
+    public bool IsInterrupt { get; }
 
     public static JsException TypeError(string message) => new(ErrorKind.Type, message);
 

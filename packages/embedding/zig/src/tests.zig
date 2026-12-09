@@ -19,6 +19,47 @@ fn expectNumber(expected: f64, value: ant.Value) !void {
     try expectEqual(expected, value.asNumber() orelse return error.NotANumber);
 }
 
+fn sleepMs(ms: u32) void {
+    var request: std.c.timespec = .{ .sec = 0, .nsec = @as(c_long, ms) * std.time.ns_per_ms };
+    _ = std.c.nanosleep(&request, null);
+}
+
+fn interruptAfterDelay(handle: ant.InterruptHandle, delivered: *bool) void {
+    defer handle.deinit();
+    sleepMs(30);
+    delivered.* = handle.interrupt();
+}
+
+fn expectInterrupted(js: *ant.Isolate, source: []const u8) !void {
+    js.clearInterrupt();
+
+    var delivered = false;
+    const watchdog = try std.Thread.spawn(.{}, interruptAfterDelay, .{ js.interruptHandle(), &delivered });
+    const result = js.eval(source);
+    watchdog.join();
+
+    try expectError(error.JsException, result);
+    try expect(delivered);
+    try expect(js.exception().?.isInterrupt());
+}
+
+fn interruptUntilInert(handle: ant.InterruptHandle) void {
+    defer handle.deinit();
+    while (handle.interrupt()) {}
+}
+
+fn spin(call: *const ant.Call(bool)) ant.Value {
+    if (call.js.eval("for (;;) {}")) |_| {} else |_| {
+        call.data.* = call.js.exception().?.isInterrupt();
+        call.js.clearException();
+    }
+    return call.js.number(1);
+}
+
+fn spinAndRethrow(call: *const ant.Call(void)) !ant.Value {
+    return call.js.eval("for (;;) {}");
+}
+
 noinline fn churn(js: *ant.Isolate) !void {
     var scrub: [4096]u8 = undefined;
     @memset(&scrub, 0);
@@ -552,4 +593,103 @@ test "process arguments given at creation reach the script" {
     defer js.deinit();
 
     try expect((try js.eval("process.argv.includes('--mode') && process.argv.includes('embedded')")).toBool());
+}
+
+test "an interrupt from another thread stops a running script" {
+    const js = try ant.Isolate.init(.{ .interruptible = true, .allocator = testing.allocator });
+    defer js.deinit();
+
+    try expectInterrupted(js, "while (true) {}");
+    try expectString("Script execution interrupted", try js.exception().?.get("message"));
+    try expectNumber(2, try js.eval("1 + 1"));
+
+    try expectInterrupted(js, "for (;;) { try { for (;;) {} } catch {} finally { globalThis.ranFinally = true } }");
+    try expectInterrupted(js, "function step(i) { return i + 1 } let total = 0; for (;;) total = step(total);");
+    try expectNumber(3, try js.eval("[1, 2, 3].length"));
+
+    try expect(!(try js.eval("new Error('plain')")).isInterrupt());
+    try expectError(error.JsException, js.eval("throw new Error('plain')"));
+    try expect(!js.exception().?.isInterrupt());
+}
+
+test "an interrupt passes through host functions and microtasks" {
+    const js = try ant.Isolate.init(.{ .interruptible = true, .allocator = testing.allocator });
+    defer js.deinit();
+
+    var inner = false;
+    try js.global().set("spin", try js.functionWithData("spin", 0, spin, &inner, null));
+    try expectInterrupted(js, "spin(); globalThis.afterSpin = true");
+    try expect(inner);
+    try expect((try js.eval("globalThis.afterSpin")).isUndefined());
+
+    try js.global().set("rethrow", try js.function("rethrow", 0, spinAndRethrow));
+    try expectInterrupted(js, "try { rethrow() } catch {} globalThis.afterRethrow = true");
+    try expect((try js.eval("globalThis.afterRethrow")).isUndefined());
+
+    _ = try js.eval("Promise.resolve().then(() => { for (;;) {} }); 0");
+    var delivered = false;
+    const watchdog = try std.Thread.spawn(.{}, interruptAfterDelay, .{ js.interruptHandle(), &delivered });
+    js.runMicrotasks();
+    watchdog.join();
+    try expect(delivered);
+    try expectNumber(4, try js.eval("2 + 2"));
+}
+
+test "a pending interrupt stops the next script unless it is cleared" {
+    const js = try ant.Isolate.init(.{ .interruptible = true, .allocator = testing.allocator });
+    defer js.deinit();
+
+    const handle = js.interruptHandle();
+    defer handle.deinit();
+
+    try expect(handle.interrupt());
+    try expectError(error.JsException, js.eval("for (;;) {}"));
+    try expect(js.exception().?.isInterrupt());
+    try expectNumber(3, try js.eval("1 + 2"));
+
+    try expect(handle.interrupt());
+    js.clearInterrupt();
+    try expectNumber(499500, try js.eval("let n = 0; for (let i = 0; i < 1000; i++) n += i; n"));
+}
+
+test "an interrupt does nothing on an isolate created without the option" {
+    const js = try create();
+    defer js.deinit();
+
+    const handle = js.interruptHandle();
+    defer handle.deinit();
+
+    try expect(handle.interrupt());
+    try expectNumber(45, try js.eval("let n = 0; for (let i = 0; i < 10; i++) n += i; n"));
+    js.clearInterrupt();
+}
+
+test "a bare isolate can be interruptible" {
+    const js = try ant.Isolate.init(.{ .bare = true, .interruptible = true, .allocator = testing.allocator });
+    defer js.deinit();
+
+    try expectString("undefined", try js.eval("typeof process"));
+    try expectInterrupted(js, "for (;;) {}");
+    try expectNumber(42, try js.eval("6 * 7"));
+}
+
+test "an interrupt handle is inert after its isolate is destroyed" {
+    const js = try ant.Isolate.init(.{ .interruptible = true, .allocator = testing.allocator });
+
+    const handle = js.interruptHandle();
+    defer handle.deinit();
+    try expect(handle.isAlive());
+
+    const hammer = try std.Thread.spawn(.{}, interruptUntilInert, .{handle.clone()});
+    sleepMs(10);
+    js.deinit();
+    hammer.join();
+
+    try expect(!handle.isAlive());
+    try expect(!handle.interrupt());
+
+    const next = try ant.Isolate.init(.{ .interruptible = true, .allocator = testing.allocator });
+    defer next.deinit();
+    try expect(!handle.interrupt());
+    try expectNumber(45, try next.eval("let n = 0; for (let i = 0; i < 10; i++) n += i; n"));
 }

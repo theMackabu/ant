@@ -16,6 +16,7 @@ module Ant
     VOID = Fiddle::TYPE_VOID
 
     BARE = 1
+    INTERRUPTIBLE = 2
 
     TYPES = %i[undefined null boolean number bigint string symbol object function].freeze
     ERROR_KINDS = { error: 0, type: 1, syntax: 2, reference: 3, range: 4 }.freeze
@@ -37,6 +38,9 @@ module Ant
       Create: [[POINTER], POINTER],
       Destroy: [[POINTER], VOID],
       CollectGarbage: [[POINTER], VOID],
+      Interrupt: [[POINTER], VOID],
+      ClearInterrupt: [[POINTER], VOID],
+      IsInterrupt: [[VALUE], BOOL],
       Undefined: [[], VALUE],
       Null: [[], VALUE],
       FromBoolean: [[BOOL], VALUE],

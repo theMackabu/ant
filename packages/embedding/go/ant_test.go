@@ -1,6 +1,7 @@
 package ant
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"runtime"
@@ -1041,4 +1042,210 @@ func TestIsolatesRunOnTheirOwnThreads(t *testing.T) {
 			t.Error(err)
 		}
 	}
+}
+
+func interruptAfter(js *Isolate, delay time.Duration) func() {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		time.Sleep(delay)
+		js.Interrupt()
+	}()
+	return func() { <-done }
+}
+
+func wantInterrupted(t *testing.T, err error) *Error {
+	t.Helper()
+	var failure *Error
+	if !errors.As(err, &failure) || !failure.Interrupted() {
+		t.Fatalf("got %v, want an interrupt", err)
+	}
+	if !errors.Is(err, ErrInterrupted) {
+		t.Fatalf("%v must match ErrInterrupted", err)
+	}
+	return failure
+}
+
+func TestInterruptStopsARunningScript(t *testing.T) {
+	run(t, func(js *Isolate) {
+		if !js.Interruptible() {
+			t.Fatal("Interruptible must report true")
+		}
+
+		sources := []string{
+			"while (true) {}",
+			"for (;;) { try { for (;;) {} } catch {} finally { globalThis.ranFinally = true } }",
+			"function step(i) { return i + 1 } let total = 0; for (;;) total = step(total);",
+		}
+		for _, source := range sources {
+			wait := interruptAfter(js, 30*time.Millisecond)
+			_, err := js.Eval(source)
+			wait()
+			failure := wantInterrupted(t, err)
+			if !strings.Contains(failure.Message, "Script execution interrupted") {
+				t.Fatalf("%q: interrupt message %q", source, failure.Message)
+			}
+			wantNumber(t, eval(t, js, "1 + 1"), 2)
+		}
+
+		_, err := js.Eval("throw new Error('plain')")
+		if failure := wantError(t, err, "Error: plain"); failure.Interrupted() || errors.Is(err, ErrInterrupted) {
+			t.Fatal("an ordinary exception must not read as an interrupt")
+		}
+		if Errorf(TypeError, "host").Interrupted() {
+			t.Fatal("a host error must not read as an interrupt")
+		}
+	}, Interruptible())
+}
+
+func TestInterruptPassesThroughHostFunctions(t *testing.T) {
+	run(t, func(js *Isolate) {
+		var inner error
+		check(t, js.Global().Set("spin", func(call *Call) (Value, error) {
+			_, inner = call.Isolate().Eval("for (;;) {}")
+			return call.Isolate().Number(1), nil
+		}))
+
+		wait := interruptAfter(js, 30*time.Millisecond)
+		_, err := js.Eval("try { spin() } catch {} globalThis.afterSpin = true")
+		wait()
+		wantInterrupted(t, err)
+		wantInterrupted(t, inner)
+		if got := eval(t, js, "globalThis.afterSpin"); !got.IsUndefined() {
+			t.Fatalf("the script kept running after a swallowed interrupt: %v", got)
+		}
+
+		eval(t, js, "Promise.resolve().then(() => { for (;;) {} }); 0")
+		wait = interruptAfter(js, 30*time.Millisecond)
+		js.RunMicrotasks()
+		wait()
+		wantNumber(t, eval(t, js, "2 + 2"), 4)
+	}, Interruptible(), Bare())
+}
+
+func TestPendingInterrupt(t *testing.T) {
+	run(t, func(js *Isolate) {
+		js.Interrupt()
+		_, err := js.Eval("for (;;) {}")
+		wantInterrupted(t, err)
+		wantNumber(t, eval(t, js, "3 + 3"), 6)
+
+		js.Interrupt()
+		js.ClearInterrupt()
+		wantNumber(t, eval(t, js, "let n = 0; for (let i = 0; i < 1000; i++) n += i; n"), 499500)
+
+		result := make(chan string)
+		go func() { result <- panicMessage(js.ClearInterrupt) }()
+		if message := <-result; !strings.Contains(message, "thread other than the one that created") {
+			t.Fatalf("ClearInterrupt from another goroutine: %q", message)
+		}
+	}, Interruptible())
+}
+
+func TestInterruptNeedsAnInterruptibleIsolate(t *testing.T) {
+	run(t, func(js *Isolate) {
+		if js.Interruptible() {
+			t.Fatal("Interruptible must report false")
+		}
+		js.Interrupt()
+		wantNumber(t, eval(t, js, "let n = 0; for (let i = 0; i < 10; i++) n += i; n"), 45)
+		js.ClearInterrupt()
+
+		if _, err := js.EvalContext(context.Background(), "1"); err == nil || !strings.Contains(err.Error(), "Interruptible()") {
+			t.Fatalf("EvalContext on a plain isolate returned %v", err)
+		}
+	})
+}
+
+func TestInterruptAfterClose(t *testing.T) {
+	js, err := NewIsolate(Interruptible())
+	check(t, err)
+
+	var group sync.WaitGroup
+	for range 4 {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			for range 2000 {
+				js.Interrupt()
+			}
+		}()
+	}
+
+	for range 50 {
+		if _, err := js.Eval("let n = 0; for (let i = 0; i < 1000; i++) n += i; n"); err != nil {
+			wantInterrupted(t, err)
+		}
+	}
+	js.Close()
+	group.Wait()
+	js.Interrupt()
+
+	if message := panicMessage(js.ClearInterrupt); !strings.Contains(message, "isolate is closed") {
+		t.Fatalf("ClearInterrupt after Close: %q", message)
+	}
+}
+
+func TestEvalContext(t *testing.T) {
+	run(t, func(js *Isolate) {
+		wantNumber(t, must(js.EvalContext(context.Background(), "20 + 22"))(t), 42)
+
+		timeout, cancelTimeout := context.WithTimeout(context.Background(), 30*time.Millisecond)
+		defer cancelTimeout()
+		_, err := js.EvalContext(timeout, "for (;;) {}")
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("got %v, want a deadline error", err)
+		}
+		wantInterrupted(t, err)
+		wantNumber(t, eval(t, js, "1 + 1"), 2)
+
+		cancelled, cancel := context.WithCancel(context.Background())
+		go func() {
+			time.Sleep(30 * time.Millisecond)
+			cancel()
+		}()
+		_, err = js.EvalContext(cancelled, "for (;;) { try { for (;;) {} } catch {} }")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("got %v, want a cancellation error", err)
+		}
+		wantInterrupted(t, err)
+
+		_, err = js.EvalContext(cancelled, "globalThis.ranAfterCancel = true")
+		if !errors.Is(err, context.Canceled) || errors.Is(err, ErrInterrupted) {
+			t.Fatalf("a finished context returned %v", err)
+		}
+		if got := eval(t, js, "globalThis.ranAfterCancel"); !got.IsUndefined() {
+			t.Fatal("a finished context must not run the script")
+		}
+
+		_, err = js.EvalContext(context.Background(), "throw new TypeError('plain')")
+		wantError(t, err, "TypeError: plain")
+
+		late, cancelLate := context.WithCancel(context.Background())
+		check(t, js.Global().Set("cancelLate", func(call *Call) (Value, error) {
+			cancelLate()
+			time.Sleep(20 * time.Millisecond)
+			return Value{}, nil
+		}))
+		_, err = js.EvalContext(late, "cancelLate(); globalThis.afterCancel = true")
+		wantInterrupted(t, err)
+		if got := eval(t, js, "globalThis.afterCancel"); !got.IsUndefined() {
+			t.Fatal("a cancel during a host call must stop the script when the call returns")
+		}
+		wantNumber(t, eval(t, js, "let k = 0; for (let i = 0; i < 100; i++) k += i; k"), 4950)
+
+		for round := range 200 {
+			racing, stop := context.WithCancel(context.Background())
+			go stop()
+			value, err := js.EvalContext(racing, "let n = 0; for (let i = 0; i < 2000; i++) n += i; n")
+			if err != nil {
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("round %d: %v", round, err)
+				}
+			} else {
+				wantNumber(t, value, 1999000)
+			}
+			wantNumber(t, eval(t, js, "let m = 0; for (let i = 0; i < 100; i++) m += i; m"), 4950)
+		}
+	}, Interruptible())
 }

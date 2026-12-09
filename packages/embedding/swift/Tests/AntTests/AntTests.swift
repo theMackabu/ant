@@ -57,6 +57,22 @@ func runOnThread(_ body: @escaping @Sendable () -> Void) {
   done.wait()
 }
 
+func interrupted(_ body: () throws -> Value, file: StaticString = #filePath, line: UInt = #line) {
+  let error = thrown(body, file: file, line: line)
+  XCTAssertTrue(error.isInterrupt, "expected an interrupt, got \(error)", file: file, line: line)
+}
+
+func interruptLater(_ handle: InterruptHandle, after delay: TimeInterval = 0.03) -> DispatchSemaphore {
+  let done = DispatchSemaphore(value: 0)
+  let thread = Thread {
+    Thread.sleep(forTimeInterval: delay)
+    handle.interrupt()
+    done.signal()
+  }
+  thread.start()
+  return done
+}
+
 final class AntTests: XCTestCase {
   func testValuesRoundTrip() throws {
     let js = try Isolate()
@@ -623,5 +639,146 @@ final class AntTests: XCTestCase {
 
     group.wait()
     XCTAssertEqual(failures.payload, [])
+  }
+
+  func testInterruptStopsARunningScript() throws {
+    let js = try Isolate(options: Isolate.Options(interruptible: true))
+    let handle = js.interruptHandle
+    XCTAssertTrue(js.isInterruptible)
+
+    let sources = [
+      "while (true) {}",
+      "for (;;) { try { for (;;) {} } catch {} finally { globalThis.ranFinally = true } }",
+      "function step(i) { return i + 1 } let total = 0; for (;;) total = step(total);",
+    ]
+    for source in sources {
+      let done = interruptLater(handle)
+      let error = thrown { try js.eval(source) }
+      done.wait()
+      XCTAssertTrue(error.isInterrupt, source)
+      XCTAssertTrue(error.message.contains("Script execution interrupted"), error.message)
+      XCTAssertEqual(try js.eval("1 + 1").asNumber, 2)
+    }
+
+    XCTAssertFalse(thrown { try js.eval("throw new Error('plain')") }.isInterrupt)
+    XCTAssertFalse(AntError.typeError("host").isInterrupt)
+  }
+
+  func testInterruptPassesThroughHostFunctions() throws {
+    let js = try Isolate(options: Isolate.Options(bare: true, interruptible: true))
+    let handle = js.interruptHandle
+    let inner = Transfer<AntError>(AntError("not called"))
+
+    try js.global.set("spin", js.function("spin") { call in
+      do {
+        try call.isolate.eval("for (;;) {}")
+      } catch let error as AntError {
+        inner.payload = error
+      }
+      return call.isolate.number(1)
+    })
+
+    var done = interruptLater(handle)
+    interrupted { try js.eval("try { spin() } catch {} globalThis.afterSpin = true") }
+    done.wait()
+    XCTAssertEqual(inner.payload?.isInterrupt, true)
+    XCTAssertTrue(try js.eval("globalThis.afterSpin").isUndefined)
+
+    try js.eval("Promise.resolve().then(() => { for (;;) {} }); 0")
+    done = interruptLater(handle)
+    js.runMicrotasks()
+    done.wait()
+    XCTAssertEqual(try js.eval("2 + 2").asNumber, 4)
+  }
+
+  func testPendingInterrupt() throws {
+    let js = try Isolate(options: Isolate.Options(interruptible: true))
+    let handle = js.interruptHandle
+
+    handle.interrupt()
+    interrupted { try js.eval("for (;;) {}") }
+    XCTAssertEqual(try js.eval("3 + 3").asNumber, 6)
+
+    runOnThread { handle.interrupt() }
+    js.clearInterrupt()
+    XCTAssertEqual(try js.eval("let n = 0; for (let i = 0; i < 1000; i++) n += i; n").asNumber, 499500)
+  }
+
+  func testInterruptNeedsAnInterruptibleIsolate() throws {
+    let js = try Isolate()
+    XCTAssertFalse(js.isInterruptible)
+
+    js.interruptHandle.interrupt()
+    XCTAssertEqual(try js.eval("let n = 0; for (let i = 0; i < 10; i++) n += i; n").asNumber, 45)
+    js.clearInterrupt()
+  }
+
+  func testInterruptAfterClose() throws {
+    let js = try Isolate(options: Isolate.Options(interruptible: true))
+    let handle = js.interruptHandle
+    let group = DispatchGroup()
+
+    for _ in 0..<4 {
+      group.enter()
+      let thread = Thread {
+        for _ in 0..<2000 {
+          handle.interrupt()
+        }
+        group.leave()
+      }
+      thread.start()
+    }
+
+    for _ in 0..<50 {
+      do {
+        try js.eval("let n = 0; for (let i = 0; i < 1000; i++) n += i; n")
+      } catch let error as AntError {
+        XCTAssertTrue(error.isInterrupt, error.message)
+      }
+    }
+    js.close()
+    group.wait()
+    handle.interrupt()
+
+    var released: InterruptHandle?
+    do {
+      let scoped = try Isolate(options: Isolate.Options(interruptible: true))
+      released = scoped.interruptHandle
+    }
+    released?.interrupt()
+    runOnThread { [released] in released?.interrupt() }
+  }
+
+  func testEvalWithTimeout() throws {
+    let js = try Isolate(options: Isolate.Options(interruptible: true))
+
+    XCTAssertEqual(try js.eval("20 + 22", timeout: .seconds(5)).asNumber, 42)
+
+    let started = Date()
+    interrupted { try js.eval("for (;;) { try { for (;;) {} } catch {} }", timeout: .milliseconds(30)) }
+    XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+    XCTAssertEqual(try js.eval("1 + 1").asNumber, 2)
+
+    let plain = thrown { try js.eval("throw new TypeError('plain')", timeout: .seconds(5)) }
+    XCTAssertFalse(plain.isInterrupt)
+    XCTAssertEqual(plain.message, "TypeError: plain")
+
+    try js.global.set("nap", js.function("nap") { call in
+      Thread.sleep(forTimeInterval: 0.05)
+      return call.isolate.undefined
+    })
+    interrupted { try js.eval("nap(); globalThis.afterNap = true", timeout: .milliseconds(10)) }
+    XCTAssertTrue(try js.eval("globalThis.afterNap").isUndefined)
+    XCTAssertEqual(try js.eval("let k = 0; for (let i = 0; i < 100; i++) k += i; k").asNumber, 4950)
+
+    for _ in 0..<200 {
+      do {
+        let value = try js.eval("let n = 0; for (let i = 0; i < 2000; i++) n += i; n", timeout: .microseconds(20))
+        XCTAssertEqual(value.asNumber, 1_999_000)
+      } catch let error as AntError {
+        XCTAssertTrue(error.isInterrupt, error.message)
+      }
+      XCTAssertEqual(try js.eval("let m = 0; for (let i = 0; i < 100; i++) m += i; m").asNumber, 4950)
+    }
   }
 }

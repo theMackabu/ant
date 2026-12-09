@@ -2,6 +2,7 @@ import dev.ant.embed.Isolate;
 import dev.ant.embed.JsException;
 import dev.ant.embed.ModuleLoader;
 import dev.ant.embed.Value;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -276,6 +277,46 @@ public final class Example {
     }
   }
 
+  private static void stoppingAScript() {
+    header(9, "Stopping a Script");
+    try (Isolate js = Isolate.create(new Isolate.Options().interruptible())) {
+      try {
+        js.eval("try { for (;;) {} } catch { globalThis.swallowed = true }", Duration.ofMillis(50));
+        throw new IllegalStateException("the loop returned");
+      } catch (JsException error) {
+        System.out.println("  Timed out:   " + error.getMessage() + " (interrupt: " + error.isInterrupt() + ")");
+        expect(error.isInterrupt(), "timeout is an interrupt");
+      }
+
+      Value after = js.eval("typeof swallowed + ', ' + (20 + 22)");
+      System.out.println("  Afterwards:  " + after);
+      expect("undefined, 42".equals(after.asString()), "usable after an interrupt");
+
+      Thread watchdog = Thread.ofPlatform().daemon().start(() -> {
+        try {
+          Thread.sleep(50);
+        } catch (InterruptedException ignored) {
+          return;
+        }
+        js.interrupt();
+      });
+
+      try {
+        js.eval("globalThis.spins = 0; for (;;) spins++");
+        throw new IllegalStateException("the loop returned");
+      } catch (JsException error) {
+        System.out.println("  interrupt(): stopped after " + js.eval("spins") + " iterations");
+        expect(error.isInterrupt(), "interrupt from another thread");
+      }
+
+      try {
+        watchdog.join();
+      } catch (InterruptedException ignored) {
+        Thread.currentThread().interrupt();
+      }
+    }
+  }
+
   public static void main(String[] args) {
     try {
       basicEval();
@@ -286,6 +327,7 @@ public final class Example {
       rootedValues();
       asyncAndEventLoop();
       sandboxedModules();
+      stoppingAScript();
     } catch (Throwable error) {
       error.printStackTrace();
       System.exit(1);

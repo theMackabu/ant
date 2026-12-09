@@ -2,6 +2,7 @@ import dev.ant.embed.Isolate
 import dev.ant.embed.JsException
 import dev.ant.embed.ModuleLoader
 import dev.ant.embed.Value
+import java.time.Duration
 import kotlin.system.exitProcess
 
 fun expect(condition: Boolean, what: String) {
@@ -142,6 +143,22 @@ fun sandboxedModules() {
     }
 }
 
+fun stoppingAScript() {
+    header(5, "Stopping a Script")
+    Isolate.create(Isolate.Options().interruptible()).use { js ->
+        try {
+            js.eval("for (;;) {}", Duration.ofMillis(50))
+            throw IllegalStateException("the loop returned")
+        } catch (error: JsException) {
+            println("  timed out: ${error.message} (interrupt: ${error.isInterrupt})")
+            expect(error.isInterrupt, "timeout is an interrupt")
+        }
+
+        println("  afterwards: ${js.eval("20 + 22")}")
+        expect(js.eval("20 + 22").asNumber() == 42.0, "usable after an interrupt")
+    }
+}
+
 fun main() {
     try {
         println("  Engine: ${Isolate.version()}")
@@ -149,6 +166,7 @@ fun main() {
         valuesAndErrors()
         asyncWork()
         sandboxedModules()
+        stoppingAScript()
     } catch (error: Throwable) {
         error.printStackTrace()
         exitProcess(1)

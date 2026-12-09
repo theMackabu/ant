@@ -20,4 +20,6 @@ module Ant
       super(message || (value ? value.isolate.describe(value) : "JavaScript error"))
     end
   end
+
+  class Interrupted < JSError; end
 end

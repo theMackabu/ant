@@ -63,14 +63,14 @@ loop, and a sandboxed isolate with a host module loader.
 
 ## The API in brief
 
-`ant.Isolate(bare=False, args=())` creates an isolate; use it as a context
+`ant.Isolate(bare=False, interruptible=False, args=())` creates an isolate; use it as a context
 manager or call `close()`.
 
 | Call | Result |
 | --- | --- |
-| `js.eval(source)` | evaluates a script |
-| `js.eval_module(name, source)` | evaluates an ES module, returns its namespace |
-| `js.import_module(specifier)` | imports a module, returns its namespace |
+| `js.eval(source, timeout=None)` | evaluates a script |
+| `js.eval_module(name, source, timeout=None)` | evaluates an ES module, returns its namespace |
+| `js.import_module(specifier, timeout=None)` | imports a module, returns its namespace |
 | `js.register_module(specifier, source)` | makes a source importable under a specifier |
 | `js.set_module_loader(loader)` | installs `resolve(specifier, referrer)` and `load(key)` |
 | `js.globals`, `js.undefined`, `js.null` | the global object and the two empty values |
@@ -81,6 +81,7 @@ manager or call `close()`.
 | `js.wait(value)` | blocks until a promise settles, running the event loop |
 | `js.run_loop()`, `js.poll()`, `js.run_microtasks()` | event loop control |
 | `js.collect_garbage()` | a full collection |
+| `js.interrupt()`, `js.clear_interrupt()` | stop the running script from any thread; cancel a pending stop |
 | `js.current_call` | inside a host function: `this`, `new_target`, `args`, `is_construct` |
 | `ant.version()`, `ant.load(path)` | engine version, explicit library path |
 
@@ -93,7 +94,8 @@ A `Value` supports:
 - `len(value)` for arrays and anything with a numeric `length`; iteration over
   arrays and anything with `Symbol.iterator`.
 - `value(*args, this=...)`, `value.call_method(name, *args)`,
-  `value.construct(*args)` (also spelled `value.new(*args)`).
+  `value.construct(*args)` (also spelled `value.new(*args)`). Calls take
+  `timeout=seconds` as well.
 - `value.attrs.name` for attribute-style access. A function read this way
   remembers its object, so `counter.attrs.increment()` calls it as a method.
   Plain attribute access on `Value` itself is not mapped to JavaScript
@@ -124,11 +126,55 @@ and numbers, `str` to a string, `list` and `tuple` to an array, `dict` with
 string keys to an object, a callable to a host function, and a `Value` to
 itself. Anything else raises `TypeError`.
 
+## Stopping a script
+
+An isolate created with `interruptible=True` can have its running JavaScript
+stopped. The flag is opt-in because it makes compiled code poll for the
+request, which costs a little speed.
+
+```python
+with ant.Isolate(interruptible=True) as js:
+    try:
+        js.eval("for (;;) {}", timeout=0.5)
+    except ant.Interrupted:
+        print("too slow")
+    js.eval("1 + 1")
+```
+
+- `timeout=seconds` on `eval`, `eval_module`, `import_module`, `value(...)`,
+  `value.call(...)` and `value.call_method(...)` starts a `threading.Timer`
+  that interrupts the isolate, cancels it when the call returns, and clears an
+  interrupt that fired too late to stop anything. It raises `ValueError` on an
+  isolate that is not interruptible.
+- `js.interrupt()` is the one method that may be called from any thread. The
+  script unwinds at its next loop iteration or call into a built-in or host
+  function, so a statement or two may still run first. `try`/`catch` does not
+  catch the interrupt and `finally` blocks do not run. The outermost call into
+  the isolate raises `ant.Interrupted`, a subclass of `ant.JSError`, and the
+  isolate is usable again afterwards. On an isolate without
+  `interruptible=True`, and after `close()`, `interrupt()` does nothing.
+- An interrupt stops the whole stack of calls. If a host function catches
+  `ant.Interrupted` from a nested `eval` and returns normally, the engine
+  raises the interrupt again in the script that called the host function. A
+  timeout on a nested call therefore ends the outer script too.
+- An interrupt requested while nothing runs stays pending and stops a later
+  script. `js.clear_interrupt()`, on the isolate's thread, cancels it. When you
+  drive your own watchdog, clear first, start the watchdog, run, stop the
+  watchdog.
+- Only JavaScript is interrupted. A script blocked inside a host function
+  keeps going until that function returns, and `js.wait()` or `js.run_loop()`
+  sitting idle in the event loop is not woken: an interrupt ends the callback
+  that is running, not the wait. For that reason `wait` takes no timeout.
+- A `Timer` or any other thread can interrupt because `ctypes` releases the
+  GIL for every call into the engine. A signal handler cannot: Python runs it
+  on the main thread only after the call returns.
+
 ## Rules of the API
 
 - **One thread per isolate.** An isolate belongs to the OS thread that created
   it, and every call on it or on its values must come from that thread; any
-  other thread gets `RuntimeError`. Different isolates can run on different
+  other thread gets `RuntimeError`; `js.interrupt()` is the one exception.
+  Different isolates can run on different
   threads at the same time, and the GIL is released while JavaScript runs.
   The collector scans that thread's native stack, so the calls must also come
   from its normal stack: greenlets and other stack-switching schemes are not

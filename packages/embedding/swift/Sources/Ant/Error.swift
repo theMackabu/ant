@@ -24,11 +24,13 @@ public struct AntError: Error, CustomStringConvertible, LocalizedError, @uncheck
   public let kind: Kind
   public let message: String
   public let value: Value?
+  public let isInterrupt: Bool
 
   public init(_ message: String, kind: Kind = .error) {
     self.kind = kind
     self.message = message
     self.value = nil
+    self.isInterrupt = false
   }
 
   public init(throwing value: Value) {
@@ -40,6 +42,7 @@ public struct AntError: Error, CustomStringConvertible, LocalizedError, @uncheck
     self.kind = .error
     self.message = value.core.describe(js, value.raw)
     self.value = value
+    self.isInterrupt = Ant_Embed_IsInterrupt(value.raw)
   }
 
   public static func typeError(_ message: String) -> AntError {

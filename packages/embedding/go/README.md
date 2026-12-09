@@ -127,7 +127,8 @@ go func() {
 
 Every method on `Isolate`, `Value` and `Call` checks that it runs on the owning
 thread and panics with `ant: isolate used from a thread other than the one that
-created it` if it does not. To use an isolate from other goroutines, send work
+created it` if it does not. The one exception is `Interrupt`, described in
+[Stopping a script](#stopping-a-script). To use an isolate from other goroutines, send work
 to the goroutine that owns it over a channel. Different isolates run on
 different goroutines at the same time without any locking.
 
@@ -207,3 +208,59 @@ decides what every import resolves to:
 - `Load` returns module source as a string, or an exports object, for a key.
 
 Each static or dynamic import calls `Resolve` once, and `Load` once per key.
+
+### Stopping a script
+
+An isolate created with `ant.Interruptible()` can have its running JavaScript
+stopped from another goroutine. The option makes compiled code poll a flag,
+which costs a little speed, so it is off by default; on an isolate created
+without it `Interrupt` does nothing. It combines with `ant.Bare()`.
+
+```go
+js, err := ant.NewIsolate(ant.Interruptible())
+...
+timer := time.AfterFunc(time.Second, js.Interrupt)
+_, err = js.Eval("while (true) {}")
+timer.Stop()
+
+if errors.Is(err, ant.ErrInterrupted) {
+	fmt.Println("stopped")
+}
+```
+
+- `Interrupt` is the only method that may be called from any goroutine. It
+  does nothing once the isolate is closed.
+- The script unwinds at its next loop back-edge or call. `try`/`catch` in
+  JavaScript cannot swallow the interrupt. The outermost call into the isolate
+  returns an `*ant.Error` whose `Interrupted()` is true and which matches
+  `errors.Is(err, ant.ErrInterrupted)`, and the isolate is usable again
+  afterwards.
+- A host function that receives the interrupt from a nested call cannot
+  swallow it either: the engine raises it again when the host function
+  returns.
+- An interrupt only stops JavaScript. A script blocked inside a host function
+  is stopped when that function returns.
+- An interrupt requested while nothing runs stays pending and stops the next
+  script. `ClearInterrupt`, on the owning goroutine, cancels a pending one. A
+  watchdog of your own should follow the pattern: clear, start the watchdog,
+  run, stop the watchdog.
+- `RunMicrotasks` and `RunLoop` return no error; an interrupted job is stopped
+  and they return.
+
+`EvalContext` does all of that for one script and a `context.Context`:
+
+```go
+ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+defer cancel()
+
+_, err := js.EvalContext(ctx, untrusted)
+if errors.Is(err, context.DeadlineExceeded) {
+	...
+}
+```
+
+When the context ends first, the error wraps both `ctx.Err()` and the
+interrupt. A context that is already done returns `ctx.Err()` without running
+anything, and one that ends just after the script finished is ignored, so it
+never stops a later call. `EvalContext` returns an error on an isolate that is
+not interruptible.

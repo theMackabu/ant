@@ -3,6 +3,7 @@ pub const Value = u64;
 pub const Handle = u32;
 
 pub const flag_bare: u32 = 1 << 0;
+pub const flag_interruptible: u32 = 1 << 1;
 
 pub const Options = extern struct {
     flags: u32 = 0,
@@ -60,6 +61,10 @@ pub extern fn Ant_Embed_SetStackBase(js: *Isolate, stack_base: ?*anyopaque) void
 pub extern fn Ant_Embed_SetData(js: *Isolate, data: ?*anyopaque) void;
 pub extern fn Ant_Embed_GetData(js: *Isolate) ?*anyopaque;
 pub extern fn Ant_Embed_CollectGarbage(js: *Isolate) void;
+
+pub extern fn Ant_Embed_Interrupt(js: *Isolate) void;
+pub extern fn Ant_Embed_ClearInterrupt(js: *Isolate) void;
+pub extern fn Ant_Embed_IsInterrupt(value: Value) bool;
 
 pub extern fn Ant_Embed_Undefined() Value;
 pub extern fn Ant_Embed_Null() Value;

@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	ant "github.com/theMackabu/ant/packages/embedding/go"
 )
@@ -403,6 +405,29 @@ func sandboxedModules(js *ant.Isolate) error {
 	)
 }
 
+func stoppingAScript(js *ant.Isolate) error {
+	header(9, "Stopping a Script")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	started := time.Now()
+	_, err := js.EvalContext(ctx, "for (;;) { try { for (;;) {} } catch {} }")
+	fmt.Printf("  Stopped after %v: %v\n", time.Since(started).Round(10*time.Millisecond), err)
+
+	after, evalErr := js.Eval("6 * 7")
+	if evalErr != nil {
+		return evalErr
+	}
+	fmt.Printf("  Still usable: 6 * 7 = %v\n", after)
+
+	return errors.Join(
+		expect(errors.Is(err, context.DeadlineExceeded), "the loop ended with %v", err),
+		expect(errors.Is(err, ant.ErrInterrupted), "%v is not an interrupt", err),
+		expect(after.String() == "42", "6 * 7 = %v", after),
+	)
+}
+
 func main() {
 	sections := []struct {
 		run     func(js *ant.Isolate) error
@@ -416,6 +441,7 @@ func main() {
 		{run: rootedValues},
 		{run: asyncAndEventLoop},
 		{run: sandboxedModules, options: []ant.Option{ant.Bare()}},
+		{run: stoppingAScript, options: []ant.Option{ant.Bare(), ant.Interruptible()}},
 	}
 
 	for _, section := range sections {

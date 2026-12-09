@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use crate::error::{Error, ErrorKind, Result};
 use crate::function::{self, Call};
+use crate::interrupt::InterruptHandle;
 use crate::module::{self, ModuleLoader};
 use crate::sys;
 use crate::value::{IntoValue, Value};
@@ -13,12 +14,14 @@ use crate::value::{IntoValue, Value};
 #[derive(Clone, Debug, Default)]
 pub struct Options {
     pub bare: bool,
+    pub interruptible: bool,
     pub args: Vec<String>,
 }
 
 pub(crate) struct State {
     pub(crate) raw: Cell<*mut sys::ant_t>,
     pub(crate) loader: RefCell<Option<Box<dyn ModuleLoader>>>,
+    interrupt: InterruptHandle,
     args: Vec<CString>,
     argv: RefCell<Vec<*mut c_char>>,
 }
@@ -43,7 +46,19 @@ impl Isolate {
         Isolate::with_options(Options { bare: true, ..Options::default() })
     }
 
+    pub fn interruptible() -> Result<Isolate> {
+        Isolate::with_options(Options { interruptible: true, ..Options::default() })
+    }
+
     pub fn with_options(options: Options) -> Result<Isolate> {
+        let mut flags = 0;
+        if options.bare {
+            flags |= sys::ANT_EMBED_BARE;
+        }
+        if options.interruptible {
+            flags |= sys::ANT_EMBED_INTERRUPTIBLE;
+        }
+
         let args = options
             .args
             .iter()
@@ -54,6 +69,7 @@ impl Isolate {
         let state = Rc::new(State {
             raw: Cell::new(ptr::null_mut()),
             loader: RefCell::new(None),
+            interrupt: InterruptHandle::new(),
             args,
             argv: RefCell::new(Vec::new()),
         });
@@ -64,7 +80,7 @@ impl Isolate {
 
         let raw = unsafe {
             sys::Ant_Embed_Create(&sys::ant_embed_options_t {
-                flags: if options.bare { sys::ANT_EMBED_BARE } else { 0 },
+                flags,
                 argc: state.args.len() as i32,
                 argv: argv.as_mut_ptr(),
                 stack_base: ptr::null_mut(),
@@ -78,6 +94,7 @@ impl Isolate {
         }
 
         state.raw.set(raw);
+        state.interrupt.attach(raw);
         Ok(Isolate { state, owner: true })
     }
 
@@ -241,6 +258,14 @@ impl Isolate {
         unsafe { sys::Ant_Embed_CollectGarbage(self.raw()) }
     }
 
+    pub fn interrupt_handle(&self) -> InterruptHandle {
+        self.state.interrupt.clone()
+    }
+
+    pub fn clear_interrupt(&self) {
+        unsafe { sys::Ant_Embed_ClearInterrupt(self.raw()) }
+    }
+
     pub(crate) fn check(&self, value: &Value<'_>) -> sys::ant_value_t {
         assert!(self.same(value.isolate()), "value belongs to another isolate");
         value.as_raw()
@@ -252,6 +277,7 @@ impl Drop for Isolate {
         if !self.owner {
             return;
         }
+        self.state.interrupt.detach();
         unsafe { sys::Ant_Embed_Destroy(self.raw()) };
         self.state.raw.set(ptr::null_mut());
         self.state.loader.borrow_mut().take();

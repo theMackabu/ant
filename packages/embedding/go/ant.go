@@ -8,7 +8,9 @@ package ant
 import "C"
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"runtime"
 	"runtime/cgo"
 	"strings"
@@ -20,12 +22,17 @@ import (
 type Option func(*config)
 
 type config struct {
-	bare bool
-	args []string
+	bare          bool
+	interruptible bool
+	args          []string
 }
 
 func Bare() Option {
 	return func(c *config) { c.bare = true }
+}
+
+func Interruptible() Option {
+	return func(c *config) { c.interruptible = true }
 }
 
 func Args(args ...string) Option {
@@ -65,15 +72,42 @@ func (q *releaseQueue) close() {
 	q.mu.Unlock()
 }
 
+type interrupter struct {
+	mu  sync.Mutex
+	ptr *C.ant_t
+}
+
+func (i *interrupter) open(ptr *C.ant_t) {
+	i.mu.Lock()
+	i.ptr = ptr
+	i.mu.Unlock()
+}
+
+func (i *interrupter) close() {
+	i.mu.Lock()
+	i.ptr = nil
+	i.mu.Unlock()
+}
+
+func (i *interrupter) interrupt() {
+	i.mu.Lock()
+	if i.ptr != nil {
+		C.Ant_Embed_Interrupt(i.ptr)
+	}
+	i.mu.Unlock()
+}
+
 type Isolate struct {
-	ptr      *C.ant_t
-	thread   C.uintptr_t
-	queue    *releaseQueue
-	loader   cgo.Handle
-	argv     **C.char
-	argc     int
-	depth    int
-	bindings int
+	ptr           *C.ant_t
+	thread        C.uintptr_t
+	queue         *releaseQueue
+	stop          *interrupter
+	loader        cgo.Handle
+	argv          **C.char
+	argc          int
+	depth         int
+	bindings      int
+	interruptible bool
 }
 
 var emptyText [1]byte
@@ -100,10 +134,13 @@ func NewIsolate(options ...Option) (*Isolate, error) {
 		}
 	}
 
-	js := &Isolate{queue: &releaseQueue{}, argc: len(cfg.args)}
+	js := &Isolate{queue: &releaseQueue{}, stop: &interrupter{}, argc: len(cfg.args), interruptible: cfg.interruptible}
 	raw := C.ant_embed_options_t{}
 	if cfg.bare {
-		raw.flags = C.ANT_EMBED_BARE
+		raw.flags |= C.ANT_EMBED_BARE
+	}
+	if cfg.interruptible {
+		raw.flags |= C.ANT_EMBED_INTERRUPTIBLE
 	}
 
 	if js.argc > 0 {
@@ -124,6 +161,7 @@ func NewIsolate(options ...Option) (*Isolate, error) {
 		runtime.UnlockOSThread()
 		return nil, errors.New("ant: failed to create an isolate")
 	}
+	js.stop.open(js.ptr)
 	return js, nil
 }
 
@@ -167,6 +205,7 @@ func (js *Isolate) Close() {
 	}
 
 	js.queue.close()
+	js.stop.close()
 	C.Ant_Embed_Destroy(js.ptr)
 	js.ptr = nil
 
@@ -286,6 +325,48 @@ func (js *Isolate) Eval(source string) (Value, error) {
 	data, size := text(source)
 	ok := C.Ant_Embed_Eval(js.ptr, data, size, &out)
 	return js.finish(ok, out)
+}
+
+func (js *Isolate) EvalContext(ctx context.Context, source string) (Value, error) {
+	js.enter()
+	if !js.interruptible {
+		return Value{}, errors.New("ant: EvalContext needs an isolate created with Interruptible()")
+	}
+	if err := ctx.Err(); err != nil {
+		return Value{}, err
+	}
+
+	fired := make(chan struct{})
+	cancel := context.AfterFunc(ctx, func() {
+		js.stop.interrupt()
+		close(fired)
+	})
+
+	value, err := js.Eval(source)
+	if cancel() {
+		return value, err
+	}
+	<-fired
+
+	var failure *Error
+	if errors.As(err, &failure) && failure.Interrupted() {
+		return Value{}, fmt.Errorf("%w: %w", ctx.Err(), err)
+	}
+	C.Ant_Embed_ClearInterrupt(js.ptr)
+	return value, err
+}
+
+func (js *Isolate) Interruptible() bool {
+	return js.interruptible
+}
+
+func (js *Isolate) Interrupt() {
+	js.stop.interrupt()
+}
+
+func (js *Isolate) ClearInterrupt() {
+	js.enter()
+	C.Ant_Embed_ClearInterrupt(js.ptr)
 }
 
 func (js *Isolate) EvalModule(name, source string) (Value, error) {

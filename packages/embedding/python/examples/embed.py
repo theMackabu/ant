@@ -244,6 +244,23 @@ def sandboxed_modules() -> None:
         expect(module["fsError"].to_python(), "no filesystem in the sandbox", "fsError")
 
 
+def stopping_a_script() -> None:
+    header(9, "Stopping a Script")
+    with ant.Isolate(interruptible=True) as js:
+        try:
+            js.eval("for (;;) {}", timeout=0.05)
+            stopped = "ran to completion"
+        except ant.Interrupted as error:
+            stopped = error.message
+
+        after = js.eval("6 * 7")
+        print(f"  for (;;) {{}}: {stopped}")
+        print(f"  afterwards:  {after}")
+
+        expect(stopped, "TypeError: Script execution interrupted", "interrupt message")
+        expect(after.to_python(), 42, "eval after an interrupt")
+
+
 def main() -> int:
     sections = (
         basic_eval,
@@ -254,6 +271,7 @@ def main() -> int:
         rooted_values,
         async_and_event_loop,
         sandboxed_modules,
+        stopping_a_script,
     )
     try:
         for section in sections:

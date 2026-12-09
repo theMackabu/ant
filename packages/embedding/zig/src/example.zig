@@ -338,6 +338,35 @@ fn sandboxedModules() !void {
     if (sandbox.served != 3) return error.UnexpectedLoadCount;
 }
 
+fn interruptLater(handle: ant.InterruptHandle) void {
+    defer handle.deinit();
+    var delay: std.c.timespec = .{ .sec = 0, .nsec = 50 * std.time.ns_per_ms };
+    _ = std.c.nanosleep(&delay, null);
+    _ = handle.interrupt();
+}
+
+fn stoppingAScript() !void {
+    header(9, "Stopping a script");
+
+    const js = try ant.Isolate.init(.{ .interruptible = true });
+    defer js.deinit();
+
+    js.clearInterrupt();
+    const watchdog = try std.Thread.spawn(.{}, interruptLater, .{js.interruptHandle()});
+    const result = js.eval("globalThis.spins = 0; for (;;) spins++");
+    watchdog.join();
+
+    if (result) |_| return error.ScriptWasNotStopped else |_| {}
+    const stopped = js.exception().?.isInterrupt();
+
+    var buffer: [256]u8 = undefined;
+    print("  stopped:      {s}\n", .{js.exceptionMessage(&buffer).?});
+    print("  interrupt:    {}\n", .{stopped});
+    print("  still alive:  {}\n", .{(try js.eval("spins > 0")).toBool()});
+
+    if (!stopped) return error.ScriptWasNotStopped;
+}
+
 fn run(allocator: std.mem.Allocator) !void {
     try basicEval();
     try hostFunctions();
@@ -347,6 +376,7 @@ fn run(allocator: std.mem.Allocator) !void {
     try statefulModule(allocator);
     try asyncAndTimers();
     try sandboxedModules();
+    try stoppingAScript();
 }
 
 pub fn main() u8 {
