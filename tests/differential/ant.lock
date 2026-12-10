@@ -1,7 +1,7 @@
 {
   "lockfileVersion": 1,
   "root": {
-    "name": "ant",
+    "name": "ant-differential",
     "specs": {
       "devDependencies": {
         "fast-check": "4.10.2"

@@ -14,8 +14,5 @@
     "knowledge": "ant .github/agents/check_repo_knowledge.js",
     "structure": "ant .github/agents/check_repo_structure.js",
     "validate_changes": "ant .github/agents/route_validation.js"
-  },
-  "devDependencies": {
-    "fast-check": "4.10.2"
   }
 }
