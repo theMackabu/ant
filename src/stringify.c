@@ -290,7 +290,7 @@ bool js_cfunc_try_get_own(ant_t *js, ant_value_t cfunc, const char *key, size_t 
 
 const char *get_class_name(ant_t *js, ant_value_t obj, ant_offset_t *out_len, const char *skip) {
   const char *name = get_func_name(js, get_obj_ctor(js, obj), out_len);
-  if (!name) return NULL;
+  if (!name || *out_len == 0) return NULL;
   if (skip && *out_len == (ant_offset_t)strlen(skip) && memcmp(name, skip, *out_len) == 0) return NULL;
   return name;
 }

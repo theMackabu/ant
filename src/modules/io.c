@@ -308,27 +308,22 @@ static int io_iso_utc_token_len(const char *p) {
   return i;
 }
 
-#define KEYWORD(kw, color) \
-  if (memcmp(p, kw, sizeof(kw) - 1) == 0 && !isalnum((unsigned char)p[sizeof(kw) - 1]) && p[sizeof(kw) - 1] != '_') { \
-    ant_output_stream_append_cstr(out, color); ant_output_stream_append_cstr(out, kw); ant_output_stream_append_cstr(out, C_RESET); \
-    p += sizeof(kw) - 1; goto next; \
-  }
+static inline bool io_is_ident_char(char c) {
+  return isalnum((unsigned char)c) || c == '_' || c == '$';
+}
 
-#define EMIT_UNTIL(end_char, color) \
-  ant_output_stream_append_cstr(out, color); \
-  while (*p && *p != end_char) ant_output_stream_putc(out, *p++); \
-  if (*p == end_char) ant_output_stream_putc(out, *p++); \
-  ant_output_stream_append_cstr(out, C_RESET); goto next;
+static size_t io_namespaced_type_len(const char *p) {
+  size_t n;
+  if (strncmp(p, "Intl.", 5) == 0) n = 5;
+  else if (strncmp(p, "WebAssembly.", 12) == 0) n = 12;
+  else return 0;
 
-#define EMIT_UNTIL_BEFORE(end_char, color) \
-  ant_output_stream_append_cstr(out, color); \
-  while (*p && *p != end_char) ant_output_stream_putc(out, *p++);
+  if (!isupper((unsigned char)p[n])) return 0;
+  while (io_is_ident_char(p[n])) n++;
+  return n;
+}
 
-#define EMIT_TYPE(tag, len, color) \
-  if (!(is_key && brace_depth > 0) && memcmp(p, tag, len) == 0) { \
-    ant_output_stream_append_cstr(out, color); ant_output_stream_append_cstr(out, tag); ant_output_stream_append_cstr(out, C_RESET); \
-    p += len; goto next; \
-  }
+#include "modules/io_macros.h"
 
 static void print_value_colored_to_output(
   const char *str, ant_output_stream_t *out, bool no_color
@@ -359,16 +354,14 @@ done:
 
 quote:
   string_char = *p;
-  ant_output_stream_append_cstr(out, (is_key && brace_depth > 0) ? JSON_KEY : JSON_STRING);
-  ant_output_stream_putc(out, *p++);
-  while (*p) {
-    if (*p == '\\' && p[1]) { 
-      ant_output_stream_putc(out, *p++); 
-      ant_output_stream_putc(out, *p++); continue; 
-    }
-    if (*p == string_char) { ant_output_stream_putc(out, *p++); break; }
-    ant_output_stream_putc(out, *p++);
-  }
+  const char *string_end = p + 1;
+  while (*string_end && *string_end != string_char) string_end += (*string_end == '\\' && string_end[1]) ? 2 : 1;
+  if (*string_end) string_end++;
+
+  bool quoted_key = is_key && brace_depth > 0 && *string_end == ':';
+  ant_output_stream_append_cstr(out, quoted_key ? JSON_KEY : JSON_STRING);
+  ant_output_stream_append(out, p, (size_t)(string_end - p));
+  p = string_end;
   ant_output_stream_append_cstr(out, C_RESET);
   goto next;
 
@@ -539,8 +532,19 @@ alpha:
     goto next;
   }
 
+  size_t namespaced_len = io_namespaced_type_len(p);
+  if (namespaced_len > 0 && p[namespaced_len] != ':') {
+    ant_output_stream_append_cstr(out, JSON_STRING);
+    ant_output_stream_append(out, p, namespaced_len);
+    ant_output_stream_append_cstr(out, C_RESET);
+    p += namespaced_len;
+    goto next;
+  }
+
   EMIT_TYPE("Map", 3, JSON_STRING)
   EMIT_TYPE("Set", 3, JSON_STRING)
+  EMIT_TYPE("WeakMap", 7, JSON_STRING)
+  EMIT_TYPE("WeakSet", 7, JSON_STRING)
 
   KEYWORD("true", JSON_BOOL)
   KEYWORD("false", JSON_BOOL)
@@ -556,7 +560,10 @@ ident:
     ant_output_stream_append_cstr(out, C_RESET);
     goto next;
   }
-  ant_output_stream_putc(out, *p++); goto next;
+  
+  ant_output_stream_putc(out, *p++);
+  while (io_is_ident_char(*p)) ant_output_stream_putc(out, *p++);
+  goto next;
 
 other:
   if (*p == '+') {

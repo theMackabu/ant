@@ -81,6 +81,7 @@ defgen = generator(node,
 )
 
 silver_macros_h = defgen.process('src/silver/ops/macros.h.in', preserve_path_from: src_root / 'src')
+io_macros_h = defgen.process('src/modules/io_macros.h.in', preserve_path_from: src_root / 'src')
 
 theme_h = custom_target('theme_h',
   input: 'src/highlight/theme.toml',
@@ -160,6 +161,7 @@ libant = static_library(
     builtins_h,
     generic_step_h,
     messages_h,
+    io_macros_h,
     silver_macros_h,
     theme_h,
     unicode_data_h,
@@ -280,6 +282,7 @@ if not runtime_binary.disabled()
       builtins_h,
       generic_step_h,
       messages_h,
+      io_macros_h,
       silver_macros_h,
       theme_h,
       unicode_data_h,
