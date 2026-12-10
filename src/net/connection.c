@@ -541,6 +541,10 @@ void ant_conn_set_timeout_ms(ant_conn_t *conn, uint64_t timeout_ms) {
   ant_conn_restart_timer(conn);
 }
 
+void ant_conn_set_timeout_reads_only(ant_conn_t *conn, bool enable) {
+  if (conn) conn->timeout_reads_only = enable;
+}
+
 uint64_t ant_conn_timeout_ms(const ant_conn_t *conn) {
   return conn ? conn->timeout_ms : 0;
 }
@@ -701,7 +705,7 @@ int ant_conn_write(ant_conn_t *conn, char *data, size_t len, ant_conn_write_cb c
   wr->cb = cb;
   wr->user_data = user_data;
 
-  ant_conn_restart_timer(conn);
+  if (!conn->timeout_reads_only) ant_conn_restart_timer(conn);
   rc = uv_write(&wr->req, ant_conn_stream(conn), &wr->buf, 1, ant_conn_write_cb_impl);
   if (rc != 0) {
     free(wr->buf.base);
@@ -730,7 +734,7 @@ int ant_conn_write_copy(ant_conn_t *conn, const char *data, size_t len, ant_conn
   }
 
   if (done == len) {
-    ant_conn_restart_timer(conn);
+    if (!conn->timeout_reads_only) ant_conn_restart_timer(conn);
     if (cb) cb(conn, 0, user_data);
     return 0;
   }

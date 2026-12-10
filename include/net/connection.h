@@ -51,6 +51,7 @@ struct ant_conn_s {
   bool read_eof: 1;
   bool has_local_addr: 1;
   bool has_remote_addr: 1;
+  bool timeout_reads_only: 1;
   
   char local_family[8];
   char remote_family[8];

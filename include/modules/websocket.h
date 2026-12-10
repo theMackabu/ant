@@ -25,6 +25,9 @@ ant_value_t ant_websocket_accept_server(
   const ant_websocket_server_options_t *options
 );
 
+bool ant_websocket_server_ping(ant_value_t socket_obj);
+bool ant_websocket_server_idle_close(ant_t *js, ant_value_t socket_obj);
+
 void ant_websocket_server_open(ant_t *js, ant_value_t socket_obj);
 void ant_websocket_server_on_close(ant_t *js, ant_value_t socket_obj);
 void ant_websocket_server_on_read(ant_t *js, ant_value_t socket_obj, ant_conn_t *conn);

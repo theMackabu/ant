@@ -52,9 +52,6 @@ typedef struct sv_gf_poly sv_gf_poly_t;
 typedef struct sv_pf_poly sv_pf_poly_t;
 
 typedef struct server_runtime_s    server_runtime_t;
-typedef struct server_request_s    server_request_t;
-typedef struct server_conn_state_s server_conn_state_t;
-typedef struct server_sse_state_s  server_sse_state_t;
 typedef struct abort_timeout_entry abort_timeout_entry_t;
 typedef struct eventsource_state_s eventsource_state_t;
 typedef struct websocket_state_s   websocket_state_t;

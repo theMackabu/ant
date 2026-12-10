@@ -1023,6 +1023,26 @@ void ant_websocket_server_on_read(ant_t *js, ant_value_t socket_obj, ant_conn_t 
   ant_conn_consume(conn, ws->read_stopped ? len : used);
 }
 
+bool ant_websocket_server_ping(ant_value_t socket_obj) {
+  websocket_state_t *ws = websocket_data(socket_obj);
+  if (!ws || ws->ready_state != WS_OPEN) return false;
+  websocket_send_control(ws, ANT_WS_OPCODE_PING, NULL, 0);
+  return true;
+}
+
+bool ant_websocket_server_idle_close(ant_t *js, ant_value_t socket_obj) {
+  static const char reason[] = "No response from ping frame.";
+  websocket_state_t *ws = websocket_data(socket_obj);
+  if (!ws || ws->ready_state != WS_OPEN) return false;
+
+  ws->read_stopped = true;
+  websocket_server_close_with_code(ws, ws->server_conn, 1001, reason);
+  websocket_emit_simple(js, ws, WS_HANDLER_ERROR);
+  websocket_emit_close(js, ws, 1001, reason, false);
+
+  return true;
+}
+
 void ant_websocket_server_on_close(ant_t *js, ant_value_t socket_obj) {
   websocket_state_t *ws = websocket_data(socket_obj);
   if (!ws) return;

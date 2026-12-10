@@ -672,6 +672,7 @@ export function targets() {
     'test_return_for_await_close.cjs',
     'test_return_for_of_close.cjs',
     'test_rope_large_property_concat.cjs',
+    'test_server_context_shape.cjs',
     'test_server_graceful_stop.cjs',
     'test_server_request_limits.cjs',
     'test_set_prototype_non_extensible.cjs',

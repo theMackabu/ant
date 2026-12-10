@@ -169,7 +169,7 @@ static ant_value_t js_suppress_reporting(ant_params_t) {
 // Ant.serve(options)
 static ant_value_t js_serve(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "Ant.serve() requires 1 argument");
-  return server_start_from_export(js, args[0]);
+  return Ant_Server_StartFromExport(js, args[0]);
 }
 
 // Ant.stats()
