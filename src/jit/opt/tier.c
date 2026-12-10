@@ -234,7 +234,8 @@ static void opt_code_invalidate_dependent(void *code) {
 void opt_code_free(opt_code_t *code) {
   if (!code) return;
   for (uint32_t i = 0; i < code->watch_count; i++) ant_proto_watch_forget(code->watches[i], code);
-  if (code->array_sites) Ant_ArraySites_Forget(code->array_sites, code);
+  for (uint32_t i = 0; i < code->array_site_count; i++) Ant_ArraySite_Forget(code->array_sites, code->array_site_ids[i], code);
+  free(code->array_site_ids);
   free(code->watches);
   asm_executable_free(&code->executable);
   free(code->sites);
@@ -295,8 +296,11 @@ static const char *opt_hold_roots(ant_t *js, opt_code_t *code, const ir_graph_t 
       if (dependency.kind == OPT_DEPENDENCY_ARRAY_SITE) {
         uint32_t site = (uint32_t)dependency.a;
         if (js->array_sites.hints[site] != (uint8_t)(dependency.a >> 32)) return OPT_ARRAY_SITE_CHANGED;
+        if (!code->array_site_ids && !(code->array_site_ids = malloc(graph->dependencies.len * sizeof *code->array_site_ids)))
+          return OPT_OUT_OF_MEMORY;
         code->array_sites = &js->array_sites;
         if (!Ant_ArraySite_Depend(code->array_sites, site, code, opt_code_invalidate_dependent)) return OPT_OUT_OF_MEMORY;
+        code->array_site_ids[code->array_site_count++] = site;
         continue;
       }
       ant_proto_watch_t *watch = (ant_proto_watch_t *)(uintptr_t)dependency.a;

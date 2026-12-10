@@ -6,12 +6,10 @@
 static constexpr unsigned ANT_OBJECT_ARENA_COUNT = 4;
 static constexpr uint8_t ANT_OBJECT_ARENA_INDEX[ANT_INOBJ_MAX_SLOTS + 1] = {0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3};
 
-static_assert(
-  offsetof(ant_t, obj_wide_arena) == offsetof(ant_t, obj_arena) + sizeof(ant_fixed_arena_t) &&
-  offsetof(ant_t, obj_medium_arena) == offsetof(ant_t, obj_wide_arena) + sizeof(ant_fixed_arena_t) &&
-  offsetof(ant_t, obj_large_arena) == offsetof(ant_t, obj_medium_arena) + sizeof(ant_fixed_arena_t),
-  "object arenas are indexed from obj_arena"
-);
+static constexpr size_t ANT_OBJECT_ARENA_OFFSET[ANT_OBJECT_ARENA_COUNT] = {
+  offsetof(ant_t, obj_arena), offsetof(ant_t, obj_wide_arena),
+  offsetof(ant_t, obj_medium_arena), offsetof(ant_t, obj_large_arena),
+};
 
 static_assert(
   ANT_INOBJ_BASE_SLOTS == 4 && ANT_INOBJ_WIDE_SLOTS == 8 && ANT_INOBJ_MEDIUM_SLOTS == 12 && ANT_INOBJ_LARGE_SLOTS == 16,
@@ -19,7 +17,7 @@ static_assert(
 );
 
 static inline ant_fixed_arena_t *ant_object_arena_at(ant_t *js, unsigned index) {
-  return &js->obj_arena + index;
+  return (ant_fixed_arena_t *)((char *)js + ANT_OBJECT_ARENA_OFFSET[index]);
 }
 
 static inline ant_fixed_arena_t *ant_object_arena_for(ant_t *js, uint32_t inobj_limit) {

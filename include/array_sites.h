@@ -16,19 +16,23 @@ typedef void (*ant_array_site_invalidate_fn)(void *owner);
 typedef struct {
   void *owner;
   ant_array_site_invalidate_fn invalidate;
-  uint32_t site;
 } ant_array_site_dependent_t;
 
 typedef struct {
+  uint32_t count;
+  uint32_t cap;
+  ant_array_site_dependent_t items[];
+} ant_array_site_dependents_t;
+
+typedef struct {
   uint8_t *hints;
+  ant_array_site_dependents_t **dependents;
   uint32_t *free_ids;
-  ant_array_site_dependent_t *dependents;
   size_t cap;
+  size_t dependents_cap;
   size_t free_cap;
-  size_t dependent_cap;
   uint32_t count;
   uint32_t free_count;
-  uint32_t dependent_count;
 } ant_array_sites_t;
 
 static constexpr uint32_t ANT_ARRAY_SITE_NONE = UINT32_MAX;
@@ -53,5 +57,5 @@ void Ant_ArraySite_Release(ant_t *js, uint32_t site);
 void Ant_ArraySite_NoteGrowth(ant_t *js, const ant_object_t *obj, uint64_t needed);
 bool Ant_ArraySite_Depend(ant_array_sites_t *sites, uint32_t site, void *owner, ant_array_site_invalidate_fn invalidate);
 
-void Ant_ArraySites_Forget(ant_array_sites_t *sites, void *owner);
+void Ant_ArraySite_Forget(ant_array_sites_t *sites, uint32_t site, void *owner);
 void Ant_ArraySites_Destroy(ant_t *js);

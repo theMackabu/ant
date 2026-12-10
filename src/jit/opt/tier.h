@@ -136,6 +136,8 @@ typedef struct opt_code {
   ant_proto_watch_t **watches;
   uint32_t watch_count;
   ant_array_sites_t *array_sites;
+  uint32_t *array_site_ids;
+  uint32_t array_site_count;
   bool dropped;
   bool invalidated;
   bool closure_pinned;

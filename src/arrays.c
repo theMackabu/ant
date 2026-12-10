@@ -576,9 +576,16 @@ uint32_t Ant_ArraySite_Alloc(ant_t *js) {
 
   uint8_t *hints = vec_grow(sites->hints, &sites->cap, (size_t)sites->count + 1, sizeof(*hints), 256);
   if (!hints) return ANT_ARRAY_SITE_NONE;
-
   sites->hints = hints;
+
+  ant_array_site_dependents_t **dependents = vec_grow(
+    sites->dependents, &sites->dependents_cap, (size_t)sites->count + 1, sizeof(*dependents), 256
+  );
+  if (!dependents) return ANT_ARRAY_SITE_NONE;
+  sites->dependents = dependents;
+
   hints[sites->count] = ANT_ARRAY_SITE_WIDE;
+  dependents[sites->count] = NULL;
   return sites->count++;
 }
 
@@ -591,6 +598,8 @@ void Ant_ArraySite_Release(ant_t *js, uint32_t site) {
 
   sites->free_ids = ids;
   sites->hints[site] = ANT_ARRAY_SITE_WIDE;
+  free(sites->dependents[site]);
+  sites->dependents[site] = NULL;
   ids[sites->free_count++] = site;
 }
 
@@ -601,12 +610,11 @@ static void array_site_raise(ant_t *js, uint32_t site, uint64_t needed) {
   if (hint == sites->hints[site]) return;
   sites->hints[site] = hint;
 
-  for (uint32_t i = sites->dependent_count; i-- > 0;) {
-    ant_array_site_dependent_t dependent = sites->dependents[i];
-    if (dependent.site != site) continue;
-    sites->dependents[i] = sites->dependents[--sites->dependent_count];
-    dependent.invalidate(dependent.owner);
-  }
+  ant_array_site_dependents_t *list = sites->dependents[site];
+  sites->dependents[site] = NULL;
+  if (!list) return;
+  for (uint32_t i = 0; i < list->count; i++) list->items[i].invalidate(list->items[i].owner);
+  free(list);
 }
 
 void Ant_ArraySite_NoteGrowth(ant_t *js, const ant_object_t *obj, uint64_t needed) {
@@ -619,24 +627,32 @@ void Ant_ArraySite_NoteGrowth(ant_t *js, const ant_object_t *obj, uint64_t neede
 }
 
 bool Ant_ArraySite_Depend(ant_array_sites_t *sites, uint32_t site, void *owner, ant_array_site_invalidate_fn invalidate) {
-  ant_array_site_dependent_t *dependents = vec_grow(
-    sites->dependents, &sites->dependent_cap,
-    (size_t)sites->dependent_count + 1, sizeof(*dependents), 16
-  );
-
-  if (!dependents) return false;
-  sites->dependents = dependents;
-  dependents[sites->dependent_count++] = (ant_array_site_dependent_t){.owner = owner, .invalidate = invalidate, .site = site};
-
+  ant_array_site_dependents_t *list = sites->dependents[site];
+  uint32_t count = list ? list->count : 0;
+  if (!list || count == list->cap) {
+    uint32_t cap = list ? list->cap * 2 : 2;
+    ant_array_site_dependents_t *grown = realloc(list, sizeof(*grown) + (size_t)cap * sizeof(grown->items[0]));
+    if (!grown) return false;
+    grown->count = count;
+    grown->cap = cap;
+    sites->dependents[site] = list = grown;
+  }
+  list->items[list->count++] = (ant_array_site_dependent_t){.owner = owner, .invalidate = invalidate};
   return true;
 }
 
-void Ant_ArraySites_Forget(ant_array_sites_t *sites, void *owner) {
-  for (uint32_t i = sites->dependent_count; i-- > 0;)
-    if (sites->dependents[i].owner == owner) sites->dependents[i] = sites->dependents[--sites->dependent_count];
+void Ant_ArraySite_Forget(ant_array_sites_t *sites, uint32_t site, void *owner) {
+  ant_array_site_dependents_t *list = site < sites->count ? sites->dependents[site] : NULL;
+  if (!list) return;
+  for (uint32_t i = 0; i < list->count; i++) {
+    if (list->items[i].owner != owner) continue;
+    list->items[i] = list->items[--list->count];
+    return;
+  }
 }
 
 void Ant_ArraySites_Destroy(ant_t *js) {
+  for (uint32_t i = 0; i < js->array_sites.count; i++) free(js->array_sites.dependents[i]);
   free(js->array_sites.hints);
   free(js->array_sites.free_ids);
   free(js->array_sites.dependents);
@@ -743,6 +759,7 @@ ant_value_t Ant_Array_CreateUninitAtSite(ant_t *js, uint32_t count, uint32_t sit
   ant_object_t *cell = Ant_Array_AllocCell(js, js->sym.array_proto, Ant_ArraySite_CellSlots(capacity));
   ant_value_t arr = array_init_storage(js, cell, capacity, count);
   if (is_err(arr)) return arr;
+  if (!cell->flags.fast_array || !cell->u.array.data || cell->u.array.cap < count) return js_mkerr(js, "oom");
 
   cell->u.array.len = count;
   cell->flags.may_have_dense_elements = count > 0;
