@@ -24,6 +24,7 @@ libant_tests = [
   'gc-parallel-stack',
   'gc-survivor-reuse',
   'array-site-generation',
+  'gc-mixed-arena-room',
   'gc-fused-call-entry',
   'gc-untrusted-string-words',
   'gc-pin-permanent-oom',

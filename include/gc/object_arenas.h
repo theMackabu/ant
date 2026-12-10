@@ -24,6 +24,12 @@ static inline ant_fixed_arena_t *ant_object_arena_for(ant_t *js, uint32_t inobj_
   return ant_object_arena_at(js, ANT_OBJECT_ARENA_INDEX[inobj_limit]);
 }
 
+static inline size_t ant_object_arena_live(const ant_t *js, const ant_fixed_arena_t *a) {
+  if (a != &js->obj_arena) return a->live_count;
+  size_t sized = js->obj_wide_arena.live_count + js->obj_medium_arena.live_count + js->obj_large_arena.live_count;
+  return a->live_count > sized ? a->live_count - sized : 0;
+}
+
 static inline ant_object_t *ant_object_cell_alloc(ant_t *js, uint32_t inobj_limit) {
   ant_fixed_arena_t *a = ant_object_arena_for(js, inobj_limit);
   if (a->run_cursor == a->run_end && !Ant_Arena_RefillObjectRun(a)) return NULL;

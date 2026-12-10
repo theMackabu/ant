@@ -26,7 +26,7 @@ typedef struct {
 
 typedef struct {
   ant_array_site_dependents_t *dependents;
-  uint16_t generation;
+  uint32_t generation;
   uint8_t hint;
 } ant_array_site_t;
 
@@ -44,8 +44,9 @@ static constexpr uint32_t ANT_ARRAY_SITE_SLOT = 3;
 static constexpr ant_value_t ANT_ARRAY_SITE_LINK = ANT_SENTINEL_TAG | (UINT64_C(1) << 46);
 static constexpr uint32_t ANT_ARRAY_SITE_CAPACITY[] = { 4, 8, 12, 16 };
 
-static constexpr uint32_t ANT_ARRAY_SITE_GENERATION_MASK = (1u << 14) - 1;
-static constexpr unsigned ANT_ARRAY_SITE_GENERATION_SHIFT = 32;
+static constexpr uint32_t ANT_ARRAY_SITE_ID_MASK = (1u << 24) - 1;
+static constexpr uint32_t ANT_ARRAY_SITE_GENERATION_MASK = (1u << 22) - 1;
+static constexpr unsigned ANT_ARRAY_SITE_GENERATION_SHIFT = 24;
 
 static_assert(
   ((ant_value_t)ANT_ARRAY_SITE_GENERATION_MASK << ANT_ARRAY_SITE_GENERATION_SHIFT & ANT_ARRAY_SITE_LINK) == 0,

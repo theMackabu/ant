@@ -572,7 +572,7 @@ static_assert(ANT_ARRAY_SITE_SLOT == ANT_INOBJ_BASE_SLOTS - 1, "the site link li
 uint32_t Ant_ArraySite_Alloc(ant_t *js) {
   ant_array_sites_t *sites = &js->array_sites;
   if (sites->free_count) return sites->free_ids[--sites->free_count];
-  if (sites->count == ANT_ARRAY_SITE_NONE) return ANT_ARRAY_SITE_NONE;
+  if (sites->count > ANT_ARRAY_SITE_ID_MASK) return ANT_ARRAY_SITE_NONE;
 
   ant_array_site_t *entries = vec_grow(sites->entries, &sites->cap, (size_t)sites->count + 1, sizeof(*entries), 256);
   if (!entries) return ANT_ARRAY_SITE_NONE;
@@ -593,7 +593,7 @@ void Ant_ArraySite_Release(ant_t *js, uint32_t site) {
   free(entry->dependents);
   *entry = (ant_array_site_t){
     .hint = ANT_ARRAY_SITE_WIDE,
-    .generation = (uint16_t)((entry->generation + 1) & ANT_ARRAY_SITE_GENERATION_MASK),
+    .generation = (entry->generation + 1) & ANT_ARRAY_SITE_GENERATION_MASK,
   };
   ids[sites->free_count++] = site;
 }
@@ -617,9 +617,9 @@ void Ant_ArraySite_NoteGrowth(ant_t *js, const ant_object_t *obj, uint64_t neede
   if (obj->prop_count > ANT_ARRAY_SITE_SLOT) return;
   ant_value_t link = obj->inobj[ANT_ARRAY_SITE_SLOT];
 
-  uint32_t site = (uint32_t)link;
+  uint32_t site = (uint32_t)link & ANT_ARRAY_SITE_ID_MASK;
   uint32_t generation = (uint32_t)(link >> ANT_ARRAY_SITE_GENERATION_SHIFT) & ANT_ARRAY_SITE_GENERATION_MASK;
-  ant_value_t marker = link & ~((ant_value_t)ANT_ARRAY_SITE_GENERATION_MASK << ANT_ARRAY_SITE_GENERATION_SHIFT | UINT32_MAX);
+  ant_value_t marker = link & ~((ant_value_t)ANT_ARRAY_SITE_GENERATION_MASK << ANT_ARRAY_SITE_GENERATION_SHIFT | ANT_ARRAY_SITE_ID_MASK);
   if (marker != ANT_ARRAY_SITE_LINK || site >= js->array_sites.count) return;
   if (js->array_sites.entries[site].generation != generation) return;
   array_site_raise(js, site, needed);

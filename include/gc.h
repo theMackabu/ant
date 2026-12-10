@@ -49,7 +49,7 @@ void gc_pressure(ant_t *js);
 bool gc_alloc_due(ant_t *js);
 bool gc_idle_wanted(ant_t *js);
 bool gc_reclaim(ant_t *js);
-bool gc_arena_has_room(const struct ant_fixed_arena *arena);
+bool gc_arena_has_room(const struct ant_fixed_arena *arena, size_t live);
 bool gc_reclaim_arena(ant_t *js, const struct ant_fixed_arena *arena);
 
 size_t gc_alloc_marker(ant_t *js);
