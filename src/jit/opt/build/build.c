@@ -4711,10 +4711,8 @@ static opt_array_site_t opt_array_site(opt_builder_t *b, uint32_t site, uint32_t
   uint8_t seen = b->js->array_sites.hints[site], hint = seen;
   while (hint < ANT_ARRAY_SITE_EXTERNAL && ANT_ARRAY_SITE_CAPACITY[hint] < count) hint++;
   bool linked = Ant_ArraySite_Tracked(hint);
-  if (linked) {
-    ir_depend_on(b->graph, (opt_dependency_t){.kind = OPT_DEPENDENCY_ARRAY_SITE, .a = (uint64_t)seen << 32 | site});
-    opt_emit_checked(b, ir_op(IR_OP_ASSUME_VALID), NULL, 0, OPT_REPR_NONE);
-  }
+  if (linked) ir_depend_on(b->graph, (opt_dependency_t){.kind = OPT_DEPENDENCY_ARRAY_SITE, .a = (uint64_t)seen << 32 | site});
+  if (hint < ANT_ARRAY_SITE_LARGE) opt_emit_checked(b, ir_op(IR_OP_ASSUME_VALID), NULL, 0, OPT_REPR_NONE);
   return (opt_array_site_t){.site = site, .reserve = ANT_ARRAY_SITE_CAPACITY[hint], .linked = linked};
 }
 

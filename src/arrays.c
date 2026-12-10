@@ -709,7 +709,7 @@ ant_value_t Ant_Array_CreateAtSite(ant_t *js, const ant_value_t *elements, uint3
         js, Ant_Array_AllocCell(js, js->sym.array_proto, Ant_ArraySite_CellSlots(capacity)),
         capacity, count), elements, count);
 
-  if (!is_err(arr) && hint < ANT_ARRAY_SITE_EXTERNAL) ((ant_object_t *)vptr(arr))->inobj[ANT_ARRAY_SITE_SLOT] = Ant_ArraySite_Link(site);
+  if (!is_err(arr) && Ant_ArraySite_Tracked(hint)) ((ant_object_t *)vptr(arr))->inobj[ANT_ARRAY_SITE_SLOT] = Ant_ArraySite_Link(site);
   return arr;
 }
 
@@ -746,7 +746,7 @@ ant_value_t Ant_Array_CreateUninitAtSite(ant_t *js, uint32_t count, uint32_t sit
 
   cell->u.array.len = count;
   cell->flags.may_have_dense_elements = count > 0;
-  if (hint < ANT_ARRAY_SITE_EXTERNAL) cell->inobj[ANT_ARRAY_SITE_SLOT] = Ant_ArraySite_Link(site);
+  if (Ant_ArraySite_Tracked(hint)) cell->inobj[ANT_ARRAY_SITE_SLOT] = Ant_ArraySite_Link(site);
   *out_data = cell->u.array.data;
   return arr;
 }

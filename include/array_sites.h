@@ -41,7 +41,7 @@ static inline ant_value_t Ant_ArraySite_Link(uint32_t site) {
 }
 
 static inline bool Ant_ArraySite_Tracked(uint8_t hint) {
-  return hint < ANT_ARRAY_SITE_LARGE;
+  return hint < ANT_ARRAY_SITE_EXTERNAL;
 }
 
 static inline uint32_t Ant_ArraySite_CellSlots(uint32_t capacity) {
