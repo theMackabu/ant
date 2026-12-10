@@ -65,7 +65,7 @@ static ant_value_t v8_get_heap_space_statistics(ant_params_t) {
   js_set(js, nursery, "physical_space_size",   Ant_Value_FromNumber((double)arena_committed / 2));
 
   ant_value_t oldspace = Ant_Object_Create(js);
-  size_t old_live = js->old_live_count * js->obj_arena.elem_size;
+  size_t old_live = js->old_object_bytes;
   double old_size = (double)(arena_committed / 2 > old_live ? arena_committed / 2 - old_live : 0);
   
   js_set(js, oldspace, "space_name",           js_mkstr(js, "old_space", 9));

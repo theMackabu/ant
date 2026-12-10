@@ -4708,7 +4708,7 @@ static ir_node_id_t opt_emit_array(opt_builder_t *b, const ir_node_id_t *element
 
 static opt_array_site_t opt_array_site(opt_builder_t *b, uint32_t site, uint32_t count) {
   if (site >= b->js->array_sites.count) return (opt_array_site_t){.site = ANT_ARRAY_SITE_NONE};
-  uint8_t seen = b->js->array_sites.hints[site], hint = seen;
+  uint8_t seen = b->js->array_sites.entries[site].hint, hint = seen;
   while (hint < ANT_ARRAY_SITE_EXTERNAL && ANT_ARRAY_SITE_CAPACITY[hint] < count) hint++;
   bool linked = Ant_ArraySite_Tracked(hint);
   if (linked) ir_depend_on(b->graph, (opt_dependency_t){.kind = OPT_DEPENDENCY_ARRAY_SITE, .a = (uint64_t)seen << 32 | site});

@@ -2881,7 +2881,7 @@ static void opt_cg_allocate_array(opt_cg_t *cg, ir_node_id_t node) {
   };
   uint64_t words[OPT_OBJECT_IMAGE_WORDS];
   uint32_t word_count = opt_cg_object_image(words, &image, ANT_INOBJ_BASE_SLOTS);
-  if (op->allocate_array.linked) words[sizeof image / 8 + ANT_ARRAY_SITE_SLOT] = Ant_ArraySite_Link(site);
+  if (op->allocate_array.linked) words[sizeof image / 8 + ANT_ARRAY_SITE_SLOT] = Ant_ArraySite_Link(&cg->js->array_sites, site);
   bool stored[OPT_OBJECT_IMAGE_WORDS] = {0};
   stored[offsetof(ant_object_t, shape) / 8] = true;
   stored[offsetof(ant_object_t, u.array.data) / 8] = true;

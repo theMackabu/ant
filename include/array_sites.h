@@ -25,11 +25,15 @@ typedef struct {
 } ant_array_site_dependents_t;
 
 typedef struct {
-  uint8_t *hints;
-  ant_array_site_dependents_t **dependents;
+  ant_array_site_dependents_t *dependents;
+  uint16_t generation;
+  uint8_t hint;
+} ant_array_site_t;
+
+typedef struct {
+  ant_array_site_t *entries;
   uint32_t *free_ids;
   size_t cap;
-  size_t dependents_cap;
   size_t free_cap;
   uint32_t count;
   uint32_t free_count;
@@ -40,8 +44,16 @@ static constexpr uint32_t ANT_ARRAY_SITE_SLOT = 3;
 static constexpr ant_value_t ANT_ARRAY_SITE_LINK = ANT_SENTINEL_TAG | (UINT64_C(1) << 46);
 static constexpr uint32_t ANT_ARRAY_SITE_CAPACITY[] = { 4, 8, 12, 16 };
 
-static inline ant_value_t Ant_ArraySite_Link(uint32_t site) {
-  return ANT_ARRAY_SITE_LINK | site;
+static constexpr uint32_t ANT_ARRAY_SITE_GENERATION_MASK = (1u << 14) - 1;
+static constexpr unsigned ANT_ARRAY_SITE_GENERATION_SHIFT = 32;
+
+static_assert(
+  ((ant_value_t)ANT_ARRAY_SITE_GENERATION_MASK << ANT_ARRAY_SITE_GENERATION_SHIFT & ANT_ARRAY_SITE_LINK) == 0,
+  "site generations fit below the link marker bit"
+);
+
+static inline ant_value_t Ant_ArraySite_Link(const ant_array_sites_t *sites, uint32_t site) {
+  return ANT_ARRAY_SITE_LINK | ((ant_value_t)sites->entries[site].generation << ANT_ARRAY_SITE_GENERATION_SHIFT) | site;
 }
 
 static inline bool Ant_ArraySite_Tracked(uint8_t hint) {

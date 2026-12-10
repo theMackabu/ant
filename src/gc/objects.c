@@ -1850,9 +1850,22 @@ static void object_heap_begin(ant_t *js, bool major) {
   }
 }
 
+#ifdef ANT_GC_VERIFY
+static bool object_owns_release_state(const ant_object_t *obj) {
+  return
+    obj->finalizer || obj->native_tag || obj->extra_slots || obj->overflow_prop || ant_object_promise_state(obj) ||
+    (obj->shape && !Ant_Shape_IsRegistered(obj->shape)) ||
+    (obj->type_tag == kTypeArray && obj->u.array.data && !Ant_Array_HasInlineElements(obj));
+}
+#endif
+
 static void poison_dead_cells(const ant_fixed_arena_t *a, ant_object_chunk_t *chunk, uint32_t w, uint64_t dead) {
 #ifdef ANT_GC_VERIFY
-  for (; dead; dead &= dead - 1) GC_VERIFY_POISON_OBJECT(object_cell_ptr(a, chunk, w * 64 + (uint32_t)__builtin_ctzll(dead)));
+  for (; dead; dead &= dead - 1) {
+    ant_object_t *obj = object_cell_ptr(a, chunk, w * 64 + (uint32_t)__builtin_ctzll(dead));
+    Ant_Assert(!object_owns_release_state(obj), "a dead object owns release state but has no release bit");
+    GC_VERIFY_POISON_OBJECT(obj);
+  }
 #else
   (void)a; (void)chunk; (void)w; (void)dead;
 #endif

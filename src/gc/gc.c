@@ -613,11 +613,19 @@ bool gc_alloc_due(ant_t *js) {
   return js->obj_arena.live_count >= js->gc.alloc_limit;
 }
 
-__attribute__((noinline)) bool gc_reclaim_arena(ant_t *js, const ant_fixed_arena_t *arena) {
+__attribute__((noinline)) bool gc_reclaim(ant_t *js) {
   if (sv_debug_unlikely(SV_DEBUG_GC_DISABLE) || js->gc_running) return false;
   gc_run_complete(js);
+  return true;
+}
+
+bool gc_arena_has_room(const ant_fixed_arena_t *arena) {
   size_t capacity = arena->limit / arena->elem_size;
   return arena->live_count + capacity / GC_RECLAIM_MIN_FREE_DIVISOR < capacity;
+}
+
+bool gc_reclaim_arena(ant_t *js, const ant_fixed_arena_t *arena) {
+  return gc_reclaim(js) && gc_arena_has_room(arena);
 }
 
 void gc_alloc_check(ant_t *js) {

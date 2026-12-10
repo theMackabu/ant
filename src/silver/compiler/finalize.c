@@ -93,6 +93,7 @@ void sv_func_init_obj_sites(const sv_compiler_t *c, sv_func_t *func) {
   if (!func || c->alloc_failed || count + arrays == 0) return;
 
   func->obj_sites = sv_code_bump(c->js, (size_t)count * sizeof(sv_obj_site_cache_t) + (size_t)arrays * sizeof(uint32_t));
+  if (!func->obj_sites) return;
   memset(func->obj_sites, 0, (size_t)count * sizeof(sv_obj_site_cache_t));
   func->obj_site_count = count;
   for (uint32_t i = 0; i < count; i++) func->obj_sites[i].bc_off = c->object_sites[i];

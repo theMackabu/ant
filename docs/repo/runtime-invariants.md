@@ -303,11 +303,13 @@ of the cell reads the link and raises the hint, so never read named slot 3 of
 an array past `prop_count`, and set it back to `undefined` through the normal
 property paths before it becomes a property. The element count at creation
 also raises the hint to the smallest class that fits. Optimized code reads a
-hint at compile time; for the wide and medium hints it registers on the site,
-stores the link and is invalidated when the hint rises, while large and
-external allocations are final and carry neither.
-Site ids are released with their function and reused, so a stale link can only
-raise another site's hint.
+hint at compile time. For the wide, medium and large hints it stores the link
+and registers on the site, so a rise invalidates the code; the wide and medium
+hints also emit a patchable check that stops a running loop. External
+allocations carry neither.
+Site ids are released with their function and reused. Releasing a site bumps
+its generation, which the link carries, so a link from a released site is
+ignored instead of training the site that reuses the id.
 
 ## Parallel Marking
 

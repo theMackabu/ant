@@ -316,7 +316,10 @@ static __attribute__((noinline)) ant_object_t *object_cell_take_collecting(
   ant_shape_retain(shape);
   gc_alloc_check(js);
   ant_object_t *obj = object_cell_take(js, cell_slots, inobj_limit);
-  if (!obj && gc_reclaim_arena(js, ant_object_arena_for(js, inobj_limit))) obj = ant_object_cell_alloc(js, inobj_limit);
+  if (!obj && gc_reclaim(js) && (
+    gc_arena_has_room(ant_object_arena_for(js, cell_slots)) ||
+    gc_arena_has_room(ant_object_arena_for(js, inobj_limit))
+  )) obj = object_cell_take(js, cell_slots, inobj_limit);
   Ant_Shape_Share(shape);
   ant_shape_release(shape);
   return obj;

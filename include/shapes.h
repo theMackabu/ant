@@ -120,8 +120,12 @@ void ant_shape_mark_jit_snapshot(ant_shape_t *shape);
 void ant_shape_mark_superseded(ant_shape_t *shape);
 void ant_shape_share_slow(ant_shape_t *shape);
 
+static inline bool Ant_Shape_IsRegistered(const ant_shape_t *shape) {
+  return *(const bool *)((const char *)shape + ANT_SHAPE_SHARED_OFFSET);
+}
+
 static inline void Ant_Shape_Share(ant_shape_t *shape) {
-  if (!*(const bool *)((const char *)shape + ANT_SHAPE_SHARED_OFFSET)) ant_shape_share_slow(shape);
+  if (!Ant_Shape_IsRegistered(shape)) ant_shape_share_slow(shape);
 }
 
 int32_t ant_shape_lookup_interned(const ant_shape_t *shape, const char *interned);

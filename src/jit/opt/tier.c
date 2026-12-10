@@ -295,7 +295,7 @@ static const char *opt_hold_roots(ant_t *js, opt_code_t *code, const ir_graph_t 
       opt_dependency_t dependency = graph->dependencies.items[i];
       if (dependency.kind == OPT_DEPENDENCY_ARRAY_SITE) {
         uint32_t site = (uint32_t)dependency.a;
-        if (js->array_sites.hints[site] != (uint8_t)(dependency.a >> 32)) return OPT_ARRAY_SITE_CHANGED;
+        if (js->array_sites.entries[site].hint != (uint8_t)(dependency.a >> 32)) return OPT_ARRAY_SITE_CHANGED;
         if (!code->array_site_ids && !(code->array_site_ids = malloc(graph->dependencies.len * sizeof *code->array_site_ids)))
           return OPT_OUT_OF_MEMORY;
         code->array_sites = &js->array_sites;
