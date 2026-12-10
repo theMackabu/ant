@@ -422,13 +422,13 @@ void mir_emit_bailout_check(MIR_context_t ctx, MIR_item_t fn,
 void mir_emit_self_binding_guard(
     MIR_context_t ctx, MIR_item_t fn,
     MIR_reg_t value, MIR_reg_t closure,
-    MIR_reg_t tag_tmp, MIR_reg_t expected_tmp,
+    MIR_reg_t expected_tmp,
     int bc_off, int pre_op_sp,
     const jit_bailout_emit_t *bail);
 void mir_emit_self_binding_guard_value_kept(
     MIR_context_t ctx, MIR_item_t fn,
     MIR_reg_t value, MIR_reg_t closure,
-    MIR_reg_t tag_tmp, MIR_reg_t expected_tmp,
+    MIR_reg_t expected_tmp,
     int bc_off, int op_sz, int pre_op_sp,
     const jit_bailout_emit_t *bail);
 void mir_load_imm(MIR_context_t ctx, MIR_item_t fn,

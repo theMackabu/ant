@@ -151,7 +151,7 @@ void jit_emit_bindings(jit_compile_t *c) {
       if (guarded_self_upval) {
         c->vs.known_func[c->vs.sp - 1] = c->func;
         mir_emit_self_binding_guard(
-            c->ctx, c->jit_func, dst, c->r_closure, c->r_tmp, c->r_tmp2,
+            c->ctx, c->jit_func, dst, c->r_closure, c->r_tmp2,
             c->bc_off, pre_op_sp, &c->bailout_ctx);
       } else if (jit_upvalue_is_builder_target(c->func, idx)) {
         MIR_label_t sbr_done = mir_emit_string_builder_read_open(
@@ -295,7 +295,7 @@ void jit_emit_bindings(jit_compile_t *c) {
       if (known_self_global) {
         c->vs.known_func[c->vs.sp - 1] = c->func;
         mir_emit_self_binding_guard_value_kept(
-            c->ctx, c->jit_func, dst, c->r_closure, c->r_tmp, c->r_tmp2,
+            c->ctx, c->jit_func, dst, c->r_closure, c->r_tmp2,
             c->bc_off, c->sz, pre_op_sp, &c->bailout_ctx);
       }
       break;
