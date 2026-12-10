@@ -108,17 +108,17 @@ function main() {
     console.log('No changed files detected.');
     console.log('');
     console.log('Recommended validation:');
-    console.log('- maid knowledge');
+    console.log('- ant run knowledge');
     return;
   }
 
   if (isDocsOnly(changedFiles)) {
-    addRecommendation(recommendations, 'maid knowledge', 'docs-only change set');
+    addRecommendation(recommendations, 'ant run knowledge', 'docs-only change set');
   }
 
   for (const filePath of changedFiles) {
     if (filePath === 'AGENTS.md' || filePath === 'ARCHITECTURE.md' || filePath.startsWith('docs/repo/')) {
-      addRecommendation(recommendations, 'maid knowledge', 'repo knowledge docs changed');
+      addRecommendation(recommendations, 'ant run knowledge', 'repo knowledge docs changed');
     }
 
     if (
@@ -169,7 +169,7 @@ function main() {
     }
 
     if (filePath.startsWith('.github/agents/')) {
-      addRecommendation(recommendations, 'maid knowledge', 'tooling change touched the repo harness');
+      addRecommendation(recommendations, 'ant run knowledge', 'tooling change touched the repo harness');
     }
 
     if (filePath.startsWith('packages/wasm/')) {
