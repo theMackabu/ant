@@ -309,7 +309,9 @@ hints also emit a patchable check that stops a running loop. External
 allocations carry neither.
 Site ids are released with their function and reused. Releasing a site bumps
 its generation, which the link carries, so a link from a released site is
-ignored instead of training the site that reuses the id.
+ignored instead of training the site that reuses the id. An id whose
+generation reaches the link's limit is retired instead of reused, so
+generations never wrap.
 
 ## Parallel Marking
 

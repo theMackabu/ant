@@ -585,16 +585,14 @@ void Ant_ArraySite_Release(ant_t *js, uint32_t site) {
   ant_array_sites_t *sites = &js->array_sites;
   if (site >= sites->count) return;
 
-  uint32_t *ids = vec_grow(sites->free_ids, &sites->free_cap, (size_t)sites->free_count + 1, sizeof(*ids), 64);
-  if (!ids) return;
-
-  sites->free_ids = ids;
   ant_array_site_t *entry = &sites->entries[site];
   free(entry->dependents);
-  *entry = (ant_array_site_t){
-    .hint = ANT_ARRAY_SITE_WIDE,
-    .generation = (entry->generation + 1) & ANT_ARRAY_SITE_GENERATION_MASK,
-  };
+  *entry = (ant_array_site_t){.hint = ANT_ARRAY_SITE_WIDE, .generation = entry->generation + 1};
+  if (entry->generation > ANT_ARRAY_SITE_GENERATION_MASK) return;
+
+  uint32_t *ids = vec_grow(sites->free_ids, &sites->free_cap, (size_t)sites->free_count + 1, sizeof(*ids), 64);
+  if (!ids) return;
+  sites->free_ids = ids;
   ids[sites->free_count++] = site;
 }
 
