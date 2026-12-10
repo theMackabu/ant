@@ -1,13 +1,14 @@
 diff --git a/src/boringssl/engine.c b/src/boringssl/engine.c
-index da90ea2..051422b 100644
+index c432260..cdb56fb 100644
 --- a/src/boringssl/engine.c
 +++ b/src/boringssl/engine.c
-@@ -28,11 +28,31 @@
+@@ -28,12 +28,32 @@
  #include <openssl/x509.h>
  #include <openssl/ssl.h>
  #include <openssl/crypto.h>
 +#include <openssl/sha.h>
  
+ #include "ca_dir.h"
  #include "keys.h"
  
 +#include <uv.h>
@@ -34,7 +35,7 @@ index da90ea2..051422b 100644
  #endif
  
  struct openssl_ctx {
-@@ -53,6 +73,8 @@ struct openssl_ctx {
+@@ -54,6 +74,8 @@ struct openssl_ctx {
      // require_fips() was applied. Makes require_fips() idempotent and avoids re-applying the
      // compliance policy, which also resets the min/max protocol versions (see require_fips())
      bool fips_policy;
@@ -43,7 +44,7 @@ index da90ea2..051422b 100644
  };
  
  struct openssl_engine {
-@@ -360,40 +382,159 @@ static const char* name_str(const X509_NAME* n) {
+@@ -381,40 +403,159 @@ static const char* name_str(const X509_NAME* n) {
  }
  
  #if __APPLE__
@@ -216,7 +217,7 @@ index da90ea2..051422b 100644
  static int set_ca_bundle(tls_context* tls, const char* ca, size_t ca_len) {
      struct openssl_ctx* c = (struct openssl_ctx*)tls;
      SSL_CTX* ctx = c->ctx;
-@@ -411,6 +552,7 @@ static int set_ca_bundle(tls_context* tls, const char* ca, size_t ca_len) {
+@@ -432,6 +573,7 @@ static int set_ca_bundle(tls_context* tls, const char* ca, size_t ca_len) {
      // may be called more than once on the same context
      X509_STORE_free(c->ca_store);
      c->ca_store = NULL;
@@ -224,9 +225,9 @@ index da90ea2..051422b 100644
  
      SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
      if (custom) {
-@@ -428,12 +570,66 @@ static int set_ca_bundle(tls_context* tls, const char* ca, size_t ca_len) {
-         // use native Apple trust verification
-         SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, apple_ca_verify);
+@@ -457,12 +599,66 @@ static int set_ca_bundle(tls_context* tls, const char* ca, size_t ca_len) {
+         // still name extra CAs through them, as they did before the system store was added.
+         SSL_CTX_set_default_verify_paths(ctx);
  #else
 -        SSL_CTX_set_default_verify_paths(ctx);
  #endif
@@ -292,7 +293,7 @@ index da90ea2..051422b 100644
  static void init_ssl_context(struct openssl_ctx* c) {
      // a single SSL_CTX serves both roles; the role is fixed per-SSL with
      // SSL_set_connect_state()/SSL_set_accept_state()
-@@ -454,6 +650,7 @@ static void init_ssl_context(struct openssl_ctx* c) {
+@@ -483,6 +679,7 @@ static void init_ssl_context(struct openssl_ctx* c) {
      // TLS_method() enables the server session cache, but tlsuv implements no
      // session resumption - don't grow a cache nothing reads.
      SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_OFF);
@@ -300,7 +301,7 @@ index da90ea2..051422b 100644
  
      set_ca_bundle((tls_context*)c, NULL, 0);
      SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
-@@ -641,8 +838,6 @@ tlsuv_engine_t new_boringssl_engine(tls_context* ctx, const char* host) {
+@@ -670,8 +867,6 @@ tlsuv_engine_t new_boringssl_engine(tls_context* ctx, const char* host) {
  
      engine->ssl = SSL_new(context->ctx);
  
@@ -309,7 +310,7 @@ index da90ea2..051422b 100644
      // unlike OpenSSL's SSL_set1_host(), BoringSSL's does not auto-detect an
      // IP-address-literal host and match it against iPAddress SANs - it only
      // ever checks dNSName SANs. Detect IP literals and use the IP-specific
-@@ -655,6 +850,7 @@ tlsuv_engine_t new_boringssl_engine(tls_context* ctx, const char* host) {
+@@ -684,6 +879,7 @@ tlsuv_engine_t new_boringssl_engine(tls_context* ctx, const char* host) {
              ASN1_OCTET_STRING_free(host_ip);
              X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(engine->ssl), host);
          } else {
@@ -317,7 +318,7 @@ index da90ea2..051422b 100644
              SSL_set1_host(engine->ssl, host);
          }
      }
-@@ -663,6 +859,12 @@ tlsuv_engine_t new_boringssl_engine(tls_context* ctx, const char* host) {
+@@ -692,6 +888,12 @@ tlsuv_engine_t new_boringssl_engine(tls_context* ctx, const char* host) {
  
      SSL_set_app_data(engine->ssl, engine);
  
@@ -330,7 +331,7 @@ index da90ea2..051422b 100644
      if (context->pkey != NULL) {
          if (tls_set_cert_internal(engine->ssl, context->store, context->pkey) != 0) {
              UM_LOG(ERR, "failed to set cert/key pair");
-@@ -1329,7 +1531,7 @@ tls_read(tlsuv_engine_t self, char* out, size_t* out_bytes, size_t maxout) {
+@@ -1358,7 +1560,7 @@ tls_read(tlsuv_engine_t self, char* out, size_t* out_bytes, size_t maxout) {
  
      *out_bytes = 0;
  

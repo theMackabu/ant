@@ -1,8 +1,9 @@
 diff --git a/include/tlsuv/http.h b/include/tlsuv/http.h
+index ec73710..5ed2be9 100644
 --- a/include/tlsuv/http.h
 +++ b/include/tlsuv/http.h
-@@ -124,6 +124,7 @@
-     char *cancel_status;
+@@ -131,6 +131,7 @@ struct tlsuv_http_req_s {
+     long timeout;
  
      bool req_chunked;
 +    bool req_body_done;
@@ -10,29 +11,31 @@ diff --git a/include/tlsuv/http.h b/include/tlsuv/http.h
      size_t body_sent_size;
      void *req_body;
 diff --git a/src/http.c b/src/http.c
+index 3260d42..f1cf32d 100644
 --- a/src/http.c
 +++ b/src/http.c
-@@ -55,6 +55,7 @@
+@@ -55,6 +55,8 @@ static void tr_read_cb(uv_stream_t *s, ssize_t nread, const uv_buf_t *buf);
  static void tr_alloc_cb(uv_handle_t *s, size_t suggested_size, uv_buf_t *buf);
  
  static void fail_active_request(tlsuv_http_t *c, int code, const char *msg);
 +static bool req_body_pending(const tlsuv_http_req_t *req);
- static void clear_req_body(tlsuv_http_req_t *req, int code);
- static void finalize_canceled_request(tlsuv_http_t *c, tlsuv_http_req_t *req);
++static void clear_req_body(tlsuv_http_req_t *req, int code);
  
-@@ -169,9 +170,10 @@
-             keepalive = false;
-             finalize_canceled_request(c, ar);
-         } else if (ar->state == completed) {
--            keepalive = c->keepalive && ar->keepalive;
-+            keepalive = c->keepalive && ar->keepalive && !req_body_pending(ar);
+ #define close_connection(c) close_connection1(c, __FUNCTION__, __LINE__)
+ static void close_connection1(tlsuv_http_t *c, const char *src_fn, int src_line);
+@@ -173,9 +175,10 @@ static void clt_read_cb(tlsuv_http_t *c, ssize_t nread, const uv_buf_t *buf) {
+             if (!parsed) {
+                 CLT_LOG(WARN, "unexpected data after the response to request[%s %s]", ar->method, ar->path);
+             }
+-            keepalive = parsed && c->keepalive && ar->keepalive;
++            keepalive = parsed && c->keepalive && ar->keepalive && !req_body_pending(ar);
              stop_req_timer(c);
              c->active = NULL;
 +            clear_req_body(ar, UV_ECANCELED);
              http_req_free(ar);
              tlsuv__free(ar);
-         }
-@@ -179,6 +181,7 @@
+         } else if (!parsed) {
+@@ -188,6 +191,7 @@ static void clt_read_cb(tlsuv_http_t *c, ssize_t nread, const uv_buf_t *buf) {
          if (http_req_finish(ar) == 0 && ar->state == completed) {
              stop_req_timer(c);
              c->active = NULL;
@@ -40,7 +43,7 @@ diff --git a/src/http.c b/src/http.c
              http_req_free(ar);
              tlsuv__free(ar);
          } else {
-@@ -202,6 +205,12 @@
+@@ -214,6 +218,12 @@ static void clt_read_cb(tlsuv_http_t *c, ssize_t nread, const uv_buf_t *buf) {
      }
  }
  
@@ -53,7 +56,7 @@ diff --git a/src/http.c b/src/http.c
  static void clear_req_body(tlsuv_http_req_t *req, int code) {
      struct body_chunk_s *chunk = req->req_body;
      while(chunk) {
-@@ -647,7 +656,8 @@
+@@ -640,7 +650,8 @@ static void send_body(tlsuv_http_req_t *req) {
                  buf.len = 5;
                  clt_write(c, &buf, NULL, NULL);
                  tlsuv__free(b);
@@ -63,7 +66,7 @@ diff --git a/src/http.c b/src/http.c
              } else {
                  // an empty chunk is not the end of the body and puts nothing on the wire,
                  // writing no bytes only keeps its callback in order
-@@ -664,7 +674,8 @@
+@@ -657,7 +668,8 @@ static void send_body(tlsuv_http_req_t *req) {
              }
  
              if (req->body_sent_size >= req->req_body_size) {
@@ -73,7 +76,7 @@ diff --git a/src/http.c b/src/http.c
              }
          }
      }
-@@ -773,7 +784,7 @@
+@@ -766,7 +778,7 @@ static void process_requests(uv_idle_t *ar) {
          }
  
          // send body
@@ -82,7 +85,7 @@ diff --git a/src/http.c b/src/http.c
              CLT_LOG(VERB, "sending request[%s] body", c->active->path);
              send_body(c->active);
          }
-@@ -1097,7 +1108,7 @@
+@@ -1083,7 +1095,7 @@ static bool end_queued(const tlsuv_http_req_t *req) {
  void tlsuv_http_req_end(tlsuv_http_req_t *req) {
      if (req->req_chunked) {
          // the body ends once: ignore a repeated call, and one that comes after the body was sent
@@ -91,7 +94,7 @@ diff --git a/src/http.c b/src/http.c
              return;
          }
  
-@@ -1125,7 +1136,8 @@
+@@ -1111,7 +1123,8 @@ void tlsuv_http_req_end(tlsuv_http_req_t *req) {
  }
  
  int tlsuv_http_req_data(tlsuv_http_req_t *req, const char *body, size_t bodylen, tlsuv_http_body_cb cb) {

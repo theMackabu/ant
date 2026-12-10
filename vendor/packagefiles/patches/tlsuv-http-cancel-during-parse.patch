@@ -1,48 +1,44 @@
 diff --git a/include/tlsuv/http.h b/include/tlsuv/http.h
-index 24f2006..508cbd7 100644
+index 5ed2be9..dd3822f 100644
 --- a/include/tlsuv/http.h
 +++ b/include/tlsuv/http.h
-@@ -118,6 +118,10 @@ struct tlsuv_http_req_s {
-     enum http_request_state state;
-     bool keepalive;
-     long timeout;
-+    bool parser_active;
+@@ -128,6 +128,9 @@ struct tlsuv_http_req_s {
+     bool parsing;
+     // internal: the application ended this request from a callback while it was parsing
+     bool stopped;
 +    bool cancel_pending;
 +    int cancel_error;
 +    char *cancel_status;
+     long timeout;
  
      bool req_chunked;
-     ssize_t req_body_size;
 diff --git a/src/http.c b/src/http.c
-index 99ded6f..0e71b4c 100644
+index f1cf32d..91bc9bb 100644
 --- a/src/http.c
 +++ b/src/http.c
-@@ -55,6 +55,8 @@ static void tr_read_cb(uv_stream_t *s, ssize_t nread, const uv_buf_t *buf);
- static void tr_alloc_cb(uv_handle_t *s, size_t suggested_size, uv_buf_t *buf);
- 
+@@ -57,6 +57,7 @@ static void tr_alloc_cb(uv_handle_t *s, size_t suggested_size, uv_buf_t *buf);
  static void fail_active_request(tlsuv_http_t *c, int code, const char *msg);
-+static void clear_req_body(tlsuv_http_req_t *req, int code);
+ static bool req_body_pending(const tlsuv_http_req_t *req);
+ static void clear_req_body(tlsuv_http_req_t *req, int code);
 +static void finalize_canceled_request(tlsuv_http_t *c, tlsuv_http_req_t *req);
  
  #define close_connection(c) close_connection1(c, __FUNCTION__, __LINE__)
  static void close_connection1(tlsuv_http_t *c, const char *src_fn, int src_line);
-@@ -163,6 +165,9 @@ static void clt_read_cb(tlsuv_http_t *c, ssize_t nread, const uv_buf_t *buf) {
-             DUMP_REQ(ERR, ar, "failed to parse HTTP response");
-             fail_active_request(c, UV_EINVAL, "failed to parse HTTP response");
-             keepalive = false;
-+        } else if (ar->cancel_pending) {
+@@ -169,6 +170,9 @@ static void clt_read_cb(tlsuv_http_t *c, ssize_t nread, const uv_buf_t *buf) {
+             http_req_free(ar);
+             tlsuv__free(ar);
+             closed = true;
++        } else if (parsed && ar->cancel_pending) {
 +            keepalive = false;
 +            finalize_canceled_request(c, ar);
          } else if (ar->state == completed) {
-             keepalive = c->keepalive && ar->keepalive;
-             stop_req_timer(c);
-@@ -211,6 +216,35 @@ static void clear_req_body(tlsuv_http_req_t *req, int code) {
-     req->req_body = NULL;
+             // the request is done even when what follows its response does not parse:
+             // that only makes the connection unusable for the next request
+@@ -249,6 +253,33 @@ static void release_req(tlsuv_http_req_t *req) {
+     tlsuv__free(req);
  }
  
 +static void finalize_canceled_request(tlsuv_http_t *c, tlsuv_http_req_t *req) {
-+    if (req == NULL || !req->cancel_pending) return;
-+
 +    req->cancel_pending = false;
 +    if (c->active == req) {
 +        stop_req_timer(c);
@@ -72,44 +68,28 @@ index 99ded6f..0e71b4c 100644
  static void fail_active_request(tlsuv_http_t *c, int code, const char *msg) {
      tlsuv_http_req_t *req = c->active;
  
-@@ -982,6 +1016,16 @@ int http_req_cancel_err(tlsuv_http_t *clt, tlsuv_http_req_t *req, int error, con
- 
-     if (r == req || req == clt->active) { // req is in the queue
-         if (req == clt->active) {
-+            if (req->parser_active) {
-+                req->cancel_pending = true;
-+                req->cancel_error = error;
-+                if (req->cancel_status) {
-+                    tlsuv__free(req->cancel_status);
-+                }
-+                req->cancel_status = tlsuv__strdup(msg ? msg : uv_strerror(error));
-+                llhttp_pause(&req->parser);
-+                return 0;
+@@ -1021,6 +1052,16 @@ int http_req_cancel_err(tlsuv_http_t *clt, tlsuv_http_req_t *req, int error, con
+             // its last callback is being delivered: there is nothing left to cancel
+             return 0;
+         }
++        if (req == clt->active && req->parsing) {
++            req->cancel_pending = true;
++            req->cancel_error = error;
++            if (req->cancel_status) {
++                tlsuv__free(req->cancel_status);
 +            }
++            req->cancel_status = tlsuv__strdup(msg ? msg : uv_strerror(error));
++            llhttp_pause(&req->parser);
++            return 0;
++        }
+         if (req == clt->active) {
              stop_req_timer(clt);
              clt->active = NULL;
-             // since active request is being canceled we don't want to consume what's left on the wire for it
-@@ -1137,4 +1181,3 @@ static void free_http(tlsuv_http_t *clt) {
-         tlsuv_tls_link_free(&clt->tls_link);
-     }
- }
--
 diff --git a/src/http_req.c b/src/http_req.c
-index 2707929..171aede 100644
+index 643b942..0741f9e 100644
 --- a/src/http_req.c
 +++ b/src/http_req.c
-@@ -46,6 +46,10 @@ void http_req_init(tlsuv_http_req_t* r, const char* method, const char* path) {
-     r->req_body_size = -1;
-     r->body_sent_size = 0;
-     r->state = created;
-+    r->parser_active = false;
-+    r->cancel_pending = false;
-+    r->cancel_error = 0;
-+    r->cancel_status = NULL;
-     r->resp.req = r;
- 
-     llhttp_init(&r->parser, HTTP_RESPONSE, &HTTP_PROC);
-@@ -71,6 +75,9 @@ void http_req_free(tlsuv_http_req_t* req) {
+@@ -73,6 +73,9 @@ void http_req_free(tlsuv_http_req_t* req) {
      if (req->resp.status) {
          tlsuv__free(req->resp.status);
      }
@@ -119,15 +99,8 @@ index 2707929..171aede 100644
      if (req->inflater) {
          um_free_inflater(req->inflater);
      }
-@@ -100,11 +107,17 @@ int http_req_finish(tlsuv_http_req_t* req) {
- 
- ssize_t http_req_process(tlsuv_http_req_t* req, const char* buf, ssize_t len) {
-     UM_LOG(TRACE, "processing %zd bytes\n%.*s", len, printable_len((const unsigned char*)buf, len), buf);
-+    req->parser_active = true;
-     llhttp_errno_t err = llhttp_execute(&req->parser, buf, len);
-+    req->parser_active = false;
-     ssize_t processed = -1;
-     if (err == HPE_OK) {
+@@ -112,6 +115,10 @@ ssize_t http_req_process(tlsuv_http_req_t* req, const char* buf, ssize_t len) {
+     } else if (err == HPE_OK) {
          processed = len;
          UM_LOG(VERB, "processed %zd of %zd", processed, len);
 +    } else if (err == HPE_PAUSED && req->cancel_pending) {
@@ -137,10 +110,3 @@ index 2707929..171aede 100644
      } else if (err == HPE_PAUSED_UPGRADE) {
          processed = llhttp_get_error_pos(&req->parser) - buf;
          UM_LOG(VERB, "websocket upgrade: processed %zd out of %zd", processed, len);
-@@ -435,4 +448,4 @@ static int http_body_cb(llhttp_t* parser, const char* body, size_t len) {
-         }
-     }
-     return 0;
--}
-\ No newline at end of file
-+}

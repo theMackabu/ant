@@ -1,8 +1,8 @@
 diff --git a/src/http.c b/src/http.c
-index 0e71b4c..2ce73c7 100644
+index 3b7a471..3260d42 100644
 --- a/src/http.c
 +++ b/src/http.c
-@@ -1125,13 +1125,6 @@ void tlsuv_http_req_end(tlsuv_http_req_t *req) {
+@@ -1111,13 +1111,6 @@ void tlsuv_http_req_end(tlsuv_http_req_t *req) {
  }
  
  int tlsuv_http_req_data(tlsuv_http_req_t *req, const char *body, size_t bodylen, tlsuv_http_body_cb cb) {
@@ -17,10 +17,10 @@ index 0e71b4c..2ce73c7 100644
          return UV_EINVAL;
      }
 diff --git a/src/http_req.c b/src/http_req.c
-index 171aede..e275ab7 100644
+index e127365..643b942 100644
 --- a/src/http_req.c
 +++ b/src/http_req.c
-@@ -291,7 +291,8 @@ l += a_size;\
+@@ -295,7 +295,8 @@ l += a_size;\
      if (strcmp(req->method, "POST") == 0 ||
          strcmp(req->method, "PUT") == 0 ||
          strcmp(req->method, "DELETE") == 0 ||
