@@ -242,7 +242,7 @@ int ant_entry_module(ant_t *js, const char *filename, const char *cron_period) {
   ant_value_t default_export = js_get(js, ns, "default");
   if (cron_period) return cron_run_scheduled_export(js, default_export, cron_period);
   
-  return server_maybe_start_from_export(js, default_export);
+  return Ant_Server_MaybeStartFromExport(js, default_export);
 }
 
 int ant_entry_files(ant_t *js, const char **files, int count, const char *cron_period) {

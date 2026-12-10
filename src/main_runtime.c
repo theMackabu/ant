@@ -47,7 +47,7 @@ static int run_bundle_entry(ant_t *js, const ant_bundle_module_t *entry) {
   }
 
   ant_value_t default_export = js_get(js, ns, "default");
-  return server_maybe_start_from_export(js, default_export);
+  return Ant_Server_MaybeStartFromExport(js, default_export);
 }
 
 static int run_env_preloads(ant_t *js) {
