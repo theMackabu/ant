@@ -257,7 +257,7 @@ def stopping_a_script() -> None:
         print(f"  for (;;) {{}}: {stopped}")
         print(f"  afterwards:  {after}")
 
-        expect(stopped, "TypeError: Script execution interrupted", "interrupt message")
+        expect(stopped, "Error [ERR_SCRIPT_EXECUTION_INTERRUPTED]: Script execution interrupted", "interrupt message")
         expect(after.to_python(), 42, "eval after an interrupt")
 
 

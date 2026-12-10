@@ -227,7 +227,7 @@ def stopping_a_script
       error.message
     end
 
-    puts "  for (;;) {}: #{expect(stopped, 'TypeError: Script execution interrupted')}"
+    puts "  for (;;) {}: #{expect(stopped, 'Error [ERR_SCRIPT_EXECUTION_INTERRUPTED]: Script execution interrupted')}"
     puts "  afterwards:  #{expect(js.eval('6 * 7').to_ruby, 42)}"
   end
 end
