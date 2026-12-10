@@ -27,7 +27,7 @@ static ant_value_t config_string(ant_t *js, ant_value_t value, const char *name,
   return Ant_Value_Undefined;
 }
 
-static ant_value_t config_seconds(ant_t *js, ant_value_t value, const char *name, uint64_t *out_ms) {
+ant_value_t server_config_seconds(ant_t *js, ant_value_t value, const char *name, uint64_t *out_ms) {
   if (is_nullish(value)) return Ant_Value_Undefined;
   if (vtype(value) != kTypeNumber)
     return js_mkerr_typed(js, JS_ERR_TYPE, "server %s must be a number", name);
@@ -49,7 +49,7 @@ static ant_value_t config_websocket(ant_t *js, ant_value_t websocket, server_con
   CONFIG_GET(max_payload, websocket, "maxPayloadLength");
   CONFIG_GET(deflate, websocket, "perMessageDeflate");
 
-  ant_value_t error = config_seconds(js, idle_timeout, "websocket.idleTimeout", &config->websocket_idle_timeout_ms);
+  ant_value_t error = server_config_seconds(js, idle_timeout, "websocket.idleTimeout", &config->websocket_idle_timeout_ms);
   if (is_err(error)) return error;
 
   if (!is_nullish(max_payload)) {
@@ -116,10 +116,10 @@ static ant_value_t config_read(ant_t *js, ant_value_t options, server_config_t *
   error = config_string(js, hostname, "hostname", &config->hostname);
   if (is_err(error)) return error;
 
-  error = config_seconds(js, idle_timeout, "idleTimeout", &config->idle_timeout_ms);
+  error = server_config_seconds(js, idle_timeout, "idleTimeout", &config->idle_timeout_ms);
   if (is_err(error)) return error;
 
-  error = config_seconds(js, request_timeout, "requestTimeout", &config->request_timeout_ms);
+  error = server_config_seconds(js, request_timeout, "requestTimeout", &config->request_timeout_ms);
   if (is_err(error)) return error;
 
   if (!is_nullish(max_body)) {

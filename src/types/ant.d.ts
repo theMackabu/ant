@@ -150,6 +150,7 @@ interface AntRequestIP {
 
 interface AntUpgradeWebSocketOptions {
   protocol?: string;
+  idleTimeout?: number;
 }
 
 interface AntWebSocketUpgrade {

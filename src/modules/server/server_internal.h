@@ -71,6 +71,7 @@ struct server_request_s {
   size_t consumed_len;
   size_t network_encoded_length;
   uint64_t network_request_id;
+  uint64_t websocket_idle_timeout_ms;
 
   int refs;
   int body_waiter_mode;
@@ -100,6 +101,7 @@ struct server_conn_s {
   uint64_t request_start_ms;
   bool request_started;
   bool peer_ended;
+  bool websocket_ping_sent;
 };
 
 struct server_runtime_s {
@@ -135,6 +137,7 @@ extern const ant_listener_callbacks_t server_conn_callbacks;
 extern const request_body_source_t server_body_source;
 
 ant_value_t server_config_parse(ant_t *js, ant_value_t options, server_config_t *out);
+ant_value_t server_config_seconds(ant_t *js, ant_value_t value, const char *name, uint64_t *out_ms);
 void server_config_free(server_config_t *config);
 
 void server_log_error(const char *message);
@@ -164,6 +167,7 @@ void server_response_cancel_body(server_request_t *req, const char *message);
 ant_value_t server_upgrade_websocket(ant_params_t);
 void server_websocket_send_upgrade(server_request_t *req, ant_value_t response_obj);
 void server_websocket_open(server_conn_t *cs, server_request_t *req);
+bool server_websocket_on_timeout(server_conn_t *cs);
 
 ant_value_t server_event_source(ant_params_t);
 

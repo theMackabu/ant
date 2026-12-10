@@ -102,6 +102,15 @@ ant_value_t server_upgrade_websocket(ant_params_t) {
   if (!ant_ws_validate_client_handshake(request_headers, &key))
     return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid WebSocket upgrade request");
 
+  uint64_t idle_timeout_ms = server->config.websocket_idle_timeout_ms;
+  if (is_object_type(options)) {
+    ant_value_t idle_timeout = js_get(js, options, "idleTimeout");
+    if (is_err(idle_timeout)) return idle_timeout;
+
+    ant_value_t error = server_config_seconds(js, idle_timeout, "websocket.idleTimeout", &idle_timeout_ms);
+    if (is_err(error)) return error;
+  }
+
   char *protocol = NULL;
   ant_value_t selected = websocket_select_protocol(js, options, request_headers, &protocol);
   if (is_err(selected)) return selected;
@@ -111,6 +120,7 @@ ant_value_t server_upgrade_websocket(ant_params_t) {
     ? websocket_accept(js, req, request_obj, request_headers, accept, protocol)
     : js_mkerr_typed(js, JS_ERR_TYPE, "Invalid WebSocket key");
 
+  if (!is_err(result)) req->websocket_idle_timeout_ms = idle_timeout_ms;
   free(accept);
   free(protocol);
 
@@ -161,10 +171,28 @@ void server_websocket_open(server_conn_t *cs, server_request_t *req) {
   cs->websocket_obj = socket;
   cs->active_req = NULL;
 
-  ant_conn_set_timeout_ms(conn, cs->server->config.websocket_idle_timeout_ms);
+  uint64_t idle_timeout_ms = req->websocket_idle_timeout_ms;
+  ant_conn_set_timeout_reads_only(conn, true);
+  ant_conn_set_timeout_ms(conn, idle_timeout_ms > 1 ? idle_timeout_ms / 2 : idle_timeout_ms);
   ant_websocket_server_open(js, socket);
   server_request_release(req);
   ant_conn_resume_read(conn);
 
   if (ant_conn_buffer_len(conn) > 0) ant_websocket_server_on_read(js, socket, conn);
+}
+
+bool server_websocket_on_timeout(server_conn_t *cs) {
+  ant_t *js = cs->server->js;
+  ant_conn_t *conn = cs->conn;
+  ant_value_t socket = cs->websocket_obj;
+
+  if (!cs->websocket_ping_sent) {
+    if (!ant_websocket_server_ping(socket)) return false;
+    cs->websocket_ping_sent = true;
+    ant_conn_set_timeout_ms(conn, ant_conn_timeout_ms(conn));
+    return true;
+  }
+
+  ant_conn_set_timeout_ms(conn, ant_conn_timeout_ms(conn));
+  return ant_websocket_server_idle_close(js, socket);
 }

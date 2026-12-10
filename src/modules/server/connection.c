@@ -271,6 +271,7 @@ static void conn_on_read(ant_conn_t *conn, ssize_t nread, void *user_data) {
 
   server_runtime_t *server = cs->server;
   if (is_object_type(cs->websocket_obj)) {
+    cs->websocket_ping_sent = false;
     ant_websocket_server_on_read(server->js, cs->websocket_obj, conn);
     return;
   }
@@ -386,6 +387,12 @@ static void conn_on_close(ant_conn_t *conn, void *user_data) {
   server_maybe_finish_stop(server);
 }
 
+static void conn_on_timeout(ant_conn_t *conn, void *user_data) {
+  server_conn_t *cs = ant_conn_get_user_data(conn);
+  if (cs && is_object_type(cs->websocket_obj) && server_websocket_on_timeout(cs)) return;
+  ant_conn_close(conn);
+}
+
 static void conn_on_listener_close(ant_listener_t *listener, void *user_data) {
   server_maybe_finish_stop(user_data);
 }
@@ -395,5 +402,6 @@ const ant_listener_callbacks_t server_conn_callbacks = {
   .on_read = conn_on_read,
   .on_end = conn_on_end,
   .on_conn_close = conn_on_close,
+  .on_timeout = conn_on_timeout,
   .on_listener_close = conn_on_listener_close,
 };

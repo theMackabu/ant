@@ -125,6 +125,7 @@ void ant_conn_mark_read_done(ant_conn_t *conn);
 void ant_conn_ref(ant_conn_t *conn);
 void ant_conn_unref(ant_conn_t *conn);
 void ant_conn_set_timeout_ms(ant_conn_t *conn, uint64_t timeout_ms);
+void ant_conn_set_timeout_reads_only(ant_conn_t *conn, bool enable);
 void ant_conn_consume(ant_conn_t *conn, size_t len);
 
 const char *ant_conn_buffer(const ant_conn_t *conn);
