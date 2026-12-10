@@ -428,6 +428,42 @@ ant_http1_parse_result_t ant_http1_conn_parser_execute(
   return parser_take_head(&cp->parser, &cp->ctx, out) ? ANT_HTTP1_PARSE_OK : ANT_HTTP1_PARSE_ERROR;
 }
 
+bool ant_http1_conn_parser_begin_stream(ant_http1_conn_parser_t *cp, ant_http1_parsed_request_t *head) {
+  memset(head, 0, sizeof(*head));
+  if (!cp->ctx.headers_complete || cp->ctx.message_complete) return false;
+
+  cp->ctx.req.body = (uint8_t *)ant_http1_buffer_take(&cp->ctx.body, &cp->ctx.req.body_len);
+  if (!parser_take_head(&cp->parser, &cp->ctx, head)) return false;
+
+  cp->ctx.stream_body = true;
+  cp->fed_len = 0;
+  return true;
+}
+
+ant_http1_parse_result_t ant_http1_conn_parser_stream(
+  ant_http1_conn_parser_t *cp, const char *data, size_t len,
+  const char **body_out, size_t *body_len_out, size_t *consumed_out
+) {
+  cp->ctx.body_span = NULL;
+  cp->ctx.body_span_len = 0;
+  cp->ctx.body.len = 0;
+
+  llhttp_errno_t err = llhttp_execute(&cp->parser, data, len);
+  const char *errpos = llhttp_get_error_pos(&cp->parser);
+  *consumed_out = err == HPE_OK || !errpos ? len : (size_t)(errpos - data);
+
+  if (cp->ctx.body_span) {
+    *body_out = cp->ctx.body_span;
+    *body_len_out = cp->ctx.body_span_len;
+  } else {
+    *body_out = cp->ctx.body.data;
+    *body_len_out = cp->ctx.body.len;
+  }
+
+  if (err != HPE_OK && err != HPE_PAUSED) return ANT_HTTP1_PARSE_ERROR;
+  return cp->ctx.message_complete ? ANT_HTTP1_PARSE_OK : ANT_HTTP1_PARSE_INCOMPLETE;
+}
+
 ant_http1_parse_result_t ant_http1_conn_parser_feed(
   ant_http1_conn_parser_t *cp, const char *data, size_t len,
   ant_http1_parsed_request_t *head, size_t *consumed_out

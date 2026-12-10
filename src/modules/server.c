@@ -75,20 +75,29 @@ struct server_request_s {
   ant_value_t response_promise;
   ant_value_t response_reader;
   ant_value_t response_read_promise;
+  ant_value_t body_stream;
+  ant_value_t body_pull;
+  ant_value_t body_cancel;
+  ant_value_t body_waiter;
   
   ant_http_header_t *raw_headers;
   ant_http1_buffer_t pending;
+  ant_http1_buffer_t body_buf;
   
   struct server_request_s *next;
   size_t consumed_len;
   
   int refs;
+  int body_waiter_mode;
   uint64_t network_request_id;
   size_t network_encoded_length;
   
   bool keep_alive;
   bool response_started;
   bool response_finishing;
+  bool response_done;
+  bool body_pending;
+  bool body_discard;
   bool network_finished;
 };
 
@@ -292,8 +301,13 @@ static void server_request_reset(server_request_t *req) {
   if (!req) return;
   server = req->server;
   conn_state = req->conn_state;
+  
   ant_http_headers_free(req->raw_headers);
   ant_http1_buffer_free(&req->pending);
+  ant_http1_buffer_free(&req->body_buf);
+  
+  if (is_object_type(req->body_pull)) js_clear_native(req->body_pull, SERVER_REQUEST_NATIVE_TAG);
+  if (is_object_type(req->body_cancel)) js_clear_native(req->body_cancel, SERVER_REQUEST_NATIVE_TAG);
   
   *req = (server_request_t){
     .server = server,
@@ -304,6 +318,10 @@ static void server_request_reset(server_request_t *req) {
     .response_promise = Ant_Value_Undefined,
     .response_reader = Ant_Value_Undefined,
     .response_read_promise = Ant_Value_Undefined,
+    .body_stream = Ant_Value_Undefined,
+    .body_pull = Ant_Value_Undefined,
+    .body_cancel = Ant_Value_Undefined,
+    .body_waiter = Ant_Value_Undefined,
     .raw_headers = NULL,
   };
 }
@@ -1157,7 +1175,7 @@ static void server_send_request_internal_error(server_request_t *req, const char
   size_t out_len = 0;
   
   const char *text = body ? body : "Internal Server Error";
-  if (!req || !req->conn || ant_conn_is_closing(req->conn)) return;
+  if (!req || !req->conn || ant_conn_is_closing(req->conn) || req->response_finishing) return;
 
   server_network_response(req, 500, "Internal Server Error", "text/plain;charset=UTF-8", NULL);
   ant_inspector_network_append_response_body(req->network_request_id, (const uint8_t *)text, strlen(text));
@@ -1195,7 +1213,7 @@ static void server_finish_with_response(server_request_t *req, ant_value_t respo
   char *out = NULL;
   size_t out_len = 0;
 
-  if (!req->conn || ant_conn_is_closing(req->conn)) return;
+  if (!req->conn || ant_conn_is_closing(req->conn) || req->response_finishing) return;
   if (!resp) {
     fprintf(stderr, "fetch handler must return a Response\n");
     server_send_request_internal_error(req, NULL);
@@ -1438,6 +1456,236 @@ static bool server_request_ensure_reader(server_request_t *req) {
   return true;
 }
 
+static void server_request_complete(server_conn_state_t *cs, server_request_t *req) {
+  ant_conn_t *conn = cs->conn;
+
+  ant_conn_consume(conn, req->consumed_len);
+  ant_http1_conn_parser_reset(&cs->parser);
+  cs->active_req = NULL;
+
+  ant_conn_set_timeout_ms(conn, cs->server->idle_timeout_ms);
+  ant_conn_resume_read(conn);
+  server_request_release(req);
+
+  if (ant_conn_buffer_len(conn) > 0) server_schedule_drain(cs);
+}
+
+static void server_body_fail(server_request_t *req, const char *message) {
+  ant_t *js = NULL;
+  ant_value_t reason = 0;
+
+  if (!req || !req->body_pending) return;
+  req->body_pending = false;
+
+  js = req->server->js;
+  ant_http1_buffer_free(&req->body_buf);
+
+  if (rs_is_stream(req->body_stream)) {
+    reason = make_dom_exception(js, message, "AbortError");
+    readable_stream_error(js, req->body_stream, reason);
+  } else if (vtype(req->body_waiter) == kTypePromise) {
+    reason = make_dom_exception(js, message, "AbortError");
+    js_reject_promise(js, req->body_waiter, reason);
+    req->body_waiter = Ant_Value_Undefined;
+  } else request_fail_server_body(req->request_obj);
+}
+
+static void server_body_discard(server_request_t *req, const char *message) {
+  ant_t *js = req->server->js;
+
+  req->body_discard = true;
+  ant_http1_buffer_free(&req->body_buf);
+
+  if (rs_is_stream(req->body_stream))
+    readable_stream_error(js, req->body_stream, make_dom_exception(js, message, "AbortError"));
+  else request_fail_server_body(req->request_obj);
+}
+
+static void server_body_enqueue(server_request_t *req, const char *data, size_t len) {
+  ant_t *js = req->server->js;
+  ant_value_t controller = rs_stream_controller(js, req->body_stream);
+  ant_value_t chunk = 0;
+  ant_value_t step = 0;
+
+  if (!rs_default_controller_can_close_or_enqueue(rs_get_controller(controller), rs_get_stream(req->body_stream))) return;
+
+  chunk = server_make_chunk(js, data, len);
+  if (is_err(chunk)) {
+    readable_stream_error(js, req->body_stream, Ant_Error_ConsumeMarker(js, chunk));
+    return;
+  }
+
+  step = rs_controller_enqueue(js, controller, chunk);
+  if (is_err(step)) js_take_thrown(js, step);
+}
+
+static bool server_body_deliver(server_request_t *req, const char *data, size_t len) {
+  if (!rs_is_stream(req->body_stream)) return ant_http1_buffer_append(&req->body_buf, data, len);
+  server_body_enqueue(req, data, len);
+  return true;
+}
+
+static bool server_body_backpressure(server_request_t *req) {
+  ant_t *js = req->server->js;
+  rs_stream_t *stream = rs_get_stream(req->body_stream);
+  rs_controller_t *controller = NULL;
+
+  if (!stream || stream->state != RS_STATE_READABLE) return false;
+  controller = rs_get_controller(rs_stream_controller(js, req->body_stream));
+  return controller && controller->queue_total_size >= controller->strategy_hwm;
+}
+
+static void server_body_finish(server_conn_state_t *cs, server_request_t *req) {
+  ant_t *js = req->server->js;
+  req->body_pending = false;
+
+  if (rs_is_stream(req->body_stream)) {
+    rs_controller_close(js, rs_stream_controller(js, req->body_stream));
+  } else if (!req->body_discard) {
+    size_t len = 0;
+    uint8_t *data = (uint8_t *)ant_http1_buffer_take(&req->body_buf, &len);
+    ant_value_t waiter = req->body_waiter;
+
+    req->body_waiter = Ant_Value_Undefined;
+    request_complete_server_body(js, req->request_obj, data, len, waiter, req->body_waiter_mode);
+  }
+
+  if (!req->response_done) return;
+  if (cs->server->stopping) {
+    ant_conn_close(cs->conn);
+    return;
+  }
+
+  server_request_complete(cs, req);
+}
+
+static void server_body_reject(server_conn_state_t *cs, server_request_t *req) {
+  ant_conn_t *conn = cs->conn;
+  bool overflow = cs->parser.ctx.body_overflow;
+
+  server_body_fail(req, overflow ? "Request body too large" : "Invalid request body");
+  if (req->response_started || req->response_finishing) {
+    ant_conn_close(conn);
+    return;
+  }
+
+  req->response_finishing = true;
+  if (overflow) server_send_text_response(conn, 413, "Content Too Large", "Content Too Large");
+  else server_send_text_response(conn, 400, "Bad Request", "Bad Request");
+}
+
+static void server_feed_body(server_conn_state_t *cs) {
+  server_request_t *req = cs->active_req;
+  ant_conn_t *conn = cs->conn;
+  ant_http1_parse_result_t result = ANT_HTTP1_PARSE_INCOMPLETE;
+
+  const char *body = NULL;
+  size_t body_len = 0;
+  size_t consumed = 0;
+  size_t len = ant_conn_buffer_len(conn);
+
+  if (len == 0) return;
+  result = ant_http1_conn_parser_stream(&cs->parser, ant_conn_buffer(conn), len, &body, &body_len, &consumed);
+
+  if (result == ANT_HTTP1_PARSE_ERROR) {
+    server_body_reject(cs, req);
+    return;
+  }
+
+  if (body_len > 0 && !req->body_discard && !server_body_deliver(req, body, body_len)) {
+    ant_conn_close(conn);
+    return;
+  }
+
+  ant_conn_consume(conn, consumed);
+  if (result == ANT_HTTP1_PARSE_OK) {
+    server_body_finish(cs, req);
+    return;
+  }
+
+  if (!req->body_discard && server_body_backpressure(req)) ant_conn_pause_read(conn);
+}
+
+static void server_response_done(server_conn_state_t *cs, server_request_t *req) {
+  bool reading = rs_is_stream(req->body_stream)
+    ? rs_stream_unusable(req->body_stream)
+    : vtype(req->body_waiter) == kTypePromise;
+
+  req->response_done = true;
+  if (!reading && !req->body_discard)
+    server_body_discard(req, "The request body was not read before the response completed");
+
+  ant_conn_resume_read(cs->conn);
+  server_feed_body(cs);
+}
+
+static ant_value_t server_body_pull(ant_params_t) {
+  server_request_t *req = server_current_request(js, call_func);
+  if (req && req->body_pending && req->conn) ant_conn_resume_read(req->conn);
+  return Ant_Value_Undefined;
+}
+
+static ant_value_t server_body_cancel(ant_params_t) {
+  server_request_t *req = server_current_request(js, call_func);
+  if (!req || !req->body_pending) return Ant_Value_Undefined;
+
+  req->body_discard = true;
+  if (req->conn) ant_conn_resume_read(req->conn);
+  return Ant_Value_Undefined;
+}
+
+static ant_value_t server_body_open_stream(ant_t *js, void *ctx) {
+  server_request_t *req = (server_request_t *)ctx;
+  ant_value_t stream = 0;
+
+  req->body_pull = js_heavy_mkfun_native(js, server_body_pull, req, SERVER_REQUEST_NATIVE_TAG);
+  req->body_cancel = js_heavy_mkfun_native(js, server_body_cancel, req, SERVER_REQUEST_NATIVE_TAG);
+  stream = rs_create_stream(js, req->body_pull, req->body_cancel, 1.0);
+  if (is_err(stream)) return stream;
+
+  req->body_stream = stream;
+  if (req->body_buf.len > 0) server_body_enqueue(req, req->body_buf.data, req->body_buf.len);
+  ant_http1_buffer_free(&req->body_buf);
+
+  return stream;
+}
+
+static void server_body_consume(ant_t *js, void *ctx, ant_value_t promise, int mode) {
+  server_request_t *req = (server_request_t *)ctx;
+  req->body_waiter = promise;
+  req->body_waiter_mode = mode;
+}
+
+static const request_body_source_t server_body_source = {
+  .open_stream = server_body_open_stream,
+  .consume = server_body_consume,
+};
+
+static constexpr size_t SERVER_BODY_RESERVE_MAX = 8u * 1024u * 1024u;
+
+static void server_request_begin_body(server_request_t *req, uint8_t *initial, size_t initial_len, size_t content_length) {
+  size_t reserve = content_length < SERVER_BODY_RESERVE_MAX ? content_length : SERVER_BODY_RESERVE_MAX;
+  char *data = (char *)initial;
+
+  if (reserve > initial_len) {
+    char *grown = realloc(data, reserve);
+    if (grown) data = grown;
+    else reserve = initial_len;
+  } else reserve = initial_len;
+
+  req->body_buf = (ant_http1_buffer_t){ .data = data, .len = initial_len, .cap = reserve };
+  req->body_pending = true;
+}
+
+static void server_send_continue(server_request_t *req) {
+  static const char head[] = "HTTP/1.1 100 Continue\r\n\r\n";
+  char *out = malloc(sizeof(head) - 1);
+
+  if (!out) return;
+  memcpy(out, head, sizeof(head) - 1);
+  server_queue_write(req->conn, req, out, sizeof(head) - 1, SERVER_WRITE_NONE);
+}
+
 static void server_write_cb(ant_conn_t *conn, int status, void *user_data) {
   server_write_req_t *wr = (server_write_req_t *)user_data;
   server_request_t *req = wr->request;
@@ -1465,15 +1713,8 @@ static void server_write_cb(ant_conn_t *conn, int status, void *user_data) {
     }
     
     if (cs && req) {
-      ant_conn_consume(conn, req->consumed_len);
-      ant_http1_conn_parser_reset(&cs->parser);
-      cs->active_req = NULL;
-      
-      ant_conn_set_timeout_ms(conn, cs->server->idle_timeout_ms);
-      ant_conn_resume_read(conn);
-      server_request_release(req);
-      
-      if (ant_conn_buffer_len(conn) > 0) server_schedule_drain(cs);
+      if (req->body_pending) server_response_done(cs, req);
+      else server_request_complete(cs, req);
     }
     break;
 
@@ -1583,7 +1824,8 @@ static ant_value_t server_reload(ant_params_t) {
 }
 
 static void server_process_client_request(
-  ant_conn_t *conn, ant_http1_parsed_request_t *parsed, size_t consumed_len
+  ant_conn_t *conn, ant_http1_parsed_request_t *parsed,
+  size_t consumed_len, bool streaming, bool expect_continue
 ) {
   server_conn_state_t *cs = (server_conn_state_t *)ant_conn_get_user_data(conn);
   server_runtime_t *server = cs ? cs->server : NULL;
@@ -1595,6 +1837,9 @@ static void server_process_client_request(
   ant_value_t result = 0;
   
   ant_http_header_t *raw_headers = NULL;
+  uint8_t *body = NULL;
+  size_t body_len = 0;
+  size_t content_length = 0;
   bool keep_alive = false;
   bool capture_network = false;
 
@@ -1629,26 +1874,34 @@ static void server_process_client_request(
     return;
   }
 
-  request_obj = request_create_server(
-    js,
-    parsed->method,
-    parsed->target,
-    parsed->absolute_target,
-    parsed->host,
-    parsed->canonical_host,
-    server->hostname,
-    server->port,
-    headers,
-    parsed->body,
-    parsed->body_len,
-    parsed->content_type
-  );
+  body = parsed->body;
+  body_len = parsed->body_len;
+  content_length = parsed->content_length;
+  parsed->body = NULL;
+  parsed->body_len = 0;
+
+  request_obj = request_create_server(js, &(request_server_init_t){
+    .method = parsed->method,
+    .target = parsed->target,
+    .host = parsed->host,
+    .server_hostname = server->hostname,
+    .content_type = parsed->content_type,
+    .headers = headers,
+    .body = streaming ? NULL : body,
+    .body_len = streaming ? 0 : body_len,
+    .body_source = streaming ? &server_body_source : NULL,
+    .body_source_ctx = req,
+    .server_port = server->port,
+    .absolute_target = parsed->absolute_target,
+    .canonical_host = parsed->canonical_host,
+  });
   
   ant_http1_free_parsed_request(parsed);
 
   if (is_err(request_obj)) {
     js_take_thrown(js, request_obj);
     ant_http_headers_free(raw_headers);
+    if (streaming) free(body);
     server_send_internal_error(conn, NULL);
     return;
   }
@@ -1666,11 +1919,23 @@ static void server_process_client_request(
   server->requests = req;
   cs->active_req = req;
   
+  if (streaming) {
+    server_request_begin_body(req, body, body_len, content_length);
+    if (expect_continue) server_send_continue(req);
+  }
+
   server_network_start(req);
   ant_conn_set_timeout_ms(conn, server->request_timeout_ms);
 
   result = server_call_fetch(server, request_obj);
   server_handle_fetch_result(req, result);
+}
+
+static bool server_expects_continue(const ant_http1_parsed_request_t *parsed) {
+  if (parsed->http_major != 1 || parsed->http_minor < 1) return false;
+  for (const ant_http_header_t *hdr = parsed->headers; hdr; hdr = hdr->next)
+    if (strcasecmp(hdr->name, "expect") == 0) return strcasecmp(hdr->value, "100-continue") == 0;
+  return false;
 }
 
 static void server_on_read(ant_conn_t *conn, ssize_t nread, void *user_data) {
@@ -1687,7 +1952,8 @@ static void server_on_read(ant_conn_t *conn, ssize_t nread, void *user_data) {
   }
   
   if (cs->active_req) {
-    if (ant_conn_buffer_len(conn) - cs->active_req->consumed_len >= SERVER_PIPELINE_BUFFER_MAX) ant_conn_pause_read(conn);
+    if (cs->active_req->body_pending) server_feed_body(cs);
+    else if (ant_conn_buffer_len(conn) - cs->active_req->consumed_len >= SERVER_PIPELINE_BUFFER_MAX) ant_conn_pause_read(conn);
     return;
   }
 
@@ -1720,14 +1986,27 @@ static void server_on_read(ant_conn_t *conn, ssize_t nread, void *user_data) {
     return;
   }
 
-  if (parse_result != ANT_HTTP1_PARSE_OK) return;
+  if (parse_result != ANT_HTTP1_PARSE_OK) {
+    if (!cs->parser.ctx.headers_complete) return;
+    if (!ant_http1_conn_parser_begin_stream(&cs->parser, &parsed)) {
+      ant_http1_free_parsed_request(&parsed);
+      server_send_text_response(conn, 400, "Bad Request", "Bad Request");
+      return;
+    }
+
+    ant_conn_consume(conn, ant_conn_buffer_len(conn));
+    cs->request_started = false;
+    server_process_client_request(conn, &parsed, 0, true, server_expects_continue(&parsed));
+    return;
+  }
+
   cs->request_started = false;
-  server_process_client_request(conn, &parsed, consumed);
+  server_process_client_request(conn, &parsed, consumed, false, false);
 }
 
 static void server_on_end(ant_conn_t *conn, void *user_data) {
   server_conn_state_t *cs = conn ? (server_conn_state_t *)ant_conn_get_user_data(conn) : NULL;
-  if (cs && cs->active_req && cs->active_req->response_finishing) {
+  if (cs && cs->active_req && cs->active_req->response_finishing && !cs->active_req->body_pending) {
     cs->peer_ended = true;
     return;
   }
@@ -1752,6 +2031,7 @@ static void server_on_conn_close(ant_conn_t *conn, void *user_data) {
     
     if (cs->active_req) {
       server_abort_request(cs->active_req, "Client disconnected");
+      server_body_fail(cs->active_req, "Client disconnected");
       server_cancel_response_body(cs->active_req, "Client disconnected");
       
       cs->active_req->conn = NULL;
@@ -2284,6 +2564,10 @@ void gc_mark_server(ant_t *js, gc_mark_fn mark) {
       mark(js, req->response_promise);
       mark(js, req->response_reader);
       mark(js, req->response_read_promise);
+      mark(js, req->body_stream);
+      mark(js, req->body_pull);
+      mark(js, req->body_cancel);
+      mark(js, req->body_waiter);
     }
 
     for (ant_conn_t *conn = server->listener.connections; conn; conn = conn->next) {

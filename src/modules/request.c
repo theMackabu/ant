@@ -646,6 +646,13 @@ static ant_value_t consume_body(ant_t *js, ant_value_t call_this, int mode) {
   }
   
   d->body_used = true;
+  if (d->body_source) {
+    const request_body_source_t *source = d->body_source;
+    d->body_source = NULL;
+    source->consume(js, d->body_source_ctx, promise, mode);
+    return promise;
+  }
+
   ant_value_t stream = js_get_slot(call_this, SLOT_REQUEST_BODY_STREAM);
   if (rs_is_stream(stream) && d->body_is_stream)
     return consume_body_from_stream(js, stream, promise, mode, request_effective_body_type(js, call_this, d));
@@ -726,16 +733,33 @@ static void request_clear_body(ant_t *js, ant_value_t req_obj, request_data_t *r
   js_set_slot_wb(js, req_obj, SLOT_REQUEST_BODY_STREAM, Ant_Value_Undefined);
 }
 
+static ant_value_t request_open_body_source(ant_t *js, ant_value_t req_obj, request_data_t *req) {
+  const request_body_source_t *source = req->body_source;
+  ant_value_t stream = 0;
+
+  if (!source) return Ant_Value_Undefined;
+  req->body_source = NULL;
+
+  stream = source->open_stream(js, req->body_source_ctx);
+  if (is_err(stream)) return stream;
+
+  req->body_is_stream = true;
+  js_set_slot_wb(js, req_obj, SLOT_REQUEST_BODY_STREAM, stream);
+  return Ant_Value_Undefined;
+}
+
 static ant_value_t request_copy_source_body(ant_t *js, ant_value_t req_obj, ant_value_t input, request_data_t *req, request_data_t *src) {
-  ant_value_t src_stream = js_get_slot(input, SLOT_REQUEST_BODY_STREAM);
+  ant_value_t src_stream = 0;
 
-  if (src->body_used) {
+  if (src->body_used)
     return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot construct Request with unusable body");
-  }
 
-  if (rs_is_stream(src_stream) && rs_stream_unusable(src_stream)) {
+  ant_value_t opened = request_open_body_source(js, input, src);
+  if (is_err(opened)) return opened;
+  src_stream = js_get_slot(input, SLOT_REQUEST_BODY_STREAM);
+
+  if (rs_is_stream(src_stream) && rs_stream_unusable(src_stream))
     return js_mkerr_typed(js, JS_ERR_TYPE, "body stream is disturbed or locked");
-  }
 
   if (!src->body_is_stream) {
     req->body_data = malloc(src->body_size);
@@ -764,10 +788,10 @@ static ant_value_t request_copy_source_body(ant_t *js, ant_value_t req_obj, ant_
   return Ant_Value_Undefined;
 }
 
-#define REQ_GETTER_START(name)                                                    \
+#define REQ_GETTER_START(name)                         \
   static ant_value_t js_req_get_##name(ant_params_t) { \
-    ant_value_t this = call_this;                                            \
-    request_data_t *d = request_get_data(this);                                  \
+    ant_value_t this = call_this;                      \
+    request_data_t *d = request_get_data(this);        \
     if (!d) return Ant_Value_Undefined;
 
 #define REQ_GETTER_END }
@@ -881,6 +905,8 @@ static ant_value_t req_body_pull(ant_params_t) {
 
 REQ_GETTER_START(body)
   if (!d->has_body) return Ant_Value_Null;
+  ant_value_t opened = request_open_body_source(js, this, d);
+  if (is_err(opened)) return opened;
   ant_value_t stored_stream = js_get_slot(this, SLOT_REQUEST_BODY_STREAM);
   if (rs_is_stream(stored_stream)) return stored_stream;
   if (d->body_used) return Ant_Value_Null;
@@ -961,6 +987,9 @@ static ant_value_t js_request_clone(ant_params_t) {
   if (!d) return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid Request object");
   if (d->body_used)
     return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot clone a Request whose body is unusable");
+
+  ant_value_t opened = request_open_body_source(js, call_this, d);
+  if (is_err(opened)) return opened;
 
   request_data_t *nd = data_dup(d);
   if (!nd) return Ant_Error_CreateOutOfMemory(js);
@@ -1452,42 +1481,66 @@ ant_value_t request_create_from_input_init(ant_t *js, ant_value_t input, ant_val
   return obj;
 }
 
-ant_value_t request_create_server(
-  ant_t *js,
-  const char *method,
-  const char *target,
-  bool absolute_target,
-  const char *host,
-  bool canonical_host,
-  const char *server_hostname,
-  int server_port,
-  ant_value_t headers_obj,
-  const uint8_t *body,
-  size_t body_len,
-  const char *body_type
-) {
-  request_data_t *req = data_new_server(method);
-  if (!req) return Ant_Error_CreateOutOfMemory(js);
+ant_value_t request_create_server(ant_t *js, const request_server_init_t *init) {
+  request_data_t *req = data_new_server(init->method);
+  if (!req) {
+    free(init->body);
+    return Ant_Error_CreateOutOfMemory(js);
+  }
 
-  if (!target || request_parse_server_url(
-        target, absolute_target, host, canonical_host,
-        server_hostname, server_port, &req->url) != 0) {
+  if (
+    !init->target || request_parse_server_url(
+    init->target, init->absolute_target, init->host, init->canonical_host,
+    init->server_hostname, init->server_port, &req->url) != 0
+  ) {
+    free(init->body);
     data_free(req);
     return js_mkerr_typed(js, JS_ERR_TYPE, "Failed to construct 'Request': Invalid URL");
   }
 
-  if (body) req->has_body = true;
+  req->has_body = init->body || init->body_source;
+  req->body_source = init->body_source;
+  req->body_source_ctx = init->body_source_ctx;
 
-  if (body && body_len > 0) {
-    req->body_data = malloc(body_len);
-    if (!req->body_data) { data_free(req); return Ant_Error_CreateOutOfMemory(js); }
-    memcpy(req->body_data, body, body_len);
-    req->body_size = body_len;
-    req->body_type = body_type ? strdup(body_type) : NULL;
+  if (init->body && init->body_len > 0) {
+    req->body_data = init->body;
+    req->body_size = init->body_len;
+  } else free(init->body);
+
+  if (req->body_data || req->body_source)
+    req->body_type = init->content_type ? strdup(init->content_type) : NULL;
+
+  return request_create_object(js, req, init->headers, false);
+}
+
+void request_complete_server_body(
+  ant_t *js, ant_value_t request_obj,
+  uint8_t *data, size_t len,
+  ant_value_t waiter, int mode
+) {
+  request_data_t *req = request_get_data(request_obj);
+
+  if (!req) {
+    free(data);
+    return;
   }
-  req->body_is_stream = false;
 
-  return request_create_object(js, req, headers_obj, false);
+  req->body_source = NULL;
+  req->body_data = data;
+  req->body_size = len;
+
+  if (vtype(waiter) == kTypePromise) resolve_body_promise(
+    js, waiter, data, len,
+    request_effective_body_type(js, request_obj, req), mode, true
+  );
+}
+
+void request_fail_server_body(ant_value_t request_obj) {
+  request_data_t *req = request_get_data(request_obj);
+  if (!req) return;
+
+  req->body_source = NULL;
+  req->body_used = true;
 }
 
 void init_request_module(ant_t *js) {
