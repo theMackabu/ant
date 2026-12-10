@@ -1,7 +1,5 @@
 #include "compile.h"
 
-_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
-
 static void jit_spill_uncaptured_append_local(jit_compile_t *c, uint16_t idx) {
   if (c->captured_locals && c->captured_locals[idx]) return;
   MIR_append_insn(c->ctx, c->jit_func, MIR_new_insn(c->ctx, MIR_MOV,
@@ -347,5 +345,3 @@ void jit_emit_strings(jit_compile_t *c) {
       __builtin_unreachable();
   }
 }
-
-#pragma clang attribute pop

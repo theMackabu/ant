@@ -1,8 +1,6 @@
 #include "compile.h"
 #include "silver/feedback.h"
 
-_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
-
 void jit_emit_bitwise(jit_compile_t *c) {
   const sv_asm_t *a = &c->as;
   switch (c->op) {
@@ -200,5 +198,3 @@ void jit_emit_bitwise(jit_compile_t *c) {
       __builtin_unreachable();
   }
 }
-
-#pragma clang attribute pop

@@ -1,8 +1,6 @@
 #include "compile.h"
 #include "silver/feedback.h"
 
-_Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
-
 void jit_reload_captured_local(jit_compile_t *c, int idx) {
   if (!c->has_captures || !c->captured_locals || !c->captured_locals[idx]) return;
   MIR_append_insn(c->ctx, c->jit_func,
@@ -851,5 +849,3 @@ void jit_emit_locals(jit_compile_t *c) {
       __builtin_unreachable();
   }
 }
-
-#pragma clang attribute pop
