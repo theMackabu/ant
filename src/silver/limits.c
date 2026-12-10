@@ -63,6 +63,30 @@ size_t os_thread_stack_size(void) {
 #endif
 }
 
+void *os_thread_stack_top(void) {
+#ifdef ANT_WASM_EMBED
+  return __builtin_frame_address(0);
+#elif defined(_WIN32)
+  ULONG_PTR low, high;
+  GetCurrentThreadStackLimits(&low, &high);
+  return (void *)high;
+#elif defined(__APPLE__)
+  return pthread_get_stackaddr_np(pthread_self());
+#elif defined(__linux__)
+  pthread_attr_t attr;
+  void *addr = NULL;
+  size_t size = 0;
+
+  if (pthread_getattr_np(pthread_self(), &attr) != 0) return __builtin_frame_address(0);
+  pthread_attr_getstack(&attr, &addr, &size);
+  pthread_attr_destroy(&attr);
+
+  return addr ? (void *)((uintptr_t)addr + size) : __builtin_frame_address(0);
+#else
+  return __builtin_frame_address(0);
+#endif
+}
+
 void sv_vm_limits(int *out_stack_size, int *out_max_frames) {
   int stack_kb = (sv_user_stack_size_kb > 0)
     ? sv_user_stack_size_kb

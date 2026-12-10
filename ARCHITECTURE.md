@@ -144,6 +144,13 @@ properties, including its tag, after Symbol initialization.
 
 ### Embedding packages
 
+- `include/embed.h` and `src/embed.c` are the macro-free C ABI for native
+  hosts (`Ant_Embed_*`): opaque values, out-parameter error reporting, rooted
+  handles, host functions and module loaders. `meson/embed.mjs` packages it
+  with the merged `libant.a` as the `embed` target.
+- `packages/embedding/{rust,zig,cxx}` wrap that ABI for Rust, Zig and C++.
+  They link the packaged archive and include no engine headers other than
+  `embed.h`.
 - `packages/wasm/` builds the Silver parser, bytecode interpreter, and GC as a
   `wasm32-wasip1` reactor. Its Ant-owned JavaScript loader supplies the small
   reviewed WASI/host import set; the CLI, JIT, native modules, and generated
@@ -166,12 +173,20 @@ properties, including its tag, after Symbol initialization.
 - Built-in API behavior should land in `src/modules/`, `src/builtins/`, or
   `src/esm/` depending on whether the change is C runtime code, bundled JS, or
   module-loader plumbing.
+- A native module may be written in C++ against `include/native.hh`, which
+  wraps the C API without adding cost: a word-sized `Value`, scoped GC roots,
+  `Ant_Try` error propagation, typed native state with destructors, and
+  function entry points generated from plain C++ functions.
+  `tests/test_native_module.cc` is the reference module.
 - Networking and protocol work should stay in `src/http/`, `src/net/`, or
   `src/streams/` unless it is only wiring.
 - Build graph changes should prefer `meson/` or `meson.build`; avoid burying
   build logic in ad-hoc shell scripts.
 - Browser and Node embedding changes belong in `packages/wasm/`; keep the C
   ABI explicit and verify its complete import/export surface during the build.
+- Native host API changes belong in `include/embed.h` and `src/embed.c`. Add
+  the function to all three packages under `packages/embedding/` and to
+  `tests/test_embed.c` in the same change.
 
 ## Boundaries To Preserve
 

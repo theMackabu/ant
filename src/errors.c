@@ -24,6 +24,14 @@
 #include "silver/engine.h"
 #include "silver/stack_trace.h"
 
+bool Ant_Error_IsInstance(ant_t *js, ant_value_t value) {
+  if (vtype(value) != kTypeObject) return false;
+  if (js_get_slot(value, SLOT_ERROR_BRAND) == Ant_Value_True) return true;
+  if (vtype(js_get_slot(value, SLOT_ERR_TYPE)) == kTypeNumber) return true;
+  if (js_get_proto(js, value) == js->sym.object_proto) return false;
+  return js_instance_of_proto(js, value, js->builtins.error_protos[JS_ERR_GENERIC]);
+}
+
 void print_error_value(ant_t *js, ant_value_t value, ant_value_t fallback_stack, const char *prefix) {
   if (is_err(value)) {
     fallback_stack = Ant_Exception_Stack(js, value);
@@ -34,12 +42,11 @@ void print_error_value(ant_t *js, ant_value_t value, ant_value_t fallback_stack,
   ant_output_stream_t *out = ant_output_stream(stderr);
   
   ant_value_t stack = Ant_Value_Undefined;
-  bool is_real_error = false, no_stack = false;
+  bool is_real_error = Ant_Error_IsInstance(js, obj), no_stack = false;
   ant_output_stream_begin(out);
   
-  if (vtype(obj) == kTypeObject) {
+  if (is_real_error) {
     ant_value_t err_type = js_get_slot(obj, SLOT_ERR_TYPE);
-    is_real_error = js_get_slot(obj, SLOT_ERROR_BRAND) == Ant_Value_True || vtype(err_type) == kTypeNumber;
     no_stack = vtype(err_type) == kTypeNumber && ((int)Ant_Value_AsNumberUnchecked(err_type) & JS_ERR_NO_STACK);
     if (!no_stack) stack = js_getprop_fallback_len(js, obj, "stack", 5);
   }

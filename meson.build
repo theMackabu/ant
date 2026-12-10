@@ -81,6 +81,7 @@ defgen = generator(node,
 )
 
 silver_macros_h = defgen.process('src/silver/ops/macros.h.in', preserve_path_from: src_root / 'src')
+io_macros_h = defgen.process('src/modules/io_macros.h.in', preserve_path_from: src_root / 'src')
 
 theme_h = custom_target('theme_h',
   input: 'src/highlight/theme.toml',
@@ -160,6 +161,7 @@ libant = static_library(
     builtins_h,
     generic_step_h,
     messages_h,
+    io_macros_h,
     silver_macros_h,
     theme_h,
     unicode_data_h,
@@ -280,6 +282,7 @@ if not runtime_binary.disabled()
       builtins_h,
       generic_step_h,
       messages_h,
+      io_macros_h,
       silver_macros_h,
       theme_h,
       unicode_data_h,
@@ -358,8 +361,29 @@ else
 endif
 
 embed_nm = find_program(get_option('llvm_nm'), 'nm', required: false)
+embed_objcopy = find_program('llvm-objcopy', 'objcopy', required: false)
 
 if embed_archiver.found() and embed_nm.found()
+  embed_target_args = ['--system', host_machine.system(), '--cpu', host_machine.cpu_family()]
+  if embed_objcopy.found()
+    embed_target_args += ['--objcopy', embed_objcopy.full_path()]
+  endif
+  if cpp.get_argument_syntax() != 'msvc'
+    embed_target_args += ['--cxx-runtime', cpp.get_define('_LIBCPP_VERSION', prefix: '#include <version>') != '' ? 'c++' : 'stdc++']
+  endif
+  if host_machine.system() == 'darwin'
+    embed_target_args += ['--deployment', deployment_flag.split('=')[1]]
+  endif
+  if not get_option('b_lto') and get_option('b_staticpic')
+    embed_target_args += ['--shared']
+    foreach arg : cpp.cmd_array()
+      embed_target_args += ['--cxx', arg]
+    endforeach
+    if host_machine.system() == 'darwin'
+      embed_target_args += ['--extra=' + deployment_flag]
+    endif
+  endif
+
   embed_dist = custom_target('embed_dist',
     output: 'libant',
     command: [
@@ -373,7 +397,7 @@ if embed_archiver.found() and embed_nm.found()
       '--archiver-style', embed_archiver_style,
       '--version', ant_version,
       '--out', '@OUTPUT@',
-    ],
+    ] + embed_target_args,
     build_always_stale: true,
     build_by_default: false,
   )
@@ -401,5 +425,76 @@ if embed_archiver.found() and embed_nm.found()
     build_by_default: false,
   )
 
-  alias_target('embed', embed_dist, embed_example)
+  embed_targets = [embed_dist, embed_example]
+
+  if not get_option('b_lto')
+    embed_binding_tools = {
+      'rust': find_program('cargo', required: false),
+      'zig': find_program('zig', required: false),
+      'cxx': find_program('cmake', required: false),
+      'go': find_program('go', required: false),
+      'swift': find_program('swift', required: false),
+    }
+
+    embed_scripted_tools = {
+      'python': find_program('python3', required: false),
+      'ruby': find_program('ruby', required: false),
+      'lua': find_program('luajit', required: false),
+      'java': find_program('javac', required: false),
+      'dotnet': find_program('dotnet', required: false),
+    }
+
+    foreach lang, tool : embed_binding_tools
+      if not tool.found()
+        continue
+      endif
+
+      embed_binding_args = [
+        node, files('meson/embed.mjs'), 'binding',
+        '--lang', lang,
+        '--dist', embed_dist,
+        '--package', meson.project_source_root() / 'packages' / 'embedding' / lang,
+        '--work', meson.project_build_root() / 'embed-' + lang,
+        '--tool', tool.full_path(),
+      ]
+
+      if lang == 'cxx'
+        embed_binding_args += ['--generator', 'Ninja', '--cxx', cpp.cmd_array()[0]]
+      endif
+
+      embed_targets += custom_target('embed_example_' + lang,
+        output: 'embed-example-' + lang,
+        command: embed_binding_args + ['--out', '@OUTPUT@'],
+        build_always_stale: true,
+        build_by_default: false,
+      )
+
+      run_target('embed-check-' + lang,
+        command: embed_binding_args + ['--check'],
+        depends: embed_dist,
+      )
+    endforeach
+
+    if embed_target_args.contains('--shared')
+      foreach lang, tool : embed_scripted_tools
+        if not tool.found()
+          continue
+        endif
+
+        run_target('embed-check-' + lang,
+          command: [
+            node, files('meson/embed.mjs'), 'binding', '--check',
+            '--lang', lang,
+            '--dist', embed_dist,
+            '--package', meson.project_source_root() / 'packages' / 'embedding' / lang,
+            '--work', meson.project_build_root() / 'embed-' + lang,
+            '--tool', tool.full_path(),
+          ],
+          depends: embed_dist,
+        )
+      endforeach
+    endif
+  endif
+
+  alias_target('embed', embed_targets)
 endif

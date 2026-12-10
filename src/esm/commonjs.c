@@ -70,16 +70,14 @@ static bool esm_require_cache_get_plain(ant_t *js, ant_value_t cache, const char
   return true;
 }
 
-ant_value_t esm_require_cache_lookup(ant_t *js, const char *key) {
+ant_value_t esm_require_cache_lookup(ant_t *js, const char *key, size_t len) {
   ant_value_t cache = esm_require_cache(js);
   if (is_err(cache)) return cache;
   
   if (vtype(cache) == kTypeNull || vtype(cache) == kTypeUndefined)
     return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot read properties of require cache");
   
-  size_t len = strlen(key);
   ant_value_t hit;
-  
   return esm_require_cache_get_plain(js, cache, key, len, &hit) ? hit : js_getprop_fallback_len(js, cache, key, len);
 }
 
@@ -166,11 +164,11 @@ ant_value_t esm_create_cjs_module(ant_t *js, const char *filename, ant_value_t p
   GC_ROOT_SAVE(mark, js);
   GC_ROOT_PIN(js, parent);
   
-  ant_value_t ctor = module_library(js);
+  ant_value_t proto = js->modules.sealed ? js->sym.object_proto : js_get(js, module_library(js), "prototype");
   ant_value_t obj = Ant_Object_CreateBare(js);
   
   GC_ROOT_PIN(js, obj);
-  js_set_proto_wb(js, obj, js_get(js, ctor, "prototype"));
+  js_set_proto_wb(js, obj, proto);
   ant_value_t result = esm_init_cjs_module(js, obj, filename, parent);
   
   if (!is_err(result)) {
@@ -235,8 +233,8 @@ static ant_value_t esm_cjs_require_parent(ant_t *js, ant_value_t call_this, ant_
   return is_object_type(parent) ? parent : call_this;
 }
 
-static bool esm_cjs_builtin_unshadowed(ant_t *js, const char *name) {
-  return vtype(esm_require_cache_lookup(js, name)) == kTypeUndefined;
+static bool esm_cjs_builtin_unshadowed(ant_t *js, const char *name, size_t len) {
+  return vtype(esm_require_cache_lookup(js, name, len)) == kTypeUndefined;
 }
 
 typedef enum {
@@ -252,21 +250,22 @@ static esm_cjs_builtin_t esm_cjs_require_builtin(ant_t *js, ant_value_t call_thi
   __typeof__(js->modules.cjs.builtins[0]) *entry = &js->modules.cjs.builtins[slot];
 
   size_t len = 0;
+  const char *name = js_getstr(js, specifier, &len);
+  if (!name) return CJS_BUILTIN_UNKNOWN;
+
   if (entry->specifier == specifier) {
-    if (entry->bare && !esm_cjs_builtin_unshadowed(js, js_getstr(js, specifier, NULL))) return CJS_BUILTIN_UNKNOWN;
+    if (entry->bare && !esm_cjs_builtin_unshadowed(js, name, len)) return CJS_BUILTIN_UNKNOWN;
     *out = entry->exports;
     return CJS_BUILTIN_HIT;
   }
 
-  const char *name = js_getstr(js, specifier, &len);
-  if (!name) return CJS_BUILTIN_UNKNOWN;
   if (name[0] == '.' || name[0] == '/') return CJS_BUILTIN_NONE;
 
   esm_builtin_t builtin = esm_find_builtin(js, name, len);
   bool bare = builtin.kind == ANT_BUILTIN_NAME_BARE;
   
   if (builtin.kind == ANT_BUILTIN_NAME_NONE) return CJS_BUILTIN_NONE;
-  if (bare && !esm_cjs_builtin_unshadowed(js, name)) return CJS_BUILTIN_UNKNOWN;
+  if (bare && !esm_cjs_builtin_unshadowed(js, name, len)) return CJS_BUILTIN_UNKNOWN;
 
   GC_ROOT_SAVE(mark, js);
   ant_value_t previous = js->modules.cjs.parent;
@@ -288,6 +287,26 @@ static esm_cjs_builtin_t esm_cjs_require_builtin(ant_t *js, ant_value_t call_thi
   return CJS_BUILTIN_HIT;
 }
 
+static ant_value_t Require_Load(ant_t *js, ant_value_t parent, ant_value_t specifier, int flags) {
+  ant_value_t filename = js_get(js, parent, "filename");
+  const char *base = vtype(filename) == kTypeString ? js_getstr(js, filename, NULL) : NULL;
+  
+  GC_ROOT_SAVE(mark, js);
+  ant_value_t previous = js->modules.cjs.parent;
+  GC_ROOT_PIN(js, previous);
+  
+  js->modules.cjs.parent = parent;
+  size_t spec_len = 0;
+  
+  const char *spec = js_getstr(js, specifier, &spec_len);
+  ant_value_t ns = esm_require_cstr(js, spec, spec_len, base, flags);
+  
+  js->modules.cjs.parent = previous;
+  GC_ROOT_RESTORE(js, mark);
+  
+  return esm_require_unwrap(js, ns);
+}
+
 ant_value_t esm_cjs_require_module(ant_params_t) {
   if (nargs < 1 || vtype(args[0]) != kTypeString)
     return js_mkerr(js, "require() expects a string specifier");
@@ -297,24 +316,17 @@ ant_value_t esm_cjs_require_module(ant_params_t) {
   if (found == CJS_BUILTIN_HIT) return builtin;
   
   ant_value_t parent = esm_cjs_require_parent(js, call_this, call_func);
-  ant_value_t filename = js_get(js, parent, "filename");
-  
-  const char *base = vtype(filename) == kTypeString ? js_getstr(js, filename, NULL) : NULL;
-  GC_ROOT_SAVE(mark, js);
-  
-  ant_value_t previous = js->modules.cjs.parent;
-  GC_ROOT_PIN(js, previous);
-  
-  js->modules.cjs.parent = parent;
-  size_t spec_len = 0;
-  
-  const char *spec = js_getstr(js, args[0], &spec_len);
-  ant_value_t ns = esm_require_cstr(js, spec, spec_len, base, found == CJS_BUILTIN_NONE);
-  
-  js->modules.cjs.parent = previous;
-  GC_ROOT_RESTORE(js, mark);
-  
-  return esm_require_unwrap(js, ns);
+  return Require_Load(js, parent, args[0], found == CJS_BUILTIN_NONE ? ESM_LOCATE_NOT_BUILTIN : 0);
+}
+
+static ant_value_t esm_cjs_require_builtin_module(ant_params_t) {
+  if (!js->modules.sealed) return esm_cjs_require_module(js, args, nargs, call_new_target, call_this, call_func);
+
+  if (nargs < 1 || vtype(args[0]) != kTypeString)
+    return js_mkerr(js, "require() expects a string specifier");
+
+  ant_value_t parent = esm_cjs_require_parent(js, call_this, call_func);
+  return Require_Load(js, parent, args[0], ESM_LOCATE_TRUSTED);
 }
 
 static ant_value_t esm_cjs_require_paths(ant_params_t) {
@@ -377,12 +389,12 @@ static ant_value_t esm_cjs_require_resolve(ant_params_t) {
   return result;
 }
 
-ant_value_t esm_create_require(ant_t *js, ant_value_t module) {
+static ant_value_t CreateRequire(ant_t *js, ant_value_t module, bool builtin) {
   if (is_err(module)) return module;
   
   GC_ROOT_SAVE(mark, js);
   GC_ROOT_PIN(js, module);
-  ant_value_t require = js_heavy_mkfun(js, esm_cjs_require_module, module);
+  ant_value_t require = js_heavy_mkfun(js, builtin ? esm_cjs_require_builtin_module : esm_cjs_require_module, module);
   
   GC_ROOT_PIN(js, require);
   ant_value_t resolve = js_heavy_mkfun(js, esm_cjs_require_resolve, module);
@@ -395,6 +407,10 @@ ant_value_t esm_create_require(ant_t *js, ant_value_t module) {
   GC_ROOT_RESTORE(js, mark);
   
   return require;
+}
+
+ant_value_t esm_create_require(ant_t *js, ant_value_t module) {
+  return CreateRequire(js, module, false);
 }
 
 ant_value_t esm_create_require_from_path(ant_t *js, const char *filename) {
@@ -502,7 +518,7 @@ ant_value_t esm_load_commonjs_module(
   bool builtin = strncmp(module_path, "node:", 5) == 0 || strncmp(module_path, "ant:", 4) == 0;
   bool pending = is_object_type(module_obj);
   
-  ant_value_t cached = builtin || pending ? Ant_Value_Undefined : esm_require_cache_lookup(js, module_path);
+  ant_value_t cached = builtin || pending ? Ant_Value_Undefined : esm_require_cache_lookup(js, module_path, strlen(module_path));
   if (vtype(cached) != kTypeUndefined && !pending) {
     ant_value_t exports = esm_require_cached_exports(js, cached);
     ant_value_t result = is_err(exports) ? exports : esm_populate_cjs_namespace(js, ns, exports);
@@ -531,7 +547,7 @@ ant_value_t esm_load_commonjs_module(
     js_set(js, module_obj, "id", js_mkstr(js, ".", 1));
   }
   
-  ant_value_t require_fn = esm_create_require(js, module_obj);
+  ant_value_t require_fn = CreateRequire(js, module_obj, builtin && esm_module_is_builtin(js, module_path));
   GC_ROOT_PIN(js, require_fn);
   
   ant_value_t registration = builtin || pending ? Ant_Value_Undefined : esm_require_cache_store(js, module_path, module_obj);

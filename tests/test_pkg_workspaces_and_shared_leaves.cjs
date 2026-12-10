@@ -158,6 +158,57 @@ async function execBesideForeignWorkspaces(registry) {
   assert.deepStrictEqual(fs.readdirSync(dir).sort(), before, 'ant x leaves the project alone');
 }
 
+async function pnpmWorkspaces(registry) {
+  const manifest = JSON.stringify({ name: 'root', private: true }, null, 2) + '\n';
+  const dir = project('pnpm-workspace-packages', {}, {
+    'package.json': manifest,
+    '.npmrc': `registry=${registry}/\n`,
+    'pnpm-workspace.yaml': 'packages:\n  - "packages/*" # members\n  - "!packages/skip"\n\nallowBuilds:\n  esbuild: true\n',
+    'packages/a/package.json': JSON.stringify({ name: 'a', version: '1.0.0', dependencies: { b: 'workspace:*', leafpkg: '1.0.0' } }),
+    'packages/b/package.json': JSON.stringify({ name: 'b', version: '1.0.0' }),
+    'packages/skip/package.json': JSON.stringify({ name: 'skip', version: '1.0.0' }),
+    'tools/c/package.json': JSON.stringify({ name: 'c', version: '1.0.0' }),
+    'pnpm-lock.yaml': "lockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n\n  packages/a: {}\n",
+  });
+
+  const refused = await antIn(dir, 'install');
+  assert.notStrictEqual(refused.status, 0);
+  assert.match(refused.stderr, /does not read workspaces from pnpm-lock\.yaml: delete it to switch/);
+  fs.rmSync(path.join(dir, 'pnpm-lock.yaml'));
+
+  const first = ok(await antIn(dir, 'install'), 'pnpm workspace install');
+  assert.match(first.stdout + first.stderr, /2 ws/);
+  const lock = JSON.parse(fs.readFileSync(path.join(dir, 'ant.lock'), 'utf8'));
+  assert.deepStrictEqual(lock.root.workspaces, ['packages/*', '!packages/skip']);
+  assert.deepStrictEqual(Object.keys(lock.workspaces).sort(), ['packages/a', 'packages/b']);
+  assert.strictEqual(fs.realpathSync(path.join(dir, 'packages/a/node_modules/b')), path.join(dir, 'packages/b'));
+  assert.ok(fs.existsSync(path.join(dir, 'packages/a/node_modules/leafpkg/package.json')));
+  const again = ok(await antIn(dir, 'install'), 'pnpm workspace reinstall');
+  assert.match(again.stdout + again.stderr, /up to date/);
+
+  const inside = ok(await antIn(path.join(dir, 'packages/b'), 'add', 'leafpkg@1.0.0'), 'add from inside a pnpm workspace member');
+  assert.match(inside.stdout + inside.stderr, /2 ws/);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'packages/b/package.json'), 'utf8')).dependencies, { leafpkg: '1.0.0' });
+  assert.ok(!fs.existsSync(path.join(dir, 'packages/b/ant.lock')));
+
+  ok(await antIn(dir, 'add', 'hostpkg@1.0.0'), 'add at a pnpm workspace root');
+  const edited = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+  assert.deepStrictEqual(edited, { name: 'root', private: true, dependencies: { hostpkg: '1.0.0' } });
+  assert.deepStrictEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(dir, 'ant.lock'), 'utf8')).workspaces).sort(), ['packages/a', 'packages/b']);
+  const settled = ok(await antIn(dir, 'install'), 'install after edits');
+  assert.match(settled.stdout + settled.stderr, /up to date/);
+
+  fs.writeFileSync(path.join(dir, 'pnpm-workspace.yaml'), 'packages:\n- packages/*\n- tools/*\n');
+  const grown = ok(await antIn(dir, 'install'), 'install after pnpm-workspace.yaml changes');
+  assert.match(grown.stdout + grown.stderr, /4 ws/);
+  assert.deepStrictEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(dir, 'ant.lock'), 'utf8')).workspaces).sort(), [
+    'packages/a',
+    'packages/b',
+    'packages/skip',
+    'tools/c',
+  ]);
+}
+
 async function main() {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const registry = `http://127.0.0.1:${server.address().port}`;
@@ -178,6 +229,7 @@ async function main() {
   await undeclaredImport(registry);
   await platformStrings(registry);
   await execBesideForeignWorkspaces(registry);
+  await pnpmWorkspaces(registry);
   console.log('ok');
 }
 

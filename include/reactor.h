@@ -29,6 +29,7 @@ typedef enum: uint8_t {
 typedef bool (*js_reactor_interrupt_fn)(void *ctx);
 int ant_uv_run(uv_loop_t *loop, uv_run_mode mode);
 
+bool Ant_Reactor_Alive(ant_t *js);
 void js_poll_events(ant_t *js);
 void js_run_event_loop(ant_t *js);
 void js_reactor_pump_repl_nowait(ant_t *js);

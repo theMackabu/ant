@@ -5,11 +5,15 @@ test_c_args = ['-UNDEBUG']
 libant_tests = [
   'keyed-store-policy',
   'json-layout-cache',
+  'native-sidecar-capacity',
   'array-dense-length',
   'array-shared-elements',
   'typedarray-from-cleanup',
   'symbol-iterator-isolates',
   'isolate-libraries',
+  'module-loader',
+  'embed',
+  'isolate-host-loop',
   'isolate-threads',
   'isolate-teardown',
   'error-handoffs',
@@ -55,7 +59,7 @@ libant_tests = [
 ]
 
 if host_machine.system() != 'windows'
-  libant_tests += ['download']
+  libant_tests += ['download', 'esm-file-reader']
 endif
 
 libant_test_timeouts = {
@@ -81,6 +85,15 @@ foreach name : libant_tests
     test(name, exe, timeout: timeout)
   endif
 endforeach
+
+native_module_test = executable(
+  'test-native-module',
+  files(tests_root / 'test_native_module.cc'),
+  dependencies: libant_dep,
+  cpp_args: test_c_args,
+  build_by_default: false
+)
+test('native-module', native_module_test)
 
 shape_transition_test = executable(
   'test-shape-transition-identity',

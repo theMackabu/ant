@@ -86,12 +86,16 @@ void ant_bootstrap_realm_intrinsics(ant_t *js) {
 bool ant_bootstrap_bare(ant_t *js) {
   js->primordials = Ant_Value_Undefined;
   for (size_t i = 0; i < ANT_PRIMORDIAL_COUNT; i++) js->primordial_values[i] = Ant_Value_Undefined;
+  
   js->Ant = Ant_Object_Create(js);
+  js->modules.sealed = true;
 
   init_well_known_symbols(js);
   js_init_function_has_instance(js);
   ant_bootstrap_realm_intrinsics(js);
+  
   if (!js_realm_finish_intrinsics(js)) return false;
+  if (is_err(ant_capture_primordials(js))) return false;
 
   init_console_module(js);
   return !Ant_Exception_Pending(js);

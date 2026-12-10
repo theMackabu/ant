@@ -3,9 +3,11 @@
 #include <cstdint>
 #include <string>
 
-#include "ant/engine.h"      // IWYU pragma: export
-#include "platform.hh"       // IWYU pragma: export
-#include "include/cef_app.h" // IWYU pragma: export
+// IWYU pragma: begin_exports
+#include "ant/engine.h"
+#include "platform.hh"
+#include "include/cef_app.h"
+// IWYU pragma: end_exports
 #include "include/wrapper/cef_message_router.h"
 
 #ifdef _WIN32

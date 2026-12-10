@@ -290,7 +290,7 @@ bool js_cfunc_try_get_own(ant_t *js, ant_value_t cfunc, const char *key, size_t 
 
 const char *get_class_name(ant_t *js, ant_value_t obj, ant_offset_t *out_len, const char *skip) {
   const char *name = get_func_name(js, get_obj_ctor(js, obj), out_len);
-  if (!name) return NULL;
+  if (!name || *out_len == 0) return NULL;
   if (skip && *out_len == (ant_offset_t)strlen(skip) && memcmp(name, skip, *out_len) == 0) return NULL;
   return name;
 }
@@ -675,10 +675,13 @@ static size_t strregexp(ant_t *js, ant_value_t obj, char *buf, size_t len) {
 }
 
 static size_t strobj_body(ant_t *js, ant_value_t obj, char *buf, size_t len, size_t n) {
-  if (js_get_slot(obj, SLOT_ERROR_BRAND) == Ant_Value_True || vtype(js_get_slot(obj, SLOT_ERR_TYPE)) == kTypeNumber)
-    return strobj_error(js, obj, buf, len, n);
-  if (is_date_instance(obj)) return strobj_trailing_props(js, obj, buf, len, n + strdate(js, obj, buf + n, Ant_Remaining(n, len)));
-  if (js_obj_ptr(obj)->flags.regexp_brand) return strobj_trailing_props(js, obj, buf, len, n + strregexp(js, obj, buf + n, Ant_Remaining(n, len)));
+  if (Ant_Error_IsInstance(js, obj)) return strobj_error(js, obj, buf, len, n);
+  
+  if (is_date_instance(obj)) 
+    return strobj_trailing_props(js, obj, buf, len, n + strdate(js, obj, buf + n, Ant_Remaining(n, len)));
+  
+  if (js_obj_ptr(obj)->flags.regexp_brand) 
+    return strobj_trailing_props(js, obj, buf, len, n + strregexp(js, obj, buf + n, Ant_Remaining(n, len)));
   
   TypedArrayData *ta = buffer_get_typedarray_data(obj);
   if (ta && ta->buffer) return n + stringify_typedarray(js, obj, ta, buf + n, Ant_Remaining(n, len));

@@ -286,8 +286,8 @@ static ant_value_t td_decode_utf8(ant_t *js, td_state_t *st, const uint8_t *inpu
   char *out = malloc(head_len + valid + (n - valid) * 3 + 1);
   if (!out) return js_mkerr(js, "out of memory");
 
-  memcpy(out, head, head_len);
-  memcpy(out + head_len, p, valid);
+  if (head_len > 0) memcpy(out, head, head_len);
+  if (valid > 0) memcpy(out + head_len, p, valid);
 
   utf8proc_ssize_t r = utf8_whatwg_decode(
     &dec, p + valid, n - valid,

@@ -26,7 +26,6 @@ typedef enum {
   ESM_MODULE_UNLOADED,
   ESM_MODULE_LOADING,
   ESM_MODULE_LOADED,
-  ESM_MODULE_EVALUATED,
 } esm_module_status_t;
 
 typedef struct esm_module {
@@ -47,7 +46,14 @@ typedef struct esm_module {
   
   esm_module_status_t status;
   bool owns_embedded;
+  bool builtin;
 } esm_module_t;
+
+enum {
+  ESM_LOCATE_REQUIRE     = 1 << 0,
+  ESM_LOCATE_NOT_BUILTIN = 1 << 1,
+  ESM_LOCATE_TRUSTED     = 1 << 2,
+};
 
 typedef struct {
   char *data;
@@ -86,7 +92,11 @@ esm_module_t *esm_find_module(ant_t *js, const char *module_key);
 esm_builtin_t esm_find_builtin(ant_t *js, const char *specifier, size_t spec_len);
 
 ant_value_t esm_require_load_builtin(ant_t *js, const char *specifier, esm_builtin_t builtin);
-ant_value_t esm_require_cstr(ant_t *js, const char *specifier, size_t spec_len, const char *base_path, bool not_builtin);
+ant_value_t esm_require_cstr(ant_t *js, const char *specifier, size_t spec_len, const char *base_path, int flags);
+bool esm_module_is_builtin(ant_t *js, const char *module_key);
+
+ant_value_t esm_hosted_resolve(ant_t *js, const char *specifier, const char *referrer, char **key_out);
+ant_value_t esm_hosted_load(ant_t *js, esm_module_t *mod);
 ant_value_t esm_value_namespace(ant_t *js, ant_value_t value, ant_value_t default_value);
 
 ant_value_t esm_read_file(

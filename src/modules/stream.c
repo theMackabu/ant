@@ -267,6 +267,7 @@ typedef enum {
 
 typedef enum {
   STREAM_ON_STREAM,
+  STREAM_ON_ENDPOINT,
   STREAM_ON_READABLE,
   STREAM_ON_WRITABLE,
   STREAM_ON_READABLE_STATE,
@@ -286,8 +287,8 @@ typedef struct {
 
 static const stream_field_t stream_fields[] = {
   STREAM_FIELD(STREAM,         "destroyed",             BOOL,   destroyed,                   false),
-  STREAM_FIELD(STREAM,         "closed",                BOOL,   closed,                      true),
   STREAM_FIELD(STREAM,         "readable",              BOOL,   is_readable,                 false),
+  STREAM_FIELD(ENDPOINT,       "closed",                BOOL,   closed,                      true),
   STREAM_FIELD(READABLE,       "readableEnded",         BOOL,   readable.end_emitted,        true),
   STREAM_FIELD(READABLE,       "readableHighWaterMark", NUM,    readable.high_water_mark,    true),
   STREAM_FIELD(READABLE,       "readableLength",        NUM,    readable.length,             true),
@@ -959,6 +960,7 @@ static ant_value_t stream_field_get(ant_params_t) {
 
 static void stream_define_fields(ant_t *js, ant_value_t target, stream_field_target_t on) {
   int flags = on == STREAM_ON_READABLE_STATE || on == STREAM_ON_WRITABLE_STATE ? JS_DESC_E | JS_DESC_C : JS_DESC_C;
+  if (on == STREAM_ON_ENDPOINT) flags = 0;
 
   for (size_t i = 0; i < countof(stream_fields); i++) {
     const stream_field_t *field = &stream_fields[i];
@@ -5230,6 +5232,7 @@ void stream_init_constructors(ant_t *js) {
   js_set_exact(js, js->builtins.readable_proto, "off", js_get(js, js->builtins.readable_proto, "removeListener"));
   js_set(js, js->builtins.readable_proto, "removeAllListeners", Ant_Function_CreateWithArity(js_readable_remove_all_listeners, 1));
   stream_define_readable_accessors(js, js->builtins.readable_proto);
+  stream_define_fields(js, js->builtins.readable_proto, STREAM_ON_ENDPOINT);
   js_set_sym(js, js->builtins.readable_proto, js->sym.asyncIterator_sym, Ant_Function_Create(js_readable_async_iterator));
   js_set(js, js->builtins.readable_proto, "iterator", Ant_Function_CreateWithArity(js_readable_iterator, 1));
   js_set_sym(js, js->builtins.readable_proto, js->sym.asyncDispose_sym, Ant_Function_Create(js_stream_async_dispose));
@@ -5244,6 +5247,7 @@ void stream_init_constructors(ant_t *js) {
   js_set_proto_init(js->builtins.writable_proto, js->builtins.stream_proto);
   js_set(js, js->builtins.writable_proto, "_destroy", js->builtins.stream_default_destroy);
   stream_define_writable_methods(js, js->builtins.writable_proto);
+  stream_define_fields(js, js->builtins.writable_proto, STREAM_ON_ENDPOINT);
   js_set_sym(js, js->builtins.writable_proto, js->sym.asyncDispose_sym, Ant_Function_Create(js_stream_async_dispose));
   js_set_tostringtag(js, js->builtins.writable_proto, js_mkstr(js, "Writable", 8));
   js->builtins.writable_ctor = Ant_Function_CreateConstructor(js, js_writable_ctor, js->builtins.writable_proto, "Writable", 1);
@@ -5339,6 +5343,7 @@ static void stream_init_object(
 
   stream_private_state_t *priv = stream_private_state(obj);
   stream_define_stream_accessors(js, obj);
+  stream_define_fields(js, obj, STREAM_ON_ENDPOINT);
   if (priv && priv->has_readable) stream_define_readable_accessors(js, obj);
   if (priv && priv->has_writable) stream_define_writable_accessors(js, obj);
 }

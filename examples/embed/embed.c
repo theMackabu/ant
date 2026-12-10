@@ -8,17 +8,11 @@
  * ./build-embed/embed-example
  */
 
+#include <ant/embed.h>
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-#include "ant.h"
-#include "ant/bootstrap.h"
-#include "ant/cfunc.h"
-#include "ant/errors.h"
-#include "ant/reactor.h"
-#include "ant/silver/call.h"
-#include "ant/silver/vm.h"
 
 #define SEPARATOR "════════════════════════════════════════════════════════════"
 #define SUBSEP    "────────────────────────────────────────────────────────────"
@@ -29,179 +23,157 @@ static void print_header(int num, const char *title) {
   printf("%s\n\n", SUBSEP);
 }
 
-static ant_t *create_isolate(void *stack_base) {
-  ant_t *js = Ant_Create(nullptr);
-  if (!js) {
-    fprintf(stderr, "Failed to create JS runtime\n");
-    return NULL;
-  }
-
-  js_setstackbase(js, stack_base);
-  js_setstacklimit(js, os_thread_stack_size() * 3 / 4);
-
-  static char *default_argv[] = { "embed_example", NULL };
-  ant_runtime_init(js, 1, default_argv, NULL);
-  ant_bootstrap_modules(js);
-
+static ant_t *create_isolate(void) {
+  ant_t *js = Ant_Embed_Create(NULL);
+  if (!js) fprintf(stderr, "Failed to create JS runtime\n");
   return js;
+}
+
+static ant_value_t string(ant_t *js, const char *text) {
+  return Ant_Embed_CreateString(js, text, strlen(text));
+}
+
+static const char *text_of(ant_t *js, ant_value_t value) {
+  ant_value_t text = Ant_Embed_Undefined();
+  if (!Ant_Embed_Inspect(js, value, &text)) return "<exception>";
+  return Ant_Embed_StringData(js, text, NULL);
+}
+
+static bool eval(ant_t *js, const char *code, ant_value_t *out) {
+  return Ant_Embed_Eval(js, code, strlen(code), out);
+}
+
+static ant_value_t get(ant_t *js, ant_value_t object, const char *key) {
+  ant_value_t out = Ant_Embed_Undefined();
+  Ant_Embed_Get(js, object, key, strlen(key), &out);
+  return out;
+}
+
+static void set(ant_t *js, ant_value_t object, const char *key, ant_value_t value) {
+  Ant_Embed_Set(js, object, key, strlen(key), value, NULL);
+}
+
+static bool throw_type_error(ant_t *js, const char *message, ant_value_t *result) {
+  *result = Ant_Embed_CreateError(js, ANT_EMBED_ERROR_TYPE, message, strlen(message));
+  return false;
 }
 
 static void example_basic_eval(void) {
   print_header(1, "Basic Evaluation");
 
-  volatile char stack_base;
-  ant_t *js = create_isolate((void *)&stack_base);
+  ant_t *js = create_isolate();
   if (!js) return;
 
-  const char *code = "1 + 2 * 3";
-  ant_value_t result = js_eval_bytecode_eval(js, code, strlen(code), false);
+  ant_value_t result;
+  if (eval(js, "1 + 2 * 3", &result)) printf("  Result: %g\n", Ant_Embed_AsNumber(result));
+  else printf("  Error: %s\n", text_of(js, result));
 
-  if (vtype(result) == kTypeNumber) {
-    printf("  Result: %g\n", Ant_Value_AsNumberUnchecked(result));
-  } else if (vtype(result) == kTypeError) {
-    printf("  Error: %s\n", js_str(js, result));
-  }
-
-  Ant_Destroy(js);
+  Ant_Embed_Destroy(js);
 }
 
-static ant_value_t my_add(ant_params_t) {
-  if (!js_chkargs(args, nargs, "dd")) {
-    return js_mkerr(js, "add() expects two numbers");
-  }
+static bool my_add(ant_t *js, const ant_embed_call_t *call, ant_value_t *result) {
+  if (
+    call->nargs < 2 ||
+    Ant_Embed_TypeOf(call->args[0]) != ANT_EMBED_TYPE_NUMBER ||
+    Ant_Embed_TypeOf(call->args[1]) != ANT_EMBED_TYPE_NUMBER
+  ) return throw_type_error(js, "add() expects two numbers", result);
 
-  double a = Ant_Value_AsNumberUnchecked(args[0]);
-  double b = Ant_Value_AsNumberUnchecked(args[1]);
-
-  return Ant_Value_FromNumber(a + b);
+  *result = Ant_Embed_FromNumber(Ant_Embed_AsNumber(call->args[0]) + Ant_Embed_AsNumber(call->args[1]));
+  return true;
 }
 
-static ant_value_t my_greet(ant_params_t) {
-  if (nargs < 1 || vtype(args[0]) != kTypeString) {
-    return js_mkerr(js, "greet() expects a string");
-  }
-
-  size_t len;
-  char *name = js_getstr(js, args[0], &len);
+static bool my_greet(ant_t *js, const ant_embed_call_t *call, ant_value_t *result) {
+  if (call->nargs < 1 || Ant_Embed_TypeOf(call->args[0]) != ANT_EMBED_TYPE_STRING)
+    return throw_type_error(js, "greet() expects a string", result);
 
   char buf[256];
-  snprintf(buf, sizeof(buf), "Hello, %s!", name);
+  snprintf(buf, sizeof(buf), "Hello, %s!", Ant_Embed_StringData(js, call->args[0], NULL));
+  *result = string(js, buf);
 
-  return js_mkstr(js, buf, strlen(buf));
+  return true;
 }
 
-static ant_value_t my_create_point(ant_params_t) {
-  if (!js_chkargs(args, nargs, "dd")) {
-    return js_mkerr(js, "createPoint() expects two numbers");
-  }
+static bool my_create_point(ant_t *js, const ant_embed_call_t *call, ant_value_t *result) {
+  if (call->nargs < 2) return throw_type_error(js, "createPoint() expects two numbers", result);
 
-  ant_value_t obj = Ant_Object_CreateBare(js);
-  js_set(js, obj, "x", args[0]);
-  js_set(js, obj, "y", args[1]);
+  *result = Ant_Embed_CreateObject(js);
+  set(js, *result, "x", call->args[0]);
+  set(js, *result, "y", call->args[1]);
 
-  return obj;
+  return true;
 }
 
 static void example_c_functions(void) {
   print_header(2, "C Functions");
 
-  volatile char stack_base;
-  ant_t *js = create_isolate((void *)&stack_base);
+  ant_t *js = create_isolate();
   if (!js) return;
 
-  ant_value_t global = js_glob(js);
-  js_set(js, global, "add", Ant_Function_Create(my_add));
-  js_set(js, global, "greet", Ant_Function_Create(my_greet));
-  js_set(js, global, "createPoint", Ant_Function_Create(my_create_point));
+  ant_value_t global = Ant_Embed_Global(js);
+  set(js, global, "add", Ant_Embed_CreateFunction(js, "add", 3, 2, my_add, NULL, NULL));
+  set(js, global, "greet", Ant_Embed_CreateFunction(js, "greet", 5, 1, my_greet, NULL, NULL));
+  set(js, global, "createPoint", Ant_Embed_CreateFunction(js, "createPoint", 11, 2, my_create_point, NULL, NULL));
 
-  const char *code1 = "add(10, 32)";
-  ant_value_t r1 = js_eval_bytecode_eval(js, code1, strlen(code1), false);
-  printf("  add(10, 32) = %g\n", Ant_Value_AsNumberUnchecked(r1));
+  ant_value_t result;
+  if (eval(js, "add(10, 32)", &result)) printf("  add(10, 32) = %g\n", Ant_Embed_AsNumber(result));
+  if (eval(js, "greet('World')", &result)) printf("  greet('World') = %s\n", text_of(js, result));
+  if (eval(js, "let p = createPoint(3, 4); p.x * p.x + p.y * p.y", &result))
+    printf("  distance² = %g\n", Ant_Embed_AsNumber(result));
 
-  const char *code2 = "greet('World')";
-  ant_value_t r2 = js_eval_bytecode_eval(js, code2, strlen(code2), false);
-  printf("  greet('World') = %s\n", js_str(js, r2));
-
-  const char *code3 = "let p = createPoint(3, 4); p.x * p.x + p.y * p.y";
-  ant_value_t r3 = js_eval_bytecode_eval(js, code3, strlen(code3), false);
-  printf("  distance² = %g\n", Ant_Value_AsNumberUnchecked(r3));
-
-  Ant_Destroy(js);
+  Ant_Embed_Destroy(js);
 }
 
 static void example_objects_arrays(void) {
   print_header(3, "Objects and Arrays");
 
-  volatile char stack_base;
-  ant_t *js = create_isolate((void *)&stack_base);
+  ant_t *js = create_isolate();
   if (!js) return;
 
-  ant_value_t global = js_glob(js);
-  ant_value_t config = Ant_Object_CreateBare(js);
-  
-  js_set(js, config, "debug", Ant_Value_True);
-  js_set(js, config, "version", Ant_Value_FromNumber(1.0));
-  js_set(js, config, "name", js_mkstr(js, "MyApp", 5));
-  js_set(js, global, "config", config);
+  ant_value_t global = Ant_Embed_Global(js);
+  ant_value_t config = Ant_Embed_CreateObject(js);
 
-  ant_value_t arr = Ant_Array_Create(js);
-  js_arr_push(js, arr, Ant_Value_FromNumber(10));
-  js_arr_push(js, arr, Ant_Value_FromNumber(20));
-  js_arr_push(js, arr, Ant_Value_FromNumber(30));
-  js_set(js, global, "numbers", arr);
+  set(js, config, "debug", Ant_Embed_FromBoolean(true));
+  set(js, config, "version", Ant_Embed_FromNumber(1.0));
+  set(js, config, "name", string(js, "MyApp"));
+  set(js, global, "config", config);
 
-  const char *code = "config.name + ' v' + config.version + ' - sum: ' + numbers.reduce((a,b) => a+b, 0)";
-  ant_value_t result = js_eval_bytecode_eval(js, code, strlen(code), false);
-  printf("  Result: %s\n", js_str(js, result));
+  ant_value_t arr = Ant_Embed_CreateArray(js);
+  Ant_Embed_ArrayPush(js, arr, Ant_Embed_FromNumber(10));
+  Ant_Embed_ArrayPush(js, arr, Ant_Embed_FromNumber(20));
+  Ant_Embed_ArrayPush(js, arr, Ant_Embed_FromNumber(30));
+  set(js, global, "numbers", arr);
 
-  ant_value_t name_val = js_get(js, config, "name");
-  printf("  config.name: %s\n", js_str(js, name_val));
-  
-  ant_value_t debug_val = js_get(js, config, "debug");
-  printf("  config.debug: %s\n", js_str(js, debug_val));
+  ant_value_t result;
+  if (eval(js, "config.name + ' v' + config.version + ' - sum: ' + numbers.reduce((a,b) => a+b, 0)", &result))
+    printf("  Result: %s\n", text_of(js, result));
 
-  Ant_Destroy(js);
+  printf("  config.name: %s\n", text_of(js, get(js, config, "name")));
+  printf("  config.debug: %s\n", text_of(js, get(js, config, "debug")));
+
+  Ant_Embed_Destroy(js);
 }
 
 static void example_error_handling(void) {
   print_header(4, "Error Handling");
 
-  volatile char stack_base;
-  ant_t *js = create_isolate((void *)&stack_base);
+  ant_t *js = create_isolate();
   if (!js) return;
 
-  const char *bad_code = "let x = {";
-  ant_value_t r1 = js_eval_bytecode_eval(js, bad_code, strlen(bad_code), false);
-  if (vtype(r1) == kTypeError) {
-    printf("  Syntax error:    %s\n", js_str(js, r1));
-    Ant_Exception_Clear(js);
-  }
+  ant_value_t thrown;
+  if (!eval(js, "let x = {", &thrown)) printf("  Syntax error:    %s\n", text_of(js, thrown));
+  if (!eval(js, "undefinedVariable + 1", &thrown)) printf("  Reference error: %s\n", text_of(js, thrown));
 
-  const char *ref_err = "undefinedVariable + 1";
-  ant_value_t r2 = js_eval_bytecode_eval(js, ref_err, strlen(ref_err), false);
-  if (vtype(r2) == kTypeError) {
-    printf("  Reference error: %s\n", js_str(js, r2));
-    Ant_Exception_Clear(js);
-  }
+  set(js, Ant_Embed_Global(js), "add", Ant_Embed_CreateFunction(js, "add", 3, 2, my_add, NULL, NULL));
+  if (!eval(js, "add('not', 'numbers')", &thrown)) printf("  Type error:      %s\n", text_of(js, thrown));
+  if (!eval(js, "throw { code: 42 }", &thrown)) printf("  Thrown object:   code %s\n", text_of(js, get(js, thrown, "code")));
 
-  ant_value_t global = js_glob(js);
-  js_set(js, global, "add", Ant_Function_Create(my_add));
-
-  const char *type_err = "add('not', 'numbers')";
-  ant_value_t r3 = js_eval_bytecode_eval(js, type_err, strlen(type_err), false);
-  if (vtype(r3) == kTypeError) {
-    printf("  Type error:      %s\n", js_str(js, r3));
-    Ant_Exception_Clear(js);
-  }
-
-  Ant_Destroy(js);
+  Ant_Embed_Destroy(js);
 }
 
 static void example_call_js_from_c(void) {
   print_header(5, "Calling JS from C");
 
-  volatile char stack_base;
-  ant_t *js = create_isolate((void *)&stack_base);
+  ant_t *js = create_isolate();
   if (!js) return;
 
   const char *code =
@@ -212,101 +184,82 @@ static void example_call_js_from_c(void) {
     "    return last + ', ' + first;"
     "}";
 
-  ant_value_t ns = Ant_Object_CreateBare(js);
-  
-  ant_value_t eval_result = js_esm_eval_module_source(
-    js, "embed_call_js_from_c.mjs", 
-    code, strlen(code), ns
-  );
-  
-  if (vtype(eval_result) == kTypeError) {
-    printf("  Error: %s\n", js_str(js, eval_result));
-    Ant_Destroy(js);
+  ant_value_t ns;
+  if (!Ant_Embed_EvalModule(js, "embed_call_js_from_c.mjs", 24, code, strlen(code), &ns)) {
+    printf("  Error: %s\n", text_of(js, ns));
+    Ant_Embed_Destroy(js);
     return;
   }
 
-  ant_value_t multiply_fn = js_get(js, ns, "multiply");
-  ant_value_t format_fn = js_get(js, ns, "formatName");
+  ant_value_t result;
+  ant_value_t args1[] = { Ant_Embed_FromNumber(6), Ant_Embed_FromNumber(7) };
+  if (Ant_Embed_Call(js, get(js, ns, "multiply"), Ant_Embed_Undefined(), args1, 2, &result))
+    printf("  multiply(6, 7) = %g\n", Ant_Embed_AsNumber(result));
 
-  ant_value_t args1[] = { Ant_Value_FromNumber(6), Ant_Value_FromNumber(7) };
-  ant_value_t result1 = sv_vm_call(js->vm, js, multiply_fn, Ant_Value_Undefined, args1, 2, NULL, Ant_Value_Undefined);
-  printf("  multiply(6, 7) = %g\n", Ant_Value_AsNumberUnchecked(result1));
+  ant_value_t args2[] = { string(js, "John"), string(js, "Doe") };
+  if (Ant_Embed_Call(js, get(js, ns, "formatName"), Ant_Embed_Undefined(), args2, 2, &result))
+    printf("  formatName('John', 'Doe') = %s\n", text_of(js, result));
 
-  ant_value_t args2[] = {
-    js_mkstr(js, "John", 4),
-    js_mkstr(js, "Doe", 3)
-  };
-
-  ant_value_t result2 = sv_vm_call(js->vm, js, format_fn, Ant_Value_Undefined, args2, 2, NULL, Ant_Value_Undefined);
-  printf("  formatName('John', 'Doe') = %s\n", js_str(js, result2));
-
-  Ant_Destroy(js);
+  Ant_Embed_Destroy(js);
 }
 
 static void example_iterate_properties(void) {
   print_header(6, "Iterating Properties");
 
-  volatile char stack_base;
-  ant_t *js = create_isolate((void *)&stack_base);
+  ant_t *js = create_isolate();
   if (!js) return;
 
-  const char *code = "({ name: 'Alice', age: 30, city: 'NYC' })";
-  ant_value_t obj = js_eval_bytecode_eval(js, code, strlen(code), false);
-
-  ant_iter_t iter = js_prop_iter_begin(js, obj);
-  const char *key;
-  size_t key_len;
-  ant_value_t value;
+  ant_value_t obj, keys;
+  if (!eval(js, "({ name: 'Alice', age: 30, city: 'NYC' })", &obj) || !Ant_Embed_Keys(js, obj, &keys)) {
+    Ant_Embed_Destroy(js);
+    return;
+  }
 
   printf("  Object properties:\n");
-  while (js_prop_iter_next(&iter, &key, &key_len, &value)) {
-    printf("    • %.*s = %s\n", (int)key_len, key, js_str(js, value));
-  }
-  js_prop_iter_end(&iter);
+  size_t count = Ant_Embed_ArrayLength(js, keys);
 
-  Ant_Destroy(js);
+  for (size_t i = 0; i < count; i++) {
+    ant_value_t key, value;
+    if (!Ant_Embed_GetIndex(js, keys, (uint32_t)i, &key) || !Ant_Embed_GetValue(js, obj, key, &value)) continue;
+    printf("    • %s = ", Ant_Embed_StringData(js, key, NULL));
+    printf("%s\n", text_of(js, value));
+  }
+
+  Ant_Embed_Destroy(js);
 }
 
-static ant_value_t method_get_full_name(ant_params_t) {
-  ant_value_t first = js_get(js, call_this, "firstName");
-  ant_value_t last = js_get(js, call_this, "lastName");
-
-  size_t first_len, last_len;
-  char *first_str = js_getstr(js, first, &first_len);
-  char *last_str = js_getstr(js, last, &last_len);
-
+static bool method_get_full_name(ant_t *js, const ant_embed_call_t *call, ant_value_t *result) {
   char buf[256];
-  snprintf(buf, sizeof(buf), "%s %s", first_str, last_str);
+  const char *first = Ant_Embed_StringData(js, get(js, call->this_value, "firstName"), NULL);
+  const char *last = Ant_Embed_StringData(js, get(js, call->this_value, "lastName"), NULL);
+  snprintf(buf, sizeof(buf), "%s %s", first ? first : "", last ? last : "");
 
-  return js_mkstr(js, buf, strlen(buf));
+  *result = string(js, buf);
+  return true;
 }
 
 static void example_this_context(void) {
   print_header(7, "'this' Context");
 
-  volatile char stack_base;
-  ant_t *js = create_isolate((void *)&stack_base);
+  ant_t *js = create_isolate();
   if (!js) return;
 
-  ant_value_t person = Ant_Object_CreateBare(js);
-  js_set(js, person, "firstName", js_mkstr(js, "Jane", 4));
-  js_set(js, person, "lastName", js_mkstr(js, "Smith", 5));
-  js_set(js, person, "getFullName", Ant_Function_Create(method_get_full_name));
+  ant_value_t person = Ant_Embed_CreateObject(js);
+  set(js, person, "firstName", string(js, "Jane"));
+  set(js, person, "lastName", string(js, "Smith"));
+  set(js, person, "getFullName", Ant_Embed_CreateFunction(js, "getFullName", 11, 0, method_get_full_name, NULL, NULL));
+  set(js, Ant_Embed_Global(js), "person", person);
 
-  js_set(js, js_glob(js), "person", person);
+  ant_value_t result;
+  if (eval(js, "person.getFullName()", &result)) printf("  person.getFullName() = %s\n", text_of(js, result));
 
-  const char *code = "person.getFullName()";
-  ant_value_t result = js_eval_bytecode_eval(js, code, strlen(code), false);
-  printf("  person.getFullName() = %s\n", js_str(js, result));
-
-  Ant_Destroy(js);
+  Ant_Embed_Destroy(js);
 }
 
 static void example_stateful_session(void) {
   print_header(8, "Stateful Session");
 
-  volatile char stack_base;
-  ant_t *js = create_isolate((void *)&stack_base);
+  ant_t *js = create_isolate();
   if (!js) return;
 
   const char *code =
@@ -314,41 +267,36 @@ static void example_stateful_session(void) {
     "export function increment() { return ++counter; }"
     "export function getCount() { return counter; }";
 
-  ant_value_t ns = Ant_Object_CreateBare(js);
-  
-  ant_value_t eval_result = js_esm_eval_module_source(
-    js, "embed_stateful_session.mjs", 
-    code, strlen(code), ns
-  );
-  
-  if (vtype(eval_result) == kTypeError) {
-    printf("  Error: %s\n", js_str(js, eval_result));
-    Ant_Destroy(js);
+  ant_value_t ns;
+  if (!Ant_Embed_EvalModule(js, "embed_stateful_session.mjs", 26, code, strlen(code), &ns)) {
+    printf("  Error: %s\n", text_of(js, ns));
+    Ant_Embed_Destroy(js);
     return;
   }
 
-  ant_value_t increment = js_get(js, ns, "increment");
+  ant_embed_handle_t session = Ant_Embed_Retain(js, ns);
+  ant_value_t result;
+
   for (int i = 0; i < 3; i++) {
-    ant_value_t call_result = sv_vm_call(js->vm, js, increment, Ant_Value_Undefined, NULL, 0, NULL, Ant_Value_Undefined);
-    if (vtype(call_result) == kTypeError) {
-      printf("  Error in increment %d: %s\n", i + 1, js_str(js, call_result));
-      Ant_Destroy(js);
-      return;
-    }
+    ant_value_t increment = get(js, Ant_Embed_HandleValue(js, session), "increment");
+    if (Ant_Embed_Call(js, increment, Ant_Embed_Undefined(), NULL, 0, &result)) continue;
+    printf("  Error in increment %d: %s\n", i + 1, text_of(js, result));
   }
 
-  ant_value_t get_count = js_get(js, ns, "getCount");
-  ant_value_t result = sv_vm_call(js->vm, js, get_count, Ant_Value_Undefined, NULL, 0, NULL, Ant_Value_Undefined);
-  printf("  Final count: %g\n", Ant_Value_AsNumberUnchecked(result));
+  Ant_Embed_CollectGarbage(js);
 
-  Ant_Destroy(js);
+  ant_value_t get_count = get(js, Ant_Embed_HandleValue(js, session), "getCount");
+  if (Ant_Embed_Call(js, get_count, Ant_Embed_Undefined(), NULL, 0, &result))
+    printf("  Final count: %g\n", Ant_Embed_AsNumber(result));
+
+  Ant_Embed_Release(js, session);
+  Ant_Embed_Destroy(js);
 }
 
 static void example_async_event_loop(void) {
   print_header(9, "Async & Event Loop");
 
-  volatile char stack_base;
-  ant_t *js = create_isolate((void *)&stack_base);
+  ant_t *js = create_isolate();
   if (!js) return;
 
   const char *code =
@@ -370,38 +318,37 @@ static void example_async_event_loop(void) {
     "  results.push('microtask');"
     "});"
     ""
-    "results.push('sync');";
+    "results.push('sync');"
+    "export const later = new Promise(resolve => setTimeout(() => resolve('awaited from C'), 5));";
 
-  ant_value_t ns = Ant_Object_CreateBare(js);
-  ant_value_t result = js_esm_eval_module_source(
-    js, "embed_async_event_loop.mjs", 
-    code, strlen(code), ns
-  );
-  
-  if (vtype(result) == kTypeError) {
-    printf("  Error: %s\n", js_str(js, result));
-    Ant_Destroy(js);
+  ant_value_t ns;
+  if (!Ant_Embed_EvalModule(js, "embed_async_event_loop.mjs", 26, code, strlen(code), &ns)) {
+    printf("  Error: %s\n", text_of(js, ns));
+    Ant_Embed_Destroy(js);
     return;
   }
 
-  js_run_event_loop(js);
-  ant_value_t results = js_get(js, ns, "results");
+  ant_value_t awaited;
+  if (Ant_Embed_Await(js, get(js, ns, "later"), &awaited)) printf("  Await: %s\n", text_of(js, awaited));
+
+  Ant_Embed_RunLoop(js);
+  ant_value_t results = get(js, ns, "results");
 
   printf("  Execution order:\n");
-  ant_offset_t len = js_arr_len(js, results);
-  for (ant_offset_t i = 0; i < len; i++) {
-    ant_value_t item = js_arr_get(js, results, i);
-    printf("    %llu. %s\n", (unsigned long long)i + 1, js_str(js, item));
+  size_t len = Ant_Embed_ArrayLength(js, results);
+
+  for (size_t i = 0; i < len; i++) {
+    ant_value_t item;
+    if (Ant_Embed_GetIndex(js, results, (uint32_t)i, &item)) printf("    %zu. %s\n", i + 1, text_of(js, item));
   }
 
-  Ant_Destroy(js);
+  Ant_Embed_Destroy(js);
 }
 
 static void example_console_logging(void) {
   print_header(10, "Console Logging");
 
-  volatile char stack_base;
-  ant_t *js = create_isolate((void *)&stack_base);
+  ant_t *js = create_isolate();
   if (!js) return;
 
   const char *code =
@@ -413,30 +360,27 @@ static void example_console_logging(void) {
     "console.error('This is an error');"
     "'done'";
 
-  ant_value_t result = js_eval_bytecode_eval(js, code, strlen(code), false);
-  if (vtype(result) == kTypeError) {
-    printf("  Error: %s\n", js_str(js, result));
-  }
+  ant_value_t result;
+  if (!eval(js, code, &result)) printf("  Error: %s\n", text_of(js, result));
 
-  Ant_Destroy(js);
+  Ant_Embed_Destroy(js);
 }
 
 static void example_global_this(void) {
   print_header(11, "GlobalThis");
 
-  volatile char stack_base;
-  ant_t *js = create_isolate((void *)&stack_base);
+  ant_t *js = create_isolate();
   if (!js) return;
 
-  ant_value_t global = js_glob(js);
-  js_set(js, global, "myNumber", Ant_Value_FromNumber(42));
-  js_set(js, global, "myString", js_mkstr(js, "hello from C", 12));
-  js_set(js, global, "myBool", Ant_Value_True);
+  ant_value_t global = Ant_Embed_Global(js);
+  set(js, global, "myNumber", Ant_Embed_FromNumber(42));
+  set(js, global, "myString", string(js, "hello from C"));
+  set(js, global, "myBool", Ant_Embed_FromBoolean(true));
 
-  ant_value_t myObj = Ant_Object_CreateBare(js);
-  js_set(js, myObj, "a", Ant_Value_FromNumber(1));
-  js_set(js, myObj, "b", Ant_Value_FromNumber(2));
-  js_set(js, global, "myObject", myObj);
+  ant_value_t myObj = Ant_Embed_CreateObject(js);
+  set(js, myObj, "a", Ant_Embed_FromNumber(1));
+  set(js, myObj, "b", Ant_Embed_FromNumber(2));
+  set(js, global, "myObject", myObj);
 
   const char *code =
     "console.log('globalThis.myNumber:', globalThis.myNumber);"
@@ -454,20 +398,108 @@ static void example_global_this(void) {
     "console.log('  myObject:', myObject);"
     "console.log('  addedFromJS:', addedFromJS);";
 
-  ant_value_t result = js_eval_bytecode_eval(js, code, strlen(code), false);
-  if (vtype(result) == kTypeError) {
-    printf("  Error: %s\n", js_str(js, result));
+  ant_value_t result;
+  if (!eval(js, code, &result)) printf("  Error: %s\n", text_of(js, result));
+
+  printf("\n  Read from C: addedFromJS = %s\n", text_of(js, get(js, global, "addedFromJS")));
+
+  Ant_Embed_Destroy(js);
+}
+
+static bool sandbox_resolve(ant_t *js, const char *specifier, const char *referrer, void *data, ant_value_t *result) {
+  printf("  resolve: '%s' from %s\n", specifier, referrer);
+
+  if (strcmp(specifier, "node:path") == 0) return Ant_Embed_Import(js, specifier, strlen(specifier), result);
+  if (strcmp(specifier, "./math") == 0) *result = string(js, "app:math");
+  if (strcmp(specifier, "node:fs") == 0) *result = string(js, "app:fs");
+  if (strcmp(specifier, "host:config") == 0) *result = string(js, "app:config");
+
+  return true;
+}
+
+static bool sandbox_load(ant_t *js, const char *key, void *data, ant_value_t *result) {
+  printf("  load:    %s\n", key);
+
+  if (strcmp(key, "app:math") == 0) {
+    *result = string(js, "export const square = x => x * x;");
+    return true;
   }
 
-  ant_value_t added = js_get(js, global, "addedFromJS");
-  printf("\n  Read from C: addedFromJS = %s\n", js_str(js, added));
+  if (strcmp(key, "app:fs") == 0) {
+    *result = string(js, "export function readFileSync() { throw new Error('no filesystem in the sandbox'); }");
+    return true;
+  }
 
-  Ant_Destroy(js);
+  if (strcmp(key, "app:config") == 0) {
+    *result = Ant_Embed_CreateObject(js);
+    set(js, *result, "tenant", string(js, "acme"));
+    set(js, *result, "limit", Ant_Embed_FromNumber(3));
+    return true;
+  }
+
+  char message[256];
+  int length = snprintf(message, sizeof(message), "Cannot load '%s'", key);
+  *result = Ant_Embed_CreateError(js, ANT_EMBED_ERROR_GENERIC, message, (size_t)length);
+
+  return false;
+}
+
+static void example_sandboxed_modules(void) {
+  print_header(12, "Sandboxed Modules");
+
+  ant_embed_options_t options = { .flags = ANT_EMBED_BARE };
+  ant_t *js = Ant_Embed_Create(&options);
+
+  if (!js) {
+    printf("  Error: bare bootstrap failed\n");
+    return;
+  }
+
+  const char *untrusted =
+    "import fs from 'node:fs';"
+    "export const leaked = fs.readFileSync('/etc/passwd', 'utf8');";
+
+  ant_value_t denied;
+  if (!Ant_Embed_EvalModule(js, "sandbox/untrusted.mjs", 21, untrusted, strlen(untrusted), &denied))
+    printf("  No loader:   %s\n\n", text_of(js, denied));
+
+  Ant_Embed_SetModuleLoader(js, sandbox_resolve, sandbox_load, NULL);
+
+  const char *code =
+    "import { square } from './math';"
+    "import config from 'host:config';"
+    "import { readFileSync } from 'node:fs';"
+    "import path from 'node:path';"
+    "export const area = square(config.limit);"
+    "export const joined = path.posix.join('/srv', config.tenant, '../shared');"
+    "export const tenant = config.tenant;"
+    "export let fsError;"
+    "try { readFileSync('/etc/passwd'); } catch (e) { fsError = e.message; }"
+    "export let missing = 'pending';"
+    "import('node:child_process').then(() => { missing = 'loaded'; }, e => { missing = e.code; });";
+
+  ant_value_t ns;
+  if (!Ant_Embed_EvalModule(js, "sandbox/main.mjs", 16, code, strlen(code), &ns)) {
+    printf("  Error: %s\n", text_of(js, ns));
+    Ant_Embed_Destroy(js);
+    return;
+  }
+
+  Ant_Embed_RunMicrotasks(js);
+
+  printf("\n  area:        %g\n", Ant_Embed_AsNumber(get(js, ns, "area")));
+  printf("  tenant:      %s\n", text_of(js, get(js, ns, "tenant")));
+  printf("  node:path:   %s\n", text_of(js, get(js, ns, "joined")));
+  printf("  node:fs:     %s\n", text_of(js, get(js, ns, "fsError")));
+  printf("  unresolved:  %s\n", text_of(js, get(js, ns, "missing")));
+
+  Ant_Embed_Destroy(js);
 }
 
 int main(void) {
   printf("\n%s\n", SEPARATOR);
   printf("     Ant JavaScript Engine - Embedding Examples\n");
+  printf("     libant %s\n", Ant_Embed_Version());
   printf("%s\n", SEPARATOR);
 
   example_basic_eval();
@@ -481,6 +513,7 @@ int main(void) {
   example_async_event_loop();
   example_console_logging();
   example_global_this();
+  example_sandboxed_modules();
 
   return EXIT_SUCCESS;
 }

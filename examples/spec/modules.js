@@ -9,6 +9,7 @@ import { createRequire, Module } from 'node:module';
 import testJson from './test.json';
 import { name, version, count } from './test.json';
 import textContent from './test.txt';
+import { join as importedJoin } from 'node:path';
 
 console.log('Module Tests\n');
 
@@ -102,5 +103,16 @@ if (absTargetLooksRight) {
     test('dynamic import absolute file URL error message', typeof msg, 'string');
   }
 } else test('dynamic import absolute file URL works', false, true);
+
+test('named import .length reads the binding', name.length, name['length']);
+test('named import .length is a number', typeof name.length, 'number');
+test('default import .length reads the binding', textContent.length, textContent['length']);
+test('default import .length is a number', typeof textContent.length, 'number');
+test('named import of a native function has a length', importedJoin.length, 0);
+test('namespace member .length', path.join.length, 0);
+
+let importLengthLoops = 0;
+for (let i = 0; i < name.length; i++) importLengthLoops++;
+test('named import .length bounds a loop', importLengthLoops, name['length']);
 
 summary();

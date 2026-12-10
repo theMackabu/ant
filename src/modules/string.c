@@ -911,8 +911,8 @@ static ant_value_t builtin_string_endsWith(ant_params_t) {
     ant_offset_t end = (nargs >= 2 && vtype(args[1]) != kTypeUndefined)
       ? string_clamped_position(js, args[1], str_len)
       : str_len;
+    if (search_len > end) return mkval(kTypeBool, 0);
     ant_offset_t start = end - search_len;
-    if (start < 0) return mkval(kTypeBool, 0);
     if (search_len == 0) return mkval(kTypeBool, 1);
     return mkval(kTypeBool, memcmp(str_ptr + start, search_ptr, search_len) == 0 ? 1 : 0);
   }
@@ -924,8 +924,8 @@ static ant_value_t builtin_string_endsWith(ant_params_t) {
     ? string_clamped_position(js, args[1], str_units)
     : str_units;
   
+  if (search_units > end) return mkval(kTypeBool, 0);
   ant_offset_t start = end - search_units;
-  if (start < 0) return mkval(kTypeBool, 0);
   if (search_len == 0) return mkval(kTypeBool, 1);
 
   return mkval(kTypeBool, utf16_range_equals_bytes(

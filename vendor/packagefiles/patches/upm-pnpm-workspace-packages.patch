@@ -1,0 +1,86 @@
+diff --git a/src/api.ts b/src/api.ts
+--- a/src/api.ts
++++ b/src/api.ts
+@@ -1836,7 +1836,7 @@
+ async function loadProject(ctx: Context, resolving?: "lock" | "tree"): Promise<Project> {
+   const dir = await projectDir(ctx);
+   const { found } = ctx;
+-  const manifest = found?.manifest ?? (await loadManifest(dir)).manifest;
++  const manifest = found?.manifest ?? (await adopted(dir, (await loadManifest(dir)).manifest));
+   if (resolving) openEarly(ctx, dir, manifest, resolving === "tree");
+   const pnpm = await pnpmOf(dir);
+   const listed =
+@@ -1851,10 +1851,15 @@
+  */
+ async function pnpmOf(dir: string): Promise<Project["pnpm"]> {
+   const text = pnpmText(dir);
+-  if (text === undefined || !/^overrides\s*:/m.test(text)) return undefined;
++  if (text === undefined || !/^(overrides|packages)\s*:/m.test(text)) return undefined;
+   return { text, overrides: (await import("./overrides.ts")).pnpmOverrides(text) };
+ }
+ 
++async function adopted(dir: string, manifest: RootManifest): Promise<RootManifest> {
++  await (await import("./workspaces.ts")).adoptPnpm(dir, manifest);
++  return manifest;
++}
++
+ function pnpmText(dir: string): string | undefined {
+   try {
+     return builtin.fs.readFileSync(builtin.path.join(dir, PNPM_WORKSPACE), "utf8"); // see readState
+@@ -1892,7 +1897,7 @@
+     const found = project.workspaces.find((ws) => ws.path === workspace.path);
+     if (found) found.manifest = loaded.manifest;
+   } else {
+-    project.manifest = loaded.manifest;
++    project.manifest = await adopted(project.dir, loaded.manifest);
+   }
+   return { ...loaded, project };
+ }
+diff --git a/src/overrides.ts b/src/overrides.ts
+--- a/src/overrides.ts
++++ b/src/overrides.ts
+@@ -265,6 +265,15 @@
+   return (yaml(block) as { overrides?: unknown }).overrides;
+ }
+ 
++export function pnpmPackages(text: string): unknown {
++  const lines = text.split(/\r?\n/).map(uncomment);
++  const at = lines.findIndex((line) => /^packages\s*:/.test(line));
++  if (at < 0) return undefined;
++  const end = lines.findIndex((line, i) => i > at && /^[^\s-]/.test(line));
++  const items = lines.slice(at + 1, end < 0 ? undefined : end).map((line) => `  ${line.trim()}`);
++  return (yaml([lines[at], ...items].join("\n")) as { packages?: unknown }).packages;
++}
++
+ /** A YAML line without its comment: a `#` at its start or after a space, outside quotes. */
+ function uncomment(line: string): string {
+   let quote: string | undefined;
+diff --git a/src/workspaces.ts b/src/workspaces.ts
+--- a/src/workspaces.ts
++++ b/src/workspaces.ts
+@@ -408,6 +408,7 @@
+     const manifest = builtin.fs.existsSync(file)
+       ? await readManifest(file).catch(() => undefined)
+       : undefined;
++    if (manifest) await adoptPnpm(dir, manifest).catch(() => {});
+     if (manifest && !candidate) candidate = { dir, manifest };
+     else if (manifest?.workspaces !== undefined) {
+       const listed = await workspacesOf(dir, manifest, proofs).catch(() => undefined);
+@@ -422,6 +423,17 @@
+   }
+ }
+ 
++export async function adoptPnpm(dir: string, manifest: RootManifest): Promise<void> {
++  if (manifest.workspaces !== undefined) return;
++  const file = builtin.path.join(dir, "pnpm-workspace.yaml");
++  if (!builtin.fs.existsSync(file)) return;
++  const text = builtin.fs.readFileSync(file, "utf8");
++  if (!/^packages\s*:/m.test(text)) return;
++  const packages = (await import("./overrides.ts")).pnpmPackages(text);
++  if (!Array.isArray(packages)) return;
++  Object.defineProperty(manifest, "workspaces", { value: packages, configurable: true });
++}
++
+ /** The directories one pattern matches, as root-relative `/` paths, sorted npm's way. */
+ async function expand(dir: string, pattern: string, exclude: string[]): Promise<string[]> {
+   const { path } = builtin;

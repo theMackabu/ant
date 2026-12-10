@@ -142,6 +142,7 @@ void emit_field_inits(
 ) {
   bool outer = c->in_field_init;
   c->in_field_init = true;
+  class_scope_enter(c, owner);
   bool lone_method = owner->private_method_count == 1;
 
   for (int i = 0; i < count; i++) {
@@ -210,6 +211,7 @@ void emit_field_inits(
     emit(c, field_define_flags(m));
     emit_op(c, OP_POP);
   }
+  class_scope_leave(c, owner);
   c->in_field_init = outer;
 }
 

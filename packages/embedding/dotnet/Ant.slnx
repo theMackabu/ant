@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="src/Ant/Ant.csproj" />
+  <Project Path="examples/Ant.Example/Ant.Example.csproj" />
+  <Project Path="tests/Ant.Tests/Ant.Tests.csproj" />
+</Solution>

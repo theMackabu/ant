@@ -9,9 +9,10 @@
     "test:update": "./build/ant tests/harness/run.js --update",
     "test:servers": "./build/ant tests/harness/run.js servers",
     "test:network": "./build/ant tests/harness/run.js network",
-    "test:oha": "./build/ant tests/harness/run.js oha"
-  },
-  "devDependencies": {
-    "fast-check": "4.10.2"
+    "test:oha": "./build/ant tests/harness/run.js oha",
+    "preflight": "ant .github/agents/check_all.js",
+    "knowledge": "ant .github/agents/check_repo_knowledge.js",
+    "structure": "ant .github/agents/check_repo_structure.js",
+    "validate_changes": "ant .github/agents/route_validation.js"
   }
 }

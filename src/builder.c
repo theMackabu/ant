@@ -371,11 +371,22 @@ bool js_inspect_header(js_inspect_builder_t *builder, const char *fmt, ...) {
 bool js_inspect_tagged_header(js_inspect_builder_t *builder, ant_value_t obj, const char *tag, size_t tag_len) {
   ant_offset_t class_len = 0;
   const char *class_name = get_class_name(builder->js, obj, &class_len, NULL);
+  
   if (class_name && (size_t)class_len == tag_len && memcmp(class_name, tag, tag_len) == 0)
     return js_inspect_plain_header(builder, obj);
   
   int prop_count = 0;
   bool inline_mode = is_small_object(builder->js, obj, &prop_count);
+
+  size_t name_len = (size_t)class_len;
+  bool qualified = class_name && name_len > 0 && tag_len > name_len
+    && tag[tag_len - name_len - 1] == '.'
+    && memcmp(tag + tag_len - name_len, class_name, name_len) == 0;
+
+  if (qualified) {
+    if (!js_inspect_append(builder, tag, tag_len)) return false;
+    return js_inspect_open_body(builder, true, prop_count == 0, inline_mode);
+  }
 
   if (vtype(js_get_proto(builder->js, obj)) == kTypeNull) { class_name = "[Object: null prototype]"; class_len = 24; }
   else if (!class_name || class_len == 0) { class_name = "Object"; class_len = 6; }

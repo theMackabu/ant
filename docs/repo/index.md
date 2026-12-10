@@ -21,10 +21,10 @@ workflow. Start with the smallest document that answers the task at hand.
 - Keep stable reference material here instead of burying it in chat history or
   scratch notes.
 - Keep `AGENTS.md` short and link into this directory rather than expanding it.
-- Run `maid knowledge` after updating these docs so stale links or missing
+- Run `ant run knowledge` after updating these docs so stale links or missing
   metadata fail fast.
-- Run `maid structure` to guard changed-file boundaries.
-- Run `maid validate_changes` to route the current diff to the smallest safe
+- Run `ant run structure` to guard changed-file boundaries.
+- Run `ant run validate_changes` to route the current diff to the smallest safe
   validation set.
 
 ## When To Add A New Doc

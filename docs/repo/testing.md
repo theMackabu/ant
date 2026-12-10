@@ -12,9 +12,9 @@ This guide keeps validation proportional to the change while still protecting ru
 - Fresh setup and build: `maid setup && maid build`
 - Run one runtime test: `./build/ant tests/test_<name>.cjs`
 - Run the spec suite: `./build/ant examples/spec/run.js --all`
-- Validate repo knowledge docs: `maid knowledge`
-- Validate changed-file boundaries: `maid structure`
-- Ask the harness what to run for the current diff: `maid validate_changes`
+- Validate repo knowledge docs: `ant run knowledge`
+- Validate changed-file boundaries: `ant run structure`
+- Ask the harness what to run for the current diff: `ant run validate_changes`
 
 ## Validation By Change Type
 
@@ -70,12 +70,12 @@ This guide keeps validation proportional to the change while still protecting ru
 - Re-run the affected Meson flow (`maid setup`, `maid reconfigure`, or
   `maid build`).
 - Validate any new repo-knowledge or workflow checks locally with
-  `maid knowledge` and `maid structure`.
+  `ant run knowledge` and `ant run structure`.
 
 ### Documentation only
 
-- Run `maid preflight` and any documentation checks it recommends.
-- Check links in edited plans as well; `maid knowledge` checks the core
+- Run `ant run preflight` and any documentation checks it recommends.
+- Check links in edited plans as well; `ant run knowledge` checks the core
   entrypoints, not every archived document.
 - Runtime builds and spec runs are unnecessary when only documentation changes.
 

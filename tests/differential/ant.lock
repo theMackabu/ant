@@ -1,0 +1,27 @@
+{
+  "lockfileVersion": 1,
+  "root": {
+    "name": "ant-differential",
+    "specs": {
+      "devDependencies": {
+        "fast-check": "4.10.2"
+      }
+    },
+    "dependencies": {
+      "fast-check": "4.10.2"
+    }
+  },
+  "packages": {
+    "fast-check@4.10.2": {
+      "resolved": "https://registry.npmjs.org/fast-check/-/fast-check-4.10.2.tgz",
+      "integrity": "sha512-iK2f+YrcmoeGqk6fA0ea2bptcu/itMIm4NfEozq6N25+aG6h7s5HZbB/k1aV7b5w5sFLMCbbtRUsTVR+BgC3xw==",
+      "dependencies": {
+        "pure-rand": "8.4.2"
+      }
+    },
+    "pure-rand@8.4.2": {
+      "resolved": "https://registry.npmjs.org/pure-rand/-/pure-rand-8.4.2.tgz",
+      "integrity": "sha512-vvuOGgcuPJAirlHvuQw1TrOiw7ptaIXXmIbNuiNOY6lNGJJH49PQ1Kj4nd783nPdQhQdicgOjVI2yI/9BD6/Ng=="
+    }
+  }
+}

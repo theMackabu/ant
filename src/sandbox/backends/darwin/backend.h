@@ -145,8 +145,10 @@ void ant_hvf_report_timeout(ant_hvf_vm_t *vm);
 int ant_hvf_advance_pc(hv_vcpu_t vcpu);
 int ant_hvf_handle_mmio(ant_hvf_vm_t *vm, hv_vcpu_exit_exception_t *ex);
 
-#include "shared/bytes.h" // IWYU pragma: keep
-#include "shared/dump.h" // IWYU pragma: keep
-#include "shared/devices.h" // IWYU pragma: keep
+// IWYU pragma: begin_keep
+#include "shared/bytes.h"
+#include "shared/dump.h"
+#include "shared/devices.h"
+// IWYU pragma: end_keep
 
 #endif

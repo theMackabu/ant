@@ -80,10 +80,8 @@ function deserialize(buffer) {
   return deserializer.readValue();
 }
 
-const versionTag = Number(Ant.raw.hash(Ant.version) & 0xffffffffn);
-
 function cachedDataVersionTag() {
-  return versionTag;
+  return binding.versionTag;
 }
 
 function writeHeapSnapshot() {

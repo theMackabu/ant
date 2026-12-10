@@ -79,29 +79,39 @@ static ant_value_t os_arch(ant_params_t) {
 #endif
 }
 
-static ant_value_t os_platform(ant_params_t) {
-  (void)args; (void)nargs;
+static const char *Os_PlatformName(void) {
 #if defined(__APPLE__)
-  return js_mkstr(js, "darwin", 6);
+  return "darwin";
 #elif defined(__linux__)
-  return js_mkstr(js, "linux", 5);
+  return "linux";
 #elif defined(_WIN32) || defined(_WIN64)
-  return js_mkstr(js, "win32", 5);
+  return "win32";
 #elif defined(__FreeBSD__)
-  return js_mkstr(js, "freebsd", 7);
+  return "freebsd";
 #elif defined(__OpenBSD__)
-  return js_mkstr(js, "openbsd", 7);
+  return "openbsd";
 #elif defined(__sun)
-  return js_mkstr(js, "sunos", 5);
+  return "sunos";
 #elif defined(_AIX)
-  return js_mkstr(js, "aix", 3);
+  return "aix";
 #else
-  return js_mkstr(js, "unknown", 7);
+  return "unknown";
 #endif
 }
 
+static ant_value_t os_platform(ant_params_t) {
+  const char *name = Os_PlatformName();
+  return js_mkstr(js, name, strlen(name));
+}
+
+ant_value_t os_platform_library(ant_t *js) {
+  const char *name = Os_PlatformName();
+  ant_value_t lib = Ant_Object_CreateBare(js);
+  js_set(js, lib, "platform", js_mkstr(js, name, strlen(name)));
+  return lib;
+}
+
 static ant_value_t os_type(ant_params_t) {
-  (void)args; (void)nargs;
 #if defined(__APPLE__)
   return js_mkstr(js, "Darwin", 6);
 #elif defined(__linux__)

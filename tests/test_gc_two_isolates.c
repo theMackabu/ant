@@ -22,12 +22,12 @@ static void check_child(ant_t *js, double tag) {
 }
 
 int main(void) {
-  char stack_base;
+  void *stack_base = __builtin_frame_address(0);
   ant_t *a = Ant_Create(nullptr);
   ant_t *b = Ant_Create(nullptr);
   assert(a && b);
-  js_setstackbase(a, &stack_base);
-  js_setstackbase(b, &stack_base);
+  js_setstackbase(a, stack_base);
+  js_setstackbase(b, stack_base);
 
   run(a, "globalThis.junk = [];");
   run(b, "globalThis.keep = { child: null };");

@@ -52,7 +52,7 @@ static ant_value_t object_nullish_error(ant_t *js) {
   return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot convert undefined or null to object");
 }
 
-static ant_value_t builtin_object_keys(ant_params_t) {
+ant_value_t builtin_object_keys(ant_params_t) {
   ant_value_t source = nargs > 0 ? args[0] : Ant_Value_Undefined;
   if (vtype(source) == kTypeNull || vtype(source) == kTypeUndefined) return object_nullish_error(js);
   

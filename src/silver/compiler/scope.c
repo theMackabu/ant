@@ -15,7 +15,7 @@ int resolve_local(sv_compiler_t *c, const char *name, uint32_t len) {
   if (c->local_lookup_heads && c->local_lookup_cap > 0) {
     uint32_t hash = sv_compile_ctx_hash_local_name(name, len);
     int bucket = (int)(hash & (uint32_t)(c->local_lookup_cap - 1));
-    for (int i = c->local_lookup_heads[bucket]; i != -1; i = c->locals[i].lookup_next) {
+    for (int i = c->local_lookup_heads[bucket]; i >= c->local_floor; i = c->locals[i].lookup_next) {
       sv_local_t *loc = &c->locals[i];
       if (
         loc->name_hash == hash &&
@@ -26,7 +26,7 @@ int resolve_local(sv_compiler_t *c, const char *name, uint32_t len) {
     return -1;
   }
 
-  for (int i = c->local_count - 1; i >= 0; i--) {
+  for (int i = c->local_count - 1; i >= c->local_floor; i--) {
     sv_local_t *loc = &c->locals[i];
     if (loc->name_len == len && memcmp(loc->name, name, len) == 0) return i;
   }
@@ -38,14 +38,14 @@ int resolve_local_at_depth(sv_compiler_t *c, const char *name, uint32_t len, int
   if (c->local_lookup_heads && c->local_lookup_cap > 0) {
     uint32_t hash = sv_compile_ctx_hash_local_name(name, len);
     int bucket = (int)(hash & (uint32_t)(c->local_lookup_cap - 1));
-    for (int i = c->local_lookup_heads[bucket]; i != -1; i = c->locals[i].lookup_next) {
+    for (int i = c->local_lookup_heads[bucket]; i >= c->local_floor; i = c->locals[i].lookup_next) {
       sv_local_t *loc = &c->locals[i];
       if (loc->depth == depth && loc->name_hash == hash && loc->name_len == len && memcmp(loc->name, name, len) == 0) return i;
     }
     return -1;
   }
 
-  for (int i = c->local_count - 1; i >= 0; i--) {
+  for (int i = c->local_count - 1; i >= c->local_floor; i--) {
     sv_local_t *loc = &c->locals[i];
     if (
       loc->depth == depth &&
@@ -332,6 +332,22 @@ int resolve_upvalue_to(sv_compiler_t *c, sv_compiler_t *owner, int local) {
   return add_upvalue(c, (uint16_t)upvalue, false, owner->locals[local].is_const);
 }
 
+void class_scope_enter(sv_compiler_t *c, sv_compiler_t *owner) {
+  for (sv_compiler_t *cur = c; cur != owner; cur = cur->enclosing) {
+    cur->local_floor = cur->local_count;
+    cur->with_floor = cur->with_depth;
+  }
+  c->eval_scope_shareable = false;
+}
+
+void class_scope_leave(sv_compiler_t *c, sv_compiler_t *owner) {
+  for (sv_compiler_t *cur = c; cur != owner; cur = cur->enclosing) {
+    cur->local_floor = 0;
+    cur->with_floor = 0;
+  }
+  c->eval_scope_shareable = false;
+}
+
 sv_compiler_t *lexical_owner(sv_compiler_t *c) {
   while (c->is_arrow && c->enclosing) c = c->enclosing;
   return c;
@@ -546,14 +562,14 @@ int resolve_spill_slow(const sv_compiler_t *c, const char *name, uint32_t len) {
   uint32_t hash = sv_compile_ctx_hash_local_name(name, len);
   for (int i = c->spill_heads[hash & (uint32_t)(c->spill_head_cap - 1)]; i != -1; i = c->spills[i].next) {
     const sv_spill_binding_t *spill = &c->spills[i];
-    if (spill->hash == hash && spill->len == len && memcmp(spill->name, name, len) == 0) return i;
+    if (spill->scope >= c->with_floor && spill->hash == hash && spill->len == len && memcmp(spill->name, name, len) == 0) return i;
   }
   return -1;
 }
 
 static int spill_scope_for(sv_compiler_t *c) {
   int block_depth = c->scope_depth;
-  for (int i = c->with_depth - 1; i >= 0; i--) {
+  for (int i = c->with_depth - 1; i >= c->with_floor; i--) {
     if (c->with_scopes[i].implicit && c->with_scopes[i].block_depth == block_depth) return i;
     if (c->with_scopes[i].block_depth < block_depth) break;
   }
@@ -733,7 +749,7 @@ void with_shadows(sv_compiler_t *c, const char *name, uint32_t len, sv_with_refs
   sv_compiler_t *inner = NULL;
   for (sv_compiler_t *cur = c; cur; inner = cur, cur = cur->enclosing) {
     int local = resolve_local(cur, name, len);
-    for (int i = cur->with_depth - 1; i >= 0; i--) {
+    for (int i = cur->with_depth - 1; i >= cur->with_floor; i--) {
       sv_with_scope_t *scope = &cur->with_scopes[i];
       if (local >= 0 && cur->locals[local].depth >= scope->depth) continue;
       int slot = cur == c
@@ -757,7 +773,7 @@ bool local_with_shadowed(sv_compiler_t *c, const char *name, uint32_t len) {
   sv_compiler_t *inner = NULL;
   for (sv_compiler_t *cur = c; cur; inner = cur, cur = cur->enclosing) {
     int local = resolve_local(cur, name, len);
-    for (int i = cur->with_depth - 1; i >= 0; i--)
+    for (int i = cur->with_depth - 1; i >= cur->with_floor; i--)
       if (local < 0 || cur->locals[local].depth < cur->with_scopes[i].depth) return true;
     if (local >= 0 || cur->owns_eval_env) break;
     if (cur->eval_with) {

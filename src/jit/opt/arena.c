@@ -73,21 +73,28 @@ void *opt_arena_dup(opt_arena_t *arena, const void *data, size_t size) {
 void *opt_arena_grow(opt_arena_t *arena, void *items, uint32_t *cap, uint32_t need, size_t elem) {
   if (need <= *cap) return items;
   uint32_t next = *cap ? *cap : 4;
+  
   while (next < need) {
     if (next > UINT32_MAX / 2) opt_out_of_memory();
     next *= 2;
   }
+  
   size_t old_size = opt_align((size_t)*cap * elem);
   size_t new_size = opt_align((size_t)next * elem);
-  uint8_t *end = (uint8_t *)items + old_size;
-  if (items && end == arena->cursor && (size_t)(arena->limit - (uint8_t *)items) >= new_size) {
+  
+  if (
+    items && (uint8_t *)items + old_size == arena->cursor && 
+    (size_t)(arena->limit - (uint8_t *)items) >= new_size
+  ) {
     arena->cursor = (uint8_t *)items + new_size;
     *cap = next;
     return items;
   }
+  
   void *grown = opt_arena_alloc(arena, new_size);
   if (items && *cap) memcpy(grown, items, (size_t)*cap * elem);
   *cap = next;
+  
   return grown;
 }
 

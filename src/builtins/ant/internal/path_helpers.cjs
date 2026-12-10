@@ -76,5 +76,5 @@ module.exports = {
   validateString,
   validateObject,
   getLazy,
-  isWindows: process.platform === 'win32'
+  isWindows: require('ant:internal/platform').platform === 'win32'
 };

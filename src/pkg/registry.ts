@@ -1,5 +1,6 @@
 import path from 'node:path';
 
+import { readManifest } from './project.ts';
 import type { PkgConfig, Source } from './settings.ts';
 
 export const LAND_REGISTRY = 'https://npm.ants.land';
@@ -27,6 +28,15 @@ export function useDefaultRegistry(config: PkgConfig): void {
 
 export function useSource(source: Source, config: PkgConfig): void {
   useRegistry(source, config, false);
+}
+
+export function useReleaseAge(projectDir: string | undefined): boolean {
+  const days = projectDir === undefined ? undefined : readManifest(projectDir)?.ant?.minReleaseAge;
+  if (days !== undefined && !(typeof days === 'number' && days >= 0)) {
+    throw new Error(`package.json ant.minReleaseAge=${JSON.stringify(days)} is not a number of days`);
+  }
+  process.env.UPM_MIN_RELEASE_AGE = `${days ?? 0}`;
+  return days !== undefined;
 }
 
 export function useProjectStore(config: PkgConfig, projectDir: string | undefined): boolean {

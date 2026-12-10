@@ -11,7 +11,9 @@ const nativeTests = new Map([
   ['tests/test_string_ascii_scan.c', 'string-ascii-scan'],
   ['tests/test_keyed_store_policy.c', 'keyed-store-policy'],
   ['tests/test_json_layout_cache.c', 'json-layout-cache'],
-  ['tests/test_array_dense_length.c', 'array-dense-length']
+  ['tests/test_array_dense_length.c', 'array-dense-length'],
+  ['tests/test_embed.c', 'embed'],
+  ['tests/test_native_module.cc', 'native-module']
 ]);
 
 function parseArgs(argv) {
@@ -106,17 +108,17 @@ function main() {
     console.log('No changed files detected.');
     console.log('');
     console.log('Recommended validation:');
-    console.log('- maid knowledge');
+    console.log('- ant run knowledge');
     return;
   }
 
   if (isDocsOnly(changedFiles)) {
-    addRecommendation(recommendations, 'maid knowledge', 'docs-only change set');
+    addRecommendation(recommendations, 'ant run knowledge', 'docs-only change set');
   }
 
   for (const filePath of changedFiles) {
     if (filePath === 'AGENTS.md' || filePath === 'ARCHITECTURE.md' || filePath.startsWith('docs/repo/')) {
-      addRecommendation(recommendations, 'maid knowledge', 'repo knowledge docs changed');
+      addRecommendation(recommendations, 'ant run knowledge', 'repo knowledge docs changed');
     }
 
     if (
@@ -167,7 +169,7 @@ function main() {
     }
 
     if (filePath.startsWith('.github/agents/')) {
-      addRecommendation(recommendations, 'maid knowledge', 'tooling change touched the repo harness');
+      addRecommendation(recommendations, 'ant run knowledge', 'tooling change touched the repo harness');
     }
 
     if (filePath.startsWith('packages/wasm/')) {
@@ -180,6 +182,21 @@ function main() {
         recommendations,
         'cd packages/wasm && npm pack --dry-run',
         'the npm package contents should stay self-contained'
+      );
+    }
+
+    if (
+      filePath === 'include/embed.h' ||
+      filePath === 'src/embed.c' ||
+      filePath === 'meson/embed.mjs' ||
+      filePath.startsWith('examples/embed/') ||
+      filePath.startsWith('packages/embedding/')
+    ) {
+      addRecommendation(recommendations, 'meson test -C build embed --print-errorlogs', 'the embedding ABI or its packaging changed');
+      addRecommendation(
+        recommendations,
+        'meson compile -C build-embed embed embed-check-rust embed-check-zig embed-check-cxx',
+        'the language packages should build and pass against a fresh libant'
       );
     }
 

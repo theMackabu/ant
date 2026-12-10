@@ -1,0 +1,13 @@
+.{
+    .name = .ant,
+    .version = "0.1.0",
+    .fingerprint = 0x1a428b0977711d3c,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{},
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "README.md",
+    },
+}

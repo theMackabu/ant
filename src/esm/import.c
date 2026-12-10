@@ -224,15 +224,7 @@ ant_value_t js_builtin_import(ant_params_t) {
   ant_value_t base = js_import_job_base(js, call_func);
   if (vtype(base) == kTypeString) GC_ROOT_PIN(js, base);
   
-  ant_value_t loaded = js_esm_import_loaded(js, specifier, js_import_job_base_path(js, base), attrs);
   ant_value_t promise = js_mkpromise(js);
-  
-  if (is_object_type(loaded)) {
-    js_import_settle_after(js, promise, loaded, 2);
-    GC_ROOT_RESTORE(js, root_mark);
-    return promise;
-  }
-
   ant_value_t fields[IMPORT_JOB_FIELD_COUNT] = {
     [IMPORT_JOB_PROMISE] = promise,
     [IMPORT_JOB_SPECIFIER] = specifier,
@@ -241,8 +233,8 @@ ant_value_t js_builtin_import(ant_params_t) {
   };
   
   queue_microtask_with_args(js, Ant_Function_Create(builtin_import_job), fields, IMPORT_JOB_FIELD_COUNT);
-  
   GC_ROOT_RESTORE(js, root_mark);
+  
   return promise;
 }
 

@@ -1,7 +1,9 @@
 #pragma once
 
-#include <compat.h> // IWYU pragma: keep
-#include "shared/aarch64_board.h" // IWYU pragma: keep
+// IWYU pragma: begin_keep
+#include <compat.h>
+#include "shared/aarch64_board.h"
+// IWYU pragma: end_keep
 
 #include <stdint.h>
 #include <Hypervisor/Hypervisor.h>

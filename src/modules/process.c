@@ -2395,6 +2395,7 @@ static void process_set_methods(ant_t *js, ant_value_t obj, bool include_event_m
 
 ant_value_t process_library(ant_t *js) {
   ant_value_t process_obj = js_get(js, js_glob(js), "process");
+  if (!is_object_type(process_obj)) return js_mkerr(js, "process is not available in this realm");
   js_set(js, process_obj, "default", process_obj);
   js_set_slot_wb(js, process_obj, SLOT_DEFAULT, process_obj);
   return process_obj;

@@ -1,0 +1,110 @@
+--- a/include/tlsuv/tls_engine.h
++++ b/include/tlsuv/tls_engine.h
+@@ -388,7 +388,7 @@
+     /**
+      * Get TLS implementation and version
+      */
+-     const char *(*version)();
++     const char *(*version)(void);
+ 
+     /**
+      * Creates a new server-side (accept) TLS engine.
+--- a/src/boringssl/engine.c
++++ b/src/boringssl/engine.c
+@@ -130,7 +130,7 @@
+ 
+ static int tls_reset(tlsuv_engine_t self);
+ 
+-static const char* tls_lib_version();
++static const char* tls_lib_version(void);
+ static enum tls_fips_status tls_fips_status(tls_context* ctx, char* module, size_t modulelen);
+ static enum tls_fips_status tls_require_fips(tls_context* ctx);
+ static const char* tls_eng_error(tlsuv_engine_t self);
+@@ -208,7 +208,7 @@
+     return 0;
+ }
+ 
+-static const char* tls_lib_version() {
++static const char* tls_lib_version(void) {
+     return "BoringSSL";
+ }
+ 
+--- a/src/openssl/engine.c
++++ b/src/openssl/engine.c
+@@ -125,7 +125,7 @@
+ 
+ static int tls_reset(tlsuv_engine_t self);
+ 
+-static const char* tls_lib_version();
++static const char* tls_lib_version(void);
+ static enum tls_fips_status tls_fips_status(tls_context* ctx, char* module, size_t modulelen);
+ static enum tls_fips_status tls_require_fips(tls_context* ctx);
+ static const char *tls_eng_error(tlsuv_engine_t self);
+@@ -226,7 +226,7 @@
+     return 0;
+ }
+ 
+-static const char* tls_lib_version() {
++static const char* tls_lib_version(void) {
+     static char version[128];
+     int fips = EVP_default_properties_is_fips_enabled(global_ctx);
+     snprintf(version, sizeof(version), "%s%s",
+--- a/src/win32crypto/wc_context.c
++++ b/src/win32crypto/wc_context.c
+@@ -75,7 +75,7 @@
+     tlsuv__free(c);
+ }
+ 
+-static const char* tls_lib_version() {
++static const char* tls_lib_version(void) {
+     static char version[256];
+     if (*version == 0) {
+         NCRYPT_PROV_HANDLE ph = 0;
+--- a/src/websocket.c
++++ b/src/websocket.c
+@@ -156,10 +156,22 @@
+     tlsuv__free(req);
+ }
+ 
+-static int tls_write_shim(uv_write_t *r, tlsuv_stream_t *s, uv_buf_t *b, int c, uv_write_cb cb) {
++static int tls_write_shim(uv_write_t *r, void *s, uv_buf_t *b, int c, uv_write_cb cb) {
+     return tlsuv_stream_write(r, s, b, cb);
+ }
+ 
++static void tls_close_shim(void *s, uv_close_cb cb) {
++    tlsuv_stream_close(s, cb);
++}
++
++static int tcp_write_shim(uv_write_t *r, void *s, uv_buf_t *b, int c, uv_write_cb cb) {
++    return uv_write(r, s, b, (unsigned int) c, cb);
++}
++
++static void tcp_close_shim(void *s, uv_close_cb cb) {
++    uv_close(s, cb);
++}
++
+ static void on_ws_close(tlsuv_websocket_t *ws);
+ 
+ static void ws_discard_socket(uv_os_sock_t sock) {
+@@ -199,8 +211,8 @@
+         uv_connect_t *conn_req = tlsuv__calloc(1, sizeof(*conn_req));
+         conn_req->data = ws;
+         ws->tr = s;
+-        ws->tr_close = (void (*)(void *, uv_close_cb)) tlsuv_stream_close;
+-        ws->tr_write = (int (*)(uv_write_t *, void *, uv_buf_t *, int, uv_write_cb)) tls_write_shim;
++        ws->tr_close = tls_close_shim;
++        ws->tr_write = tls_write_shim;
+         tlsuv_stream_open(conn_req, s, sock, on_tls_connect);
+     } else {
+         uv_tcp_t *tcp = tlsuv__calloc(1, sizeof(uv_tcp_t));
+@@ -210,8 +222,8 @@
+         if (rc == 0) {
+             tcp->data = ws;
+             ws->tr = tcp;
+-            ws->tr_close = (void (*)(void *, uv_close_cb)) uv_close;
+-            ws->tr_write = (int (*)(uv_write_t *, void *, uv_buf_t *, int, uv_write_cb)) uv_write;
++            ws->tr_close = tcp_close_shim;
++            ws->tr_write = tcp_write_shim;
+             uv_read_start((uv_stream_t*)tcp, ws_alloc, ws_tr_read_cb);
+             ws_tr_write_http_req(ws);
+         } else {

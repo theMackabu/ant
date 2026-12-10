@@ -3,9 +3,11 @@
 #include "sandbox/vm.h"
 #include "native_tag.h"
 
-#include "sandbox/sandbox.h" // IWYU pragma: export
-#include "sandbox/host.h"    // IWYU pragma: export
-#include "../vm_internal.h"  // IWYU pragma: export
+// IWYU pragma: begin_exports
+#include "sandbox/sandbox.h"
+#include "sandbox/host.h"
+#include "../vm_internal.h"
+// IWYU pragma: end_exports
 
 #include <errno.h>
 #include <stdbool.h>

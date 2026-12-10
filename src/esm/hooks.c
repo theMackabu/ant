@@ -27,7 +27,9 @@ static bool esm_has_url_scheme(const char *s) {
 }
 
 bool esm_hooks_present(ant_t *js) {
-  return vtype(js->modules.hooks) == kTypeArray && js_arr_len(js, js->modules.hooks) > 0;
+  return !js->modules.sealed 
+    && vtype(js->modules.hooks) == kTypeArray 
+    && js_arr_len(js, js->modules.hooks) > 0;
 }
 
 typedef struct {

@@ -1,0 +1,32 @@
+#def KEYWORD(kw, color)
+if (strncmp(p, kw, sizeof(kw) - 1) == 0 && !io_is_ident_char(p[sizeof(kw) - 1])) {
+  ant_output_stream_append_cstr(out, color);
+  ant_output_stream_append_cstr(out, kw);
+  ant_output_stream_append_cstr(out, C_RESET);
+  p += sizeof(kw) - 1;
+  goto next;
+}
+#enddef
+
+#def EMIT_UNTIL(end_char, color)
+ant_output_stream_append_cstr(out, color);
+while (*p && *p != end_char) ant_output_stream_putc(out, *p++);
+if (*p == end_char) ant_output_stream_putc(out, *p++);
+ant_output_stream_append_cstr(out, C_RESET);
+goto next;
+#enddef
+
+#def EMIT_UNTIL_BEFORE(end_char, color)
+ant_output_stream_append_cstr(out, color);
+while (*p && *p != end_char) ant_output_stream_putc(out, *p++);
+#enddef
+
+#def EMIT_TYPE(tag, len, color)
+if (strncmp(p, tag, len) == 0 && p[len] != ':' && !io_is_ident_char(p[len])) {
+  ant_output_stream_append_cstr(out, color);
+  ant_output_stream_append_cstr(out, tag);
+  ant_output_stream_append_cstr(out, C_RESET);
+  p += len;
+  goto next;
+}
+#enddef

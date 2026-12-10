@@ -1,7 +1,9 @@
 #pragma once
 
-#include <compat.h> // IWYU pragma: keep
-#include "ant_sandbox_devices.h" // IWYU pragma: keep
+// IWYU pragma: begin_keep
+#include <compat.h>
+#include "ant_sandbox_devices.h"
+// IWYU pragma: end_keep
 
 #include <stdbool.h>
 #include <stddef.h>

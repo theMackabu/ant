@@ -1,0 +1,9 @@
+prefix=${pcfiledir}/../..
+libdir=${prefix}/lib
+includedir=${prefix}/include
+
+Name: libant
+Description: javascript for 🐜's
+Version: @VERSION@
+Cflags: @CFLAGS@
+Libs: @LIBS@

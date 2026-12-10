@@ -17,13 +17,13 @@ entire repository into context.
 
 ## Fast Path
 
-- Start here for most changes: `maid preflight`
+- Start here for most changes: `ant run preflight`
 - Build from an existing configured tree: `meson compile -C build`
 - Fresh local setup: `maid setup`
 - Run a focused test file: `./build/ant tests/test_<name>.cjs`
 - Run the spec suite: `./build/ant examples/spec/run.js --all`
 - Run the individual harness steps when needed:
-  `maid validate_changes`, `maid structure`, `maid knowledge`
+  `ant run validate_changes`, `ant run structure`, `ant run knowledge`
 
 ## Codebase Map
 
@@ -63,7 +63,7 @@ guidance.
   explicit user approval before proceeding when sandbox escalation is required.
 - Check [docs/repo/testing.md](docs/repo/testing.md) before choosing validation
   scope or retrying a failing broad test command.
-- Before finalizing most code changes, run `maid preflight` and then execute any
+- Before finalizing most code changes, run `ant run preflight` and then execute any
   additional build or spec commands it recommends, or explain why they were not
   run.
 

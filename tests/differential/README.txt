@@ -1,7 +1,7 @@
 Node-Ant differential fuzzer. Node is the oracle; a mismatch is a finding to
 classify, not automatically an Ant bug.
 
-Run (npm install once, for fast-check):
+Run (ant install once in tests/differential, for fast-check):
   node tests/differential/runner.mjs --family NAME --cases N --seed S --minimize
   node tests/differential/runner.mjs --list-families
 

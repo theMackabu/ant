@@ -18,11 +18,13 @@
 
 #include "silver/feedback.h"
 #include "silver/jit.h"
-#include "silver/call.h" // IWYU pragma: keep
-#include "silver/glue.h" // IWYU pragma: keep
+// IWYU pragma: begin_keep
+#include "silver/call.h"
+#include "silver/glue.h"
 
-#include "modules/promise.h" // IWYU pragma: keep
-#include "modules/regex.h"   // IWYU pragma: keep
+#include "modules/promise.h"
+#include "modules/regex.h"
+// IWYU pragma: end_keep
 
 #define SV_OPS_IMPLEMENTATION
 #include "ops/upvalues.h"
@@ -30,24 +32,26 @@
 #include "ops/comparison.h"
 #include "ops/exceptions.h"
 #include "ops/async.h"
-#include "ops/literals.h"   // IWYU pragma: keep
-#include "ops/stack.h"      // IWYU pragma: keep
-#include "ops/locals.h"     // IWYU pragma: keep
-#include "ops/globals.h"    // IWYU pragma: keep
-#include "ops/property.h"   // IWYU pragma: keep
-#include "ops/optional.h"   // IWYU pragma: keep
-#include "ops/private.h"    // IWYU pragma: keep
-#include "ops/super.h"      // IWYU pragma: keep
-#include "ops/bitwise.h"    // IWYU pragma: keep
-#include "ops/unary.h"      // IWYU pragma: keep
-#include "ops/control.h"    // IWYU pragma: keep
-#include "ops/calls.h"      // IWYU pragma: keep
-#include "ops/returns.h"    // IWYU pragma: keep
-#include "ops/iteration.h"  // IWYU pragma: keep
-#include "ops/generators.h" // IWYU pragma: keep
-#include "ops/using.h"      // IWYU pragma: keep
-#include "ops/objects.h"    // IWYU pragma: keep
-#include "ops/coercion.h"   // IWYU pragma: keep
+// IWYU pragma: begin_keep
+#include "ops/literals.h"
+#include "ops/stack.h"
+#include "ops/locals.h"
+#include "ops/globals.h"
+#include "ops/property.h"
+#include "ops/optional.h"
+#include "ops/private.h"
+#include "ops/super.h"
+#include "ops/bitwise.h"
+#include "ops/unary.h"
+#include "ops/control.h"
+#include "ops/calls.h"
+#include "ops/returns.h"
+#include "ops/iteration.h"
+#include "ops/generators.h"
+#include "ops/using.h"
+#include "ops/objects.h"
+#include "ops/coercion.h"
+// IWYU pragma: end_keep
 #undef SV_OPS_IMPLEMENTATION
 
 #ifdef ANT_WASM_EMBED

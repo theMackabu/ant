@@ -25,7 +25,15 @@ assert.strictEqual(inspect(new Thrower()), 'Thrower {}');
 assert.strictEqual(inspect(Object.create(null, { [Symbol.toStringTag]: { value: 'N' } })), '[Object: null prototype] [N] {}');
 assert.strictEqual(inspect(Math), 'Object [Math] {}');
 assert.strictEqual(inspect(JSON), 'Object [JSON] {}');
-assert.strictEqual(inspect(new WebAssembly.Memory({ initial: 1 })), 'Memory [WebAssembly.Memory] {}');
+assert.strictEqual(inspect(new WebAssembly.Memory({ initial: 1 })), 'WebAssembly.Memory {}');
+assert.strictEqual(inspect(new Intl.DateTimeFormat('en')), 'Intl.DateTimeFormat {}');
+assert.strictEqual(inspect(new Intl.Collator('en')), 'Intl.Collator {}');
+class Q { get [Symbol.toStringTag]() { return 'Ns.Q'; } }
+class R { get [Symbol.toStringTag]() { return 'R.Ns'; } }
+class S { get [Symbol.toStringTag]() { return 'NsS'; } }
+assert.strictEqual(inspect(new Q()), 'Ns.Q {}');
+assert.strictEqual(inspect(new R()), 'R [R.Ns] {}');
+assert.strictEqual(inspect(new S()), 'S [NsS] {}');
 assert.ok(inspect({ a: 1, [Symbol.toStringTag]: 'T' }).includes("Symbol(Symbol.toStringTag)"));
 
 console.log('inspect extra props OK');

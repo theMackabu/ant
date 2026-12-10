@@ -9,30 +9,25 @@ struct ant_bundle;
 
 struct ant_esm_state {
   const struct ant_bundle *bundle;
-  
-  struct esm_resolve_cache_entry      *resolve_cache;
-  struct esm_base_dir_cache_entry     *base_dir_cache;
-  struct esm_package_dir_cache_entry  *package_dir_cache;
-  struct esm_package_json_cache_entry *package_json_cache;
-  struct esm_path_resolve_cache_entry *path_resolve_cache;
-  struct esm_tsconfig_entry           *tsconfig_cache;
-  struct esm_tsconfig_dir_entry       *tsconfig_dir_cache;
-
   struct esm_module *modules;
-  
+  char **active_conditions;
+
+  #define ESM_CACHE(entry, name) struct entry *name;
+  #include "loader_caches.h"
+
   int module_count;
+  int active_condition_count;
   int dynamic_import_depth;
   int require_depth;
+  
+  uint32_t evaluation_count;
   bool require_async;
-
-  char **active_conditions;
-  int active_condition_count;
 };
 
 ant_esm_state_t *esm_state(ant_t *js);
 
-char *esm_resolve_cache_get(ant_t *js, const char *key);
-void esm_resolve_cache_put(ant_t *js, const char *key, const char *resolved_path);
+char *esm_resolve_cache_get(ant_t *js, const char *specifier, const char *base_key, bool prefer_require);
+void esm_resolve_cache_put(ant_t *js, const char *specifier, const char *base_key, bool prefer_require, const char *resolved_path);
 
 bool esm_path_resolve_cache_get(ant_t *js, const char *path, char **resolved_path_out);
 void esm_path_resolve_cache_put(ant_t *js, const char *path, const char *resolved_path);

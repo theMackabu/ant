@@ -1,0 +1,62 @@
+# Embedding Ant
+
+Language packages for hosting the Ant JavaScript runtime inside a native
+program. All of them sit on one C ABI, `<ant/embed.h>`, and link the same
+prebuilt archive.
+
+| Directory | Language        | Entry point                                    | Links   |
+| --------- | --------------- | ---------------------------------------------- | ------- |
+| `rust/`   | Rust            | `ant-sys` and `ant` crates                     | static  |
+| `zig/`    | Zig 0.17        | `ant` module via `build.zig`                   | static  |
+| `cxx/`    | C++20           | header-only `ant.hpp`, CMake target `ant::cxx` | static  |
+| `go/`     | Go 1.24+        | cgo package `ant`                              | static  |
+| `swift/`  | Swift 6         | SwiftPM library `Ant`                          | static  |
+| `python/` | Python 3.9+     | `ant` package on `ctypes`                      | shared  |
+| `dotnet/` | .NET            | `Ant` class library on P/Invoke                | shared  |
+| `java/`   | Java 22, Kotlin | `dev.ant.embed` on the foreign function API    | shared  |
+| `ruby/`   | Ruby            | `Ant` module on `fiddle`                       | shared  |
+| `lua/`    | LuaJIT          | `ant.lua` on the `ffi` library                 | shared  |
+
+C hosts use the ABI directly; see `examples/embed/embed.c`.
+
+## Build the archive
+
+From the repository root:
+
+```bash
+meson setup build-embed -Db_lto=false
+meson compile -C build-embed embed
+export ANT_EMBED_DIR=$PWD/build-embed/libant
+```
+
+Every package reads `ANT_EMBED_DIR`. The directory holds `lib/libant.a`, the
+headers, and the link description (`lib/libant.json`, `lib/pkgconfig/libant.pc`,
+`lib/cmake/ant/AntConfig.cmake`). On macOS and Linux it also holds a shared
+library, `lib/shared/libant.dylib` or `lib/shared/libant.so`, that exports only the
+`Ant_Embed_*` functions; `libant.json` names it in `shared`. The packages marked
+"shared" above load it at run time.
+
+The `embed` target also builds the example of each compiled package (Rust, Zig,
+C++, Go, Swift) next to the C one when its toolchain is installed.
+`embed-check-<directory>` runs one package's example and tests, for example
+`meson compile -C build-embed embed-check-python`.
+
+## What the packages share
+
+- An isolate belongs to the thread that created it.
+- A failed call hands back the thrown JavaScript value.
+- Values kept outside the native stack must be rooted. Zig and C use an
+  explicit persistent handle; every other package's `Value` roots itself.
+- In a garbage-collected host, a value dropped on another thread is released
+  the next time its isolate is used.
+- Host functions and externals are released by the collector, or when the
+  isolate is destroyed.
+- An isolate created as interruptible can be stopped from another thread. The
+  running script unwinds past every `try`, the outermost call fails with an
+  interrupt error, and the isolate stays usable. This is the one call that is
+  safe off the isolate's thread.
+- A bare isolate has no module loader of its own; the host decides what every
+  import resolves to.
+
+When the ABI gains a function, add it to every package and to
+`tests/test_embed.c` in the same change.

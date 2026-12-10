@@ -1,0 +1,8 @@
+{
+  "name": "ant-differential",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "fast-check": "4.10.2"
+  }
+}

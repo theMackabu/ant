@@ -3,8 +3,10 @@
 #include "hash.h"
 #include "types.h"
 
-#include "internal.h"   // IWYU pragma: keep
-#include "native_tag.h" // IWYU pragma: keep
+// IWYU pragma: begin_keep
+#include "internal.h"
+#include "native_tag.h"
+// IWYU pragma: end_keep
 
 void ant_ptr_pair_free(ant_ptr_pair_map_t *map);
 void js_set_native_slow(ant_object_t *o, void *ptr, uint32_t tag);

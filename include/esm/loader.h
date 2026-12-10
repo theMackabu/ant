@@ -19,6 +19,15 @@ typedef struct ant_module_t {
   struct ant_module_t *prev;
 } ant_module_t;
 
+typedef struct ant_module_loader {
+  ant_value_t (*resolve)(ant_t *js, const char *specifier, const char *referrer, void *data);
+  ant_value_t (*load)(ant_t *js, const char *key, void *data);
+  void *data;
+} ant_module_loader_t;
+
+void Ant_Module_SetLoader(ant_t *js, const ant_module_loader_t *loader);
+ant_value_t Ant_Module_ImportBuiltin(ant_t *js, const char *specifier);
+
 void js_esm_cleanup_module_cache(ant_t *js);
 void js_esm_invalidate_files(ant_t *js);
 
@@ -42,7 +51,6 @@ ant_value_t esm_node_module_paths(ant_t *js, const char *directory);
 
 ant_value_t js_esm_import_sync_cstr_from(ant_t *js, const char *specifier, size_t spec_len, const char *base_path);
 ant_value_t js_esm_eval_module_source(ant_t *js, const char *resolved_path, const char *js_code, size_t js_len, ant_value_t ns);
-ant_value_t js_esm_import_loaded(ant_t *js, ant_value_t specifier, const char *base_path, ant_value_t attrs);
 ant_value_t js_esm_import_dynamic_ex(ant_t *js, ant_value_t specifier, const char *base_path, ant_value_t attrs, ant_value_t *out_tla_promise);
 
 bool js_esm_is_node_builtin(const char *specifier, size_t spec_len);

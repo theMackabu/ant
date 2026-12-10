@@ -242,8 +242,10 @@ void ant_hvf_verbosef(ant_hvf_vm_t *vm, const char *fmt, ...)
 int ant_read_all(int fd, void *buf, size_t len, off_t off);
 int ant_hvf_load_kernel(ant_hvf_vm_t *vm, const char *path);
 
-#include "shared/bytes.h" // IWYU pragma: keep
-#include "shared/dump.h" // IWYU pragma: keep
-#include "shared/devices.h" // IWYU pragma: keep
+// IWYU pragma: begin_keep
+#include "shared/bytes.h"
+#include "shared/dump.h"
+#include "shared/devices.h"
+// IWYU pragma: end_keep
 
 #endif
