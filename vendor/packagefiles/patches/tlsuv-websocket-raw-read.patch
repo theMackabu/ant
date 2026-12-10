@@ -1,5 +1,5 @@
 diff --git a/src/websocket.c b/src/websocket.c
-index 8ad8481..d8949a8 100644
+index fad7caf..3335665 100644
 --- a/src/websocket.c
 +++ b/src/websocket.c
 @@ -53,7 +53,6 @@ static void ws_read_cb(uv_link_t* link,
@@ -10,62 +10,124 @@ index 8ad8481..d8949a8 100644
  static void tls_hs_cb(tls_link_t *tls, int status);
  
  static int ws_read_start(uv_link_t *l);
-@@ -471,97 +470,14 @@ void ws_process_read(tlsuv_websocket_t *ws, ssize_t nread, const uv_buf_t *buf)
+@@ -462,61 +461,6 @@ static void ws_connect_failed(tlsuv_websocket_t *ws, int status) {
+     req->cb(req, status);
+ }
+ 
+-typedef struct ws_frame_s {
+-    uint8_t op;
+-    uint8_t mask[4]; // all zero for a frame that is not masked
+-    const char *payload;
+-    size_t len;
+-} ws_frame_t;
+-
+-// Parses the frame at the start of `data`, which is all there is: the `avail` bytes that were read.
+-// The lengths in the frame are the peer's word: it is a frame only if its header and its whole
+-// payload are within those bytes. Frames that are split across reads are not put together.
+-static bool ws_parse_frame(const uint8_t *data, size_t avail, ws_frame_t *f) {
+-    if (avail < 2) {
+-        return false;
+-    }
+-
+-    f->op = data[0] & WS_OP_BITS;
+-    bool masked = (data[1] & WS_MASK) != 0;
+-    uint64_t len = data[1] & 0x7fU;
+-    size_t hdr = 2;
+-    if (len == 126) {
+-        uint16_t v;
+-        if (avail - hdr < sizeof(v)) {
+-            return false;
+-        }
+-        memcpy(&v, data + hdr, sizeof(v));
+-        len = be16toh(v);
+-        hdr += sizeof(v);
+-    } else if (len == 127) {
+-        uint64_t v;
+-        if (avail - hdr < sizeof(v)) {
+-            return false;
+-        }
+-        memcpy(&v, data + hdr, sizeof(v));
+-        len = be64toh(v);
+-        hdr += sizeof(v);
+-    }
+-
+-    if (masked) {
+-        if (avail - hdr < sizeof(f->mask)) {
+-            return false;
+-        }
+-        memcpy(f->mask, data + hdr, sizeof(f->mask));
+-        hdr += sizeof(f->mask);
+-    } else {
+-        memset(f->mask, 0, sizeof(f->mask));
+-    }
+-
+-    if (len > avail - hdr) {
+-        return false;
+-    }
+-    f->payload = (const char *) data + hdr;
+-    f->len = (size_t) len;
+-    return true;
+-}
+-
+ void ws_process_read(tlsuv_websocket_t *ws, ssize_t nread, const uv_buf_t *buf) {
+     UM_LOG(VERB, "ws_read_cb nread = %zd", nread);
+     if (nread < 0) {
+@@ -583,98 +527,12 @@ void ws_process_read(tlsuv_websocket_t *ws, ssize_t nread, const uv_buf_t *buf)
          return;
      }
  
--    char *frame = buf->base + processed;
--    char op = (char)(frame[0] & WS_OP_BITS);
--    bool masked = (frame[1] & WS_MASK) != 0;
--    size_t len = frame[1] & (~WS_MASK);
--    char *dp = frame + 2;
--    if (len == 126) {
--        uint16_t v;
--        memcpy(&v, &frame[2], sizeof(v));
--        len = be16toh(v);
--        dp += 2;
--    } else if (len == 127) {
--        uint64_t v;
--        memcpy(&v, &frame[2], sizeof(v));
--        len = be64toh(v);
--        dp += 8;
--    }
+-    // Every frame in the read, in order.
+-    const char *end = buf->base + nread;
+-    const char *pos = buf->base + processed;
+-    while (pos < end) {
+-        ws_frame_t frame;
+-        if (!ws_parse_frame((const uint8_t *) pos, (size_t) (end - pos), &frame)) {
+-            UM_LOG(ERR, "invalid websocket frame: not all of it is in the %zd bytes read", end - pos);
+-            // nothing of it is used, and the websocket is of no use after it: the app closes it
+-            ws->closed = true;
+-            ws->read_cb((uv_stream_t *) ws, UV_EPROTO, buf);
+-            break;
+-        }
+-        pos = frame.payload + frame.len;
 -
--    uint8_t mask[4];
--    if (masked) {
--        memcpy(mask, dp, sizeof(mask));
--        dp += sizeof(mask);
--    } else {
--        memset(mask, 0, sizeof(mask));
--    }
--
--    switch (op) {
--        case OpCode_TXT:
--        case OpCode_BIN:
--            UM_LOG(TRACE, "got data %zd masked=%d", len, masked);
--            for (size_t i=0; i<len; i++) {
--                buf->base[i] = (char)(*dp ^ mask[i % 4]);
--                dp++;
+-        switch (frame.op) {
+-            case OpCode_TXT:
+-            case OpCode_BIN: {
+-                UM_LOG(TRACE, "got data %zd", frame.len);
+-                // the payload is unmasked where it is, so that the frames behind it stay as they
+-                // are, and the app gets a buffer that starts at it
+-                char *payload = (char *) frame.payload; // the read buffer is the websocket's
+-                for (size_t i = 0; i < frame.len; i++) {
+-                    payload[i] ^= (char) frame.mask[i % 4];
+-                }
+-                uv_buf_t data = uv_buf_init(payload, (unsigned int) frame.len);
+-                ws->read_cb((uv_stream_t *) ws, (ssize_t) frame.len, &data);
+-                break;
 -            }
--            ws->read_cb((uv_stream_t *) ws, (ssize_t)len, buf);
+-            case OpCode_Close:
+-                UM_LOG(TRACE, "got close");
+-                ws->read_cb((uv_stream_t *) ws, UV_EOF, buf);
+-                break;
+-            case OpCode_Ping:
+-                UM_LOG(TRACE, "got ping len=%zd", frame.len);
+-                send_pong(ws, frame.payload, frame.len);
+-                break;
+-            case OpCode_Pong:
+-                UM_LOG(TRACE, "got pong");
+-                break;
+-            default:
+-                UM_LOG(INFO, "got unsupported frame %d", frame.op);
+-        }
+-
+-        if (frame.op == OpCode_Close || ws->closed) {
+-            // Nothing behind a close frame counts. The app may also have closed the websocket from
+-            // the callback; the close itself is deferred, so ws is still here, and what is left of
+-            // the read is for a websocket that is closed.
 -            break;
--        case OpCode_Close:
--            UM_LOG(TRACE, "got close");
--            ws->read_cb((uv_stream_t *) ws, UV_EOF, buf);
--            break;
--        case OpCode_Ping:
--            UM_LOG(TRACE, "got ping masked=%d len=%zd", masked, len);
--            send_pong(ws, dp, len);
--            break;
--        case OpCode_Pong:
--            UM_LOG(TRACE, "got pong");
--            break;
--        default:
--            UM_LOG(INFO, "got unsupported frame %hd", op);
-+    if (!ws->closed) {
-+        uv_buf_t frames = uv_buf_init(buf->base + processed, (unsigned int)(nread - processed));
-+        ws->read_cb((uv_stream_t *) ws, (ssize_t)frames.len, &frames);
-     }
+-        }
+-    }
++    uv_buf_t frames = uv_buf_init(buf->base + processed, (unsigned int)(nread - processed));
++    ws->read_cb((uv_stream_t *) ws, (ssize_t)frames.len, &frames);
  
      tlsuv__free(buf->base);
  }
@@ -111,11 +173,3 @@ index 8ad8481..d8949a8 100644
  int tlsuv_websocket_ping(tlsuv_websocket_t *ws) {
      if (ws == NULL) {
          return UV_EINVAL;
-@@ -640,6 +556,7 @@ static void ws_close_cb(uv_link_t *l) {
- 
- int tlsuv_websocket_close(tlsuv_websocket_t *ws, uv_close_cb cb) {
-     ws->close_cb = cb;
-+    ws->closed = true;
- 
-     if (ws->connect_req) {
-         UM_LOG(TRACE, "closing ws connect req");

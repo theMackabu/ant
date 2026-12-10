@@ -1,6 +1,8 @@
+diff --git a/include/tlsuv/tls_engine.h b/include/tlsuv/tls_engine.h
+index 4fa2a94..bc4870c 100644
 --- a/include/tlsuv/tls_engine.h
 +++ b/include/tlsuv/tls_engine.h
-@@ -388,7 +388,7 @@
+@@ -400,7 +400,7 @@ struct tls_context_s {
      /**
       * Get TLS implementation and version
       */
@@ -9,9 +11,11 @@
  
      /**
       * Creates a new server-side (accept) TLS engine.
+diff --git a/src/boringssl/engine.c b/src/boringssl/engine.c
+index cdb56fb..64b6269 100644
 --- a/src/boringssl/engine.c
 +++ b/src/boringssl/engine.c
-@@ -130,7 +130,7 @@
+@@ -131,7 +131,7 @@ static int tls_close(tlsuv_engine_t self);
  
  static int tls_reset(tlsuv_engine_t self);
  
@@ -20,7 +24,7 @@
  static enum tls_fips_status tls_fips_status(tls_context* ctx, char* module, size_t modulelen);
  static enum tls_fips_status tls_require_fips(tls_context* ctx);
  static const char* tls_eng_error(tlsuv_engine_t self);
-@@ -208,7 +208,7 @@
+@@ -209,7 +209,7 @@ int configure_boringssl() {
      return 0;
  }
  
@@ -29,9 +33,11 @@
      return "BoringSSL";
  }
  
+diff --git a/src/openssl/engine.c b/src/openssl/engine.c
+index 8e0c53d..45904ae 100644
 --- a/src/openssl/engine.c
 +++ b/src/openssl/engine.c
-@@ -125,7 +125,7 @@
+@@ -130,7 +130,7 @@ static int tls_close(tlsuv_engine_t self);
  
  static int tls_reset(tlsuv_engine_t self);
  
@@ -40,7 +46,7 @@
  static enum tls_fips_status tls_fips_status(tls_context* ctx, char* module, size_t modulelen);
  static enum tls_fips_status tls_require_fips(tls_context* ctx);
  static const char *tls_eng_error(tlsuv_engine_t self);
-@@ -226,7 +226,7 @@
+@@ -231,7 +231,7 @@ int configure_openssl() {
      return 0;
  }
  
@@ -49,20 +55,11 @@
      static char version[128];
      int fips = EVP_default_properties_is_fips_enabled(global_ctx);
      snprintf(version, sizeof(version), "%s%s",
---- a/src/win32crypto/wc_context.c
-+++ b/src/win32crypto/wc_context.c
-@@ -75,7 +75,7 @@
-     tlsuv__free(c);
- }
- 
--static const char* tls_lib_version() {
-+static const char* tls_lib_version(void) {
-     static char version[256];
-     if (*version == 0) {
-         NCRYPT_PROV_HANDLE ph = 0;
+diff --git a/src/websocket.c b/src/websocket.c
+index 47a114e..fad7caf 100644
 --- a/src/websocket.c
 +++ b/src/websocket.c
-@@ -156,10 +156,22 @@
+@@ -158,10 +158,22 @@ static void on_tls_connect(uv_connect_t* req, int status){
      tlsuv__free(req);
  }
  
@@ -83,10 +80,10 @@
 +    uv_close(s, cb);
 +}
 +
- static void on_ws_close(tlsuv_websocket_t *ws);
- 
- static void ws_discard_socket(uv_os_sock_t sock) {
-@@ -199,8 +211,8 @@
+ static void on_connect(uv_os_sock_t sock, int status, void *connect_ctx) {
+     uv_connect_t *req = (uv_connect_t *) connect_ctx;
+     tlsuv_websocket_t *ws = (tlsuv_websocket_t *) req->handle;
+@@ -184,8 +196,8 @@ static void on_connect(uv_os_sock_t sock, int status, void *connect_ctx) {
          uv_connect_t *conn_req = tlsuv__calloc(1, sizeof(*conn_req));
          conn_req->data = ws;
          ws->tr = s;
@@ -97,7 +94,7 @@
          tlsuv_stream_open(conn_req, s, sock, on_tls_connect);
      } else {
          uv_tcp_t *tcp = tlsuv__calloc(1, sizeof(uv_tcp_t));
-@@ -210,8 +222,8 @@
+@@ -195,8 +207,8 @@ static void on_connect(uv_os_sock_t sock, int status, void *connect_ctx) {
          if (rc == 0) {
              tcp->data = ws;
              ws->tr = tcp;
@@ -108,3 +105,16 @@
              uv_read_start((uv_stream_t*)tcp, ws_alloc, ws_tr_read_cb);
              ws_tr_write_http_req(ws);
          } else {
+diff --git a/src/win32crypto/wc_context.c b/src/win32crypto/wc_context.c
+index 65e4fca..1d25e8c 100644
+--- a/src/win32crypto/wc_context.c
++++ b/src/win32crypto/wc_context.c
+@@ -75,7 +75,7 @@ static void tls_free_ctx (tls_context *ctx) {
+     tlsuv__free(c);
+ }
+ 
+-static const char* tls_lib_version() {
++static const char* tls_lib_version(void) {
+     static char version[256];
+     if (*version == 0) {
+         NCRYPT_PROV_HANDLE ph = 0;
