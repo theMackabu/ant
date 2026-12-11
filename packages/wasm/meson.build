@@ -30,7 +30,7 @@ wasm_args = [
   '-Wno-shorten-64-to-32',
 ]
 
-executable('ant', wasm_sources, silver_macros_h, unicode_data_h, unicode_id_h,
+executable('ant', wasm_sources, io_macros_h, silver_macros_h, unicode_data_h, unicode_id_h,
   include_directories: [include, include_directories('.cache/generated', 'src/include')],
   c_args: wasm_args,
   cpp_args: wasm_args,

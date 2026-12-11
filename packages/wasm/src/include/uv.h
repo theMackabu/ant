@@ -10,6 +10,7 @@ static constexpr int UV_ENOSYS =-52;
 
 typedef struct uv_loop_s { void *data; } uv_loop_t;
 typedef enum { UV_METRICS_IDLE_TIME = 1 } uv_loop_option;
+typedef enum { UV_RUN_DEFAULT, UV_RUN_ONCE, UV_RUN_NOWAIT } uv_run_mode;
 typedef struct { bool done; } uv_once_t;
 #define UV_ONCE_INIT { false }
 
