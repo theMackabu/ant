@@ -1918,21 +1918,28 @@ static void release_dead_cells(ant_t *js, ant_fixed_arena_t *a, uint32_t c) {
 
 }
 
+static uint32_t object_chunk_live_end(const ant_fixed_arena_t *a, uint32_t c) {
+  ant_object_chunk_t *chunk = object_chunk_at(a, c);
+  for (uint32_t w = object_chunk_words(a, c); w-- > chunk->first_cell >> 6;) {
+    uint64_t bits = chunk->words[w].allocated;
+    if (bits) return w * 64 + 64 - (uint32_t)__builtin_clzll(bits);
+  }
+  return 0;
+}
+
 static void trim_object_arena(ant_fixed_arena_t *a) {
   Ant_Arena_FinishObjectRun(a);
   for (uint32_t c = a->chunk_count; c-- > 0;) {
-    ant_object_chunk_t *chunk = object_chunk_at(a, c);
-    uint32_t live_end = 0;
-    for (uint32_t w = object_chunk_words(a, c); w-- > chunk->first_cell >> 6 && !live_end;) {
-      uint64_t bits = chunk->words[w].allocated;
-      if (bits) live_end = w * 64 + 64 - (uint32_t)__builtin_clzll(bits);
-    }
+    uint32_t live_end = object_chunk_live_end(a, c);
     if (!live_end && c) continue;
-    size_t used = (live_end ? live_end : chunk->first_cell) * a->elem_size;
+    size_t used = (live_end ? live_end : object_chunk_at(a, c)->first_cell) * a->elem_size;
     if (c + 1 < a->chunk_count || used < fixed_arena_chunk_used(a, c)) fixed_arena_trim(a, c, used);
-    if (a->scan_chunk > a->chunk_count) a->scan_chunk = a->chunk_count;
-    return;
+    break;
   }
+
+  for (uint32_t c = a->chunk_count; c-- > 1;)
+    if (!object_chunk_live_end(a, c - 1)) fixed_arena_release_chunk(a, c - 1);
+  if (a->scan_chunk > a->chunk_count) a->scan_chunk = a->chunk_count;
 }
 
 static void sweep_objects(ant_t *js, bool major) {

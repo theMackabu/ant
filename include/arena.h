@@ -234,6 +234,7 @@ bool fixed_arena_refill(ant_fixed_arena_t *a);
 bool fixed_arena_init(ant_fixed_arena_t *a, size_t elem_size, size_t epoch_offset, size_t max_size, bool mapped);
 
 void fixed_arena_destroy(ant_fixed_arena_t *a);
+void fixed_arena_release_chunk(ant_fixed_arena_t *a, uint32_t index);
 void fixed_arena_trim(ant_fixed_arena_t *a, uint32_t chunk, size_t used);
 
 static inline bool fixed_arena_table_slot(const ant_fixed_arena_t *a, const void *ptr, size_t *slot) {

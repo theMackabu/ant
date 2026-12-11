@@ -23,6 +23,7 @@ libant_tests = [
   'gc-job-roots',
   'gc-parallel-stack',
   'gc-survivor-reuse',
+  'gc-interior-chunks',
   'array-site-generation',
   'gc-mixed-arena-room',
   'gc-fused-call-entry',

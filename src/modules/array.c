@@ -29,7 +29,7 @@ ant_value_t builtin_Array(ant_params_t) {
 
   ant_offset_t new_len = sized ? (ant_offset_t)Ant_Value_AsNumberUnchecked(args[0]) : 0;
   bool presized = new_len && new_len <= MAX_DENSE_PREALLOC_LEN;
-  uint32_t reserve = presized ? gc_array_storage_fit((uint32_t)new_len) : MAX_DENSE_INITIAL_CAP;
+  uint32_t reserve = presized ? gc_array_storage_fit((uint32_t)new_len) : sized ? 0 : (uint32_t)nargs;
   ant_value_t arr = alloc_array_with_proto_capacity(js, js->sym.array_proto, reserve, 0, presized);
   if (is_err(arr)) return arr;
 

@@ -288,16 +288,17 @@ static const char *opt_hold_roots(ant_t *js, opt_code_t *code, const ir_graph_t 
     memcpy(code->funcs, graph->retained_funcs.items, graph->retained_funcs.len * sizeof *code->funcs);
     code->func_count = graph->retained_funcs.len;
   }
+  uint32_t sites = 0;
+  for (uint32_t i = 0; i < graph->dependencies.len; i++) sites += graph->dependencies.items[i].kind == OPT_DEPENDENCY_ARRAY_SITE;
   if (graph->dependencies.len) {
-    code->watches = malloc(graph->dependencies.len * sizeof *code->watches);
-    if (!code->watches) return OPT_OUT_OF_MEMORY;
+    uint32_t watches = graph->dependencies.len - sites;
+    if (watches && !(code->watches = malloc(watches * sizeof *code->watches))) return OPT_OUT_OF_MEMORY;
+    if (sites && !(code->array_site_ids = malloc(sites * sizeof *code->array_site_ids))) return OPT_OUT_OF_MEMORY;
     for (uint32_t i = 0; i < graph->dependencies.len; i++) {
       opt_dependency_t dependency = graph->dependencies.items[i];
       if (dependency.kind == OPT_DEPENDENCY_ARRAY_SITE) {
         uint32_t site = (uint32_t)dependency.a;
         if (js->array_sites.entries[site].hint != (uint8_t)(dependency.a >> 32)) return OPT_ARRAY_SITE_CHANGED;
-        if (!code->array_site_ids && !(code->array_site_ids = malloc(graph->dependencies.len * sizeof *code->array_site_ids)))
-          return OPT_OUT_OF_MEMORY;
         code->array_sites = &js->array_sites;
         if (!Ant_ArraySite_Depend(code->array_sites, site, code, opt_code_invalidate_dependent)) return OPT_OUT_OF_MEMORY;
         code->array_site_ids[code->array_site_count++] = site;

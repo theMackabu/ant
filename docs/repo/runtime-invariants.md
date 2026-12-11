@@ -303,9 +303,11 @@ to external storage, which sets the release bit.
 ## Array Allocation Sites
 
 Every `OP_ARRAY` carries an isolate-wide site id (`js->array_sites`) that holds
-a hint: wide, medium, large or external storage. Arrays without a site take
-the smallest cell that holds their requested capacity; the default capacity of
-eight selects the medium cell.
+a hint: wide, medium, large or external storage. Arrays without a site keep
+their elements in the cell only when the size is known: an exact capacity from the C array
+constructors takes the smallest cell that wastes at most one slot, a minimum capacity up to twelve
+takes the medium or large cell, and an array of unknown size starts in a base
+cell with external storage.
 While an array created at a tracked site has at most three named properties,
 named slot 3 holds a sentinel-tagged link to its site, whether its elements
 are inline or external. Every dense growth reads the link and raises the hint,

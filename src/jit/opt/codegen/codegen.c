@@ -2853,7 +2853,7 @@ static void opt_cg_allocate_array(opt_cg_t *cg, ir_node_id_t node) {
   masm_move_imm64(m, data, array_proto);
   masm_branch64(m, ASM_COND_NOT_EQUAL, temp, data, allocation.label);
   bool hinted = site != ANT_ARRAY_SITE_NONE && count_elements <= reserve;
-  uint32_t slots = hinted ? Ant_ArraySite_CellSlots(reserve) : Ant_Array_CellSlots(ANT_INOBJ_BASE_SLOTS, capacity);
+  uint32_t slots = hinted ? Ant_ArraySite_CellSlots(reserve) : count_elements ? Ant_Array_CellSlots(ANT_INOBJ_BASE_SLOTS, capacity) : ANT_INOBJ_BASE_SLOTS;
   bool inline_elements = slots > ANT_INOBJ_BASE_SLOTS;
   if (inline_elements) {
     capacity = Ant_Object_CellSlots(slots) - ANT_INOBJ_BASE_SLOTS;

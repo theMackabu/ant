@@ -86,6 +86,9 @@ static inline bool Ant_ObjectHeap_MarkOffset(const ant_t *js, uint64_t offset, a
   if (!scale) return false;
   uint32_t within = (uint32_t)offset & (ANT_ARENA_CHUNK_SIZE - 1);
   uint32_t cell = (uint32_t)(((uint64_t)(within >> 3) * scale) >> 32);
+#ifdef ANT_GC_VERIFY
+  Ant_Assert(cell < Ant_ObjectHeap_Chunk(obj)->cell_count, "a marked value points past its chunk's last cell");
+#endif
   return object_mark_bit(Ant_ObjectHeap_Chunk(obj), cell, parallel);
 }
 

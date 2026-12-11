@@ -286,7 +286,9 @@ ant_value_t js_own_property_keys(ant_t *js, ant_value_t obj, bool include_symbol
   GC_ROOT_SAVE(root_mark, js);
   GC_ROOT_PIN(js, obj);
 
-  ant_value_t arr = Ant_Array_Create(js);
+  ant_object_t *plain = vtype(obj) == kTypeObject ? js_obj_ptr(obj) : NULL;
+  uint32_t expected = plain && plain->shape ? ant_shape_count(plain->shape) : 0;
+  ant_value_t arr = alloc_array_with_proto_capacity(js, js->sym.array_proto, expected, 0, false);
   GC_ROOT_PIN(js, arr);
   ant_offset_t out_idx = 0;
 

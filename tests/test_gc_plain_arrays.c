@@ -1,5 +1,6 @@
 // meson test -C build gc-plain-arrays
 #include "internal.h"
+#include "arrays.h"
 #include "gc/objects.h"
 #include "gc.h"
 #include "gc/roots.h"
@@ -37,7 +38,7 @@ static void finalizer_only(ant_t *js) {
 
 static void inline_capacity_fills_cell(ant_t *js) {
   size_t before = js->alloc_bytes.arrays;
-  ant_value_t array = Ant_Array_Create(js);
+  ant_value_t array = alloc_array_with_proto_capacity(js, js->sym.array_proto, 8, 0, false);
   GC_ROOT_SAVE(roots, js);
   GC_ROOT_PIN(js, array);
   ant_object_t *obj = js_obj_ptr(array);

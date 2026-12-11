@@ -44,6 +44,13 @@ static constexpr uint32_t ANT_ARRAY_SITE_SLOT = 3;
 static constexpr ant_value_t ANT_ARRAY_SITE_LINK = ANT_SENTINEL_TAG | (UINT64_C(1) << 46);
 static constexpr uint32_t ANT_ARRAY_SITE_CAPACITY[] = { 4, 8, 12, 16 };
 
+static_assert(
+  ANT_ARRAY_SITE_CAPACITY[ANT_ARRAY_SITE_WIDE] == ANT_INOBJ_WIDE_SLOTS - ANT_INOBJ_BASE_SLOTS &&
+  ANT_ARRAY_SITE_CAPACITY[ANT_ARRAY_SITE_MEDIUM] == ANT_INOBJ_MEDIUM_SLOTS - ANT_INOBJ_BASE_SLOTS &&
+  ANT_ARRAY_SITE_CAPACITY[ANT_ARRAY_SITE_LARGE] == ANT_INOBJ_LARGE_SLOTS - ANT_INOBJ_BASE_SLOTS,
+  "each tracked hint fills one cell class exactly"
+);
+
 static constexpr uint32_t ANT_ARRAY_SITE_ID_MASK = (1u << 24) - 1;
 static constexpr uint32_t ANT_ARRAY_SITE_GENERATION_MASK = (1u << 22) - 1;
 static constexpr unsigned ANT_ARRAY_SITE_GENERATION_SHIFT = 24;
@@ -55,6 +62,14 @@ static_assert(
 
 static inline ant_value_t Ant_ArraySite_Link(const ant_array_sites_t *sites, uint32_t site) {
   return ANT_ARRAY_SITE_LINK | ((ant_value_t)sites->entries[site].generation << ANT_ARRAY_SITE_GENERATION_SHIFT) | site;
+}
+
+static inline uint32_t Ant_ArraySite_FromLink(const ant_array_sites_t *sites, ant_value_t link) {
+  uint32_t site = (uint32_t)link & ANT_ARRAY_SITE_ID_MASK;
+  uint32_t generation = (uint32_t)(link >> ANT_ARRAY_SITE_GENERATION_SHIFT) & ANT_ARRAY_SITE_GENERATION_MASK;
+  ant_value_t marker = link & ~((ant_value_t)ANT_ARRAY_SITE_GENERATION_MASK << ANT_ARRAY_SITE_GENERATION_SHIFT | ANT_ARRAY_SITE_ID_MASK);
+  if (marker != ANT_ARRAY_SITE_LINK || site >= sites->count || sites->entries[site].generation != generation) return ANT_ARRAY_SITE_NONE;
+  return site;
 }
 
 static inline bool Ant_ArraySite_Tracked(uint8_t hint) {

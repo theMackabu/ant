@@ -210,6 +210,15 @@ __attribute__((noinline)) bool fixed_arena_refill(ant_fixed_arena_t *a) {
   return arena_add_chunk(a, a->chunk_count ? arena_grow_step(a) : ARENA_INITIAL_COMMIT);
 }
 
+void fixed_arena_release_chunk(ant_fixed_arena_t *a, uint32_t index) {
+  if (index + 1 >= a->chunk_count) return;
+  arena_chunk_release(a, index);
+  memmove(&a->chunks[index], &a->chunks[index + 1], (a->chunk_count - index - 1) * sizeof(*a->chunks));
+  a->chunk_count--;
+  for (uint32_t c = index; c < a->chunk_count; c++) arena_chunk_publish(a, c, c + 1 == a->chunk_count);
+  if (a->scan_chunk > index) a->scan_chunk--;
+}
+
 void fixed_arena_trim(ant_fixed_arena_t *a, uint32_t index, size_t used) {
   if (index >= a->chunk_count) return;
   while (a->chunk_count > index + 1) arena_chunk_release(a, --a->chunk_count);

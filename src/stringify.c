@@ -295,14 +295,6 @@ const char *get_class_name(ant_t *js, ant_value_t obj, ant_offset_t *out_len, co
   return name;
 }
 
-ant_offset_t dense_iterable_length(ant_t *js, ant_value_t obj) {
-  ant_offset_t doff = get_dense_buf(obj);
-  if (!doff) return 0;
-  ant_offset_t dense_len = dense_capacity(doff);
-  ant_offset_t semantic_len = get_array_length(js, obj);
-  return dense_len < semantic_len ? dense_len : semantic_len;
-}
-
 typedef struct {
   ant_offset_t index;
   ant_value_t value;
