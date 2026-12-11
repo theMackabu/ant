@@ -49,7 +49,7 @@ static ant_value_t set_commonjs_globals(ant_t *js, const char *tag) {
   if (getcwd(cwd, sizeof(cwd))) snprintf(path, sizeof(path), "%s/%s", cwd, tag);
   else snprintf(path, sizeof(path), "%s", tag);
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t module = esm_create_cjs_module(js, path, Ant_Value_Undefined);
   GC_ROOT_PIN(js, module);
 
@@ -64,7 +64,6 @@ static ant_value_t set_commonjs_globals(ant_t *js, const char *tag) {
     js_set_global_builtin(js, "require", require);
   }
 
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
@@ -94,11 +93,10 @@ static ant_value_t eval_source(ant_t *js, const char *source, size_t len, const 
   ant_value_t script = js_vm_script_compile(js, source, len);
   if (is_err(script)) return script;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, script);
   
   ant_value_t result = js_vm_script_run(js, script);
-  GC_ROOT_RESTORE(js, mark);
   
   return result;
 }

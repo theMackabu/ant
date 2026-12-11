@@ -33,7 +33,7 @@ static bool assert_is_error_instance(ant_t *js, ant_value_t value) {
 static ant_value_t assertion_error_new(ant_t *js, ant_value_t message, bool generated, assertion_info_t info) {
   if (is_err(message)) return message;
   
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, message);
   GC_ROOT_PIN(js, info.actual);
   GC_ROOT_PIN(js, info.expected);
@@ -50,7 +50,6 @@ static ant_value_t assertion_error_new(ant_t *js, ant_value_t message, bool gene
   if (vtype(err) == kTypeObject && is_object_type(js->builtins.assertion_error_proto))
     js_set_proto_init(err, js->builtins.assertion_error_proto);
 
-  GC_ROOT_RESTORE(js, root_mark);
   return err;
 }
 
@@ -817,7 +816,7 @@ static bool deep_map_equal(deep_equal_t *ctx, ant_value_t a, ant_value_t b) {
 
 static bool deep_key_check(deep_equal_t *ctx, ant_value_t a, ant_value_t b, deep_iter_t iter, bool skip_indices) {
   ant_t *js = ctx->js;
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   
   ant_value_t ka = js_own_property_keys(js, a, ctx->strict, true);
   GC_ROOT_PIN(js, ka);
@@ -829,7 +828,7 @@ static bool deep_key_check(deep_equal_t *ctx, ant_value_t a, ant_value_t b, deep
   ant_offset_t count = ok ? js_arr_len(js, kb) : 0;
 
   for (int i = ctx->depth - 1; ok && i >= 0; i--)
-    if (ctx->seen[i][0] == a && ctx->seen[i][1] == b) { GC_ROOT_RESTORE(js, mark); return true; }
+    if (ctx->seen[i][0] == a && ctx->seen[i][1] == b) return true;
   
   if (ok && ctx->depth >= (int)(sizeof(ctx->seen) / sizeof(ctx->seen[0]))) ok = false;
   if (ok) {
@@ -850,7 +849,6 @@ static bool deep_key_check(deep_equal_t *ctx, ant_value_t a, ant_value_t b, deep
   }
 
   if (is_err(ka) || is_err(kb)) Ant_Exception_Clear(js);
-  GC_ROOT_RESTORE(js, mark);
   
   return ok;
 }
@@ -1115,7 +1113,7 @@ static ant_value_t assert_throws(ant_params_t) {
   if (nargs < 1 || !is_callable(args[0]))
     return js_mkerr(js, "assert.throws: first argument must be a function");
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t fn = args[0];
   ant_value_t expected = nargs >= 2 ? args[1] : Ant_Value_Undefined;
   ant_value_t message = nargs >= 3 ? args[2] : Ant_Value_Undefined;
@@ -1135,7 +1133,7 @@ static ant_value_t assert_throws(ant_params_t) {
   else {
     thrown = js_take_thrown(js, result);
     result = assert_exception_matches(js, thrown, expected, message, "throws");
-  } GC_ROOT_RESTORE(js, mark);
+  }
   
   return result;
 }
@@ -1147,16 +1145,13 @@ static ant_value_t assert_does_not_throw(ant_params_t) {
   ant_value_t result = sv_vm_call(js->vm, js, args[0], Ant_Value_Undefined, NULL, 0, NULL, Ant_Value_Undefined);
   if (!is_err(result)) return Ant_Value_Undefined;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t thrown = js_take_thrown(js, result);
   
   GC_ROOT_PIN(js, thrown);
   ant_value_t msg = is_object_type(thrown) ? js_get(js, thrown, "message") : Ant_Value_Undefined;
   
-  if (is_err(msg)) {
-    GC_ROOT_RESTORE(js, mark);
-    return msg;
-  }
+  if (is_err(msg)) return msg;
   
   ant_value_t user_msg = nargs >= 3 ? args[2] : nargs >= 2 && vtype(args[1]) == kTypeString ? args[1] : Ant_Value_Undefined;
   char head[256] = "Got unwanted exception.";
@@ -1169,7 +1164,6 @@ static ant_value_t assert_does_not_throw(ant_params_t) {
   );
   
   result = assertion_throw_text(js, buf, false, (assertion_info_t){ "doesNotThrow", thrown, Ant_Value_Undefined });
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
@@ -1205,7 +1199,7 @@ static ant_value_t assert_rejection(ant_native_params_t, bool expect_rejection) 
   const char *method = expect_rejection ? "rejects" : "doesNotReject";
   if (nargs < 1) return js_mkerr(js, "assert.%s: first argument required", method);
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t expected = nargs >= 2 ? args[1] : Ant_Value_Undefined;
   ant_value_t message = nargs >= 3 ? args[2] : Ant_Value_Undefined;
   
@@ -1254,7 +1248,6 @@ static ant_value_t assert_rejection(ant_native_params_t, bool expect_rejection) 
     else promise_mark_handled(continuation);
   } else assert_rejection_settle(js, promise, result, result, expected, message, expect_rejection);
 
-  GC_ROOT_RESTORE(js, mark);
   return promise;
 }
 
@@ -1286,7 +1279,7 @@ static ant_value_t assert_assertion_error_ctor(ant_params_t) {
     if (is_err(fields[i])) return fields[i];
   }
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   for (int i = 0; i < 4; i++) GC_ROOT_PIN(js, fields[i]);
   info.actual = fields[1];
   info.expected = fields[2];
@@ -1299,7 +1292,6 @@ static ant_value_t assert_assertion_error_ctor(ant_params_t) {
     if (is_object_type(proto)) js_set_proto_init(err, proto);
   }
 
-  GC_ROOT_RESTORE(js, mark);
   return err;
 }
 
@@ -1325,7 +1317,7 @@ static ant_value_t assert_strict_object(ant_t *js, ant_value_t assert_fn) {
     { "AssertionError", "AssertionError" },
   };
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t strict_obj = Ant_Object_CreateBare(js);
   GC_ROOT_PIN(js, strict_obj);
   js_set_slot(strict_obj, SLOT_CFUNC, Ant_Function_Create(assert_ok));
@@ -1334,7 +1326,7 @@ static ant_value_t assert_strict_object(ant_t *js, ant_value_t assert_fn) {
 
   for (size_t i = 0; i < countof(members); i++) {
     const char *key = intern_string(js, members[i].name, strlen(members[i].name));
-    if (!key) { GC_ROOT_RESTORE(js, mark); return js_mkerr(js, "oom"); }
+    if (!key) return js_mkerr(js, "oom");
     mkprop_interned_exact(js, strict_obj, key, js_get(js, assert_fn, members[i].source), ANT_PROP_ATTR_DEFAULT);
   }
 
@@ -1342,7 +1334,6 @@ static ant_value_t assert_strict_object(ant_t *js, ant_value_t assert_fn) {
   js_set(js, strict_fn, "strict", strict_fn);
   js_set(js, strict_fn, "default", strict_fn);
   
-  GC_ROOT_RESTORE(js, mark);
   return strict_fn;
 }
 

@@ -28,14 +28,14 @@ ant_value_t js_wasm_tag_ctor(ant_params_t) {
   if (nargs < 1 || !is_object_type(args[0]))
     return js_mkerr_typed(js, JS_ERR_TYPE, "WebAssembly.Tag(): Argument 0 must be a tag type");
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t params = js_get(js, args[0], "parameters");
   
   GC_ROOT_PIN(js, params);
   ant_value_t list = is_err(params) ? params : wasm_sequence_to_list(js, params, "WebAssembly.Tag(): Argument 0 parameters must be iterable");
   
   GC_ROOT_PIN(js, list);
-  if (is_err(list)) { GC_ROOT_RESTORE(js, mark); return list; }
+  if (is_err(list)) return list;
 
   ant_value_t kinds = Ant_Array_Create(js);
   GC_ROOT_PIN(js, kinds);
@@ -43,12 +43,11 @@ ant_value_t js_wasm_tag_ctor(ant_params_t) {
   ant_offset_t count = js_arr_len(js, list);
   for (ant_offset_t i = 0; i < count; i++) {
     ant_value_t name = js_tostring_val(js, js_arr_get(js, list, i));
-    if (is_err(name)) { GC_ROOT_RESTORE(js, mark); return name; }
+    if (is_err(name)) return name;
     size_t len = 0;
     const char *str = js_getstr(js, name, &len);
     wasm_valkind_t kind;
     if (!str || !wasm_tag_kind_from_string(str, len, &kind)) {
-      GC_ROOT_RESTORE(js, mark);
       return js_mkerr_typed(js, JS_ERR_TYPE, "WebAssembly.Tag(): Argument 0 parameter type at index #%u must be a value type", (unsigned)i);
     }
     js_arr_push(js, kinds, Ant_Value_FromNumber((double)kind));
@@ -56,7 +55,6 @@ ant_value_t js_wasm_tag_ctor(ant_params_t) {
 
   ant_value_t proto = js_instance_proto_from_new_target(js, js->builtins.wasm_tag_proto, call_new_target);
   ant_value_t tag = wasm_make_tag(js, proto, kinds, false);
-  GC_ROOT_RESTORE(js, mark);
   
   return tag;
 }
@@ -97,15 +95,14 @@ ant_value_t js_wasm_exception_ctor(ant_params_t) {
   if (js_get_slot(args[0], SLOT_AUX) == Ant_Value_True)
     return js_mkerr_typed(js, JS_ERR_TYPE, "WebAssembly.Exception(): Argument 0 cannot be WebAssembly.JSTag");
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t kinds = js_get_slot(args[0], SLOT_DATA);
   ant_value_t list = wasm_sequence_to_list(js, nargs > 1 ? args[1] : Ant_Value_Undefined, "WebAssembly.Exception(): Argument 1 must be iterable");
   GC_ROOT_PIN(js, list);
-  if (is_err(list)) { GC_ROOT_RESTORE(js, mark); return list; }
+  if (is_err(list)) return list;
 
   ant_offset_t count = js_arr_len(js, kinds);
   if (js_arr_len(js, list) != count) {
-    GC_ROOT_RESTORE(js, mark);
     return js_mkerr_typed(js, JS_ERR_TYPE, "WebAssembly.Exception(): Number of exception values does not match signature length");
   }
 
@@ -114,14 +111,14 @@ ant_value_t js_wasm_exception_ctor(ant_params_t) {
   for (ant_offset_t i = 0; i < count; i++) {
     wasm_valkind_t kind = (wasm_valkind_t)Ant_Value_AsNumberUnchecked(js_arr_get(js, kinds, i));
     ant_value_t value = wasm_exception_value(js, kind, js_arr_get(js, list, i));
-    if (is_err(value)) { GC_ROOT_RESTORE(js, mark); return value; }
+    if (is_err(value)) return value;
     js_arr_push(js, payload, value);
   }
 
   ant_value_t stack = Ant_Value_Undefined;
   if (nargs > 2 && is_object_type(args[2])) {
     ant_value_t trace = js_get(js, args[2], "traceStack");
-    if (is_err(trace)) { GC_ROOT_RESTORE(js, mark); return trace; }
+    if (is_err(trace)) return trace;
     if (js_truthy(js, trace)) {
       ant_value_t holder = Ant_Error_Create(js, JS_ERR_GENERIC, "");
       GC_ROOT_PIN(js, holder);
@@ -140,7 +137,6 @@ ant_value_t js_wasm_exception_ctor(ant_params_t) {
     js_set_slot_wb(js, exception, SLOT_AUX, payload);
     js_set_slot_wb(js, exception, SLOT_ENTRIES, stack);
   }
-  GC_ROOT_RESTORE(js, mark);
   return exception;
 }
 

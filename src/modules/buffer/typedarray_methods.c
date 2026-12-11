@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
+#include <stddefer.h>
 
 #include "ant.h"
 #include "cfunc.h"
@@ -294,35 +295,35 @@ static ant_value_t js_typedarray_filter(ant_params_t) {
 
   gc_temp_root_scope_t kept;
   gc_temp_root_scope_begin(js, &kept);
+  defer gc_temp_root_scope_end(&kept);
 
   ant_value_t this_arg = nargs > 1 ? args[1] : Ant_Value_Undefined;
   ant_value_t out = Ant_Value_Undefined;
+  
   for (size_t i = 0; i < ta_data->length; i++) {
     ant_value_t value = Ant_Value_Undefined;
     if (!buffer_typedarray_data_read_index(js, ta_data, i, &value)) continue;
     ant_value_t call_args[3] = { value, Ant_Value_FromNumber((double)i), call_this };
     ant_value_t result = sv_vm_call(js->vm, js, args[0], this_arg, call_args, 3, NULL, Ant_Value_Undefined);
-    if (is_err(result)) { out = result; goto done; }
-    if (js_truthy(js, result) && !gc_temp_root_push(&kept, value)) { out = js_mkerr(js, "oom"); goto done; }
+    if (is_err(result)) return result;
+    if (js_truthy(js, result) && !gc_temp_root_push(&kept, value)) return js_mkerr(js, "oom");
   }
 
   size_t count = kept.len;
   ArrayBufferData *buffer = create_array_buffer_data(js, count * get_element_size(ta_data->type));
-  if (!buffer) { out = js_mkerr(js, "Failed to allocate buffer"); goto done; }
+  if (!buffer) return js_mkerr(js, "Failed to allocate buffer");
   
   out = create_typed_array_like(js, call_this, ta_data->type, buffer, 0, count);
   free_array_buffer_data(js, buffer);
   
-  if (is_err(out)) goto done;
+  if (is_err(out)) return out;
   TypedArrayData *out_ta = buffer_get_typedarray_data(out);
 
   for (size_t i = 0; i < count; i++) {
     ant_value_t write_result = typedarray_write_value(js, out_ta, i, kept.items[i]);
-    if (is_err(write_result)) { out = write_result; goto done; }
+    if (is_err(write_result)) return write_result;
   }
 
-done:
-  gc_temp_root_scope_end(&kept);
   return out;
 }
 
@@ -876,11 +877,10 @@ static ant_value_t js_typedarray_toSorted(ant_params_t) {
     return is_err(sorted) ? sorted : result;
   }
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, result);
   ant_value_t status = typedarray_sort_with(js, result, comparefn);
   
-  GC_ROOT_RESTORE(js, mark);
   return is_err(status) ? status : result;
 }
 

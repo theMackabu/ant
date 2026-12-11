@@ -6,7 +6,6 @@
 #include <openssl/evp.h>
 
 #include "types.h"
-#include "autofree.h"
 #include "native_tag.h"
 #include "value.h"
 #include "ant/values.h"
@@ -61,7 +60,6 @@ typedef struct {
   size_t len;
 } crypto_input_t;
 
-static_assert(offsetof(crypto_input_t, owned) == 0, "autofree releases the owned buffer of a crypto_input_t");
 extern const char *const crypto_key_usage_names[CRYPTO_KEY_USAGE_COUNT];
 
 ant_value_t crypto_random_error(ant_t *js);

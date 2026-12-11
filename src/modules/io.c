@@ -780,7 +780,7 @@ static const ant_format_sink_t console_format_sink = {
 };
 
 bool io_print_error_header(ant_t *js, ant_output_stream_t *out, ant_value_t err, bool plain) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, err);
   
   ant_value_t name, message;
@@ -818,7 +818,6 @@ bool io_print_error_header(ant_t *js, ant_output_stream_t *out, ant_value_t err,
   } else if (name_len) ok = ant_output_stream_appendf(out, "%s%.*s%s", red, (int)name_len, name_text, reset);
   if (ok && message_len) ok = ant_output_stream_appendf(out, "%s%s%.*s%s", name_len ? ": " : "", bold, (int)message_len, message_text, reset);
 
-  GC_ROOT_RESTORE(js, root_mark);
   return ok;
 }
 
@@ -826,7 +825,7 @@ bool io_print_error_stack(
   ant_t *js, ant_output_stream_t *out,
   ant_value_t err, ant_value_t stack, bool plain
 ) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, err);
   GC_ROOT_PIN(js, stack);
 
@@ -845,7 +844,6 @@ bool io_print_error_stack(
   }
   
   if (ok) ok = io_print_error_props(js, out, err, plain);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return ok;
 }
@@ -857,7 +855,7 @@ bool io_print_error_props(ant_t *js, ant_output_stream_t *out, ant_value_t err, 
   if (!js_inspect_builder_init_dynamic(&builder, js, 128)) return false;
   builder.bare_mode = true;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, err);
 
   ant_value_t stack = js_get_slot(err, SLOT_ERROR_STACK_TEXT);
@@ -876,7 +874,6 @@ bool io_print_error_props(ant_t *js, ant_output_stream_t *out, ant_value_t err, 
   if (ok) print_value_colored_to_output(builder.buf, out, plain);
 
   js_inspect_builder_dispose(&builder);
-  GC_ROOT_RESTORE(js, root_mark);
 
   return ok && !out->buffer.failed;
 }

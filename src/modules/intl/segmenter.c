@@ -18,7 +18,7 @@ static ant_value_t segmenter_constructor(ant_params_t) {
   ant_value_t obj = intl_new_object(js, js->builtins.intl_segmenter_proto, call_new_target, BRAND_INTL_SEGMENTER);
   if (is_err(obj)) return obj;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, obj);
   intl_resolved_t resolved;
   ant_value_t status = intl_resolve(js, nargs > 0 ? args[0] : Ant_Value_Undefined, &resolved);
@@ -29,15 +29,11 @@ static ant_value_t segmenter_constructor(ant_params_t) {
   if (!is_err(status)) status = options = intl_get_options_object(js, nargs > 1 ? args[1] : Ant_Value_Undefined);
   if (!is_err(status)) status = intl_locale_matcher(js, options);
   if (!is_err(status)) status = intl_option_enum(js, options, "granularity", sg_granularities, 3, 0, &granularity);
-  if (is_err(status)) {
-    GC_ROOT_RESTORE(js, mark);
-    return status;
-  }
+  if (is_err(status)) return status;
 
   ant_value_t state = intl_state(obj, BRAND_INTL_SEGMENTER);
   js_set(js, state, "locale", resolved.locale);
   intl_state_set_int(js, state, "granularity", granularity);
-  GC_ROOT_RESTORE(js, mark);
   return obj;
 }
 
@@ -58,7 +54,7 @@ static ant_value_t segmenter_segment(ant_params_t) {
   ant_value_t string = intl_to_string(js, nargs > 0 ? args[0] : Ant_Value_Undefined);
   if (is_err(string)) return string;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, string);
   ant_value_t segments = intl_new_object(js, js->builtins.intl_segments_proto, Ant_Value_Undefined, BRAND_INTL_SEGMENTS);
   GC_ROOT_PIN(js, segments);
@@ -66,7 +62,6 @@ static ant_value_t segmenter_segment(ant_params_t) {
   ant_value_t segments_state = intl_state(segments, BRAND_INTL_SEGMENTS);
   js_set(js, segments_state, "string", string);
   intl_state_set_int(js, segments_state, "granularity", intl_state_int(js, state, "granularity"));
-  GC_ROOT_RESTORE(js, mark);
   return segments;
 }
 
@@ -99,7 +94,7 @@ static ant_value_t segments_find(ant_t *js, ant_value_t segments, segment_cursor
   *start = (segment_cursor_t){ from.byte + (double)found[ANT_INTL_SEGMENT_START], from.unit + (double)found[ANT_INTL_SEGMENT_UNITS_BEFORE] };
   *end = (segment_cursor_t){ from.byte + (double)found[ANT_INTL_SEGMENT_END], start->unit + (double)found[ANT_INTL_SEGMENT_UNITS] };
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, string);
   ant_value_t data = Ant_Object_Create(js);
   GC_ROOT_PIN(js, data);
@@ -108,7 +103,6 @@ static ant_value_t segments_find(ant_t *js, ant_value_t segments, segment_cursor
   js_set(js, data, "index", Ant_Value_FromNumber(start->unit));
   js_set(js, data, "input", string);
   if (granularity == 1) js_set(js, data, "isWordLike", Ant_Value_FromBool(found[ANT_INTL_SEGMENT_WORD_LIKE] != 0));
-  GC_ROOT_RESTORE(js, mark);
   return data;
 }
 
@@ -146,11 +140,10 @@ static ant_value_t segment_iterator_next(ant_params_t) {
   ant_value_t data = segments_find(js, js_get(js, state, "segments"), from, from.unit, &start, &end);
   if (!is_object_type(data)) return js_iter_result(js, false, Ant_Value_Undefined);
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, data);
   segment_cursor_store(js, state, end);
   ant_value_t result = js_iter_result(js, true, data);
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 

@@ -183,7 +183,7 @@ ant_value_t js_mkgenerator(ant_t *js) {
 }
 
 void Ant_Promise_Observe(ant_t *js, ant_value_t promise, ant_value_t on_fulfilled, ant_value_t on_rejected) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, promise);
   GC_ROOT_PIN(js, on_fulfilled);
   GC_ROOT_PIN(js, on_rejected);
@@ -199,7 +199,6 @@ void Ant_Promise_Observe(ant_t *js, ant_value_t promise, ant_value_t on_fulfille
     if (pd) pd->has_rejection_handler = true;
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
 }
 
 void js_mark_promise_rejection_handled_chain(ant_t *js, ant_value_t promise) {
@@ -236,7 +235,7 @@ ant_value_t js_promise_assimilate_awaitable(ant_t *js, ant_value_t value) {
     js_get_slot(value, SLOT_PROTO) == js->sym.promise_proto
   ) return value;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, value);
 
   bool is_promise = vtype(value) == kTypePromise;
@@ -244,25 +243,15 @@ ant_value_t js_promise_assimilate_awaitable(ant_t *js, ant_value_t value) {
     ? js_getprop_fallback(js, value, "constructor")
     : Ant_Value_Undefined;
 
-  if (is_err(ctor)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return ctor;
-  }
+  if (is_err(ctor)) return ctor;
 
-  if (is_promise && strict_eq_values(js, ctor, js->sym.promise_ctor)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return value;
-  }
+  if (is_promise && strict_eq_values(js, ctor, js->sym.promise_ctor)) return value;
 
   ant_value_t promise = js_mkpromise(js);
   GC_ROOT_PIN(js, promise);
-  if (is_err(promise)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return promise;
-  }
+  if (is_err(promise)) return promise;
 
   js_resolve_promise(js, promise, value);
-  GC_ROOT_RESTORE(js, root_mark);
 
   return promise;
 }
@@ -271,22 +260,18 @@ ant_value_t js_promise_adopt_thenable_slow(ant_t *js, ant_value_t value) {
   ant_value_t then_fn = js_get_then_property(js, value);
   if (!is_err(then_fn) && !is_callable(then_fn)) return value;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, value);
   GC_ROOT_PIN(js, then_fn);
 
   ant_value_t promise = js_mkpromise(js);
   GC_ROOT_PIN(js, promise);
-  if (is_err(promise)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return promise;
-  }
+  if (is_err(promise)) return promise;
 
   if (is_err(then_fn)) js_reject_promise(js, promise, then_fn);
   else if (!queue_promise_thenable_job(js, promise, value, then_fn))
     js_reject_promise(js, promise, js_mkerr(js, "out of memory queuing Promise job"));
 
-  GC_ROOT_RESTORE(js, root_mark);
   return promise;
 }
 
@@ -309,28 +294,21 @@ void Ant_Promise_ClearAwaitCoroutine(ant_t *js, ant_value_t promise, coroutine_t
 }
 
 ant_value_t js_promise_tail_await(ant_t *js, ant_value_t value) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, value);
   
   bool primitive = !is_object_type(value) && vtype(value) != kTypeBuiltin;
   if (!primitive) {
     value = js_promise_assimilate_awaitable(js, value);
-    if (is_err(value)) {
-      GC_ROOT_RESTORE(js, root_mark);
-      return value;
-    }
+    if (is_err(value)) return value;
   }
 
   ant_value_t result = js_mkpromise(js);
   GC_ROOT_PIN(js, result);
-  if (is_err(result)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return result;
-  }
+  if (is_err(result)) return result;
 
   if (primitive) {
     bool queued = queue_promise_resolve_job(js, result, value);
-    GC_ROOT_RESTORE(js, root_mark);
     return queued ? result : js_mkerr(js, "out of memory queuing await");
   }
 
@@ -345,10 +323,7 @@ ant_value_t js_promise_tail_await(ant_t *js, ant_value_t value) {
     ? queue_promise_resolve_job(js, result, pd->value)
     : promise_handler_append(pd, &h);
   
-  if (!queued) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return js_mkerr(js, "out of memory queuing await");
-  }
+  if (!queued) return js_mkerr(js, "out of memory queuing await");
 
   if (!direct) gc_write_barrier(js, js_obj_ptr(js_as_obj(value)), result);
   js_mark_promise_rejection_handled_chain(js, value);
@@ -356,7 +331,6 @@ ant_value_t js_promise_tail_await(ant_t *js, ant_value_t value) {
   if (pd->state == 0) gc_root_pending_promise(js, js_obj_ptr(js_as_obj(value)));
   else if (!direct) queue_promise_trigger(js, value);
 
-  GC_ROOT_RESTORE(js, root_mark);
   return result;
 }
 
@@ -411,14 +385,13 @@ js_await_result_t js_promise_await_coroutine(ant_t *js, ant_value_t promise, cor
 static void promise_all_settle_element(
   ant_t *js, ant_value_t tracker, ant_value_t index, ant_value_t value, bool fulfilled
 ) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, tracker);
   GC_ROOT_PIN(js, value);
   
   ant_value_t result = js_get_slot(tracker, SLOT_DATA);
   if (!fulfilled) {
     js_reject_promise(js, result, value);
-    GC_ROOT_RESTORE(js, root_mark);
     return;
   }
 
@@ -429,7 +402,6 @@ static void promise_all_settle_element(
   js_set_slot(tracker, SLOT_MAP, Ant_Value_FromNumber((double)remaining));
   if (remaining == 0) js_resolve_promise(js, result, mkval(kTypeArray, vdata(results)));
   
-  GC_ROOT_RESTORE(js, root_mark);
 }
 
 void js_process_promise_handlers(ant_t *js, ant_value_t promise) {
@@ -482,7 +454,7 @@ void js_process_promise_handlers(ant_t *js, ant_value_t promise) {
       continue;
     }
     
-    GC_ROOT_SAVE(handler_root_mark, js);
+    GC_ROOT_SCOPE(handler_root_mark, js);
     GC_ROOT_PIN(js, handler.onFulfilled);
     GC_ROOT_PIN(js, handler.onRejected);
     GC_ROOT_PIN(js, handler.nextPromise);
@@ -491,7 +463,6 @@ void js_process_promise_handlers(ant_t *js, ant_value_t promise) {
     if (!is_callable(callback)) {
       if (state == 1) js_resolve_promise(js, handler.nextPromise, val);
       else js_reject_promise(js, handler.nextPromise, val);
-      GC_ROOT_RESTORE(js, handler_root_mark);
       continue;
     }
     
@@ -506,12 +477,10 @@ void js_process_promise_handlers(ant_t *js, ant_value_t promise) {
     if (!is_err(res)) {
       GC_ROOT_PIN(js, res);
       js_resolve_promise(js, handler.nextPromise, res);
-      GC_ROOT_RESTORE(js, handler_root_mark);
       continue;
     }
     
     js_reject_promise(js, handler.nextPromise, res);
-    GC_ROOT_RESTORE(js, handler_root_mark);
   }
 
   pd->processing = false;
@@ -520,21 +489,17 @@ void js_process_promise_handlers(ant_t *js, ant_value_t promise) {
 }
 
 void js_resolve_promise(ant_t *js, ant_value_t p, ant_value_t val) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, p);
   GC_ROOT_PIN(js, val);
 
   ant_promise_state_t *pd = js_promise_data(js, p, false);
-  if (!pd || pd->state != 0) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return;
-  }
+  if (!pd || pd->state != 0) return;
   
   if (vtype(val) == kTypePromise && vdata(js_as_obj(val)) == vdata(js_as_obj(p))) {
     ant_value_t err = js_mkerr(js, "TypeError: Chaining cycle");
     GC_ROOT_PIN(js, err);
     js_reject_promise(js, p, err);
-    GC_ROOT_RESTORE(js, root_mark);
     return;
   }
 
@@ -544,7 +509,6 @@ void js_resolve_promise(ant_t *js, ant_value_t p, ant_value_t val) {
 
     if (is_err(then_prop)) {
       js_reject_promise(js, p, then_prop);
-      GC_ROOT_RESTORE(js, root_mark);
       return;
     }
 
@@ -554,14 +518,12 @@ void js_resolve_promise(ant_t *js, ant_value_t p, ant_value_t val) {
         GC_ROOT_PIN(js, err);
         js_reject_promise(js, p, err);
       }
-      GC_ROOT_RESTORE(js, root_mark);
       
       return;
     }
   }
 
   js_fulfill_promise(js, p, val);
-  GC_ROOT_RESTORE(js, root_mark);
 }
 
 void js_fulfill_promise(ant_t *js, ant_value_t p, ant_value_t val) {
@@ -577,10 +539,9 @@ void js_fulfill_promise(ant_t *js, ant_value_t p, ant_value_t val) {
 
 void js_reject_promise(ant_t *js, ant_value_t p, ant_value_t val) {
   if (is_err(val)) {
-    GC_ROOT_SAVE(root_mark, js);
+    GC_ROOT_SCOPE(root_mark, js);
     GC_ROOT_PIN(js, p);
     val = Ant_Error_ConsumeMarker(js, val);
-    GC_ROOT_RESTORE(js, root_mark);
   }
 
   ant_promise_state_t *pd = js_promise_data(js, p, false);
@@ -629,7 +590,7 @@ static ant_value_t make_promise_resolving_functions(
   ant_value_t *resolve_out,
   ant_value_t *reject_out
 ) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, promise);
 
   *resolve_out = Ant_Value_Undefined;
@@ -637,22 +598,15 @@ static ant_value_t make_promise_resolving_functions(
 
   ant_value_t resolve_fn = js_make_data_cfunc(js, promise, builtin_resolve_internal);
   GC_ROOT_PIN(js, resolve_fn);
-  if (is_err(resolve_fn)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return resolve_fn;
-  }
+  if (is_err(resolve_fn)) return resolve_fn;
   js_set_slot(resolve_fn, SLOT_SETTLED, Ant_Value_False);
 
   ant_value_t reject_fn = js_make_data_cfunc(js, resolve_fn, builtin_reject_internal);
   GC_ROOT_PIN(js, reject_fn);
-  if (is_err(reject_fn)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return reject_fn;
-  }
+  if (is_err(reject_fn)) return reject_fn;
 
   *resolve_out = resolve_fn;
   *reject_out = reject_fn;
-  GC_ROOT_RESTORE(js, root_mark);
   
   return Ant_Value_Undefined;
 }
@@ -660,7 +614,7 @@ static ant_value_t make_promise_resolving_functions(
 void js_process_promise_thenable_job(
   ant_t *js, ant_value_t promise, ant_value_t thenable, ant_value_t then_fn
 ) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, promise);
   GC_ROOT_PIN(js, thenable);
   GC_ROOT_PIN(js, then_fn);
@@ -681,7 +635,6 @@ void js_process_promise_thenable_job(
       ant_value_t err = js_mkerr(js, "out of memory adopting Promise");
       GC_ROOT_PIN(js, err);
       js_reject_promise(js, promise, err);
-      GC_ROOT_RESTORE(js, root_mark);
       return;
     }
 
@@ -691,7 +644,6 @@ void js_process_promise_thenable_job(
       gc_root_pending_promise(js, js_obj_ptr(js_as_obj(thenable)));
     else queue_promise_trigger(js, thenable);
 
-    GC_ROOT_RESTORE(js, root_mark);
     return;
   }
 
@@ -708,7 +660,6 @@ void js_process_promise_thenable_job(
   
   if (is_err(pair_result)) {
     js_reject_promise(js, promise, pair_result);
-    GC_ROOT_RESTORE(js, root_mark);
     return;
   }
 
@@ -728,7 +679,6 @@ void js_process_promise_thenable_job(
     );
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
 }
 
 static ant_value_t builtin_Promise(ant_params_t) {
@@ -741,15 +691,12 @@ static ant_value_t builtin_Promise(ant_params_t) {
     return js_mkerr_typed(js, JS_ERR_TYPE, "Promise resolver %s is not a function", val_str);
   }
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t executor = args[0];
   GC_ROOT_PIN(js, executor);
 
   ant_value_t p = js_mkpromise(js);
-  if (is_err(p)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return p;
-  }
+  if (is_err(p)) return p;
   GC_ROOT_PIN(js, p);
 
   ant_value_t p_obj = js_as_obj(p);
@@ -769,18 +716,12 @@ static ant_value_t builtin_Promise(ant_params_t) {
   GC_ROOT_PIN(js, res_fn);
   GC_ROOT_PIN(js, rej_fn);
   
-  if (is_err(pair_result)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return pair_result;
-  }
+  if (is_err(pair_result)) return pair_result;
 
   ant_value_t exec_args[] = { res_fn, rej_fn };
   ant_value_t exec_result = sv_vm_call(js->vm, js, executor, Ant_Value_Undefined, exec_args, 2, NULL, Ant_Value_Undefined);
   
-  if (js_terminating_error(js, exec_result)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return exec_result;
-  }
+  if (js_terminating_error(js, exec_result)) return exec_result;
   
   if (is_err(exec_result) || Ant_Exception_Pending(js)) {
     ant_value_t reject_val = js_take_thrown(js, exec_result);
@@ -788,7 +729,6 @@ static ant_value_t builtin_Promise(ant_params_t) {
     sv_vm_call(js->vm, js, rej_fn, Ant_Value_Undefined, reject_args, 1, NULL, Ant_Value_Undefined);
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return p;
 }
 
@@ -818,7 +758,7 @@ static ant_value_t new_promise_capability(
   ant_value_t *resolve_out,
   ant_value_t *reject_out
 ) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, ctor);
 
   *promise_out = Ant_Value_Undefined;
@@ -831,10 +771,7 @@ static ant_value_t new_promise_capability(
   );
   
   GC_ROOT_PIN(js, executor);
-  if (is_err(executor)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return executor;
-  }
+  if (is_err(executor)) return executor;
   
   js_set_slot(executor, SLOT_AUX, Ant_Value_Undefined);
   js_set_slot(executor, SLOT_SETTLED, Ant_Value_False);
@@ -842,10 +779,7 @@ static ant_value_t new_promise_capability(
   
   ant_value_t ctor_args[] = { executor };
   ant_value_t promise = jit_helper_new(js->vm, js, ctor, ctor, ctor_args, 1);
-  if (is_err(promise)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return promise;
-  }
+  if (is_err(promise)) return promise;
 
   ant_value_t resolve = js_get_slot(executor, SLOT_DATA);
   ant_value_t reject = js_get_slot(executor, SLOT_AUX);
@@ -855,14 +789,12 @@ static ant_value_t new_promise_capability(
       js, JS_ERR_TYPE, 
       "Promise constructor did not provide callable resolve and reject functions"
     );
-    GC_ROOT_RESTORE(js, root_mark);
     return err;
   }
 
   *promise_out = promise;
   *resolve_out = resolve;
   *reject_out = reject;
-  GC_ROOT_RESTORE(js, root_mark);
   
   return Ant_Value_Undefined;
 }
@@ -870,7 +802,7 @@ static ant_value_t new_promise_capability(
 static ant_value_t promise_call_one(
   ant_t *js, ant_value_t fn, ant_value_t this_val, ant_value_t value
 ) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, fn);
   GC_ROOT_PIN(js, this_val);
   GC_ROOT_PIN(js, value);
@@ -881,7 +813,6 @@ static ant_value_t promise_call_one(
     this_val, args, 1, NULL, Ant_Value_Undefined
   );
   
-  GC_ROOT_RESTORE(js, root_mark);
   return result;
 }
 
@@ -889,7 +820,7 @@ static ant_value_t promise_resolve_with_ctor(ant_t *js, ant_value_t ctor, ant_va
   if (strict_eq_values(js, ctor, js->sym.promise_ctor)) return js_promise_assimilate_awaitable(js, val);
   if (!js_is_constructor(ctor)) return js_mkerr_typed(js, JS_ERR_TYPE, "Promise.resolve receiver is not a constructor");
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, ctor);
   GC_ROOT_PIN(js, val);
 
@@ -898,15 +829,9 @@ static ant_value_t promise_resolve_with_ctor(ant_t *js, ant_value_t ctor, ant_va
     ? js_getprop_fallback(js, val, "constructor")
     : Ant_Value_Undefined;
   
-  if (is_err(val_ctor)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return val_ctor;
-  }
+  if (is_err(val_ctor)) return val_ctor;
   
-  if (val_is_promise && strict_eq_values(js, val_ctor, ctor)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return val;
-  }
+  if (val_is_promise && strict_eq_values(js, val_ctor, ctor)) return val;
 
   ant_value_t promise = Ant_Value_Undefined;
   ant_value_t resolve = Ant_Value_Undefined;
@@ -917,10 +842,7 @@ static ant_value_t promise_resolve_with_ctor(ant_t *js, ant_value_t ctor, ant_va
     &resolve, &reject
   );
 
-  if (is_err(capability_result)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return capability_result;
-  }
+  if (is_err(capability_result)) return capability_result;
   
   GC_ROOT_PIN(js, promise);
   GC_ROOT_PIN(js, resolve);
@@ -931,12 +853,8 @@ static ant_value_t promise_resolve_with_ctor(ant_t *js, ant_value_t ctor, ant_va
     resolve_args, 1, NULL, Ant_Value_Undefined
   );
   
-  if (is_err(resolve_result)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return resolve_result;
-  }
+  if (is_err(resolve_result)) return resolve_result;
 
-  GC_ROOT_RESTORE(js, root_mark);
   return promise;
 }
 
@@ -948,7 +866,7 @@ static ant_value_t builtin_Promise_resolve(ant_params_t) {
 ant_value_t js_promise_reject_with_ctor(
   ant_t *js, ant_value_t ctor, ant_value_t val
 ) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, ctor);
   GC_ROOT_PIN(js, val);
 
@@ -961,10 +879,7 @@ ant_value_t js_promise_reject_with_ctor(
     &resolve, &reject
   );
   
-  if (is_err(capability_result)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return capability_result;
-  }
+  if (is_err(capability_result)) return capability_result;
 
   GC_ROOT_PIN(js, promise);
   GC_ROOT_PIN(js, reject);
@@ -973,7 +888,6 @@ ant_value_t js_promise_reject_with_ctor(
     js, reject, Ant_Value_Undefined, val
   );
 
-  GC_ROOT_RESTORE(js, root_mark);
   return is_err(reject_result) ? reject_result : promise;
 }
 
@@ -1040,7 +954,7 @@ static ant_value_t promise_perform_then(
   ant_t *js, ant_value_t call_this, ant_value_t species_ctor,
   ant_value_t onFulfilled, ant_value_t onRejected, bool derive
 ) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, call_this);
   GC_ROOT_PIN(js, species_ctor);
 
@@ -1058,10 +972,7 @@ static ant_value_t promise_perform_then(
   ant_promise_state_t *pd = js_promise_data(js, call_this, false);
   if (pd) {
     promise_handler_t h = { onFulfilled, onRejected, nextP, NULL };
-    if (!promise_handler_append(pd, &h)) {
-      GC_ROOT_RESTORE(js, root_mark);
-      return Ant_Error_CreateOutOfMemory(js);
-    }
+    if (!promise_handler_append(pd, &h)) return Ant_Error_CreateOutOfMemory(js);
     
     gc_write_barrier(js, js_obj_ptr(js_as_obj(call_this)), nextP);
     gc_write_barrier(js, js_obj_ptr(js_as_obj(call_this)), onFulfilled);
@@ -1075,7 +986,6 @@ static ant_value_t promise_perform_then(
   }
 
   if (pd && pd->state != 0) queue_promise_trigger(js, call_this);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return nextP;
 }
@@ -1083,7 +993,7 @@ static ant_value_t promise_perform_then(
 static ant_value_t builtin_promise_then(ant_params_t) {
   if (vtype(call_this) != kTypePromise) return js_mkerr(js, "not a promise");
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, call_this);
 
   ant_value_t species_ctor = js->sym.promise_ctor;
@@ -1096,7 +1006,6 @@ static ant_value_t builtin_promise_then(ant_params_t) {
     nargs > 1 ? args[1] : Ant_Value_Undefined, true
   );
 
-  GC_ROOT_RESTORE(js, root_mark);
   return result;
 }
 
@@ -1139,26 +1048,19 @@ static ant_value_t finally_chain_result(
   ant_value_t completion,
   bool rejected
 ) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, result);
   GC_ROOT_PIN(js, completion);
 
   ant_value_t promise = js_promise_assimilate_awaitable(js, result);
   GC_ROOT_PIN(js, promise);
-  if (is_err(promise)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return promise;
-  }
+  if (is_err(promise)) return promise;
 
   ant_value_t then_fn = js_get_thenable_then(js, promise);
   GC_ROOT_PIN(js, then_fn);
-  if (is_err(then_fn)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return then_fn;
-  }
+  if (is_err(then_fn)) return then_fn;
   if (!is_callable(then_fn)) {
     ant_value_t err = js_mkerr_typed(js, JS_ERR_TYPE, "Promise then is not callable");
-    GC_ROOT_RESTORE(js, root_mark);
     return err;
   }
 
@@ -1168,10 +1070,7 @@ static ant_value_t finally_chain_result(
   );
   
   GC_ROOT_PIN(js, on_fulfilled);
-  if (is_err(on_fulfilled)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return on_fulfilled;
-  }
+  if (is_err(on_fulfilled)) return on_fulfilled;
 
   ant_value_t on_rejected = Ant_Function_Create(finally_identity_reject);
   ant_value_t then_args[] = { on_fulfilled, on_rejected };
@@ -1181,12 +1080,11 @@ static ant_value_t finally_chain_result(
     then_args, 2, NULL, Ant_Value_Undefined
   );
   
-  GC_ROOT_RESTORE(js, root_mark);
   return chained;
 }
 
 static ant_value_t finally_fulfilled_wrapper(ant_params_t) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t callback = js_get_slot(call_func, SLOT_DATA);
   ant_value_t value = nargs > 0 ? args[0] : Ant_Value_Undefined;
   GC_ROOT_PIN(js, callback);
@@ -1195,20 +1093,16 @@ static ant_value_t finally_fulfilled_wrapper(ant_params_t) {
   ant_value_t result = Ant_Value_Undefined;
   if (is_callable(callback)) {
     result = sv_vm_call(js->vm, js, callback, Ant_Value_Undefined, NULL, 0, NULL, Ant_Value_Undefined);
-    if (is_err(result)) {
-      GC_ROOT_RESTORE(js, root_mark);
-      return result;
-    }
+    if (is_err(result)) return result;
   }
   GC_ROOT_PIN(js, result);
 
   ant_value_t chained = finally_chain_result(js, result, value, false);
-  GC_ROOT_RESTORE(js, root_mark);
   return chained;
 }
 
 static ant_value_t finally_rejected_wrapper(ant_params_t) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   
   ant_value_t callback = js_get_slot(call_func, SLOT_DATA);
   ant_value_t reason = nargs > 0 ? args[0] : Ant_Value_Undefined;
@@ -1219,40 +1113,29 @@ static ant_value_t finally_rejected_wrapper(ant_params_t) {
   ant_value_t result = Ant_Value_Undefined;
   if (is_callable(callback)) {
     result = sv_vm_call(js->vm, js, callback, Ant_Value_Undefined, NULL, 0, NULL, Ant_Value_Undefined);
-    if (is_err(result)) {
-      GC_ROOT_RESTORE(js, root_mark);
-      return result;
-    }
+    if (is_err(result)) return result;
   }
   GC_ROOT_PIN(js, result);
 
   ant_value_t chained = finally_chain_result(js, result, reason, true);
-  GC_ROOT_RESTORE(js, root_mark);
   return chained;
 }
 
 static ant_value_t builtin_promise_finally(ant_params_t) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t callback = nargs > 0 ? args[0] : Ant_Value_Undefined;
   GC_ROOT_PIN(js, callback);
 
   ant_value_t fulfilled_fn = js_make_data_cfunc(js, callback, finally_fulfilled_wrapper);
   GC_ROOT_PIN(js, fulfilled_fn);
-  if (is_err(fulfilled_fn)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return fulfilled_fn;
-  }
+  if (is_err(fulfilled_fn)) return fulfilled_fn;
 
   ant_value_t rejected_fn = js_make_data_cfunc(js, callback, finally_rejected_wrapper);
   GC_ROOT_PIN(js, rejected_fn);
-  if (is_err(rejected_fn)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return rejected_fn;
-  }
+  if (is_err(rejected_fn)) return rejected_fn;
 
   ant_value_t args_then[] = { fulfilled_fn, rejected_fn };
   ant_value_t ret = builtin_promise_then(js, args_then, 2, Ant_Value_Undefined, call_this, call_func);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return ret;
 }
@@ -1276,7 +1159,7 @@ static ant_value_t builtin_Promise_try(ant_params_t) {
 }
 
 static ant_value_t builtin_Promise_withResolvers(ant_params_t) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t p = js_mkpromise(js);
   GC_ROOT_PIN(js, p);
 
@@ -1286,10 +1169,7 @@ static ant_value_t builtin_Promise_withResolvers(ant_params_t) {
   GC_ROOT_PIN(js, pair_result);
   GC_ROOT_PIN(js, res_fn);
   GC_ROOT_PIN(js, rej_fn);
-  if (is_err(pair_result)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return pair_result;
-  }
+  if (is_err(pair_result)) return pair_result;
 
   ant_value_t result = Ant_Object_Create(js);
   GC_ROOT_PIN(js, result);
@@ -1297,7 +1177,6 @@ static ant_value_t builtin_Promise_withResolvers(ant_params_t) {
   mkprop_define_data(js, result, "resolve", 7, res_fn);
   mkprop_define_data(js, result, "reject", 6, rej_fn);
 
-  GC_ROOT_RESTORE(js, root_mark);
   return result;
 }
 
@@ -1313,7 +1192,7 @@ static ant_value_t promise_reject_abrupt(
   ant_value_t reject,
   ant_value_t abrupt
 ) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, promise);
   GC_ROOT_PIN(js, reject);
 
@@ -1322,7 +1201,6 @@ static ant_value_t promise_reject_abrupt(
   ant_value_t reject_result = promise_call_one(
     js, reject, Ant_Value_Undefined, reason
   );
-  GC_ROOT_RESTORE(js, root_mark);
   return is_err(reject_result) ? reject_result : promise;
 }
 
@@ -1454,20 +1332,16 @@ static ant_value_t promise_invoke_then(
   ant_value_t on_fulfilled,
   ant_value_t on_rejected
 ) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, promise);
   GC_ROOT_PIN(js, on_fulfilled);
   GC_ROOT_PIN(js, on_rejected);
 
   ant_value_t then = js_get_thenable_then(js, promise);
   GC_ROOT_PIN(js, then);
-  if (is_err(then)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return then;
-  }
+  if (is_err(then)) return then;
   if (!is_callable(then)) {
     ant_value_t err = js_mkerr_typed(js, JS_ERR_TYPE, "Promise then is not callable");
-    GC_ROOT_RESTORE(js, root_mark);
     return err;
   }
 
@@ -1477,12 +1351,11 @@ static ant_value_t promise_invoke_then(
     then_args, 2, NULL, Ant_Value_Undefined
   );
   
-  GC_ROOT_RESTORE(js, root_mark);
   return result;
 }
 
 static iter_action_t promise_all_iter_cb(ant_t *js, ant_value_t value, void *ctx, ant_value_t *out) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   promise_all_iter_ctx_t *pctx = (promise_all_iter_ctx_t *)ctx;
   ant_value_t item = promise_call_one(
     js, pctx->promise_resolve, pctx->ctor, value
@@ -1490,14 +1363,12 @@ static iter_action_t promise_all_iter_cb(ant_t *js, ant_value_t value, void *ctx
   GC_ROOT_PIN(js, item);
   if (is_err(item)) {
     *out = item;
-    GC_ROOT_RESTORE(js, root_mark);
     return ITER_ERROR;
   }
 
   ant_value_t resolve_obj = mkobj(js, 0);
   if (is_err(resolve_obj)) {
     *out = resolve_obj;
-    GC_ROOT_RESTORE(js, root_mark);
     return ITER_ERROR;
   }
   GC_ROOT_PIN(js, resolve_obj);
@@ -1513,7 +1384,6 @@ static iter_action_t promise_all_iter_cb(ant_t *js, ant_value_t value, void *ctx
   ant_value_t reject_obj = mkobj(js, 0);
   if (is_err(reject_obj)) {
     *out = reject_obj;
-    GC_ROOT_RESTORE(js, root_mark);
     return ITER_ERROR;
   }
   
@@ -1530,17 +1400,15 @@ static iter_action_t promise_all_iter_cb(ant_t *js, ant_value_t value, void *ctx
   ant_value_t then_result = promise_invoke_then(js, item, resolve_fn, reject_fn);
   if (is_err(then_result)) {
     *out = then_result;
-    GC_ROOT_RESTORE(js, root_mark);
     return ITER_ERROR;
   }
 
   pctx->index++;
-  GC_ROOT_RESTORE(js, root_mark);
   return ITER_CONTINUE;
 }
 
 static iter_action_t promise_all_settled_iter_cb(ant_t *js, ant_value_t value, void *ctx, ant_value_t *out) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   promise_all_iter_ctx_t *pctx = (promise_all_iter_ctx_t *)ctx;
   
   ant_value_t item = promise_call_one(
@@ -1551,14 +1419,12 @@ static iter_action_t promise_all_settled_iter_cb(ant_t *js, ant_value_t value, v
   GC_ROOT_PIN(js, item);
   if (is_err(item)) {
     *out = item;
-    GC_ROOT_RESTORE(js, root_mark);
     return ITER_ERROR;
   }
 
   ant_value_t resolve_obj = mkobj(js, 0);
   if (is_err(resolve_obj)) {
     *out = resolve_obj;
-    GC_ROOT_RESTORE(js, root_mark);
     return ITER_ERROR;
   }
   
@@ -1576,7 +1442,6 @@ static iter_action_t promise_all_settled_iter_cb(ant_t *js, ant_value_t value, v
   ant_value_t reject_obj = mkobj(js, 0);
   if (is_err(reject_obj)) {
     *out = reject_obj;
-    GC_ROOT_RESTORE(js, root_mark);
     return ITER_ERROR;
   }
   
@@ -1594,12 +1459,10 @@ static iter_action_t promise_all_settled_iter_cb(ant_t *js, ant_value_t value, v
   ant_value_t then_result = promise_invoke_then(js, item, resolve_fn, reject_fn);
   if (is_err(then_result)) {
     *out = then_result;
-    GC_ROOT_RESTORE(js, root_mark);
     return ITER_ERROR;
   }
 
   pctx->index++;
-  GC_ROOT_RESTORE(js, root_mark);
   return ITER_CONTINUE;
 }
 
@@ -1632,7 +1495,7 @@ static bool promise_all_fast_eligible(ant_t *js, ant_value_t ctor, ant_value_t i
 }
 
 static ant_value_t promise_all_fast(ant_t *js, ant_value_t iterable) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, iterable);
   
   ant_object_t *arr = js_dense_array_obj(iterable);
@@ -1648,7 +1511,6 @@ static ant_value_t promise_all_fast(ant_t *js, ant_value_t iterable) {
   GC_ROOT_PIN(js, tracker);
   
   if (is_err(result) || is_err(results) || is_err(tracker)) {
-    GC_ROOT_RESTORE(js, root_mark);
     return is_err(result) ? result : is_err(results) ? results : tracker;
   }
 
@@ -1659,40 +1521,31 @@ static ant_value_t promise_all_fast(ant_t *js, ant_value_t iterable) {
 
   if (len == 0) {
     js_resolve_promise(js, result, mkval(kTypeArray, vdata(results)));
-    GC_ROOT_RESTORE(js, root_mark);
     return result;
   }
 
   for (uint32_t i = 0; i < len; i++) {
     ant_value_t item = js_dense_array_obj(iterable)->u.array.data[i];
-    GC_ROOT_SAVE(item_mark, js);
+    GC_ROOT_SCOPE(item_mark, js);
     GC_ROOT_PIN(js, item);
     
     if (vtype(item) != kTypePromise) {
       ant_value_t wrapped = js_mkpromise(js);
-      if (is_err(wrapped)) {
-        GC_ROOT_RESTORE(js, root_mark);
-        return wrapped;
-      }
+      if (is_err(wrapped)) return wrapped;
       js_resolve_promise(js, wrapped, item);
       item = wrapped;
     }
 
     ant_promise_state_t *pd = js_promise_data(js, item, false);
     promise_handler_t handler = { tracker, Ant_Value_FromNumber((double)i), PROMISE_ALL_ELEMENT, NULL };
-    if (!pd || !promise_handler_append(pd, &handler)) {
-      GC_ROOT_RESTORE(js, root_mark);
-      return Ant_Error_CreateOutOfMemory(js);
-    }
+    if (!pd || !promise_handler_append(pd, &handler)) return Ant_Error_CreateOutOfMemory(js);
 
     gc_write_barrier(js, js_obj_ptr(js_as_obj(item)), tracker);
     js_mark_promise_rejection_handled_chain(js, item);
     if (pd->state == 0) gc_root_pending_promise(js, js_obj_ptr(js_as_obj(item)));
     else queue_promise_trigger(js, item);
-    GC_ROOT_RESTORE(js, item_mark);
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return result;
 }
 
@@ -1700,7 +1553,7 @@ static ant_value_t builtin_Promise_all(ant_params_t) {
   if (nargs > 0 && promise_all_fast_eligible(js, call_this, args[0]))
     return promise_all_fast(js, args[0]);
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, call_this);
 
   ant_value_t result_promise = Ant_Value_Undefined;
@@ -1715,10 +1568,7 @@ static ant_value_t builtin_Promise_all(ant_params_t) {
   GC_ROOT_PIN(js, result_promise);
   GC_ROOT_PIN(js, result_resolve);
   GC_ROOT_PIN(js, result_reject);
-  if (is_err(capability_result)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return capability_result;
-  }
+  if (is_err(capability_result)) return capability_result;
 
   ant_value_t promise_resolve = promise_get_resolve(js, call_this);
   GC_ROOT_PIN(js, promise_resolve);
@@ -1726,7 +1576,6 @@ static ant_value_t builtin_Promise_all(ant_params_t) {
     ant_value_t result = promise_reject_abrupt(
       js, result_promise, result_reject, promise_resolve
     );
-    GC_ROOT_RESTORE(js, root_mark);
     return result;
   }
 
@@ -1756,7 +1605,6 @@ static ant_value_t builtin_Promise_all(ant_params_t) {
       js, result_promise, 
       result_reject, iter_result
     );
-    GC_ROOT_RESTORE(js, root_mark);
     return result;
   }
 
@@ -1775,16 +1623,14 @@ static ant_value_t builtin_Promise_all(ant_params_t) {
         js, result_promise, 
         result_reject, resolve_result
       );
-      GC_ROOT_RESTORE(js, root_mark);
       return result;
     }
   }
-  GC_ROOT_RESTORE(js, root_mark);
   return result_promise;
 }
 
 static ant_value_t builtin_Promise_allSettled(ant_params_t) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, call_this);
 
   ant_value_t result_promise = Ant_Value_Undefined;
@@ -1800,10 +1646,7 @@ static ant_value_t builtin_Promise_allSettled(ant_params_t) {
   GC_ROOT_PIN(js, result_resolve);
   GC_ROOT_PIN(js, result_reject);
   
-  if (is_err(capability_result)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return capability_result;
-  }
+  if (is_err(capability_result)) return capability_result;
 
   ant_value_t promise_resolve = promise_get_resolve(js, call_this);
   GC_ROOT_PIN(js, promise_resolve);
@@ -1812,7 +1655,6 @@ static ant_value_t builtin_Promise_allSettled(ant_params_t) {
       js, result_promise, 
       result_reject, promise_resolve
     );
-    GC_ROOT_RESTORE(js, root_mark);
     return result;
   }
 
@@ -1841,7 +1683,6 @@ static ant_value_t builtin_Promise_allSettled(ant_params_t) {
     ant_value_t result = promise_reject_abrupt(
       js, result_promise, result_reject, iter_result
     );
-    GC_ROOT_RESTORE(js, root_mark);
     return result;
   }
 
@@ -1860,11 +1701,9 @@ static ant_value_t builtin_Promise_allSettled(ant_params_t) {
         js, result_promise, 
         result_reject, resolve_result
       );
-      GC_ROOT_RESTORE(js, root_mark);
       return result;
     }
   }
-  GC_ROOT_RESTORE(js, root_mark);
   return result_promise;
 }
 
@@ -1876,7 +1715,7 @@ typedef struct {
 } promise_race_iter_ctx_t;
 
 static iter_action_t promise_race_iter_cb(ant_t *js, ant_value_t value, void *ctx, ant_value_t *out) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   promise_race_iter_ctx_t *pctx = (promise_race_iter_ctx_t *)ctx;
   ant_value_t item = promise_call_one(
     js, pctx->promise_resolve, pctx->ctor, value
@@ -1884,7 +1723,6 @@ static iter_action_t promise_race_iter_cb(ant_t *js, ant_value_t value, void *ct
   GC_ROOT_PIN(js, item);
   if (is_err(item)) {
     *out = item;
-    GC_ROOT_RESTORE(js, root_mark);
     return ITER_ERROR;
   }
 
@@ -1893,16 +1731,14 @@ static iter_action_t promise_race_iter_cb(ant_t *js, ant_value_t value, void *ct
   );
   if (is_err(then_result)) {
     *out = then_result;
-    GC_ROOT_RESTORE(js, root_mark);
     return ITER_ERROR;
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return ITER_CONTINUE;
 }
 
 static ant_value_t builtin_Promise_race(ant_params_t) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, call_this);
 
   ant_value_t result_promise = Ant_Value_Undefined;
@@ -1916,10 +1752,7 @@ static ant_value_t builtin_Promise_race(ant_params_t) {
   GC_ROOT_PIN(js, result_promise);
   GC_ROOT_PIN(js, resolve_fn);
   GC_ROOT_PIN(js, reject_fn);
-  if (is_err(capability_result)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return capability_result;
-  }
+  if (is_err(capability_result)) return capability_result;
 
   ant_value_t promise_resolve = promise_get_resolve(js, call_this);
   GC_ROOT_PIN(js, promise_resolve);
@@ -1928,7 +1761,6 @@ static ant_value_t builtin_Promise_race(ant_params_t) {
       js, result_promise, 
       reject_fn, promise_resolve
     );
-    GC_ROOT_RESTORE(js, root_mark);
     return result;
   }
 
@@ -1948,16 +1780,14 @@ static ant_value_t builtin_Promise_race(ant_params_t) {
       js, result_promise, 
       reject_fn, iter_result
     );
-    GC_ROOT_RESTORE(js, root_mark);
     return result;
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return result_promise;
 }
 
 static ant_value_t mk_aggregate_error(ant_t *js, ant_value_t errors) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, errors);
   
   ant_value_t args[] = { errors, js_mkstr(js, "All promises were rejected", 26) };
@@ -1967,7 +1797,6 @@ static ant_value_t mk_aggregate_error(ant_t *js, ant_value_t errors) {
   GC_ROOT_PIN(js, ctor);
   
   ant_value_t ret = sv_vm_call(js->vm, js, ctor, Ant_Value_Undefined, args, 2, NULL, Ant_Value_Undefined);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return ret;
 }
@@ -2035,7 +1864,7 @@ typedef struct {
 static iter_action_t promise_any_iter_cb(
   ant_t *js, ant_value_t value, void *ctx, ant_value_t *out
 ) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   promise_any_iter_ctx_t *pctx = (promise_any_iter_ctx_t *)ctx;
   ant_value_t item = promise_call_one(
     js, pctx->promise_resolve,
@@ -2045,14 +1874,12 @@ static iter_action_t promise_any_iter_cb(
   GC_ROOT_PIN(js, item);
   if (is_err(item)) {
     *out = item;
-    GC_ROOT_RESTORE(js, root_mark);
     return ITER_ERROR;
   }
 
   ant_value_t resolve_obj = mkobj(js, 0);
   if (is_err(resolve_obj)) {
     *out = resolve_obj;
-    GC_ROOT_RESTORE(js, root_mark);
     return ITER_ERROR;
   }
 
@@ -2068,7 +1895,6 @@ static iter_action_t promise_any_iter_cb(
   ant_value_t reject_obj = mkobj(js, 0);
   if (is_err(reject_obj)) {
     *out = reject_obj;
-    GC_ROOT_RESTORE(js, root_mark);
     return ITER_ERROR;
   }
 
@@ -2087,18 +1913,16 @@ static iter_action_t promise_any_iter_cb(
   );
   if (is_err(then_result)) {
     *out = then_result;
-    GC_ROOT_RESTORE(js, root_mark);
     return ITER_ERROR;
   }
 
   pctx->index++;
-  GC_ROOT_RESTORE(js, root_mark);
 
   return ITER_CONTINUE;
 }
 
 static ant_value_t builtin_Promise_any(ant_params_t) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, call_this);
 
   ant_value_t result_promise = Ant_Value_Undefined;
@@ -2113,10 +1937,7 @@ static ant_value_t builtin_Promise_any(ant_params_t) {
   GC_ROOT_PIN(js, result_promise);
   GC_ROOT_PIN(js, result_resolve);
   GC_ROOT_PIN(js, result_reject);
-  if (is_err(capability_result)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return capability_result;
-  }
+  if (is_err(capability_result)) return capability_result;
 
   ant_value_t promise_resolve = promise_get_resolve(js, call_this);
   GC_ROOT_PIN(js, promise_resolve);
@@ -2125,7 +1946,6 @@ static ant_value_t builtin_Promise_any(ant_params_t) {
       js, result_promise,
       result_reject, promise_resolve
     );
-    GC_ROOT_RESTORE(js, root_mark);
     return result;
   }
 
@@ -2159,7 +1979,6 @@ static ant_value_t builtin_Promise_any(ant_params_t) {
       js, result_promise,
       result_reject, iter_result
     );
-    GC_ROOT_RESTORE(js, root_mark);
     return result;
   }
 
@@ -2176,13 +1995,9 @@ static ant_value_t builtin_Promise_any(ant_params_t) {
       mk_aggregate_error(js, errors)
     );
 
-    if (is_err(reject_result)) {
-      GC_ROOT_RESTORE(js, root_mark);
-      return reject_result;
-    }
+    if (is_err(reject_result)) return reject_result;
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return result_promise;
 }
 
@@ -2239,13 +2054,12 @@ void js_check_unhandled_rejections(ant_t *js) {
 
     if (js_is_termination(pd->value)) continue;
 
-    GC_ROOT_SAVE(root_mark, js);
+    GC_ROOT_SCOPE(root_mark, js);
     ant_value_t reason = pd->value;
     GC_ROOT_PIN(js, p); GC_ROOT_PIN(js, reason);
     
     pd->unhandled_reported = true;
     report_unhandled_rejection(js, p, reason);
-    GC_ROOT_RESTORE(js, root_mark);
   }
   
   js->pending_rejections.len = keep;

@@ -1,3 +1,4 @@
+#include <stddefer.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -148,7 +149,6 @@ ant_value_t js_encodeURI(ant_params_t) {
 
 // decodeURIComponent()
 ant_value_t js_decodeURIComponent(ant_params_t) {
-  ant_value_t result;
   char *out = NULL;
   
   ant_value_t value = escape_arg_string(js, args, nargs);
@@ -160,6 +160,7 @@ ant_value_t js_decodeURIComponent(ant_params_t) {
   
   out = malloc(len + 1);
   if (!out) return Ant_Error_CreateOutOfMemory(js);
+  defer free(out);
   
   size_t out_len = 0;
   size_t i = 0;
@@ -171,36 +172,29 @@ ant_value_t js_decodeURIComponent(ant_params_t) {
     }
     
     unsigned char first_byte;
-    if (decode_escape_sequence(str, len, &i, &first_byte) < 0) goto malformed;
+    if (decode_escape_sequence(str, len, &i, &first_byte) < 0) return js_mkerr_typed(js, JS_ERR_URI, "URI malformed");
     
     int seq_len = utf8_sequence_length(first_byte);
-    if (seq_len < 0) goto malformed;
+    if (seq_len < 0) return js_mkerr_typed(js, JS_ERR_URI, "URI malformed");
     
     out[out_len++] = (char)first_byte;
     
     for (int j = 1; j < seq_len; j++) {
       unsigned char cont_byte;
-      if (decode_escape_sequence(str, len, &i, &cont_byte) < 0) goto malformed;
-      if (!is_valid_continuation(cont_byte)) goto malformed;
+      if (decode_escape_sequence(str, len, &i, &cont_byte) < 0) return js_mkerr_typed(js, JS_ERR_URI, "URI malformed");
+      if (!is_valid_continuation(cont_byte)) return js_mkerr_typed(js, JS_ERR_URI, "URI malformed");
       out[out_len++] = (char)cont_byte;
     }
     
-    if (utf8_valid_prefix(out + out_len - seq_len, (size_t)seq_len, NULL) != (size_t)seq_len) goto malformed;
+    if (utf8_valid_prefix(out + out_len - seq_len, (size_t)seq_len, NULL) != (size_t)seq_len) return js_mkerr_typed(js, JS_ERR_URI, "URI malformed");
   }
   
   out[out_len] = '\0';
-  result = js_mkstr(js, out, out_len);
-  free(out);
-  return result;
-
-malformed:
-  free(out);
-  return js_mkerr_typed(js, JS_ERR_URI, "URI malformed");
+  return js_mkstr(js, out, out_len);
 }
 
 // decodeURI()
 ant_value_t js_decodeURI(ant_params_t) {
-  ant_value_t result;
   char *out = NULL;
   
   ant_value_t value = escape_arg_string(js, args, nargs);
@@ -212,6 +206,7 @@ ant_value_t js_decodeURI(ant_params_t) {
   
   out = malloc(len + 1);
   if (!out) return Ant_Error_CreateOutOfMemory(js);
+  defer free(out);
   
   size_t out_len = 0;
   size_t i = 0;
@@ -222,11 +217,11 @@ ant_value_t js_decodeURI(ant_params_t) {
       continue;
     }
     
-    if (i + 2 >= len) goto malformed;
+    if (i + 2 >= len) return js_mkerr_typed(js, JS_ERR_URI, "URI malformed");
     
     int high = ant_ascii_hex_value((unsigned char)str[i + 1]);
     int low = ant_ascii_hex_value((unsigned char)str[i + 2]);
-    if (high < 0 || low < 0) goto malformed;
+    if (high < 0 || low < 0) return js_mkerr_typed(js, JS_ERR_URI, "URI malformed");
     
     unsigned char first_byte = (unsigned char)((high << 4) | low);
     
@@ -240,28 +235,22 @@ ant_value_t js_decodeURI(ant_params_t) {
     i += 3;
     
     int seq_len = utf8_sequence_length(first_byte);
-    if (seq_len < 0) goto malformed;
+    if (seq_len < 0) return js_mkerr_typed(js, JS_ERR_URI, "URI malformed");
     
     out[out_len++] = (char)first_byte;
     
     for (int j = 1; j < seq_len; j++) {
       unsigned char cont_byte;
-      if (decode_escape_sequence(str, len, &i, &cont_byte) < 0) goto malformed;
-      if (!is_valid_continuation(cont_byte)) goto malformed;
+      if (decode_escape_sequence(str, len, &i, &cont_byte) < 0) return js_mkerr_typed(js, JS_ERR_URI, "URI malformed");
+      if (!is_valid_continuation(cont_byte)) return js_mkerr_typed(js, JS_ERR_URI, "URI malformed");
       out[out_len++] = (char)cont_byte;
     }
     
-    if (utf8_valid_prefix(out + out_len - seq_len, (size_t)seq_len, NULL) != (size_t)seq_len) goto malformed;
+    if (utf8_valid_prefix(out + out_len - seq_len, (size_t)seq_len, NULL) != (size_t)seq_len) return js_mkerr_typed(js, JS_ERR_URI, "URI malformed");
   }
   
   out[out_len] = '\0';
-  result = js_mkstr(js, out, out_len);
-  free(out);
-  return result;
-
-malformed:
-  free(out);
-  return js_mkerr_typed(js, JS_ERR_URI, "URI malformed");
+  return js_mkstr(js, out, out_len);
 }
 
 static int is_escape_unreserved(unsigned char c) {

@@ -152,7 +152,7 @@ static void wasi_bind_func_export(
   fenv->exec_env = exec_env;
   fenv->func = func;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t obj = Ant_Object_CreateBare(js);
   GC_ROOT_PIN(js, obj);
   
@@ -161,7 +161,6 @@ static void wasi_bind_func_export(
   js_set_slot_wb(js, obj, SLOT_ENTRIES, instance_obj);
   js_set_finalizer(obj, wasi_func_finalize);
   js_set(js, exports_obj, name, js_obj_to_func(js, obj));
-  GC_ROOT_RESTORE(js, root_mark);
 }
 
 static void wasi_bind_memory_export(

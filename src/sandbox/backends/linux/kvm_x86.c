@@ -1,4 +1,5 @@
 #include "kvm_internal.h" // IWYU pragma: keep
+#include <stddefer.h>
 #if defined(__linux__) && defined(__x86_64__)
 
 static constexpr uint32_t ANT_KVM_ELF_PT_NOTE = 4u;
@@ -189,25 +190,26 @@ int ant_kvm_arch_handle_mmio(ant_hvf_vm_t *vm) {
 static int ant_kvm_find_pvh_entry(const char *path, uint64_t *entry_out) {
   int fd = open(path, O_RDONLY);
   if (fd < 0) return -errno;
+  defer close(fd);
   
   ant_elf64_ehdr_t eh;
   int rc = ant_read_all(fd, &eh, sizeof(eh), 0);
-  if (rc != 0) goto done;
+  if (rc != 0) return rc;
   
   rc = -ENOENT;
-  if (eh.phoff == 0 || eh.phentsize < sizeof(ant_elf64_phdr_t)) goto done;
+  if (eh.phoff == 0 || eh.phentsize < sizeof(ant_elf64_phdr_t)) return rc;
 
   for (uint16_t i = 0; i < eh.phnum; i++) {
     ant_elf64_phdr_t ph;
     rc = ant_read_all(fd, &ph, sizeof(ph), (off_t)(eh.phoff + (uint64_t)i * eh.phentsize));
-    if (rc != 0) goto done;
+    if (rc != 0) return rc;
     rc = -ENOENT;
     if (ph.type != ANT_KVM_ELF_PT_NOTE || ph.filesz == 0 || ph.filesz > ANT_KVM_ELF_NOTE_MAX) continue;
 
     unsigned char *notes = malloc((size_t)ph.filesz);
-    if (!notes) { rc = -ENOMEM; goto done; }
+    if (!notes) return -ENOMEM;
     rc = ant_read_all(fd, notes, (size_t)ph.filesz, (off_t)ph.offset);
-    if (rc != 0) { free(notes); goto done; }
+    if (rc != 0) { free(notes); return rc; }
 
     rc = -ENOENT;
     uint64_t off = 0;
@@ -228,11 +230,9 @@ static int ant_kvm_find_pvh_entry(const char *path, uint64_t *entry_out) {
       off = next;
     }
     free(notes);
-    if (rc == 0) goto done;
+    if (rc == 0) return rc;
   }
 
-done:
-  close(fd);
   return rc;
 }
 

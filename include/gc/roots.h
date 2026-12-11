@@ -50,6 +50,10 @@ static inline bool gc_temp_root_handle_valid(gc_temp_root_handle_t handle) {
   return handle.scope != NULL;
 }
 
-#define GC_ROOT_PIN(js, slot)     gc_root_pin((js), &(slot))
-#define GC_ROOT_SAVE(name, js)    size_t name = gc_root_scope((js))
+#define GC_ROOT_PIN(js, slot) gc_root_pin((js), &(slot))
+#define GC_ROOT_SAVE(name, js) size_t name = gc_root_scope((js))
 #define GC_ROOT_RESTORE(js, mark) gc_pop_roots((js), (mark))
+
+#define GC_ROOT_SCOPE(name, js)      \
+  size_t name = gc_root_scope((js)); \
+  _Defer gc_pop_roots((js), name)

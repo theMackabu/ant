@@ -35,7 +35,7 @@ static inline ant_value_t Ant_Silver_FinishNativeCall(ant_t *js, ant_value_t res
 }
 
 static inline bool sv_check_c_stack_overflow(ant_t *js) {
-  return (uintptr_t)__builtin_frame_address(0) < (uintptr_t)js->cstk.floor;
+  return ant_stack_address() < (uintptr_t)js->cstk.floor;
 }
 
 static inline __attribute__((always_inline)) ant_value_t sv_invoke_native(

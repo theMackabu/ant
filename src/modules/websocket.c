@@ -1,6 +1,7 @@
 #include <compat.h> // IWYU pragma: keep
 
 #include <stdbool.h>
+#include <stddefer.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -248,19 +249,17 @@ static bool websocket_inflate_message(
 
   buf = malloc(cap);
   if (!buf) return false;
+  defer free(buf);
 
-  if (!websocket_inflate_chunk(strm, data, len, max_len, &buf, &cap, &done)) goto fail;
-  if (!done && !websocket_inflate_chunk(strm, ws_deflate_flush_tail, sizeof(ws_deflate_flush_tail), max_len, &buf, &cap, &done)) goto fail;
+  if (!websocket_inflate_chunk(strm, data, len, max_len, &buf, &cap, &done)) return false;
+  if (!done && !websocket_inflate_chunk(strm, ws_deflate_flush_tail, sizeof(ws_deflate_flush_tail), max_len, &buf, &cap, &done)) return false;
 
-  if (max_len > 0 && strm->total_out > max_len) goto fail;
+  if (max_len > 0 && strm->total_out > max_len) return false;
   *out_len = strm->total_out;
   *out = buf;
+  buf = NULL;
   
   return true;
-
-fail:
-  free(buf);
-  return false;
 }
 
 static void websocket_emit_simple(ant_t *js, websocket_state_t *ws, int idx) {
@@ -299,7 +298,7 @@ static bool websocket_emit_message(ant_t *js, websocket_state_t *ws, const uint8
   ant_value_t event = Ant_EventTarget_CreateEvent(js, ws->obj, js->builtins.message_event_proto, ANT_EVENT_MESSAGE, "message");
   if (!is_object_type(event)) return true;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, event);
 
   ant_value_t data_val;
@@ -318,7 +317,6 @@ static bool websocket_emit_message(ant_t *js, websocket_state_t *ws, const uint8
   }
   
   js_maybe_drain_microtasks(js);
-  GC_ROOT_RESTORE(js, mark);
   
   return valid == len;
 }

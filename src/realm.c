@@ -323,15 +323,15 @@ static ant_value_t realm_console_object(ant_t *js) {
     "table", "time", "timeEnd", "timeLog", "timeStamp", "trace", "warn",
   };
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t proto = Ant_Object_CreateBare(js);
-  if (is_err(proto)) { GC_ROOT_RESTORE(js, mark); return proto; }
+  if (is_err(proto)) return proto;
   GC_ROOT_PIN(js, proto);
   js_set_proto_init(proto, js->sym.object_proto);
   mkprop(js, proto, js->sym.toStringTag_sym, Ant_String_FromLiteral(js, "console"), ANT_PROP_ATTR_CONFIGURABLE);
 
   ant_value_t console = Ant_Object_CreateBare(js);
-  if (is_err(console)) { GC_ROOT_RESTORE(js, mark); return console; }
+  if (is_err(console)) return console;
   GC_ROOT_PIN(js, console);
   js_set_proto_init(console, proto);
 
@@ -340,7 +340,6 @@ static ant_value_t realm_console_object(ant_t *js) {
   js_set(js, console, "context", Ant_Function_Create(realm_console_context));
   js_set(js, console, "createTask", Ant_Function_Create(realm_console_create_task));
 
-  GC_ROOT_RESTORE(js, mark);
   return console;
 }
 
@@ -368,18 +367,14 @@ static ant_value_t realm_lib_create(ant_params_t) {
   ant_value_t anchor = Ant_Function_Create(realm_handle_anchor);
   ant_realm_enter(js, prev);
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, anchor);
 
   ant_value_t handle = Ant_Object_CreateBare(js);
-  if (is_err(handle)) {
-    GC_ROOT_RESTORE(js, mark);
-    return handle;
-  }
+  if (is_err(handle)) return handle;
 
   js_set_slot(handle, SLOT_DATA, anchor);
   js_set(js, handle, "global", realm->global);
-  GC_ROOT_RESTORE(js, mark);
   
   return handle;
 }

@@ -15,6 +15,7 @@
 #include <openssl/evp.h>
 #include <signal.h>
 #include <stdbool.h>
+#include <stddefer.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -352,41 +353,46 @@ static int save_npmrc_token(const char *host, const char *token) {
     fprintf(stderr, "Error: HOME is not set; cannot write ~/.npmrc\n");
     return -1;
   }
-
+  
+  defer free(npmrc);
   char prefix[512];
+  
   snprintf(prefix, sizeof(prefix), "//%s/:_authToken=", host);
   char *content = NULL;
+  defer free(content);
+  
   size_t content_len = 0;
   (void)read_file(npmrc, &content, &content_len);
 
   byte_buf_t out = {0};
+  defer byte_buf_free(&out);
+  
   const char *p = content ? content : "";
   size_t prefix_len = strlen(prefix);
+  
   while (*p) {
     const char *line = p;
     const char *nl = strchr(p, '\n');
     size_t len = nl ? (size_t)(nl - line) : strlen(line);
     if (!(len >= prefix_len && strncmp(line, prefix, prefix_len) == 0) && len > 0) {
-      if (byte_buf_append(&out, line, len) != 0 || byte_buf_append(&out, "\n", 1) != 0) goto fail;
+      if (byte_buf_append(&out, line, len) != 0 || byte_buf_append(&out, "\n", 1) != 0) return -1;
     }
     p = nl ? nl + 1 : line + len;
   }
-  if (byte_buf_append(&out, prefix, prefix_len) != 0 || byte_buf_append(&out, token, strlen(token)) != 0 || byte_buf_append(&out, "\n", 1) != 0) goto fail;
+  
+  if (
+    byte_buf_append(&out, prefix, prefix_len) != 0   || 
+    byte_buf_append(&out, token, strlen(token)) != 0 || 
+    byte_buf_append(&out, "\n", 1) != 0
+  ) return -1;
 
   FILE *fp = fopen(npmrc, "wb");
-  if (!fp) goto fail;
+  if (!fp) return -1;
+  
   bool ok = fwrite(out.data, 1, out.len, fp) == out.len;
   if (fclose(fp) != 0) ok = false;
-  free(content);
-  byte_buf_free(&out);
-  free(npmrc);
+  
   return ok ? 0 : -1;
-
-fail:
-  free(content);
-  byte_buf_free(&out);
-  free(npmrc);
-  return -1;
 }
 
 static char *read_npmrc_token_for_host(const char *host) {
@@ -449,33 +455,43 @@ int pkg_cmd_login(int argc, char **argv) {
   char *start_url = url_join(site, "/api/cli/start");
   char *poll_url = url_join(site, "/api/cli/poll");
   char *start_body = NULL;
+  
+  defer {
+    free(start_body);
+    free(start_url);
+    free(poll_url);
+    arg_freetable(argtable, sizeof(argtable) / sizeof(argtable[0]));
+  }
+  
   if (!start_url || !poll_url) {
     fprintf(stderr, "Error: out of memory\n");
-    exitcode = EXIT_FAILURE;
-    goto done;
+    return EXIT_FAILURE;
   }
 
   char err[256] = {0};
   int status = 0;
+  
   if (registry_http_json("POST", start_url, NULL, NULL, &start_body, NULL, &status, err, sizeof(err)) != 0 || status < 200 || status >= 300) {
     fprintf(stderr, "Error: failed to start login: %s%s%d\n", err[0] ? err : "HTTP ", err[0] ? "" : "", err[0] ? 0 : status);
-    exitcode = EXIT_FAILURE;
-    goto done;
+    return EXIT_FAILURE;
   }
 
   yyjson_doc *start_doc = yyjson_read(start_body, strlen(start_body), 0);
   yyjson_val *start_root = start_doc ? yyjson_doc_get_root(start_doc) : NULL;
+  
   const char *code = json_string(start_root, "code");
   const char *verify_url = json_string(start_root, "verifyUrl");
+  
   yyjson_val *interval_val = start_root ? yyjson_obj_get(start_root, "interval") : NULL;
   yyjson_val *expires_val = start_root ? yyjson_obj_get(start_root, "expiresIn") : NULL;
+  
   uint64_t interval = interval_val && yyjson_is_uint(interval_val) ? yyjson_get_uint(interval_val) : 2;
   uint64_t expires = expires_val && yyjson_is_uint(expires_val) ? yyjson_get_uint(expires_val) : 600;
+  
   if (!code || !verify_url) {
     fprintf(stderr, "Error: login endpoint returned an invalid response\n");
     yyjson_doc_free(start_doc);
-    exitcode = EXIT_FAILURE;
-    goto done;
+    return EXIT_FAILURE;
   }
 
   printf("To authorize this device, visit:\n");
@@ -486,6 +502,7 @@ int pkg_cmd_login(int argc, char **argv) {
   char poll_body[512];
   snprintf(poll_body, sizeof(poll_body), "{\"code\":\"%s\"}", code);
   time_t deadline = time(NULL) + (time_t)expires;
+  
   while (time(NULL) < deadline) {
     sleep(interval > 0 && interval < 60 ? (unsigned)interval : 2);
     char *poll_resp = NULL;
@@ -500,6 +517,7 @@ int pkg_cmd_login(int argc, char **argv) {
     yyjson_doc *poll_doc = yyjson_read(poll_resp, strlen(poll_resp), 0);
     yyjson_val *poll_root = poll_doc ? yyjson_doc_get_root(poll_doc) : NULL;
     const char *poll_status = json_string(poll_root, "status");
+    
     if (poll_status && strcmp(poll_status, "done") == 0) {
       const char *token = json_string(poll_root, "token");
       const char *email = json_string(poll_root, "email");
@@ -532,12 +550,6 @@ int pkg_cmd_login(int argc, char **argv) {
     exitcode = EXIT_FAILURE;
   }
   yyjson_doc_free(start_doc);
-
-done:
-  free(start_body);
-  free(start_url);
-  free(poll_url);
-  arg_freetable(argtable, sizeof(argtable) / sizeof(argtable[0]));
   return exitcode;
 }
 

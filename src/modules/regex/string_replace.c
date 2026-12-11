@@ -1,3 +1,4 @@
+#include <stddefer.h>
 #include "regex_internal.h"
 
 bool str_buf_append(char **buf, size_t *len, size_t *cap, const char *data, size_t n) {
@@ -71,8 +72,12 @@ static __attribute__((noinline, cold)) ant_value_t string_replace_split_pairs(
   char *needle = view ? wtf8_split_pairs_dup(search_ptr, (size_t)search_len, &needle_len) : NULL;
   size_t cap = view_len + (size_t)repl_len + 256, len = 0;
   char *buf = needle ? malloc(cap) : NULL;
-  ant_value_t result = Ant_Value_Undefined;
-  if (!buf) goto oom;
+  defer {
+    free(buf);
+    free(needle);
+    free(view);
+  }
+  if (!buf) return js_mkerr(js, "oom");
 
   size_t pos = 0, position = 0;
   bool replaced = false;
@@ -81,32 +86,22 @@ static __attribute__((noinline, cold)) ant_value_t string_replace_split_pairs(
     if (!match) break;
     size_t match_pos = (size_t)(match - view);
     position += utf16_strlen(view + pos, match_pos - pos);
-    if (!str_buf_append(&buf, &len, &cap, view + pos, match_pos - pos)) goto oom;
+    if (!str_buf_append(&buf, &len, &cap, view + pos, match_pos - pos)) return js_mkerr(js, "oom");
     replaced = true;
     ant_value_t err = emit_str_replacement(
       js, replacement, is_func, repl_ptr, repl_len, repl_template_needed,
       view, (ant_offset_t)view_len, str, true, (ant_offset_t)match_pos, position,
       (ant_offset_t)needle_len, &buf, &len, &cap
     );
-    if (is_err(err)) { result = err; goto out; }
+    if (is_err(err)) return err;
     position += utf16_strlen(match, needle_len);
     pos = match_pos + needle_len;
     if (!replace_all) break;
   }
 
-  if (!replaced) { result = str; goto out; }
-  if (!str_buf_append(&buf, &len, &cap, view + pos, view_len - pos)) goto oom;
-  result = js_mkstr(js, buf, len);
-  goto out;
-
-oom:
-  result = js_mkerr(js, "oom");
-
-out:
-  free(buf);
-  free(needle);
-  free(view);
-  return result;
+  if (!replaced) return str;
+  if (!str_buf_append(&buf, &len, &cap, view + pos, view_len - pos)) return js_mkerr(js, "oom");
+  return js_mkstr(js, buf, len);
 }
 
 static ant_value_t string_replace_impl(ant_native_params_t, ant_value_t call_this, bool replace_all) {

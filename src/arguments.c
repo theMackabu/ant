@@ -201,7 +201,7 @@ static ant_value_t arguments_template(ant_t *js, bool is_strict, bool has_iterat
     
   if (vtype(*cached) == kTypeObject) return *cached;
 
-  GC_ROOT_SAVE(roots, js);
+  GC_ROOT_SCOPE(roots, js);
   ant_value_t seed = Ant_Object_CreateBare(js);
   
   if (is_err(seed)) return seed;
@@ -227,7 +227,6 @@ static ant_value_t arguments_template(ant_t *js, bool is_strict, bool has_iterat
   
   ant_object_t *ptr = js_obj_ptr(seed);
   if (ptr->prop_count != (has_iterator ? 3u : 2u) || ant_object_inobj_limit(ptr) < ptr->prop_count) {
-    GC_ROOT_RESTORE(js, roots);
     return js_mkerr(js, "oom");
   }
   
@@ -238,7 +237,6 @@ static ant_value_t arguments_template(ant_t *js, bool is_strict, bool has_iterat
   );
   
   *cached = seed;
-  GC_ROOT_RESTORE(js, roots);
   
   return seed;
 }
@@ -248,7 +246,7 @@ ant_value_t js_create_arguments_object(
   ant_value_t callee, sv_frame_t *frame,
   int argc, int mapped_count, bool is_strict
 ) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
 
   ant_value_t iter_fn = js->sym.array_values_fn;
   bool has_iterator =
@@ -257,17 +255,13 @@ ant_value_t js_create_arguments_object(
   GC_ROOT_PIN(js, iter_fn);
   
   ant_value_t seed = arguments_template(js, is_strict, has_iterator);
-  if (is_err(seed)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return seed;
-  }
+  if (is_err(seed)) return seed;
   
   ant_object_t *source = js_obj_ptr(seed);
   uint32_t count = frame && frame->bp && argc > 0 ? (uint32_t)argc : 0;
   ant_value_t arr = mkarr_dense_shaped(js, source->shape, count ? frame->bp : NULL, count);
   
   if (is_err(arr)) {
-    GC_ROOT_RESTORE(js, root_mark);
     return arr;
   } 
   
@@ -291,10 +285,7 @@ ant_value_t js_create_arguments_object(
     size_t cells_off = (sizeof(ant_arguments_state_t) + (size_t)mapped_count + _Alignof(sv_upvalue_t *) - 1) & ~(_Alignof(sv_upvalue_t *) - 1);
     ant_arguments_state_t *state = calloc(1, cells_off + (size_t)mapped_count * sizeof(sv_upvalue_t *));
     
-    if (!state) {
-      GC_ROOT_RESTORE(js, root_mark);
-      return js_mkerr(js, "oom");
-    }
+    if (!state) return js_mkerr(js, "oom");
 
     state->cells = (sv_upvalue_t **)((uint8_t *)state + cells_off);
     state->frame_index = (int)(frame - vm->frames);
@@ -311,7 +302,6 @@ ant_value_t js_create_arguments_object(
     }
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return arr;
 }
 
@@ -332,7 +322,7 @@ void js_arguments_detach(ant_t *js, ant_value_t obj) {
   ant_arguments_state_t *state = js_arguments_state(obj);
   if (!state || state->frame_index < 0) return;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, obj);
 
   sv_frame_t *frame = js_arguments_frame(js, state);
@@ -350,7 +340,6 @@ void js_arguments_detach(ant_t *js, ant_value_t obj) {
 
   state->frame_index = -1;
   state->direct_frame = NULL;
-  GC_ROOT_RESTORE(js, root_mark);
 }
 
 __attribute__((noinline))

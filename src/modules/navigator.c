@@ -359,7 +359,7 @@ static ant_value_t lock_catch_handler(ant_params_t) {
 }
 
 static void lock_reject_callback(ant_t *js, lock_request_t *req, ant_value_t promise, ant_value_t result) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t reason = js_take_thrown(js, result);
 
   GC_ROOT_PIN(js, reason);
@@ -367,11 +367,10 @@ static void lock_reject_callback(ant_t *js, lock_request_t *req, ant_value_t pro
   if (req) lock_finish(js, req);
 
   js_reject_promise(js, promise, reason);
-  GC_ROOT_RESTORE(js, root_mark);
 }
 
 static void lock_await_callback(ant_t *js, lock_request_t *req, ant_value_t result, ant_value_t outer_promise) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, result);
   GC_ROOT_PIN(js, outer_promise);
 
@@ -387,7 +386,6 @@ static void lock_await_callback(ant_t *js, lock_request_t *req, ant_value_t resu
 
   ant_value_t then_result = js_promise_then(js, result, on_resolve, on_reject);
   if (is_err(then_result)) lock_reject_callback(js, req, outer_promise, then_result);
-  GC_ROOT_RESTORE(js, root_mark);
 }
 
 static void lock_run_callback(ant_t *js, lock_request_t *req, ant_value_t callback, ant_value_t arg, ant_value_t outer_promise) {
@@ -411,7 +409,7 @@ static void lock_dispatch(ant_t *js, lock_request_t *req) {
   req->signal = Ant_Value_Undefined;
   req->abort_fn = Ant_Value_Undefined;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t callback = req->callback;
   ant_value_t promise = req->promise;
   GC_ROOT_PIN(js, callback);
@@ -424,11 +422,10 @@ static void lock_dispatch(ant_t *js, lock_request_t *req) {
   js_set_tostringtag(js, lock_obj, js_mkstr(js, "Lock", 4));
 
   lock_run_callback(js, req, callback, lock_obj, promise);
-  GC_ROOT_RESTORE(js, root_mark);
 }
 
 static void lock_stolen(ant_t *js, lock_request_t *req) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t promise = req->promise;
   GC_ROOT_PIN(js, promise);
 
@@ -437,7 +434,6 @@ static void lock_stolen(ant_t *js, lock_request_t *req) {
 
   GC_ROOT_PIN(js, err);
   js_reject_promise(js, promise, err);
-  GC_ROOT_RESTORE(js, root_mark);
 }
 
 static void locks_drain(ant_t *js, navigator_locks_t *client) {
@@ -583,18 +579,14 @@ static ant_value_t locks_request(ant_params_t) {
   atomic_init(&req->state, LOCK_PENDING);
 
   lock_register_t registered = lock_register(req, &opts);
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, promise);
 
   if (registered != LOCK_REGISTER_OK) {
     free(req->name);
     free(req);
-    if (registered == LOCK_REGISTER_OOM) {
-      GC_ROOT_RESTORE(js, root_mark);
-      return Ant_Error_CreateOutOfMemory(js);
-    }
+    if (registered == LOCK_REGISTER_OOM) return Ant_Error_CreateOutOfMemory(js);
     lock_run_callback(js, NULL, callback, Ant_Value_Null, promise);
-    GC_ROOT_RESTORE(js, root_mark);
     return promise;
   }
 
@@ -606,14 +598,13 @@ static ant_value_t locks_request(ant_params_t) {
   }
 
   locks_drain(js, client);
-  GC_ROOT_RESTORE(js, root_mark);
 
   return promise;
 }
 
 static ant_value_t locks_query(ant_params_t) {
   navigator_locks_t *client = js->navigator_locks;
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
 
   ant_value_t held = Ant_Array_Create(js);
   GC_ROOT_PIN(js, held);
@@ -639,7 +630,6 @@ static ant_value_t locks_query(ant_params_t) {
 
   ant_value_t promise = js_mkpromise(js);
   js_resolve_promise(js, promise, result);
-  GC_ROOT_RESTORE(js, root_mark);
 
   return promise;
 }

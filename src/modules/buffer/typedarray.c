@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
+#include <stddefer.h>
 
 #include "ant.h"
 #include "cfunc.h"
@@ -533,38 +534,37 @@ static ant_value_t create_typed_array_from_iterable(
 ) {
   gc_temp_root_scope_t roots;
   gc_temp_root_scope_begin(js, &roots);
+  defer gc_temp_root_scope_end(&roots);
   
   ant_value_t result = sv_vm_call(js->vm, js, iter_fn, source, NULL, 0, NULL, Ant_Value_Undefined);
-  if (is_err(result)) goto done;
+  if (is_err(result)) return result;
   
   if (!is_object_type(result)) {
-    result = js_mkerr_typed(js, JS_ERR_TYPE, "Iterator must be an object");
-    goto done;
+    return js_mkerr_typed(js, JS_ERR_TYPE, "Iterator must be an object");
   }
   
   ant_value_t iterator = result;
-  if (!gc_temp_root_handle_valid(gc_temp_root_add(&roots, iterator))) goto oom;
+  if (!gc_temp_root_handle_valid(gc_temp_root_add(&roots, iterator))) return js_mkerr(js, "Failed to allocate TypedArray iterator values");
   
   ant_value_t next = js_getprop_fallback(js, iterator, "next");
-  if (is_err(next)) { result = next; goto done; }
+  if (is_err(next)) return next;
 
-  if (!gc_temp_root_handle_valid(gc_temp_root_add(&roots, next))) goto oom;
+  if (!gc_temp_root_handle_valid(gc_temp_root_add(&roots, next))) return js_mkerr(js, "Failed to allocate TypedArray iterator values");
   size_t values_start = roots.len;
 
   while (true) {
     result = sv_vm_call(js->vm, js, next, iterator, NULL, 0, NULL, Ant_Value_Undefined);
-    if (is_err(result)) goto done;
+    if (is_err(result)) return result;
     
     if (!is_object_type(result)) {
-      result = js_mkerr_typed(js, JS_ERR_TYPE, "Iterator result must be an object");
-      goto done;
+      return js_mkerr_typed(js, JS_ERR_TYPE, "Iterator result must be an object");
     }
     
     gc_temp_root_handle_t step = gc_temp_root_add(&roots, result);
-    if (!gc_temp_root_handle_valid(step)) goto oom;
+    if (!gc_temp_root_handle_valid(step)) return js_mkerr(js, "Failed to allocate TypedArray iterator values");
     
     ant_value_t done_value = js_getprop_fallback(js, result, "done");
-    if (is_err(done_value)) { result = done_value; goto done; }
+    if (is_err(done_value)) return done_value;
     
     if (js_truthy(js, done_value)) {
       gc_temp_root_truncate(&roots, step.index);
@@ -572,28 +572,23 @@ static ant_value_t create_typed_array_from_iterable(
     }
     
     result = js_getprop_fallback(js, result, "value");
-    if (is_err(result)) goto done;
+    if (is_err(result)) return result;
     gc_temp_root_set(step, result);
   }
 
   size_t length = roots.len - values_start;
   result = create_typed_array_for_length(js, type, length, proto);
   
-  if (is_err(result)) goto done;
-  if (!gc_temp_root_handle_valid(gc_temp_root_add(&roots, result))) goto oom;
+  if (is_err(result)) return result;
+  if (!gc_temp_root_handle_valid(gc_temp_root_add(&roots, result))) return js_mkerr(js, "Failed to allocate TypedArray iterator values");
   
   TypedArrayData *target = buffer_get_typedarray_data(result);
   for (size_t i = 0; i < length; i++) {
     ant_value_t written = typedarray_write_value(js, target, i, roots.items[values_start + i]);
-    if (is_err(written)) { result = written; goto done; }
+    if (is_err(written)) return written;
   }
 
-done:
-  gc_temp_root_scope_end(&roots);
   return result;
-oom:
-  result = js_mkerr(js, "Failed to allocate TypedArray iterator values");
-  goto done;
 }
 
 static ant_value_t js_typedarray_constructor(ant_native_params_t, TypedArrayType type, ant_value_t proto) {
@@ -741,14 +736,18 @@ static ant_value_t js_typedarray_from(ant_native_params_t, TypedArrayType type, 
 
   if (!has_map && typedarray_from_dense_numbers(js, type, source, js->builtins.typedarray_protos[type], &result)) return result;
   gc_temp_root_scope_begin(js, &temp_roots);
+  defer {
+    gc_temp_root_scope_end(&temp_roots);
+    free(collected);
+  }
   
-  if (!gc_temp_root_handle_valid(gc_temp_root_add(&temp_roots, source))) goto oom;
-  if (!gc_temp_root_handle_valid(gc_temp_root_add(&temp_roots, map_fn))) goto oom;
-  if (!gc_temp_root_handle_valid(gc_temp_root_add(&temp_roots, this_arg))) goto oom;
+  if (!gc_temp_root_handle_valid(gc_temp_root_add(&temp_roots, source))) return js_mkerr(js, "oom");
+  if (!gc_temp_root_handle_valid(gc_temp_root_add(&temp_roots, map_fn))) return js_mkerr(js, "oom");
+  if (!gc_temp_root_handle_valid(gc_temp_root_add(&temp_roots, this_arg))) return js_mkerr(js, "oom");
 
   size_t count = 0, cap = 16;
   collected = malloc(cap * sizeof(ant_value_t));
-  if (!collected) goto oom;
+  if (!collected) return js_mkerr(js, "oom");
 
   iterator_t it;
   if (js_iter_open(js, source, &it)) {
@@ -784,16 +783,12 @@ static ant_value_t js_typedarray_from(ant_native_params_t, TypedArrayType type, 
     }
   } else if (!Ant_Exception_Pending(js)) {
     ant_value_t len_val = js_get(js, source, "length");
-    if (is_err(len_val)) {
-      result = len_val;
-      goto done;
-    }
+    if (is_err(len_val)) return len_val;
 
     double source_len = vtype(len_val) == kTypeNumber ? Ant_Value_AsNumberUnchecked(len_val) : js_to_number(js, len_val);
-    if (Ant_Exception_Pending(js)) { result = Ant_Exception_Current(js); goto done; }
+    if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
     if (source_len > (double)UINT32_MAX) {
-      result = js_mkerr_typed(js, JS_ERR_RANGE, "Array buffer allocation failed");
-      goto done;
+      return js_mkerr_typed(js, JS_ERR_RANGE, "Array buffer allocation failed");
     }
     size_t len = source_len > 0 ? (size_t)source_len : 0;
 
@@ -801,56 +796,40 @@ static ant_value_t js_typedarray_from(ant_native_params_t, TypedArrayType type, 
       char idx[16];
       snprintf(idx, sizeof(idx), "%zu", i);
       ant_value_t item = js_get(js, source, idx);
-      if (is_err(item)) { result = item; goto done; }
+      if (is_err(item)) return item;
       if (count >= cap) {
         cap *= 2;
         ant_value_t *tmp = realloc(collected, cap * sizeof(ant_value_t));
-        if (!tmp) goto oom;
+        if (!tmp) return js_mkerr(js, "oom");
         collected = tmp;
       }
       if (has_map) {
         ant_value_t map_args[2] = { item, Ant_Value_FromNumber((double)i) };
         item = sv_vm_call(js->vm, js, map_fn, this_arg, map_args, 2, NULL, Ant_Value_Undefined);
-        if (is_err(item)) {
-          result = item;
-          goto done;
-        }
+        if (is_err(item)) return item;
       }
       collected[count++] = item;
-      if (!gc_temp_root_handle_valid(gc_temp_root_add(&temp_roots, item))) goto oom;
+      if (!gc_temp_root_handle_valid(gc_temp_root_add(&temp_roots, item))) return js_mkerr(js, "oom");
     }
   }
 
-  if (Ant_Exception_Pending(js)) {
-    result = Ant_Exception_Current(js);
-    goto done;
-  }
+  if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
 
   size_t elem_size = get_element_size(type);
   ArrayBufferData *buffer = create_array_buffer_data(js, count * elem_size);
-  if (!buffer) goto oom;
+  if (!buffer) return js_mkerr(js, "oom");
 
   result = create_typed_array(js, type, buffer, 0, count, js->builtins.typedarray_protos[type]);
-  if (is_err(result)) goto done;
-  if (!gc_temp_root_handle_valid(gc_temp_root_add(&temp_roots, result))) goto oom;
+  if (is_err(result)) return result;
+  if (!gc_temp_root_handle_valid(gc_temp_root_add(&temp_roots, result))) return js_mkerr(js, "oom");
   TypedArrayData *result_ta = buffer_get_typedarray_data(result);
 
   for (size_t i = 0; i < count; i++) {
     ant_value_t write_result = typedarray_write_value(js, result_ta, i, collected[i]);
-    if (is_err(write_result)) {
-      result = write_result;
-      goto done;
-    }
+    if (is_err(write_result)) return write_result;
   }
 
-done:
-  gc_temp_root_scope_end(&temp_roots);
-  free(collected);
   return result;
-
-oom:
-  result = js_mkerr(js, "oom");
-  goto done;
 }
 
 ant_value_t js_typedarray_of(ant_native_params_t, TypedArrayType type, ant_value_t proto) {

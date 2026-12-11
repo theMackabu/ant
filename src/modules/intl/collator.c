@@ -21,7 +21,7 @@ static ant_value_t co_init(ant_t *js, ant_value_t obj, ant_value_t locales, ant_
   ant_value_t list = intl_resolve(js, locales, &resolved);
   if (is_err(list)) return list;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, resolved.locale);
   GC_ROOT_PIN(js, resolved.requested);
   ant_value_t collation = Ant_Value_Undefined;
@@ -41,10 +41,7 @@ static ant_value_t co_init(ant_t *js, ant_value_t obj, ant_value_t locales, ant_
   if (!is_err(status)) status = intl_option_enum(js, options, "caseFirst", co_case_firsts, 3, INTL_OPTION_UNSET, &case_first);
   if (!is_err(status)) status = intl_option_enum(js, options, "sensitivity", co_sensitivities, 4, 3, &sensitivity);
   if (!is_err(status)) status = intl_option_bool(js, options, "ignorePunctuation", &ignore);
-  if (is_err(status)) {
-    GC_ROOT_RESTORE(js, mark);
-    return status;
-  }
+  if (is_err(status)) return status;
 
   ant_value_t reported = resolved.locale, data = resolved.locale;
   GC_ROOT_PIN(js, reported);
@@ -100,7 +97,6 @@ static ant_value_t co_init(ant_t *js, ant_value_t obj, ant_value_t locales, ant_
   intl_state_set_int(js, state, "caseFirst", case_first);
   bool plain = sensitivity == 3 && ignore != 1 && !numeric && case_first == 2 && vtype(resolved_collation) != kTypeString;
   js_set_slot(state, SLOT_DATA, Ant_Value_FromBool(plain));
-  GC_ROOT_RESTORE(js, mark);
   return obj;
 }
 
@@ -108,17 +104,14 @@ static bool co_compare_ascii(const char *x, size_t x_len, const char *y, size_t 
 
 static ant_value_t co_compare(ant_t *js, ant_value_t state, ant_value_t left, ant_value_t right) {
   ant_value_t x = left, y = right;
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   if (vtype(x) != kTypeString || vtype(y) != kTypeString) {
     x = intl_to_string(js, left);
     if (is_err(x)) return x;
     GC_ROOT_PIN(js, x);
     y = intl_to_string(js, right);
     GC_ROOT_PIN(js, y);
-    if (is_err(y)) {
-      GC_ROOT_RESTORE(js, mark);
-      return y;
-    }
+    if (is_err(y)) return y;
   }
 
   size_t locale_len = 0, x_len = 0, y_len = 0;
@@ -130,7 +123,6 @@ static ant_value_t co_compare(ant_t *js, ant_value_t state, ant_value_t left, an
     uint32_t opts = (uint32_t)intl_state_int(js, state, "sensitivity") | (intl_state_int(js, state, "ignore") ? 4u : 0u);
     result = ant_intl_collator_compare(locale, locale_len, opts, x_text, x_len, y_text, y_len);
   }
-  GC_ROOT_RESTORE(js, mark);
   return Ant_Value_FromNumber(result);
 }
 
@@ -139,10 +131,9 @@ static ant_value_t collator_constructor(ant_params_t) {
   ant_value_t obj = intl_new_object(js, js->builtins.intl_collator_proto, new_target, BRAND_INTL_COLLATOR);
   if (is_err(obj)) return obj;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, obj);
   ant_value_t result = co_init(js, obj, nargs > 0 ? args[0] : Ant_Value_Undefined, nargs > 1 ? args[1] : Ant_Value_Undefined);
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
@@ -234,12 +225,11 @@ ant_value_t Ant_Intl_Compare(ant_t *js, ant_value_t left, ant_value_t right, ant
     return Ant_Value_FromNumber(ant_intl_collator_compare("en-US", 5, 3, x, x_len, y, y_len));
   }
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t obj = intl_new_object(js, js->builtins.intl_collator_proto, Ant_Value_Undefined, BRAND_INTL_COLLATOR);
   GC_ROOT_PIN(js, obj);
   ant_value_t result = is_err(obj) ? obj : co_init(js, obj, locales, options);
   if (!is_err(result)) result = co_compare(js, intl_state(obj, BRAND_INTL_COLLATOR), left, right);
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 

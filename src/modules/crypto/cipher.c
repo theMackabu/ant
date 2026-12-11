@@ -1,5 +1,5 @@
 #include <compat.h> // IWYU pragma: keep
-
+#include <stddefer.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -43,14 +43,16 @@ static ant_value_t cipher_update(ant_params_t) {
   if (state->finalized) return js_mkerr(js, "Cipher already finalized");
   if (nargs < 1) return js_mkerr(js, "Cipher.update requires data");
 
-  autofree crypto_input_t input = {0};
+  crypto_input_t input = {0};
+  defer free(input.owned);
   ant_value_t err = crypto_input_read(js, args[0], nargs > 1 ? args[1] : Ant_Value_Undefined, &input);
   if (is_err(err)) return err;
 
   int block_size = EVP_CIPHER_CTX_block_size(state->ctx);
   size_t out_cap = input.len + (block_size > 0 ? (size_t)block_size : GCM_TAG_LENGTH);
 
-  autofree uint8_t *out = malloc(out_cap);
+  uint8_t *out = malloc(out_cap);
+  defer free(out);
   if (!out) return Ant_Error_CreateOutOfMemory(js);
 
   int out_len = 0;
@@ -164,8 +166,10 @@ static ant_value_t cipher_create(ant_native_params_t, bool encrypt) {
   const EVP_CIPHER *cipher = crypto_cipher_by_name(name, name_len);
   if (!cipher) return js_mkerr_typed(js, JS_ERR_TYPE, "Unsupported cipher algorithm");
 
-  autofree crypto_input_t key = {0};
-  autofree crypto_input_t iv = {0};
+  crypto_input_t key = {0};
+  defer free(key.owned);
+  crypto_input_t iv = {0};
+  defer free(iv.owned);
 
   ant_value_t err = crypto_input_read(js, args[1], Ant_Value_Undefined, &key);
   if (is_err(err)) return err;

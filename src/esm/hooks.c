@@ -43,7 +43,7 @@ static ant_value_t esm_run_resolve_chain(ant_t *js, const esm_chain_t *chain, in
 static ant_value_t esm_run_load_chain(ant_t *js, const esm_chain_t *chain, int level, ant_value_t url);
 
 static ant_value_t esm_hook_make_next(ant_t *js, ant_value_t next_fn, const esm_chain_t *chain, int level) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
 
   ant_value_t data = Ant_Object_CreateBare(js);
   GC_ROOT_PIN(js, data);
@@ -59,7 +59,6 @@ static ant_value_t esm_hook_make_next(ant_t *js, ant_value_t next_fn, const esm_
   js_set_slot(obj, SLOT_DATA, data);
 
   ant_value_t fn = js_obj_to_func(js, obj);
-  GC_ROOT_RESTORE(js, root_mark);
   return fn;
 }
 
@@ -118,40 +117,34 @@ static ant_value_t builtin_esm_next_load(ant_params_t) {
 }
 
 static ant_value_t esm_run_hook_level(
-  ant_t *js,
-  ant_value_t fn,
-  ant_value_t next,
-  ant_value_t arg0,
-  ant_value_t ctx,
-  const char *hook_name
+  ant_t *js, ant_value_t fn, ant_value_t next, 
+  ant_value_t arg0, ant_value_t ctx, const char *hook_name
 ) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, next);
 
   ant_value_t call_args[3] = { arg0, ctx, next };
   ant_value_t result = sv_vm_call(js->vm, js, fn, Ant_Value_Undefined, call_args, 3, NULL, Ant_Value_Undefined);
 
   GC_ROOT_PIN(js, result);
-  if (is_err(result)) goto done;
+  if (is_err(result)) return result;
 
   if (!is_object_type(result)) {
     result = js_mkerr_typed(js, JS_ERR_TYPE, "%s hook must return an object", hook_name);
-    goto done;
+    return result;
   }
 
-  if (esm_hook_next_was_called(js, next)) goto done;
+  if (esm_hook_next_was_called(js, next)) return result;
 
   ant_value_t short_circuit = js_get(js, result, "shortCircuit");
   if (is_err(short_circuit)) {
     result = short_circuit;
-    goto done;
+    return result;
   }
 
   if (!js_truthy(js, short_circuit))
     result = js_mkerr_typed(js, JS_ERR_TYPE, "%s hook must call next() or set shortCircuit: true", hook_name);
 
-done:
-  GC_ROOT_RESTORE(js, root_mark);
   return result;
 }
 
@@ -233,7 +226,7 @@ static ant_value_t esm_run_resolve_chain(ant_t *js, const esm_chain_t *chain, in
     spec_copy = file_url_path;
   }
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t out = Ant_Object_CreateBare(js);
   GC_ROOT_PIN(js, out);
 
@@ -266,7 +259,6 @@ static ant_value_t esm_run_resolve_chain(ant_t *js, const esm_chain_t *chain, in
       free(spec_copy);
       if (!url) {
         free(url_suffix);
-        GC_ROOT_RESTORE(js, root_mark);
         return js_mkerr(js, "oom");
       }
 
@@ -277,7 +269,6 @@ static ant_value_t esm_run_resolve_chain(ant_t *js, const esm_chain_t *chain, in
         if (!full) {
           free(url);
           free(url_suffix);
-          GC_ROOT_RESTORE(js, root_mark);
           return js_mkerr(js, "oom");
         }
         memcpy(full + url_len, url_suffix, suffix_len + 1);
@@ -287,7 +278,6 @@ static ant_value_t esm_run_resolve_chain(ant_t *js, const esm_chain_t *chain, in
 
       free(url);
       free(url_suffix);
-      GC_ROOT_RESTORE(js, root_mark);
       return out;
     }
   }
@@ -295,7 +285,6 @@ static ant_value_t esm_run_resolve_chain(ant_t *js, const esm_chain_t *chain, in
   js_set(js, out, "url", spec);
   free(spec_copy);
   free(url_suffix);
-  GC_ROOT_RESTORE(js, root_mark);
   return out;
 }
 
@@ -333,7 +322,7 @@ static ant_value_t esm_run_load_chain(ant_t *js, const esm_chain_t *chain, int l
     return err;
   }
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t out = Ant_Object_CreateBare(js);
   GC_ROOT_PIN(js, out);
 
@@ -348,7 +337,6 @@ static ant_value_t esm_run_load_chain(ant_t *js, const esm_chain_t *chain, int l
 
   free(path);
   free(file.data);
-  GC_ROOT_RESTORE(js, root_mark);
   return out;
 }
 
@@ -362,7 +350,7 @@ ant_value_t esm_import_via_hooks(
   bool *handled
 ) {
   *handled = false;
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
 
   if (!base_path || !base_path[0]) base_path = esm_default_base_path(js);
 
@@ -412,7 +400,6 @@ ant_value_t esm_import_via_hooks(
 
   if (is_err(resolved)) {
     *handled = true;
-    GC_ROOT_RESTORE(js, root_mark);
     return resolved;
   }
 
@@ -421,19 +408,16 @@ ant_value_t esm_import_via_hooks(
 
   if (is_err(url_val)) {
     *handled = true;
-    GC_ROOT_RESTORE(js, root_mark);
     return url_val;
   }
   if (vtype(url_val) != kTypeString) {
     *handled = true;
-    GC_ROOT_RESTORE(js, root_mark);
     return js_mkerr_typed(js, JS_ERR_TYPE, "resolve hook result must include a string 'url'");
   }
 
   ant_value_t res_fmt = js_get(js, resolved, "format");
   if (is_err(res_fmt)) {
     *handled = true;
-    GC_ROOT_RESTORE(js, root_mark);
     return res_fmt;
   }
   if (vtype(res_fmt) != kTypeUndefined) js_set(js, ctx, "format", res_fmt);
@@ -441,7 +425,6 @@ ant_value_t esm_import_via_hooks(
   ant_value_t res_attrs = js_get(js, resolved, "importAttributes");
   if (is_err(res_attrs)) {
     *handled = true;
-    GC_ROOT_RESTORE(js, root_mark);
     return res_attrs;
   }
   if (is_object_type(res_attrs)) js_set(js, ctx, "importAttributes", res_attrs);
@@ -457,7 +440,6 @@ ant_value_t esm_import_via_hooks(
     *handled = true;
     ant_value_t cached_ns = cached->namespace_obj;
     free(fs_path);
-    GC_ROOT_RESTORE(js, root_mark);
     return cached_ns;
   }
 
@@ -467,7 +449,6 @@ ant_value_t esm_import_via_hooks(
   if (is_err(loaded)) {
     *handled = true;
     free(fs_path);
-    GC_ROOT_RESTORE(js, root_mark);
     return loaded;
   }
 
@@ -477,7 +458,6 @@ ant_value_t esm_import_via_hooks(
   if (is_err(fmt_val)) {
     *handled = true;
     free(fs_path);
-    GC_ROOT_RESTORE(js, root_mark);
     return fmt_val;
   }
   if (vtype(fmt_val) == kTypeString) {
@@ -493,7 +473,6 @@ ant_value_t esm_import_via_hooks(
   if (is_err(src_val)) {
     *handled = true;
     free(fs_path);
-    GC_ROOT_RESTORE(js, root_mark);
     return src_val;
   }
   if (vtype(src_val) == kTypeString) {
@@ -508,18 +487,13 @@ ant_value_t esm_import_via_hooks(
   if (!source && format == MODULE_EVAL_FORMAT_ESM) {
     *handled = true;
     free(fs_path);
-    GC_ROOT_RESTORE(js, root_mark);
     return js_mkerr_typed(js, JS_ERR_TYPE, "load hook returned format 'module' without a source");
   }
 
   if (!fs_path) {
-    if (!source) {
-      GC_ROOT_RESTORE(js, root_mark);
-      return Ant_Value_Undefined;
-    }
+    if (!source) return Ant_Value_Undefined;
     *handled = true;
     ant_value_t ns = esm_get_or_load_ex(js, specifier, url, url, format, source, source_len, true, kind_hint);
-    GC_ROOT_RESTORE(js, root_mark);
     return ns;
   }
 
@@ -530,7 +504,6 @@ ant_value_t esm_import_via_hooks(
 
   ant_value_t ns = esm_get_or_load_ex(js, specifier, fs_path, cache_key, format, source, source_len, true, kind_hint);
   free(fs_path);
-  GC_ROOT_RESTORE(js, root_mark);
 
   return ns;
 }

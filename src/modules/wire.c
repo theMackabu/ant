@@ -1069,7 +1069,7 @@ static ant_value_t wire_read(wire_reader_t *r) {
 }
 
 ant_value_t ant_wire_deserialize(ant_t *js, ant_wire_t *wire, ant_value_t *ports_out) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   wire_reader_t r = {
     .js = js, .wire = wire,
     .p = wire->data, .end = wire->data + wire->len,
@@ -1083,10 +1083,7 @@ ant_value_t ant_wire_deserialize(ant_t *js, ant_wire_t *wire, ant_value_t *ports
       ant_port_end_t *end = wire->ports[i];
       wire->ports[i] = NULL;
       ant_value_t port = end ? ant_message_port_adopt(js, end) : Ant_Value_Null;
-      if (is_err(port)) {
-        GC_ROOT_RESTORE(js, root_mark);
-        return port;
-      }
+      if (is_err(port)) return port;
       js_arr_push(js, r.ports, port);
     }
     wire->port_count = 0;
@@ -1094,7 +1091,6 @@ ant_value_t ant_wire_deserialize(ant_t *js, ant_wire_t *wire, ant_value_t *ports
 
   ant_value_t value = wire_read(&r);
   if (ports_out) *ports_out = r.ports;
-  GC_ROOT_RESTORE(js, root_mark);
   return value;
 }
 

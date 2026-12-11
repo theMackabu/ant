@@ -140,7 +140,7 @@ static void ws_write_reqs_push(ant_t *js, ant_value_t stream_obj, ant_value_t pr
 }
 
 static void ws_chain_promise(ant_t *js, ant_value_t val, ant_value_t res_fn, ant_value_t rej_fn) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, val);
   GC_ROOT_PIN(js, res_fn);
   GC_ROOT_PIN(js, rej_fn);
@@ -154,7 +154,6 @@ static void ws_chain_promise(ant_t *js, ant_value_t val, ant_value_t res_fn, ant
   }
 
   Ant_Promise_Observe(js, promise, res_fn, rej_fn);
-  GC_ROOT_RESTORE(js, root_mark);
 }
 
 static void ws_default_controller_clear_algorithms(ant_value_t ctrl_obj) {
@@ -650,12 +649,11 @@ ant_value_t writable_stream_abort(ant_t *js, ant_value_t stream_obj, ant_value_t
 }
 
 static ant_value_t ws_reject_size_error(ant_t *js, ant_value_t ctrl_obj, ant_value_t error) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, error);
   ws_default_controller_error(js, ctrl_obj, error);
   ant_value_t promise = js_mkpromise(js);
   js_reject_promise(js, promise, error);
-  GC_ROOT_RESTORE(js, root_mark);
   return promise;
 }
 

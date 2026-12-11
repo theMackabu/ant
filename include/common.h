@@ -8,6 +8,12 @@
 #define countof(array) (sizeof(array) / sizeof((array)[0]))
 #endif
 
+#if defined(__has_builtin) && __has_builtin(__builtin_stack_address)
+#define ant_stack_address() ((uintptr_t)__builtin_stack_address())
+#else
+#define ant_stack_address() ((uintptr_t)__builtin_frame_address(0))
+#endif
+
 #define ANT_INTERNAL_SLOT_LIST(X) \
   X(SLOT_NONE)                    \
   X(SLOT_ASYNC)                   \

@@ -764,11 +764,10 @@ static bool rope_part_ascii(ant_value_t part) {
 
 ant_value_t js_mkrope(ant_t *js, ant_value_t left, ant_value_t right, ant_offset_t total_len, uint16_t depth) {
   if (js->rope_gc.young_alloc >= GC_ROPE_NURSERY_THRESHOLD) {
-    GC_ROOT_SAVE(root_mark, js);
+    GC_ROOT_SCOPE(root_mark, js);
     GC_ROOT_PIN(js, left);
     GC_ROOT_PIN(js, right);
     gc_pressure(js);
-    GC_ROOT_RESTORE(js, root_mark);
   }
 
   ant_rope_heap_t *rope = js_rope_alloc(js);

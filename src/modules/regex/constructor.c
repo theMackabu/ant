@@ -279,34 +279,22 @@ ant_value_t builtin_regexp_toString(ant_params_t) {
   if (!is_object_type(call_this))
     return js_mkerr_typed(js, JS_ERR_TYPE, "toString called on non-object");
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, call_this);
 
   ant_value_t source_val = js_getprop_fallback(js, call_this, "source");
-  if (is_err(source_val)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return source_val;
-  }
+  if (is_err(source_val)) return source_val;
   
   ant_value_t source_str = js_tostring_val(js, source_val);
   GC_ROOT_PIN(js, source_str);
-  if (is_err(source_str)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return source_str;
-  }
+  if (is_err(source_str)) return source_str;
 
   ant_value_t flags_val = js_getprop_fallback(js, call_this, "flags");
-  if (is_err(flags_val)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return flags_val;
-  }
+  if (is_err(flags_val)) return flags_val;
   
   ant_value_t flags_str = js_tostring_val(js, flags_val);
   GC_ROOT_PIN(js, flags_str);
-  if (is_err(flags_str)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return flags_str;
-  }
+  if (is_err(flags_str)) return flags_str;
 
   ant_offset_t src_len, src_off = vstr(js, source_str, &src_len);
   ant_offset_t fl_len, fl_off = vstr(js, flags_str, &fl_len);
@@ -314,17 +302,13 @@ ant_value_t builtin_regexp_toString(ant_params_t) {
   if ((size_t)fl_len > SIZE_MAX - 2 ||
       (size_t)src_len > SIZE_MAX - (size_t)fl_len - 2) {
     ant_value_t err = js_mkerr(js, "string too large");
-    GC_ROOT_RESTORE(js, root_mark);
     return err;
   }
   
   size_t total = (size_t)src_len + (size_t)fl_len + 2;
   ant_value_t result = js_mkstr(js, NULL, total);
   GC_ROOT_PIN(js, result);
-  if (is_err(result)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return result;
-  }
+  if (is_err(result)) return result;
 
   ant_flat_string_t *flat = (ant_flat_string_t *)vptr(result);
   src_off = vstr(js, source_str, &src_len);
@@ -342,7 +326,6 @@ ant_value_t builtin_regexp_toString(ant_params_t) {
   flat->bytes[n] = '\0';
   str_flat_init_meta(flat, str_detect_ascii_bytes(flat->bytes, n));
 
-  GC_ROOT_RESTORE(js, root_mark);
   return result;
 }
 

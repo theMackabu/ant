@@ -1,3 +1,4 @@
+#include <stddefer.h>
 #include "compile.h"
 #include "silver/feedback.h"
 
@@ -287,7 +288,11 @@ static void jit_clear_maybe_unassigned_dnum(
   bool *seen = calloc((size_t)nblocks, sizeof(bool));
   int *work = calloc((size_t)nblocks + 1, sizeof(int));
   bool *bad = calloc((size_t)ncand, sizeof(bool));
-  if (!blocks || !in || !state || !queued || !seen || !work || !bad) goto done;
+  defer {
+    free(cand); free(leader); free(blocks); free(in); free(state);
+    free(queued); free(seen); free(work); free(bad);
+  }
+  if (!blocks || !in || !state || !queued || !seen || !work || !bad) return;
 
   for (uint32_t off = 0, b = 0; off < len; off++) {
     if (!leader[off]) continue;
@@ -357,10 +362,6 @@ static void jit_clear_maybe_unassigned_dnum(
     dnum[i] = 0;
     known_type[i] = SV_TI_UNKNOWN;
   }
-
-done:
-  free(cand); free(leader); free(blocks); free(in); free(state);
-  free(queued); free(seen); free(work); free(bad);
 }
 
 _Thread_local jit_call_tagging_t *jit_call_tagging;

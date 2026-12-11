@@ -1,6 +1,7 @@
 #include <compat.h> // IWYU pragma: keep
 
 #include <stdbool.h>
+#include <stddefer.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -107,10 +108,9 @@ static void tty_read_stream_emit_error(tty_read_stream_state_t *state, const cha
   ant_value_t err = 0;
   if (!state || !state->js || !is_object_type(state->stream_obj)) return;
   err = make_stream_error(state->js, op, state->fd, uv_code);
-  GC_ROOT_SAVE(root_mark, state->js);
+  GC_ROOT_SCOPE(root_mark, state->js);
   GC_ROOT_PIN(state->js, err);
   eventemitter_emit_args(state->js, state->stream_obj, "error", &err, 1);
-  GC_ROOT_RESTORE(state->js, root_mark);
 }
 
 static void tty_read_stream_push_chunk(tty_read_stream_state_t *state, const char *data, size_t len) {
@@ -165,26 +165,24 @@ static void tty_read_stream_finalize(ant_t *js, ant_value_t stream_obj, void *da
 static void tty_read_stream_on_read(uv_stream_t *stream, ssize_t nread, const uv_buf_t *buf) {
   tty_read_stream_state_t *state = (tty_read_stream_state_t *)stream->data;
 
-  if (!state || !state->js) goto cleanup;
+  defer { if (buf->base) free(buf->base); }
+  if (!state || !state->js) return;
 
   if (nread > 0) {
     tty_read_stream_push_chunk(state, buf->base, (size_t)nread);
-    goto cleanup;
+    return;
   }
 
   if (nread == UV_EOF) {
     tty_read_stream_stop(state);
     (void)stream_readable_push(state->js, state->stream_obj, Ant_Value_Null, Ant_Value_Undefined);
-    goto cleanup;
+    return;
   }
 
   if (nread < 0) {
     tty_read_stream_stop(state);
     tty_read_stream_emit_error(state, "read", (int)nread);
   }
-
-cleanup:
-  if (buf->base) free(buf->base);
 }
 
 static ant_value_t tty_readstream__read(ant_params_t) {

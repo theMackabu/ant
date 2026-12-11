@@ -63,7 +63,7 @@ static bool proxy_target_key_is_nonconfigurable(ant_t *js, ant_value_t target, a
 static ant_value_t proxy_host_own_keys(
   ant_t *js, ant_proxy_state_t *data, bool include_symbols, bool enumerable_only
 ) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t keys = data->host->keys(js, data->target);
   GC_ROOT_PIN(js, keys);
   
@@ -79,12 +79,11 @@ static ant_value_t proxy_host_own_keys(
     js_arr_push(js, keys, key);
   }
   
-  GC_ROOT_RESTORE(js, root_mark);
   return is_err(own) ? own : keys;
 }
 
 ant_value_t proxy_host_pairs(ant_t *js, ant_proxy_state_t *data, bool include_symbols) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t pairs = data->host->flat_entries(js, data->target);
   GC_ROOT_PIN(js, pairs);
   
@@ -93,7 +92,7 @@ ant_value_t proxy_host_pairs(ant_t *js, ant_proxy_state_t *data, bool include_sy
   
   ant_offset_t own_count = is_err(own) ? 0 : get_array_length(js, own);
   for (ant_offset_t i = 0; i < own_count && !is_err(own); i++) {
-    GC_ROOT_SAVE(key_mark, js);
+    GC_ROOT_SCOPE(key_mark, js);
     ant_value_t key = arr_get(js, own, i);
     
     size_t key_len = 0;
@@ -110,10 +109,8 @@ ant_value_t proxy_host_pairs(ant_t *js, ant_proxy_state_t *data, bool include_sy
       }
     }
     
-    GC_ROOT_RESTORE(js, key_mark);
   }
   
-  GC_ROOT_RESTORE(js, root_mark);
   return is_err(own) ? own : pairs;
 }
 
@@ -202,7 +199,7 @@ static ant_value_t proxy_target_own_keys(ant_t *js, ant_value_t target) {
 
 static ant_value_t proxy_list_from_array_like(ant_t *js, ant_value_t source) {
   if (!is_object_type(source)) return js_mkerr_typed(js, JS_ERR_TYPE, "ownKeys trap must return an object");
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t list = Ant_Array_Create(js);
   GC_ROOT_PIN(js, list);
   size_t length = 0;
@@ -218,56 +215,36 @@ static ant_value_t proxy_list_from_array_like(ant_t *js, ant_value_t source) {
       status = js_mkerr_typed(js, JS_ERR_TYPE, "ownKeys trap result must contain only strings or symbols");
     else js_arr_push(js, list, status);
   }
-  GC_ROOT_RESTORE(js, mark);
   return is_err(status) ? status : list;
 }
 
 ant_value_t proxy_own_keys_raw(ant_t *js, ant_value_t obj) {
   if (sv_check_c_stack_overflow(js)) return Ant_Error_CreateStackOverflow(js);
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, obj);
 
   ant_proxy_state_t *data = get_proxy_data(obj);
-  if (!data) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return Ant_Array_Create(js);
-  }
+  if (!data) return Ant_Array_Create(js);
   
-  if (data->revoked) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return proxy_revoked_error(js, "ownKeys");
-  }
+  if (data->revoked) return proxy_revoked_error(js, "ownKeys");
   
-  if (data->host) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return proxy_host_own_keys(js, data, true, false);
-  }
+  if (data->host) return proxy_host_own_keys(js, data, true, false);
 
   ant_value_t keys = Ant_Value_Undefined;
   ant_value_t trap = proxy_trap(js, data, PROXY_TRAP_OWN_KEYS);
-  if (is_err(trap)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return trap;
-  }
+  if (is_err(trap)) return trap;
   if (vtype(trap) == kTypeUndefined) {
     keys = proxy_target_own_keys(js, data->target);
-    GC_ROOT_RESTORE(js, root_mark);
     return keys;
   }
 
   ant_value_t trap_args[1] = { data->target };
   ant_value_t result = proxy_call_trap(js, data, trap, trap_args, 1);
-  if (is_err(result)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return result;
-  }
+  if (is_err(result)) return result;
   GC_ROOT_PIN(js, result);
   if (vtype(result) != kTypeArray) {
     result = proxy_list_from_array_like(js, result);
-    if (is_err(result)) {
-      GC_ROOT_RESTORE(js, root_mark);
-      return result;
-    }
+    if (is_err(result)) return result;
     GC_ROOT_PIN(js, result);
   }
 
@@ -275,7 +252,6 @@ ant_value_t proxy_own_keys_raw(ant_t *js, ant_value_t obj) {
   for (ant_offset_t i = 0; i < len; i++) {
     ant_value_t ki = arr_get(js, result, i);
     if (vtype(ki) != kTypeString && vtype(ki) != kTypeSymbol) {
-      GC_ROOT_RESTORE(js, root_mark);
       return js_mkerr_typed(js, JS_ERR_TYPE, "ownKeys trap result must contain only strings or symbols");
     }
     for (ant_offset_t j = 0; j < i; j++) {
@@ -283,7 +259,6 @@ ant_value_t proxy_own_keys_raw(ant_t *js, ant_value_t obj) {
       if (vtype(ki) != vtype(kj)) continue;
       if (vtype(ki) == kTypeSymbol) {
         if (vdata(ki) == vdata(kj)) {
-          GC_ROOT_RESTORE(js, root_mark);
           return js_mkerr_typed(js, JS_ERR_TYPE, "ownKeys trap result must not contain duplicate entries");
         }
         continue;
@@ -296,24 +271,17 @@ ant_value_t proxy_own_keys_raw(ant_t *js, ant_value_t obj) {
       ant_offset_t kj_off = vstr(js, kj, &kj_len);
       
       if (ki_len == kj_len && memcmp((const void *)(uintptr_t)ki_off, (const void *)(uintptr_t)kj_off, ki_len) == 0) {
-        GC_ROOT_RESTORE(js, root_mark);
         return js_mkerr_typed(js, JS_ERR_TYPE, "ownKeys trap result must not contain duplicate entries");
       }
     }
   }
 
   ant_value_t extensible = proxy_target_extensible(js, data->target);
-  if (is_err(extensible)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return extensible;
-  }
+  if (is_err(extensible)) return extensible;
   ant_value_t target_keys = proxy_target_own_keys(js, data->target);
   GC_ROOT_PIN(js, target_keys);
   
-  if (is_err(target_keys)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return target_keys;
-  }
+  if (is_err(target_keys)) return target_keys;
 
   ant_offset_t target_len = get_array_length(js, target_keys);
   bool target_extensible = extensible == Ant_Value_True;
@@ -322,12 +290,10 @@ ant_value_t proxy_own_keys_raw(ant_t *js, ant_value_t obj) {
     ant_value_t target_key = arr_get(js, target_keys, i);
     
     if (proxy_target_key_is_nonconfigurable(js, data->target, target_key) && !proxy_keys_include(js, result, target_key)) {
-      GC_ROOT_RESTORE(js, root_mark);
       return proxy_trap_error(js, "ownKeys", "trap result did not include non-configurable key");
     }
     
     if (!target_extensible && !proxy_keys_include(js, result, target_key)) {
-      GC_ROOT_RESTORE(js, root_mark);
       return proxy_trap_error(js, "ownKeys", "trap result did not include all target keys");
     }
   }
@@ -335,13 +301,11 @@ ant_value_t proxy_own_keys_raw(ant_t *js, ant_value_t obj) {
   if (!target_extensible) for (ant_offset_t i = 0; i < len; i++) {
     ant_value_t result_key = arr_get(js, result, i);
     if (!proxy_keys_include(js, target_keys, result_key)) {
-      GC_ROOT_RESTORE(js, root_mark);
       return proxy_trap_error(js, "ownKeys", "trap result included extra key for non-extensible target");
     }
   }
 
   keys = result;
-  GC_ROOT_RESTORE(js, root_mark);
   
   return keys;
 }
@@ -398,7 +362,7 @@ ant_value_t proxy_own_keys_filtered(ant_t *js, ant_value_t obj, bool include_sym
   ant_value_t keys = proxy_own_keys_raw(js, obj);
   if (is_err(keys) || (include_symbols && !enumerable_only)) return keys;
   
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, obj);
   GC_ROOT_PIN(js, keys);
   
@@ -415,7 +379,6 @@ ant_value_t proxy_own_keys_filtered(ant_t *js, ant_value_t obj, bool include_sym
     if (js_truthy(js, enumerable)) js_arr_push(js, out, key);
   }
   
-  GC_ROOT_RESTORE(js, root_mark);
   return out;
 }
 
@@ -427,26 +390,19 @@ ant_value_t proxy_not_prevented_error(ant_t *js, ant_value_t proxy, const char *
 
 ant_value_t proxy_set_integrity_level(ant_t *js, ant_value_t obj, bool freeze) {
   if (sv_check_c_stack_overflow(js)) return Ant_Error_CreateStackOverflow(js);
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, obj);
 
   ant_value_t prevent_result = proxy_prevent_extensions(js, obj);
-  if (is_err(prevent_result)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return prevent_result;
-  }
+  if (is_err(prevent_result)) return prevent_result;
   
   if (!js_truthy(js, prevent_result)) {
-    GC_ROOT_RESTORE(js, root_mark);
     return proxy_not_prevented_error(js, obj, freeze ? "Cannot freeze" : "Cannot seal", "Proxy preventExtensions trap returned falsy");
   }
 
   ant_value_t keys = proxy_own_keys_raw(js, obj);
   GC_ROOT_PIN(js, keys);
-  if (is_err(keys)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return keys;
-  }
+  if (is_err(keys)) return keys;
 
   ant_offset_t len = get_array_length(js, keys);
   for (ant_offset_t i = 0; i < len; i++) {
@@ -461,7 +417,6 @@ ant_value_t proxy_set_integrity_level(ant_t *js, ant_value_t obj, bool freeze) {
       if (is_err(current) || vtype(current) == kTypeUndefined) {
         GC_ROOT_RESTORE(js, iter_mark);
         if (!is_err(current)) continue;
-        GC_ROOT_RESTORE(js, root_mark);
         return current;
       }
       data = !descriptor_has_own_key(js, current, "get", 3) && !descriptor_has_own_key(js, current, "set", 3);
@@ -475,38 +430,27 @@ ant_value_t proxy_set_integrity_level(ant_t *js, ant_value_t obj, bool freeze) {
     ant_value_t result = proxy_define_property_raw(js, obj, key, &desc, false);
     if (is_err(result) || !js_truthy(js, result)) {
       GC_ROOT_RESTORE(js, iter_mark);
-      GC_ROOT_RESTORE(js, root_mark);
       return is_err(result) ? result : js_mkerr_typed(js, JS_ERR_TYPE, "Proxy defineProperty trap returned falsy");
     }
     
     GC_ROOT_RESTORE(js, iter_mark);
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return obj;
 }
 
 ant_value_t proxy_test_integrity_level(ant_t *js, ant_value_t obj, bool frozen) {
   if (sv_check_c_stack_overflow(js)) return Ant_Error_CreateStackOverflow(js);
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, obj);
 
   ant_value_t extensible = proxy_is_extensible(js, obj);
-  if (is_err(extensible)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return extensible;
-  }
-  if (js_truthy(js, extensible)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return Ant_Value_False;
-  }
+  if (is_err(extensible)) return extensible;
+  if (js_truthy(js, extensible)) return Ant_Value_False;
 
   ant_value_t keys = proxy_own_keys_raw(js, obj);
   GC_ROOT_PIN(js, keys);
-  if (is_err(keys)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return keys;
-  }
+  if (is_err(keys)) return keys;
 
   ant_offset_t len = get_array_length(js, keys);
   for (ant_offset_t i = 0; i < len; i++) {
@@ -518,21 +462,18 @@ ant_value_t proxy_test_integrity_level(ant_t *js, ant_value_t obj, bool frozen) 
     GC_ROOT_PIN(js, desc);
     if (is_err(desc)) {
       GC_ROOT_RESTORE(js, iter_mark);
-      GC_ROOT_RESTORE(js, root_mark);
       return desc;
     }
     if (vtype(desc) == kTypeUndefined ||
         descriptor_bool_value(js, desc, "configurable", 12, false) ||
         (frozen && descriptor_bool_value(js, desc, "writable", 8, false))) {
       GC_ROOT_RESTORE(js, iter_mark);
-      GC_ROOT_RESTORE(js, root_mark);
       return Ant_Value_False;
     }
 
     GC_ROOT_RESTORE(js, iter_mark);
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return Ant_Value_True;
 }
 
@@ -540,22 +481,20 @@ static ant_value_t proxy_enum_host_pairs(ant_t *js, ant_proxy_state_t *data, enu
   ant_value_t pairs = proxy_host_pairs(js, data, false);
   if (is_err(pairs)) return pairs;
   
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, pairs);
   ant_value_t out = Ant_Array_Create(js);
   GC_ROOT_PIN(js, out);
   
   ant_offset_t len = get_array_length(js, pairs);
   for (ant_offset_t i = 0; i + 1 < len; i += 2) {
-    GC_ROOT_SAVE(item_mark, js);
+    GC_ROOT_SCOPE(item_mark, js);
     ant_value_t value = arr_get(js, pairs, i + 1);
     ant_value_t item = mode == OBJ_ENUM_VALUES ? value : map_to_entry(js, arr_get(js, pairs, i), value);
     GC_ROOT_PIN(js, item);
     js_arr_push(js, out, item);
-    GC_ROOT_RESTORE(js, item_mark);
   }
   
-  GC_ROOT_RESTORE(js, root_mark);
   return out;
 }
 
@@ -566,7 +505,7 @@ ant_value_t proxy_enum(ant_t *js, ant_value_t obj, enum obj_enum_mode mode) {
   ant_proxy_state_t *host_data = get_proxy_data(obj);
   if (host_data && host_data->host && host_data->host->flat_entries) return proxy_enum_host_pairs(js, host_data, mode);
   
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, obj);
 
   ant_value_t keys = proxy_own_keys_raw(js, obj);
@@ -577,7 +516,7 @@ ant_value_t proxy_enum(ant_t *js, ant_value_t obj, enum obj_enum_mode mode) {
 
   ant_offset_t key_count = is_err(keys) ? 0 : get_array_length(js, keys);
   for (ant_offset_t i = 0; i < key_count && !is_err(out); i++) {
-    GC_ROOT_SAVE(iter_mark, js);
+    GC_ROOT_SCOPE(iter_mark, js);
     
     ant_value_t key = arr_get(js, keys, i);
     GC_ROOT_PIN(js, key);
@@ -596,10 +535,8 @@ ant_value_t proxy_enum(ant_t *js, ant_value_t obj, enum obj_enum_mode mode) {
       else js_arr_push(js, out, item);
     }
     
-    GC_ROOT_RESTORE(js, iter_mark);
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return out;
 }
 
@@ -874,7 +811,7 @@ static inline ant_value_t proxy_target_extensible(ant_t *js, ant_value_t target)
 typedef enum { PROXY_CHECK_GET, PROXY_CHECK_SET, PROXY_CHECK_HAS, PROXY_CHECK_DELETE } proxy_check_t;
 
 static ant_value_t proxy_check_proxied(ant_t *js, ant_value_t target, proxy_key_t key, proxy_check_t check, ant_value_t value) {
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, target);
   GC_ROOT_PIN(js, value);
   ant_value_t key_val = key.is_sym ? key.sym_val : js_mkstr(js, key.str, key.len);
@@ -904,7 +841,6 @@ static ant_value_t proxy_check_proxied(ant_t *js, ant_value_t target, proxy_key_
     else if (extensible != Ant_Value_True) result = proxy_trap_error(js, trap, "trap result is incompatible with a property of a non-extensible target");
   }
 
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
@@ -1008,39 +944,33 @@ __attribute__((noinline, cold)) ant_value_t proxy_receiver_set_error(
   ant_value_t key = js_mkstr(js, key_bytes, key_len);
   if (is_err(key)) return key;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, key);
-  ant_value_t result = Ant_Value_False;
 
   ant_value_t cur = data->target;
   for (int depth = 0; depth < MAX_PROTO_CHAIN_DEPTH && is_object_type(cur) && !is_proxy(js_as_obj(cur)); depth++) {
     ant_value_t desc = js_get_own_property_descriptor(js, cur, key);
-    if (is_err(desc)) { result = desc; goto done; }
+    if (is_err(desc)) return desc;
     if (is_object_type(desc)) {
       ant_value_t error = proxy_receiver_desc_error(js, cur, receiver, key, desc);
-      if (vtype(error) != kTypeUndefined) { result = error; goto done; }
+      if (vtype(error) != kTypeUndefined) return error;
       break;
     }
     cur = js_get_proto(js, cur);
   }
 
-  if (!is_object_type(receiver)) { result = Ant_Error_CreatePropertyOnPrimitive(js, receiver, key); goto done; }
-  if (is_proxy(js_as_obj(receiver))) goto done;
+  if (!is_object_type(receiver)) return Ant_Error_CreatePropertyOnPrimitive(js, receiver, key);
+  if (is_proxy(js_as_obj(receiver))) return Ant_Value_False;
 
   ant_value_t own = js_get_own_property_descriptor(js, receiver, key);
-  if (is_err(own)) { result = own; goto done; }
+  if (is_err(own)) return own;
   if (is_object_type(own)) {
     ant_value_t error = proxy_receiver_desc_error(js, receiver, receiver, key, own);
-    if (vtype(error) != kTypeUndefined) result = error;
-    goto done;
+    return vtype(error) != kTypeUndefined ? error : Ant_Value_False;
   }
 
   ant_value_t refused = check_object_extensibility(js, receiver, key_bytes, key_len);
-  if (is_err(refused)) result = refused;
-
-done:
-  GC_ROOT_RESTORE(js, root_mark);
-  return result;
+  return is_err(refused) ? refused : Ant_Value_False;
 }
 
 static inline bool proxy_target_refuses_add(ant_value_t target) {
@@ -1085,13 +1015,12 @@ static ant_value_t proxy_set_own_writable(
   ant_value_t existing = proxy_get_own_property_descriptor(js, proxy, key_str);
   if (is_err(existing)) return existing;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, existing);
   ant_value_t result;
   bool fresh = vtype(existing) == kTypeUndefined;
 
   if (!fresh && (descriptor_has_own_key(js, existing, "get", 3) || descriptor_has_own_key(js, existing, "set", 3) || !descriptor_bool_value(js, existing, "writable", 8, false))) {
-    GC_ROOT_RESTORE(js, mark);
     return Ant_Value_False;
   }
 
@@ -1117,7 +1046,6 @@ static ant_value_t proxy_set_own_writable(
       : proxy_define_trapped(js, data, target, key_str, update, trap);
   }
 
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
@@ -1187,7 +1115,7 @@ ant_value_t proxy_set_with_receiver_reason(
       return proxy_check_set(js, target, proxy_key_str(key, key_len), value);
   }
   
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, proxy);
   GC_ROOT_PIN(js, receiver);
   GC_ROOT_PIN(js, value);
@@ -1195,16 +1123,12 @@ ant_value_t proxy_set_with_receiver_reason(
   ant_value_t key_str = js_mkstr(js, key, key_len);
   GC_ROOT_PIN(js, key_str);
   
-  if (is_err(key_str)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return key_str;
-  }
+  if (is_err(key_str)) return key_str;
 
   ant_value_t result = own && proxy_target_plain_writable(js, target, key, key_len)
     ? proxy_set_own_writable(js, proxy, data, target, key_str, value)
     : js_set_with_receiver(js, target, key_str, value, receiver);
   if (result == Ant_Value_False && trapless && !own) *trapless = true;
-  GC_ROOT_RESTORE(js, root_mark);
   return result;
 }
 
@@ -1801,7 +1725,7 @@ ant_value_t proxy_define_property_raw(ant_t *js, ant_value_t proxy, ant_value_t 
     }
   }
   
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, trap);
   ant_value_t descriptor = define_desc_object(js, raw);
   GC_ROOT_PIN(js, descriptor);
@@ -1810,7 +1734,6 @@ ant_value_t proxy_define_property_raw(ant_t *js, ant_value_t proxy, ant_value_t 
     : vtype(trap) != kTypeUndefined ? proxy_define_trapped(js, data, data->target, key_val, descriptor, trap)
     : proxy_define_property_impl(js, proxy, key_val, descriptor, reflect);
   
-  GC_ROOT_RESTORE(js, root_mark);
   return result;
 }
 
@@ -1957,7 +1880,7 @@ ant_value_t js_mkproxy(ant_t *js, ant_value_t target, ant_value_t handler) {
 ant_value_t js_mkproxy_host(ant_t *js, ant_value_t target, const ant_host_proxy_ops_t *ops) {
   Ant_Assert(ops && ops->name && ops->get && ops->set && ops->del && ops->keys, "host proxies need every hook");
   
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, target);
   
   ant_value_t handler = mkobj(js, 0);
@@ -1966,7 +1889,6 @@ ant_value_t js_mkproxy_host(ant_t *js, ant_value_t target, const ant_host_proxy_
   ant_value_t proxy = mkproxy(js, target, target, handler);
   if (!is_err(proxy)) get_proxy_data(proxy)->host = ops;
   
-  GC_ROOT_RESTORE(js, root_mark);
   return proxy;
 }
 

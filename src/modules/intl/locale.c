@@ -63,7 +63,7 @@ static ant_value_t locale_constructor(ant_params_t) {
   if (vtype(input) != kTypeString && !is_object_type(input))
     return js_mkerr_typed(js, JS_ERR_TYPE, "First argument to Intl.Locale constructor can't be empty or missing");
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, obj);
   ant_value_t other = intl_state(input, BRAND_INTL_LOCALE);
   ant_value_t tag = is_object_type(other) ? js_get(js, other, "locale") : intl_to_string(js, input);
@@ -155,13 +155,9 @@ static ant_value_t locale_constructor(ant_params_t) {
   }
   if (!is_err(tag)) tag = locale_apply(js, tag, options, "numberingSystem", ANT_INTL_LOCALE_NUMBERING_SYSTEM, false);
 
-  if (is_err(tag)) {
-    GC_ROOT_RESTORE(js, mark);
-    return tag;
-  }
+  if (is_err(tag)) return tag;
 
   js_set(js, intl_state(obj, BRAND_INTL_LOCALE), "locale", tag);
-  GC_ROOT_RESTORE(js, mark);
   return obj;
 }
 
@@ -206,11 +202,10 @@ static ant_value_t locale_expand(ant_t *js, ant_value_t self, bool minimize, con
   ant_value_t expanded = intl_out_take(js, ant_intl_locale_maximize(text, len, minimize));
   if (vtype(expanded) != kTypeString) expanded = tag;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, expanded);
   ant_value_t obj = intl_new_object(js, js->builtins.intl_locale_proto, Ant_Value_Undefined, BRAND_INTL_LOCALE);
   if (!is_err(obj)) js_set(js, intl_state(obj, BRAND_INTL_LOCALE), "locale", expanded);
-  GC_ROOT_RESTORE(js, mark);
   return obj;
 }
 
@@ -226,12 +221,11 @@ static ant_value_t locale_list(ant_t *js, ant_value_t self, uint8_t field, const
   ant_value_t value = locale_field(js, self, field, method);
   if (is_err(value)) return value;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t list = Ant_Array_Create(js);
   GC_ROOT_PIN(js, list);
   if (vtype(value) == kTypeString) js_arr_push(js, list, value);
   else for (const char *item = fallback; *item; item += strlen(item) + 1) js_arr_push(js, list, intl_str(js, item));
-  GC_ROOT_RESTORE(js, mark);
   return list;
 }
 
@@ -268,11 +262,10 @@ static ant_value_t locale_get_time_zones(ant_params_t) {
 
   size_t len = 0;
   const char *text = js_getstr(js, region, &len);
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t zones = Ant_Array_Create(js);
   GC_ROOT_PIN(js, zones);
   intl_push_lines(js, zones, ant_intl_region_time_zones(text, len));
-  GC_ROOT_RESTORE(js, mark);
   return zones;
 }
 
@@ -297,7 +290,7 @@ static ant_value_t locale_get_week_info(ant_params_t) {
   uint8_t weekend_mask = 0;
   uint8_t first = ant_intl_locale_week(text, len, &weekend_mask);
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t info = Ant_Object_Create(js);
   GC_ROOT_PIN(js, info);
   ant_value_t weekend = Ant_Array_Create(js);
@@ -306,7 +299,6 @@ static ant_value_t locale_get_week_info(ant_params_t) {
     if (weekend_mask & (1 << (day - 1))) js_arr_push(js, weekend, Ant_Value_FromNumber(day));
   js_set(js, info, "firstDay", Ant_Value_FromNumber(first));
   js_set(js, info, "weekend", weekend);
-  GC_ROOT_RESTORE(js, mark);
   return info;
 }
 

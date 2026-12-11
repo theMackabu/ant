@@ -675,11 +675,10 @@ ant_value_t opt_rt_leave_frame(ant_value_t result, sv_vm_t *vm, opt_entry_t *ent
   ant_t *js = vm->js;
   if (vm->open_upvalues) sv_close_upvalues_from_slot(vm, frame->bp);
   if (vtype(frame->arguments_obj) != kTypeUndefined) {
-    GC_ROOT_SAVE(mark, js);
+    GC_ROOT_SCOPE(mark, js);
     GC_ROOT_PIN(js, result);
     js_arguments_detach(js, frame->arguments_obj);
     frame->arguments_obj = Ant_Value_Undefined;
-    GC_ROOT_RESTORE(js, mark);
   }
   if (entry->owns_frame) {
     vm->sp = frame->prev_sp;

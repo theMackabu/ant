@@ -1,4 +1,5 @@
 #include "shared/backend.h" // IWYU pragma: keep
+#include <stddefer.h>
 
 #if defined(__aarch64__)
 
@@ -134,95 +135,96 @@ int ant_fdt_prop_reg64(ant_fdt_t *fdt, const char *name, const uint64_t *cells, 
 int ant_hvf_build_dtb(ant_hvf_vm_t *vm, int gic_version) {
   ant_fdt_t fdt;
   int rc = ant_fdt_init(&fdt);
-  if (rc != 0) goto out;
+  defer ant_fdt_free(&fdt);
+  if (rc != 0) return rc;
 
   rc = ant_fdt_begin(&fdt, "");
-  if (rc != 0) goto out;
-  if ((rc = ant_fdt_prop_string(&fdt, "compatible", "linux,dummy-virt")) != 0) goto out;
-  if ((rc = ant_fdt_prop_u32(&fdt, "#address-cells", 2)) != 0) goto out;
-  if ((rc = ant_fdt_prop_u32(&fdt, "#size-cells", 2)) != 0) goto out;
-  if ((rc = ant_fdt_prop_u32(&fdt, "interrupt-parent", 1)) != 0) goto out;
+  if (rc != 0) return rc;
+  if ((rc = ant_fdt_prop_string(&fdt, "compatible", "linux,dummy-virt")) != 0) return rc;
+  if ((rc = ant_fdt_prop_u32(&fdt, "#address-cells", 2)) != 0) return rc;
+  if ((rc = ant_fdt_prop_u32(&fdt, "#size-cells", 2)) != 0) return rc;
+  if ((rc = ant_fdt_prop_u32(&fdt, "interrupt-parent", 1)) != 0) return rc;
 
-  if ((rc = ant_fdt_begin(&fdt, "cpus")) != 0) goto out;
-  if ((rc = ant_fdt_prop_u32(&fdt, "#address-cells", 2)) != 0) goto out;
-  if ((rc = ant_fdt_prop_u32(&fdt, "#size-cells", 0)) != 0) goto out;
-  if ((rc = ant_fdt_begin(&fdt, "cpu@0")) != 0) goto out;
-  if ((rc = ant_fdt_prop_string(&fdt, "device_type", "cpu")) != 0) goto out;
-  if ((rc = ant_fdt_prop_string(&fdt, "compatible", "arm,arm-v8")) != 0) goto out;
+  if ((rc = ant_fdt_begin(&fdt, "cpus")) != 0) return rc;
+  if ((rc = ant_fdt_prop_u32(&fdt, "#address-cells", 2)) != 0) return rc;
+  if ((rc = ant_fdt_prop_u32(&fdt, "#size-cells", 0)) != 0) return rc;
+  if ((rc = ant_fdt_begin(&fdt, "cpu@0")) != 0) return rc;
+  if ((rc = ant_fdt_prop_string(&fdt, "device_type", "cpu")) != 0) return rc;
+  if ((rc = ant_fdt_prop_string(&fdt, "compatible", "arm,arm-v8")) != 0) return rc;
   uint64_t cpu_reg[] = { 0 };
-  if ((rc = ant_fdt_prop_reg64(&fdt, "reg", cpu_reg, 1)) != 0) goto out;
-  if ((rc = ant_fdt_end(&fdt)) != 0) goto out;
-  if ((rc = ant_fdt_end(&fdt)) != 0) goto out;
+  if ((rc = ant_fdt_prop_reg64(&fdt, "reg", cpu_reg, 1)) != 0) return rc;
+  if ((rc = ant_fdt_end(&fdt)) != 0) return rc;
+  if ((rc = ant_fdt_end(&fdt)) != 0) return rc;
 
-  if ((rc = ant_fdt_begin(&fdt, "timer")) != 0) goto out;
-  if ((rc = ant_fdt_prop_string(&fdt, "compatible", "arm,armv8-timer")) != 0) goto out;
-  if ((rc = ant_fdt_prop_null(&fdt, "always-on")) != 0) goto out;
-  if (vm->cntfrq == 0 || vm->cntfrq > UINT32_MAX) { rc = -EINVAL; goto out; }
-  if ((rc = ant_fdt_prop_u32(&fdt, "clock-frequency", (uint32_t)vm->cntfrq)) != 0) goto out;
-  if ((rc = ant_fdt_prop_u32(&fdt, "timebase-frequency", (uint32_t)vm->cntfrq)) != 0) goto out;
+  if ((rc = ant_fdt_begin(&fdt, "timer")) != 0) return rc;
+  if ((rc = ant_fdt_prop_string(&fdt, "compatible", "arm,armv8-timer")) != 0) return rc;
+  if ((rc = ant_fdt_prop_null(&fdt, "always-on")) != 0) return rc;
+  if (vm->cntfrq == 0 || vm->cntfrq > UINT32_MAX) return -EINVAL;
+  if ((rc = ant_fdt_prop_u32(&fdt, "clock-frequency", (uint32_t)vm->cntfrq)) != 0) return rc;
+  if ((rc = ant_fdt_prop_u32(&fdt, "timebase-frequency", (uint32_t)vm->cntfrq)) != 0) return rc;
   uint32_t timer_irq[] = {
     1, 13, 4,
     1, 14, 4,
     1, 11, 4,
     1, 10, 4,
   };
-  if ((rc = ant_fdt_prop_cells(&fdt, "interrupts", timer_irq, sizeof(timer_irq) / sizeof(timer_irq[0]))) != 0) goto out;
-  if ((rc = ant_fdt_end(&fdt)) != 0) goto out;
+  if ((rc = ant_fdt_prop_cells(&fdt, "interrupts", timer_irq, sizeof(timer_irq) / sizeof(timer_irq[0]))) != 0) return rc;
+  if ((rc = ant_fdt_end(&fdt)) != 0) return rc;
 
-  if ((rc = ant_fdt_begin(&fdt, "memory@40000000")) != 0) goto out;
-  if ((rc = ant_fdt_prop_string(&fdt, "device_type", "memory")) != 0) goto out;
+  if ((rc = ant_fdt_begin(&fdt, "memory@40000000")) != 0) return rc;
+  if ((rc = ant_fdt_prop_string(&fdt, "device_type", "memory")) != 0) return rc;
   uint64_t mem_reg[] = { ANT_HVF_GUEST_BASE, vm->mem_size };
-  if ((rc = ant_fdt_prop_reg64(&fdt, "reg", mem_reg, 2)) != 0) goto out;
-  if ((rc = ant_fdt_end(&fdt)) != 0) goto out;
+  if ((rc = ant_fdt_prop_reg64(&fdt, "reg", mem_reg, 2)) != 0) return rc;
+  if ((rc = ant_fdt_end(&fdt)) != 0) return rc;
 
-  if ((rc = ant_fdt_begin(&fdt, "chosen")) != 0) goto out;
-  if ((rc = ant_fdt_prop_string(&fdt, "bootargs", "")) != 0) goto out;
-  if ((rc = ant_fdt_prop_string(&fdt, "stdout-path", "/uart@9000000")) != 0) goto out;
-  if ((rc = ant_fdt_end(&fdt)) != 0) goto out;
+  if ((rc = ant_fdt_begin(&fdt, "chosen")) != 0) return rc;
+  if ((rc = ant_fdt_prop_string(&fdt, "bootargs", "")) != 0) return rc;
+  if ((rc = ant_fdt_prop_string(&fdt, "stdout-path", "/uart@9000000")) != 0) return rc;
+  if ((rc = ant_fdt_end(&fdt)) != 0) return rc;
 
-  if ((rc = ant_fdt_begin(&fdt, "intc")) != 0) goto out;
-  if ((rc = ant_fdt_prop_string(&fdt, "compatible", gic_version == 2 ? "arm,cortex-a15-gic" : "arm,gic-v3")) != 0) goto out;
-  if ((rc = ant_fdt_prop_null(&fdt, "interrupt-controller")) != 0) goto out;
-  if ((rc = ant_fdt_prop_u32(&fdt, "#interrupt-cells", 3)) != 0) goto out;
-  if ((rc = ant_fdt_prop_u32(&fdt, "phandle", 1)) != 0) goto out;
+  if ((rc = ant_fdt_begin(&fdt, "intc")) != 0) return rc;
+  if ((rc = ant_fdt_prop_string(&fdt, "compatible", gic_version == 2 ? "arm,cortex-a15-gic" : "arm,gic-v3")) != 0) return rc;
+  if ((rc = ant_fdt_prop_null(&fdt, "interrupt-controller")) != 0) return rc;
+  if ((rc = ant_fdt_prop_u32(&fdt, "#interrupt-cells", 3)) != 0) return rc;
+  if ((rc = ant_fdt_prop_u32(&fdt, "phandle", 1)) != 0) return rc;
   uint64_t gic_reg[] = {
     ANT_HVF_GIC_DIST_BASE, gic_version == 2 ? ANT_HVF_GIC_V2_DIST_SIZE : ANT_HVF_GIC_DIST_SIZE,
     gic_version == 2 ? ANT_HVF_GIC_CPU_BASE : ANT_HVF_GIC_REDIST_BASE,
     gic_version == 2 ? ANT_HVF_GIC_CPU_SIZE : ANT_HVF_GIC_REDIST_SIZE,
   };
-  if ((rc = ant_fdt_prop_reg64(&fdt, "reg", gic_reg, 4)) != 0) goto out;
-  if ((rc = ant_fdt_end(&fdt)) != 0) goto out;
+  if ((rc = ant_fdt_prop_reg64(&fdt, "reg", gic_reg, 4)) != 0) return rc;
+  if ((rc = ant_fdt_end(&fdt)) != 0) return rc;
 
-  if ((rc = ant_fdt_begin(&fdt, "uart@9000000")) != 0) goto out;
-  if ((rc = ant_fdt_prop_string(&fdt, "compatible", "arm,pl011")) != 0) goto out;
+  if ((rc = ant_fdt_begin(&fdt, "uart@9000000")) != 0) return rc;
+  if ((rc = ant_fdt_prop_string(&fdt, "compatible", "arm,pl011")) != 0) return rc;
   uint64_t uart_reg[] = { ANT_HVF_UART_BASE, 0x1000 };
-  if ((rc = ant_fdt_prop_reg64(&fdt, "reg", uart_reg, 2)) != 0) goto out;
+  if ((rc = ant_fdt_prop_reg64(&fdt, "reg", uart_reg, 2)) != 0) return rc;
   uint32_t uart_irq[] = { 0, 1, 4 };
-  if ((rc = ant_fdt_prop_cells(&fdt, "interrupts", uart_irq, 3)) != 0) goto out;
-  if ((rc = ant_fdt_end(&fdt)) != 0) goto out;
+  if ((rc = ant_fdt_prop_cells(&fdt, "interrupts", uart_irq, 3)) != 0) return rc;
+  if ((rc = ant_fdt_end(&fdt)) != 0) return rc;
 
-  if ((rc = ant_fdt_begin(&fdt, "pcie@3f000000")) != 0) goto out;
-  if ((rc = ant_fdt_prop_string(&fdt, "compatible", "pci-host-ecam-generic")) != 0) goto out;
-  if ((rc = ant_fdt_prop_string(&fdt, "device_type", "pci")) != 0) goto out;
-  if ((rc = ant_fdt_prop_u32(&fdt, "#address-cells", 3)) != 0) goto out;
-  if ((rc = ant_fdt_prop_u32(&fdt, "#size-cells", 2)) != 0) goto out;
+  if ((rc = ant_fdt_begin(&fdt, "pcie@3f000000")) != 0) return rc;
+  if ((rc = ant_fdt_prop_string(&fdt, "compatible", "pci-host-ecam-generic")) != 0) return rc;
+  if ((rc = ant_fdt_prop_string(&fdt, "device_type", "pci")) != 0) return rc;
+  if ((rc = ant_fdt_prop_u32(&fdt, "#address-cells", 3)) != 0) return rc;
+  if ((rc = ant_fdt_prop_u32(&fdt, "#size-cells", 2)) != 0) return rc;
   uint64_t pcie_reg[] = { ANT_HVF_PCIE_ECAM_BASE, ANT_HVF_PCIE_ECAM_SIZE };
-  if ((rc = ant_fdt_prop_reg64(&fdt, "reg", pcie_reg, 2)) != 0) goto out;
+  if ((rc = ant_fdt_prop_reg64(&fdt, "reg", pcie_reg, 2)) != 0) return rc;
   uint32_t bus_range[] = { 0, 0 };
-  if ((rc = ant_fdt_prop_cells(&fdt, "bus-range", bus_range, 2)) != 0) goto out;
-  if ((rc = ant_fdt_end(&fdt)) != 0) goto out;
+  if ((rc = ant_fdt_prop_cells(&fdt, "bus-range", bus_range, 2)) != 0) return rc;
+  if ((rc = ant_fdt_end(&fdt)) != 0) return rc;
 
-  if ((rc = ant_fdt_end(&fdt)) != 0) goto out;
-  if ((rc = ant_fdt_u32(&fdt, FDT_END)) != 0) goto out;
+  if ((rc = ant_fdt_end(&fdt)) != 0) return rc;
+  if ((rc = ant_fdt_u32(&fdt, FDT_END)) != 0) return rc;
 
   size_t off_mem = sizeof(ant_fdt_header_t);
   size_t off_struct = ant_align4(off_mem + 16);
   size_t off_strings = off_struct + fdt.structure_len;
   size_t total = off_strings + fdt.strings_len;
-  if (total > ANT_HVF_DTB_MAX) { rc = -ENOSPC; goto out; }
+  if (total > ANT_HVF_DTB_MAX) return -ENOSPC;
 
   unsigned char *dtb = ant_hvf_guest_ptr(vm, ANT_HVF_DTB_BASE, ANT_HVF_DTB_MAX);
-  if (!dtb) { rc = -EINVAL; goto out; }
+  if (!dtb) return -EINVAL;
   memset(dtb, 0, ANT_HVF_DTB_MAX);
 
   ant_fdt_header_t hdr = {
@@ -240,10 +242,7 @@ int ant_hvf_build_dtb(ant_hvf_vm_t *vm, int gic_version) {
   memcpy(dtb, &hdr, sizeof(hdr));
   memcpy(dtb + off_struct, fdt.structure, fdt.structure_len);
   memcpy(dtb + off_strings, fdt.strings, fdt.strings_len);
-  rc = 0;
-out:
-  ant_fdt_free(&fdt);
-  return rc;
+  return 0;
 }
 
 bool ant_hvf_gic_msi_read(ant_hvf_vm_t *vm, uint64_t addr, unsigned size, uint64_t *value) {

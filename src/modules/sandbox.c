@@ -734,14 +734,13 @@ static ant_value_t sandbox_ctor(ant_params_t) {
 }
 
 static ant_value_t sandbox_rejected(ant_t *js, ant_value_t error) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   if (is_err(error)) error = js_take_thrown(js, error);
 
   GC_ROOT_PIN(js, error);
   ant_value_t promise = js_mkpromise(js);
 
   if (!is_err(promise)) js_reject_promise(js, promise, error);
-  GC_ROOT_RESTORE(js, root_mark);
 
   return promise;
 }
@@ -852,12 +851,11 @@ static ant_value_t sandbox_vm_result_error(ant_t *js, const ant_sandbox_vm_resul
   }
 
   ant_value_t err = Ant_Error_Create(js, JS_ERR_TYPE | JS_ERR_NO_STACK, message);
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, err);
   
   js_set(js, err, "name", js_mkstr(js, name, strlen(name)));
   js_set(js, err, "code", Ant_Value_FromNumber((double)result->code));
-  GC_ROOT_RESTORE(js, root_mark);
   
   return err;
 }
@@ -924,7 +922,7 @@ static ant_value_t sandbox_execute_request(
   sandbox_fill_result_from_rc(&vm_result, rc);
   free(request);
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   if (capture.has_result) GC_ROOT_PIN(js, capture.result);
   if (capture.has_error) GC_ROOT_PIN(js, capture.error);
 
@@ -941,7 +939,6 @@ static ant_value_t sandbox_execute_request(
     js_resolve_promise(js, promise, capture.has_result ? capture.result : Ant_Value_Undefined);
   else js_resolve_promise(js, promise, Ant_Value_FromNumber(0));
     
-  GC_ROOT_RESTORE(js, root_mark);
   return promise;
 }
 

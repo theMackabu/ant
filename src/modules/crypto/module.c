@@ -118,7 +118,7 @@ static ant_value_t supported_names(ant_t *js, const char *const *names, size_t c
   ant_value_t result = Ant_Array_Create(js);
   if (is_err(result)) return result;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, result);
 
   for (size_t i = 0; i < count; i++) {
@@ -133,7 +133,6 @@ static ant_value_t supported_names(ant_t *js, const char *const *names, size_t c
     js_arr_push(js, result, name);
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return result;
 }
 

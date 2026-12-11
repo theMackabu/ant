@@ -700,10 +700,9 @@ static inline void gc_scan_closure(ant_t *js, sv_closure_t *c) {
 
 void gc_mark_closure(ant_t *js, sv_closure_t *c) {
   if (!c) return;
-  
   if (c->gc_epoch == js->gc.epoch) return;
   c->gc_epoch = js->gc.epoch;
-  if (__builtin_expect((uintptr_t)__builtin_frame_address(0) < (uintptr_t)js->cstk.floor, 0) && gc_closure_defer(js, c)) return;
+  if (__builtin_expect(ant_stack_address() < (uintptr_t)js->cstk.floor, 0) && gc_closure_defer(js, c)) return;
   gc_scan_closure(js, c);
 }
 
@@ -1342,7 +1341,7 @@ static constexpr size_t GC_STACK_SCRUB_MARGIN = 512;
 
 __attribute__((noinline))
 void gc_scrub_stack_to(uintptr_t low) {
-  uintptr_t here = (uintptr_t)__builtin_frame_address(0);
+  uintptr_t here = ant_stack_address();
   size_t bytes = (here > low ? here - low : 0) + GC_STACK_SCRUB_MARGIN;
   uint8_t *words = __builtin_alloca(bytes);
   memset(words, 0, bytes);

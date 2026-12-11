@@ -82,18 +82,18 @@ ant_value_t esm_require_cache_lookup(ant_t *js, const char *key, size_t len) {
 }
 
 ant_value_t esm_require_cache_store(ant_t *js, const char *key, ant_value_t module) {
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, module);
   
   ant_value_t cache = esm_require_cache(js);
   GC_ROOT_PIN(js, cache);
   
   ant_value_t result = cache;
-  if (is_err(cache)) goto done;
+  if (is_err(cache)) return result;
   
   if (!is_object_type(cache)) {
     result = js_mkerr_typed(js, JS_ERR_TYPE, "Cannot write to require cache");
-    goto done;
+    return result;
   }
 
   ant_value_t object = js_as_obj(cache);
@@ -115,14 +115,12 @@ ant_value_t esm_require_cache_store(ant_t *js, const char *key, ant_value_t modu
     
     if (!writable) {
       result = js_mkerr_typed(js, JS_ERR_TYPE, "Cannot write require cache entry '%s'", key);
-      goto done;
+      return result;
     }
   }
   
   result = js_setprop(js, cache, js_mkstr(js, key, strlen(key)), module);
   if (Ant_Exception_Pending(js)) result = Ant_Exception_Current(js);
-done:
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
@@ -137,7 +135,7 @@ ant_value_t esm_init_cjs_module(ant_t *js, ant_value_t obj, const char *id, ant_
   char *directory = esm_path_dirname(id);
   if (!directory) return js_mkerr(js, "Cannot allocate module directory");
   
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, obj);
   GC_ROOT_PIN(js, parent);
   
@@ -155,13 +153,12 @@ ant_value_t esm_init_cjs_module(ant_t *js, ant_value_t obj, const char *id, ant_
   js_set(js, obj, "parent", parent);
   
   esm_cjs_update_children(js, parent, obj, false);
-  GC_ROOT_RESTORE(js, mark);
   
   return obj;
 }
 
 ant_value_t esm_create_cjs_module(ant_t *js, const char *filename, ant_value_t parent) {
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, parent);
   
   ant_value_t proto = js->modules.sealed ? js->sym.object_proto : js_get(js, module_library(js), "prototype");
@@ -182,13 +179,12 @@ ant_value_t esm_create_cjs_module(ant_t *js, const char *filename, ant_value_t p
   }
   
   if (is_err(result)) esm_cjs_update_children(js, parent, obj, true);
-  GC_ROOT_RESTORE(js, mark);
   
   return result;
 }
 
 ant_value_t esm_require_namespace(ant_t *js, ant_value_t exports) {
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, exports);
   ant_value_t ns = Ant_Object_CreateBare(js);
   
@@ -196,7 +192,6 @@ ant_value_t esm_require_namespace(ant_t *js, ant_value_t exports) {
   js_set_slot_wb(js, ns, SLOT_DEFAULT, exports);
   
   js_set(js, ns, "default", exports);
-  GC_ROOT_RESTORE(js, mark);
   
   return ns;
 }
@@ -291,7 +286,7 @@ static ant_value_t Require_Load(ant_t *js, ant_value_t parent, ant_value_t speci
   ant_value_t filename = js_get(js, parent, "filename");
   const char *base = vtype(filename) == kTypeString ? js_getstr(js, filename, NULL) : NULL;
   
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t previous = js->modules.cjs.parent;
   GC_ROOT_PIN(js, previous);
   
@@ -302,7 +297,6 @@ static ant_value_t Require_Load(ant_t *js, ant_value_t parent, ant_value_t speci
   ant_value_t ns = esm_require_cstr(js, spec, spec_len, base, flags);
   
   js->modules.cjs.parent = previous;
-  GC_ROOT_RESTORE(js, mark);
   
   return esm_require_unwrap(js, ns);
 }
@@ -392,7 +386,7 @@ static ant_value_t esm_cjs_require_resolve(ant_params_t) {
 static ant_value_t CreateRequire(ant_t *js, ant_value_t module, bool builtin) {
   if (is_err(module)) return module;
   
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, module);
   ant_value_t require = js_heavy_mkfun(js, builtin ? esm_cjs_require_builtin_module : esm_cjs_require_module, module);
   
@@ -404,7 +398,6 @@ static ant_value_t CreateRequire(ant_t *js, ant_value_t module, bool builtin) {
   js_set(js, require, "resolve", resolve);
   js_set(js, require, "cache", esm_require_cache(js));
   js_set(js, require, "main", js->modules.cjs.main);
-  GC_ROOT_RESTORE(js, mark);
   
   return require;
 }

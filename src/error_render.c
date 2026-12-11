@@ -167,7 +167,7 @@ size_t error_render_value(errbuf_t *eb, ant_t *js, size_t used, ant_value_t valu
       : errbuf_appendf(eb, used, ERR_NAME_ONLY, 5, "Error");
   }
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t name, message;
   
   if (is_err(js_error_header_parts(js, value, &name, &message))) {
@@ -190,7 +190,6 @@ size_t error_render_value(errbuf_t *eb, ant_t *js, size_t used, ant_value_t valu
   else if (name_len) used = errbuf_appendf(eb, used, ERR_NAME_ONLY, (int)name_len, name_text);
   else used = errbuf_appendf(eb, used, "\x1b[1m%.*s\x1b[0m", (int)msg_len, msg_text);
 
-  GC_ROOT_RESTORE(js, root_mark);
   return used;
 }
 

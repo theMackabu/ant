@@ -5,8 +5,16 @@
 static constexpr uint64_t OPT_HASH_SEED = UINT64_C(0x517cc1b727220a95);
 static constexpr uint32_t OPT_MAP_MAX_KEY_WORDS = 5;
 
+static inline uint64_t opt_hash_rotl(uint64_t value, unsigned count) {
+#if defined(__has_builtin) && __has_builtin(__builtin_stdc_rotate_left)
+  return __builtin_stdc_rotate_left(value, count);
+#else
+  return (value << count) | (value >> (64 - count));
+#endif
+}
+
 static inline uint64_t opt_hash_add(uint64_t hash, uint64_t word) {
-  return (((hash << 5) | (hash >> 59)) ^ word) * OPT_HASH_SEED;
+  return (opt_hash_rotl(hash, 5) ^ word) * OPT_HASH_SEED;
 }
 
 static inline uint64_t opt_hash_words(const uint64_t *words, uint32_t count) {

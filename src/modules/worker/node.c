@@ -24,11 +24,10 @@ static void node_worker_emit(ant_t *js, ant_worker_t *w, const char *event, ant_
 static void node_worker_on_message(ant_t *js, ant_value_t target, ant_value_t value, ant_value_t ports) {
   ant_worker_t *w = worker_data(target);
   if (!w) return;
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, value);
   worker_flush_online(js, w);
   node_worker_emit(js, w, vtype(ports) == kTypeNull ? "messageerror" : "message", &value, 1);
-  GC_ROOT_RESTORE(js, mark);
 }
 
 static void node_worker_online(ant_t *js, ant_worker_t *w) {

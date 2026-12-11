@@ -317,7 +317,7 @@ static ant_value_t guest_compile(ant_t *js, ant_realm_t *realm, const char *sour
 }
 
 static ant_value_t guest_run(ant_t *js, ant_realm_t *realm, ant_value_t compiled, uint32_t timeout_ms) {
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, compiled);
 
   ant_realm_t *prev = ant_realm_switch(js, realm);
@@ -328,7 +328,6 @@ static ant_value_t guest_run(ant_t *js, ant_realm_t *realm, ant_value_t compiled
   result = vm_interrupt_end(&interrupt, result);
   ant_realm_restore(js, prev);
 
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 

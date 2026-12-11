@@ -42,13 +42,12 @@ ant_value_t intl_out_take(ant_t *js, ant_intl_out_t *out) {
 }
 
 ant_value_t intl_make_part(ant_t *js, const char *type, ant_value_t value) {
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, value);
   ant_value_t part = Ant_Object_Create(js);
   GC_ROOT_PIN(js, part);
   js_set(js, part, "type", intl_str(js, type));
   js_set(js, part, "value", value);
-  GC_ROOT_RESTORE(js, mark);
   return part;
 }
 
@@ -132,10 +131,9 @@ ant_value_t intl_canonical_locale_list(ant_t *js, ant_value_t locales) {
   ant_value_t out = Ant_Array_Create(js);
   if (is_err(out) || vtype(locales) == kTypeUndefined) return out;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, out);
   ant_value_t result = intl_locale_list_fill(js, out, locales);
-  GC_ROOT_RESTORE(js, mark);
 
   return is_err(result) ? result : out;
 }
@@ -344,7 +342,7 @@ ant_value_t intl_new_object(ant_t *js, ant_value_t fallback_proto, ant_value_t n
   ant_value_t proto = js_instance_proto_from_new_target(js, fallback_proto, new_target);
   if (is_err(proto)) return proto;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t obj = Ant_Object_CreateBare(js);
   GC_ROOT_PIN(js, obj);
   if (is_object_type(proto)) js_set_proto_init(obj, proto);
@@ -352,7 +350,6 @@ ant_value_t intl_new_object(ant_t *js, ant_value_t fallback_proto, ant_value_t n
   ant_value_t state = Ant_Object_CreateBare(js);
   js_set_slot(obj, SLOT_BRAND, Ant_Value_FromNumber(brand));
   js_set_slot_wb(js, obj, SLOT_DATA, state);
-  GC_ROOT_RESTORE(js, mark);
   return obj;
 }
 
@@ -398,14 +395,11 @@ ant_value_t intl_supported_locales_of(ant_params_t) {
   ant_value_t list = intl_canonical_locale_list(js, nargs > 0 ? args[0] : Ant_Value_Undefined);
   if (is_err(list)) return list;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, list);
   ant_value_t options = intl_coerce_options(js, nargs > 1 ? args[1] : Ant_Value_Undefined);
   ant_value_t status = is_err(options) ? options : intl_locale_matcher(js, options);
-  if (is_err(status)) {
-    GC_ROOT_RESTORE(js, mark);
-    return status;
-  }
+  if (is_err(status)) return status;
 
   ant_value_t result = Ant_Array_Create(js);
   GC_ROOT_PIN(js, result);
@@ -415,7 +409,6 @@ ant_value_t intl_supported_locales_of(ant_params_t) {
     if (vtype(intl_supported_base(js, tag)) == kTypeString) js_arr_push(js, result, tag);
   }
 
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
@@ -469,7 +462,7 @@ static ant_value_t intl_supported_values_of(ant_params_t) {
   key = intl_to_string(js, key);
   if (is_err(key)) return key;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t list = Ant_Array_Create(js);
   GC_ROOT_PIN(js, list);
   ant_value_t result = list;
@@ -487,7 +480,6 @@ static ant_value_t intl_supported_values_of(ant_params_t) {
   } else if (intl_str_is(js, key, "timeZone")) intl_push_lines(js, list, ant_intl_time_zones());
   else result = js_mkerr_typed(js, JS_ERR_RANGE, "Invalid key for Intl.supportedValuesOf");
 
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 

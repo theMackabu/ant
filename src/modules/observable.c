@@ -12,7 +12,7 @@
 #include "modules/observable.h"
 
 static void observable_report_error(ant_t *js, ant_value_t result, const char *where) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t reason = js_take_thrown(js, result);
 
   GC_ROOT_PIN(js, reason);
@@ -21,7 +21,6 @@ static void observable_report_error(ant_t *js, ant_value_t result, const char *w
   print_error_value(js, reason, Ant_Value_Undefined, prefix);
 
   if (Ant_Exception_Pending(js)) js_take_thrown(js, Ant_Value_Undefined);
-  GC_ROOT_RESTORE(js, root_mark);
 }
 
 static bool subscription_closed(ant_t *js, ant_value_t subscription) {
@@ -279,14 +278,13 @@ static ant_value_t js_observable_subscribe(ant_params_t) {
   ant_value_t subscriberResult = execute_subscriber(js, subscriber, subscriptionObserver);
   
   if (vtype(subscriberResult) == kTypeError) {
-    GC_ROOT_SAVE(root_mark, js);
+    GC_ROOT_SCOPE(root_mark, js);
     ant_value_t thrown_error = js_take_thrown(js, subscriberResult);
     GC_ROOT_PIN(js, thrown_error);
     
     ant_value_t error_args[1] = {thrown_error};
     ant_value_t error_method = js_get(js, subscriptionObserver, "error");
     if (is_callable(error_method)) sv_vm_call(js->vm, js, error_method, subscriptionObserver, error_args, 1, NULL, Ant_Value_Undefined);
-    GC_ROOT_RESTORE(js, root_mark);
   } else js_set_slot_wb(js, subscription, SLOT_SUBSCRIPTION_CLEANUP, subscriberResult);
   
   if (subscription_closed(js, subscription)) cleanup_subscription(js, subscription);

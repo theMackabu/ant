@@ -62,7 +62,7 @@ static ant_value_t Hosted_AdoptSource(ant_t *js, esm_module_t *mod, ant_value_t 
 }
 
 static ant_value_t Hosted_AdoptExports(ant_t *js, esm_module_t *mod, ant_value_t exports) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, exports);
 
   ant_value_t ns = exports;
@@ -78,7 +78,6 @@ static ant_value_t Hosted_AdoptExports(ant_t *js, esm_module_t *mod, ant_value_t
   mod->namespace_obj = ns;
   mod->default_export = vtype(default_value) != kTypeUndefined ? default_value : ns;
   mod->status = ESM_MODULE_LOADED;
-  GC_ROOT_RESTORE(js, root_mark);
   
   return ns;
 }

@@ -371,7 +371,7 @@ bool process_report_uncaught_exception(ant_t *js) {
     return false;
   }
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t stack = Ant_Exception_Stack(js, Ant_Exception_Peek(js));
   ant_value_t reason = js_take_thrown(js, Ant_Value_Undefined);
   
@@ -392,20 +392,17 @@ bool process_report_uncaught_exception(ant_t *js) {
       else if (!js->uncaught_nonfatal) exit(7);
     }
 
-    GC_ROOT_RESTORE(js, root_mark);
     return true;
   }
 
   if (js->worker) {
     ant_worker_report_uncaught(js, reason);
-    GC_ROOT_RESTORE(js, root_mark);
     return true;
   }
 
   print_error_value(js, reason, stack, NULL);
   if (!js->uncaught_nonfatal) process_exit_with(js, EXIT_FAILURE);
 
-  GC_ROOT_RESTORE(js, root_mark);
   return true;
 }
 
@@ -882,7 +879,7 @@ static void stdin_finish(ant_t *js, ant_value_t error) {
   ant_process_state_t *ps = process_state(js);
   if (!ps || ps->stdin_state.eof) return;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, error);
 
   ps->stdin_state.eof = true;
@@ -893,7 +890,6 @@ static void stdin_finish(ant_t *js, ant_value_t error) {
   if (is_undefined(error)) stream_readable_push(js, ps->stdin_obj, Ant_Value_Null, Ant_Value_Undefined);
   else stream_destroy(js, ps->stdin_obj, error);
 
-  GC_ROOT_RESTORE(js, root_mark);
 }
 
 static void stdin_deliver(ant_t *js, const char *base, size_t len) {
@@ -915,13 +911,12 @@ static void stdin_deliver(ant_t *js, const char *base, size_t len) {
       return;
     }
 
-    GC_ROOT_SAVE(root_mark, js);
+    GC_ROOT_SCOPE(root_mark, js);
     GC_ROOT_PIN(js, chunk);
     ant_value_t pushed = stream_readable_push(js, ps->stdin_obj, chunk, Ant_Value_Undefined);
     
     if (is_err(pushed)) js_take_thrown(js, pushed);
     else if (pushed == Ant_Value_False) st->read_requested = false;
-    GC_ROOT_RESTORE(js, root_mark);
   }
 
   bool want_keypress = st->keypress_enabled && eventemitter_listener_count(js, ps->stdin_obj, "keypress") > 0;
@@ -2093,12 +2088,11 @@ static void env_keys_cb(
 }
 
 static ant_value_t env_keys(ant_t *js, ant_value_t target) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t arr = Ant_Array_Create(js);
   GC_ROOT_PIN(js, arr);
   
   env_foreach(js, env_keys_cb, &arr);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return arr;
 }
@@ -2112,12 +2106,11 @@ static void env_entries_cb(
 }
 
 static ant_value_t env_entries(ant_t *js, ant_value_t target) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t pairs = Ant_Array_Create(js);
   GC_ROOT_PIN(js, pairs);
   
   env_foreach(js, env_entries_cb, &pairs);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return pairs;
 }

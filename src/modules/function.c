@@ -19,7 +19,7 @@ ant_value_t js_normalize_sloppy_this(ant_t *js, ant_value_t value) {
   uint8_t type = vtype(value);
   if (!is_boxable_primitive_type(type)) return value;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, value);
   ant_value_t wrapper = Ant_Object_CreateBare(js);
   if (!is_err(wrapper)) {
@@ -28,7 +28,6 @@ ant_value_t js_normalize_sloppy_this(ant_t *js, ant_value_t value) {
     ant_value_t proto = js_primitive_prototype(js, type);
     if (is_object_type(proto)) js_set_proto_wb(js, wrapper, proto);
   }
-  GC_ROOT_RESTORE(js, root_mark);
   return wrapper;
 }
 
