@@ -458,54 +458,59 @@ static bool guest_op_run(ant_t *js, ant_guest_t *g, guest_call_t *call) {
   return guest_finish_value(js, g, call, guest_run(js, realm, compiled, call->timeout_ms));
 }
 
-static ant_value_t guest_key(ant_t *js, ant_guest_t *g, guest_call_t *call) {
+static ant_value_t guest_op_property(ant_t *js, ant_guest_t *g, guest_call_t *call, ant_value_t *argv, ant_value_t error) {
+  if (!guest_handle_valid(g, call->target)) return js_mkerr_typed(js, JS_ERR_TYPE, "Reference has been released");
   if (call->argc < 1) return js_mkerr_typed(js, JS_ERR_TYPE, "A property key is required");
-  ant_value_t key = guest_child_decode(js, g, &call->args[0]);
-  return is_err(key) || vtype(key) == kTypeString ? key : js_tostring_val(js, key);
-}
+  if (is_err(error)) return error;
 
-static bool guest_op_property(ant_t *js, ant_guest_t *g, guest_call_t *call) {
-  if (!guest_handle_valid(g, call->target)) return guest_finish_value(js, g, call, js_mkerr_typed(js, JS_ERR_TYPE, "Reference has been released"));
+  if (vtype(argv[0]) != kTypeString) {
+    ant_value_t key = js_tostring_val(js, argv[0]);
+    if (is_err(key)) return key;
+    argv[0] = key;
+  }
+
   ant_value_t target = g->handles[call->target];
-  ant_value_t key = guest_key(js, g, call);
-  if (is_err(key)) return guest_finish_value(js, g, call, key);
+  const char *name = js_getstr(js, argv[0], NULL);
+  if (call->op == GUEST_OP_GET) return js_getprop_fallback(js, target, name);
 
-  const char *name = js_getstr(js, key, NULL);
-  if (call->op == GUEST_OP_GET) return guest_finish_value(js, g, call, js_getprop_fallback(js, target, name));
-
-  ant_value_t value = call->argc > 1 ? guest_child_decode(js, g, &call->args[1]) : Ant_Value_Undefined;
-  if (is_err(value)) return guest_finish_value(js, g, call, value);
-  js_set(js, target, name, value);
-
-  return guest_finish_value(js, g, call, Ant_Exception_Pending(js) ? js_take_thrown(js, Ant_Value_Undefined) : Ant_Value_Undefined);
+  js_set(js, target, name, call->argc > 1 ? argv[1] : Ant_Value_Undefined);
+  return Ant_Exception_Pending(js) ? js_take_thrown(js, Ant_Value_Undefined) : Ant_Value_Undefined;
 }
 
-static bool guest_op_apply(ant_t *js, ant_guest_t *g, guest_call_t *call) {
-  if (!guest_handle_valid(g, call->target)) return guest_finish_value(js, g, call, js_mkerr_typed(js, JS_ERR_TYPE, "Reference has been released"));
+static ant_value_t guest_op_apply(ant_t *js, ant_guest_t *g, guest_call_t *call, ant_value_t *argv, ant_value_t error) {
+  if (!guest_handle_valid(g, call->target)) return js_mkerr_typed(js, JS_ERR_TYPE, "Reference has been released");
   ant_value_t fn = g->handles[call->target];
-  if (!is_callable(fn)) return guest_finish_value(js, g, call, js_mkerr_typed(js, JS_ERR_TYPE, "Reference is not a function"));
+  if (!is_callable(fn)) return js_mkerr_typed(js, JS_ERR_TYPE, "Reference is not a function");
+  if (is_err(error)) return error;
 
-  uint32_t argc = call->argc ? call->argc - 1 : 0;
-  ant_value_t *argv = argc ? calloc(argc, sizeof(*argv)) : NULL;
-  if (argc && !argv) return guest_finish_value(js, g, call, Ant_Error_CreateOutOfMemory(js));
+  ant_value_t self = call->argc ? argv[0] : Ant_Value_Undefined;
+  int argc = call->argc ? (int)call->argc - 1 : 0;
+
+  vm_interrupt_t interrupt = { .js = js, .timeout_ms = call->timeout_ms };
+  vm_interrupt_begin(&interrupt);
+  ant_value_t result = sv_vm_call(js->vm, js, fn, self, argc ? argv + 1 : NULL, argc, NULL, Ant_Value_Undefined);
+  return vm_interrupt_end(&interrupt, result);
+}
+
+static bool guest_op_with_args(ant_t *js, ant_guest_t *g, guest_call_t *call) {
+  ant_value_t *argv = call->argc ? calloc(call->argc, sizeof(*argv)) : NULL;
+  if (call->argc && !argv) return guest_finish_value(js, g, call, Ant_Error_CreateOutOfMemory(js));
 
   GC_ROOT_SAVE(mark, js);
-  ant_value_t self = call->argc ? guest_child_decode(js, g, &call->args[0]) : Ant_Value_Undefined;
-  GC_ROOT_PIN(js, self);
-
-  ant_value_t result = is_err(self) ? self : Ant_Value_Undefined;
-  for (uint32_t i = 0; i < argc && !is_err(result); i++) {
-    argv[i] = guest_child_decode(js, g, &call->args[i + 1]);
-    if (is_err(argv[i])) result = argv[i];
-    else GC_ROOT_PIN(js, argv[i]);
+  ant_value_t error = Ant_Value_Undefined;
+  
+  for (uint32_t i = 0; i < call->argc && !is_err(error); i++) {
+    ant_value_t value = guest_child_decode(js, g, &call->args[i]);
+    if (is_err(value)) error = value;
+    else {
+      argv[i] = value;
+      GC_ROOT_PIN(js, argv[i]);
+    }
   }
 
-  if (!is_err(result)) {
-    vm_interrupt_t interrupt = { .js = js, .timeout_ms = call->timeout_ms };
-    vm_interrupt_begin(&interrupt);
-    result = sv_vm_call(js->vm, js, fn, self, argv, (int)argc, NULL, Ant_Value_Undefined);
-    result = vm_interrupt_end(&interrupt, result);
-  }
+  ant_value_t result = call->op == GUEST_OP_APPLY
+    ? guest_op_apply(js, g, call, argv, error)
+    : guest_op_property(js, g, call, argv, error);
 
   GC_ROOT_RESTORE(js, mark);
   free(argv);
@@ -535,8 +540,8 @@ void guest_child_execute(ant_guest_t *g, guest_call_t *call) {
   case GUEST_OP_RUN:
   case GUEST_OP_EVAL: done = guest_op_run(js, g, call); break;
   case GUEST_OP_GET:
-  case GUEST_OP_SET: done = guest_op_property(js, g, call); break;
-  case GUEST_OP_APPLY: done = guest_op_apply(js, g, call); break;
+  case GUEST_OP_SET:
+  case GUEST_OP_APPLY: done = guest_op_with_args(js, g, call); break;
   case GUEST_OP_COPY:
     done = guest_handle_valid(g, call->target)
       ? guest_finish_value(js, g, call, g->handles[call->target])
