@@ -96,7 +96,7 @@ gc_func_mark_profile_t gc_func_mark_profile_get(ant_t *js) {
 }
 
 bool gc_obj_is_marked(ant_t *js, const ant_object_t *obj) {
-  if (!obj || !ant_object_arena_contains(js, obj)) return false;
+  if (!obj || Ant_ObjectHeap_CellAt(js, obj) != obj) return false;
   ant_object_chunk_t *chunk = Ant_ObjectHeap_Chunk(obj);
   uint32_t cell = Ant_ObjectHeap_CellIndex(chunk, obj);
   return (chunk->words[cell >> 6].marked >> (cell & 63)) & 1;
@@ -1878,18 +1878,19 @@ static size_t sweep_chunk_bits(ant_fixed_arena_t *a, uint32_t c) {
   uint64_t pending = 0;
 
   chunk->dirty = false;
-  chunk->free_word = chunk->first_cell >> 6;
-  if (c < a->scan_chunk) a->scan_chunk = c;
 
   for (uint32_t w = chunk->first_cell >> 6; w < words; w++) {
     ant_cell_bits_t *bits = &chunk->words[w];
     uint64_t dead = bits->allocated & ~bits->marked;
+    if (!dead) continue;
+    if (!freed && w < chunk->free_word) chunk->free_word = w;
     bits->allocated &= bits->marked;
     pending |= dead & bits->release;
     poison_dead_cells(a, chunk, w, dead & ~bits->release);
     freed += (size_t)__builtin_popcountll(dead);
   }
 
+  if (freed && c < a->scan_chunk) a->scan_chunk = c;
   chunk->pending_release = pending != 0;
   return freed;
 }
@@ -1901,15 +1902,20 @@ static void release_dead_cells(ant_t *js, ant_fixed_arena_t *a, uint32_t c) {
 
   for (uint32_t w = chunk->first_cell >> 6; w < words; w++) {
     ant_cell_bits_t *bits = &chunk->words[w];
-    for (uint64_t dead = bits->release & ~bits->allocated; dead; dead &= dead - 1) {
+    for (uint64_t dead; (dead = bits->release & ~bits->allocated);) {
       uint32_t bit = (uint32_t)__builtin_ctzll(dead);
-      gc_object_release(js, object_cell_ptr(a, chunk, w * 64 + bit));
       bits->release &= ~(UINT64_C(1) << bit);
+      gc_object_release(js, object_cell_ptr(a, chunk, w * 64 + bit));
     }
   }
 
-  chunk->free_word = chunk->first_cell >> 6;
-  if (c < a->scan_chunk) a->scan_chunk = c;
+#ifdef ANT_GC_VERIFY
+  for (uint32_t w = chunk->first_cell >> 6; w < words; w++) Ant_Assert(
+    !(chunk->words[w].release & ~chunk->words[w].allocated),
+    "a release callback left a release bit on a free cell"
+  );
+#endif
+
 }
 
 static void trim_object_arena(ant_fixed_arena_t *a) {
@@ -1932,6 +1938,10 @@ static void trim_object_arena(ant_fixed_arena_t *a) {
 static void sweep_objects(ant_t *js, bool major) {
   for (unsigned i = 0; i < ANT_OBJECT_ARENA_COUNT; i++) {
     ant_fixed_arena_t *a = ant_object_arena_at(js, i);
+#ifdef ANT_GC_VERIFY
+    Ant_Assert(a->run_cursor == a->run_end && !a->next_run, "an object was allocated while the object heap was being collected");
+#endif
+    Ant_Arena_FinishObjectRun(a);
     for (uint32_t c = 0; c < a->chunk_count; c++) {
       if (!major && !object_chunk_at(a, c)->dirty) continue;
       size_t freed = sweep_chunk_bits(a, c);
@@ -1983,6 +1993,7 @@ void gc_pin_existing_objects(ant_t *js) {
     obj->flags.generation = 1;
   }
 
+  js->permanent_root_traced = js->permanent_root_len;
   js->young_closure_len = 0;
   js->young_upvalue_len = 0;
   js->young_closure_trigger = GC_CLOSURE_NURSERY_THRESHOLD;

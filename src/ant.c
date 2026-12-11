@@ -64,7 +64,7 @@ ant_value_t js_builtin_eval(ant_t *js) {
 
 static inline void isolate_arenas_destroy(ant_t *js) {
   uint32_t *scales = js->obj_arena.object_scales;
-  #define ISOLATE_ARENA(field, elem_size, epoch_offset, divisor) fixed_arena_destroy(&js->field);
+  #define ISOLATE_ARENA(field, elem_size, epoch_offset, divisor, mapped) fixed_arena_destroy(&js->field);
   #include "gc/isolate_arenas.h"
   free(scales);
 }
@@ -79,10 +79,10 @@ static inline size_t isolate_object_arena_size(const ant_isolate_options_t *opti
 static inline bool isolate_arenas_init(ant_t *js, const ant_isolate_options_t *options) {
   size_t objects = isolate_object_arena_size(options);
 
-  #define ISOLATE_ARENA(field, elem_size, epoch_offset, divisor)                       \
-    if (!fixed_arena_init(&js->field, elem_size, epoch_offset, objects / (divisor))) { \
-      isolate_arenas_destroy(js);                                                      \
-      return false;                                                                    \
+  #define ISOLATE_ARENA(field, elem_size, epoch_offset, divisor, mapped)                       \
+    if (!fixed_arena_init(&js->field, elem_size, epoch_offset, objects / (divisor), mapped)) { \
+      isolate_arenas_destroy(js);                                                              \
+      return false;                                                                            \
     }
   #include "gc/isolate_arenas.h"
 
@@ -94,8 +94,10 @@ static inline bool isolate_arenas_init(ant_t *js, const ant_isolate_options_t *o
   for (unsigned i = 0; i < ANT_OBJECT_ARENA_COUNT; i++) {
     ant_fixed_arena_t *a = ant_object_arena_at(js, i);
     a->object_scales = scales;
-    ant_object_chunk_t *chunk = (ant_object_chunk_t *)a->chunks[0].base;
-    scales[((uintptr_t)chunk - a->table_base) >> ANT_ARENA_CHUNK_SHIFT] = chunk->reciprocal;
+    for (uint32_t c = 0; c < a->chunk_count; c++) {
+      ant_object_chunk_t *chunk = (ant_object_chunk_t *)a->chunks[c].base;
+      scales[((uintptr_t)chunk - a->table_base) >> ANT_ARENA_CHUNK_SHIFT] = chunk->reciprocal;
+    }
   }
   return true;
 }

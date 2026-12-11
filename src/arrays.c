@@ -306,7 +306,7 @@ ant_offset_t dense_grow(ant_t *js, ant_value_t arr, ant_offset_t needed) {
 
   ant_value_t *next = gc_array_storage_alloc(js, (uint32_t)new_cap);
   if (!next) return 0;
-  if (was_inline) Ant_ArraySite_NoteGrowth(js, obj, needed);
+  Ant_ArraySite_NoteGrowth(js, obj, needed);
   if (obj->u.array.data) {
     memcpy(next, obj->u.array.data, (size_t)old_cap * sizeof(*next));
     if (!was_inline) gc_array_storage_release(js, obj->u.array.data, (uint32_t)old_cap);
@@ -596,8 +596,9 @@ void Ant_ArraySite_Release(ant_t *js, uint32_t site) {
   ids[sites->free_count++] = site;
 }
 
-static void array_site_raise(ant_t *js, uint32_t site, uint64_t needed) {
+void Ant_ArraySite_Reserve(ant_t *js, uint32_t site, uint64_t needed) {
   ant_array_sites_t *sites = &js->array_sites;
+  if (site >= sites->count) return;
   ant_array_site_t *entry = &sites->entries[site];
   uint8_t hint = entry->hint;
   while (hint < ANT_ARRAY_SITE_EXTERNAL && ANT_ARRAY_SITE_CAPACITY[hint] < needed) hint++;
@@ -620,7 +621,7 @@ void Ant_ArraySite_NoteGrowth(ant_t *js, const ant_object_t *obj, uint64_t neede
   ant_value_t marker = link & ~((ant_value_t)ANT_ARRAY_SITE_GENERATION_MASK << ANT_ARRAY_SITE_GENERATION_SHIFT | ANT_ARRAY_SITE_ID_MASK);
   if (marker != ANT_ARRAY_SITE_LINK || site >= js->array_sites.count) return;
   if (js->array_sites.entries[site].generation != generation) return;
-  array_site_raise(js, site, needed);
+  Ant_ArraySite_Reserve(js, site, needed);
 }
 
 bool Ant_ArraySite_Depend(ant_array_sites_t *sites, uint32_t site, void *owner, ant_array_site_invalidate_fn invalidate) {
@@ -709,20 +710,24 @@ ant_value_t js_mkarr_dense_literal(ant_t *js, const ant_value_t *elements, uint3
   return mkarr_dense_literal_capacity(js, elements, count, false);
 }
 
-ant_value_t Ant_Array_CreateAtSite(ant_t *js, const ant_value_t *elements, uint32_t count, uint32_t site) {
-  if (site >= js->array_sites.count) return js_mkarr_dense_literal(js, elements, count);
-  if (count > ANT_ARRAY_SITE_CAPACITY[js->array_sites.entries[site].hint]) array_site_raise(js, site, count);
+static bool array_site_fits(ant_t *js, uint32_t site, uint32_t count) {
+  if (site >= js->array_sites.count) return false;
+  Ant_ArraySite_Reserve(js, site, count);
+  return count <= ANT_ARRAY_SITE_CAPACITY[js->array_sites.entries[site].hint];
+}
+
+static ant_value_t array_alloc_at_site(ant_t *js, uint32_t site, uint32_t count) {
   uint8_t hint = js->array_sites.entries[site].hint;
   uint32_t capacity = ANT_ARRAY_SITE_CAPACITY[hint];
-
-  ant_value_t arr = count > capacity
-    ? js_mkarr_dense_literal(js, elements, count)
-    : array_fill_dense(js, array_init_storage(
-        js, Ant_Array_AllocCell(js, js->sym.array_proto, Ant_ArraySite_CellSlots(capacity)),
-        capacity, count), elements, count);
-
-  if (!is_err(arr) && Ant_ArraySite_Tracked(hint)) ((ant_object_t *)vptr(arr))->inobj[ANT_ARRAY_SITE_SLOT] = Ant_ArraySite_Link(&js->array_sites, site);
+  ant_object_t *cell = Ant_Array_AllocCell(js, js->sym.array_proto, Ant_ArraySite_CellSlots(capacity));
+  ant_value_t arr = array_init_storage(js, cell, capacity, count);
+  if (!is_err(arr) && Ant_ArraySite_Tracked(hint)) cell->inobj[ANT_ARRAY_SITE_SLOT] = Ant_ArraySite_Link(&js->array_sites, site);
   return arr;
+}
+
+ant_value_t Ant_Array_CreateAtSite(ant_t *js, const ant_value_t *elements, uint32_t count, uint32_t site) {
+  if (!array_site_fits(js, site, count)) return js_mkarr_dense_literal(js, elements, count);
+  return array_fill_dense(js, array_alloc_at_site(js, site, count), elements, count);
 }
 
 ant_value_t Ant_Array_CreateUninit(ant_t *js, uint32_t count, uint32_t capacity, ant_value_t **out_data) {
@@ -746,20 +751,15 @@ ant_value_t Ant_Array_CreateUninit(ant_t *js, uint32_t count, uint32_t capacity,
 
 ant_value_t Ant_Array_CreateUninitAtSite(ant_t *js, uint32_t count, uint32_t site, ant_value_t **out_data) {
   *out_data = NULL;
-  if (site >= js->array_sites.count) return Ant_Array_CreateUninit(js, count, count, out_data);
-  if (count > ANT_ARRAY_SITE_CAPACITY[js->array_sites.entries[site].hint]) array_site_raise(js, site, count);
-  uint8_t hint = js->array_sites.entries[site].hint;
-  uint32_t capacity = ANT_ARRAY_SITE_CAPACITY[hint];
-  if (count > capacity) return Ant_Array_CreateUninit(js, count, count, out_data);
+  if (!array_site_fits(js, site, count)) return Ant_Array_CreateUninit(js, count, count, out_data);
 
-  ant_object_t *cell = Ant_Array_AllocCell(js, js->sym.array_proto, Ant_ArraySite_CellSlots(capacity));
-  ant_value_t arr = array_init_storage(js, cell, capacity, count);
+  ant_value_t arr = array_alloc_at_site(js, site, count);
   if (is_err(arr)) return arr;
+  ant_object_t *cell = array_obj_ptr(arr);
   if (!cell->flags.fast_array || !cell->u.array.data || cell->u.array.cap < count) return js_mkerr(js, "oom");
 
   cell->u.array.len = count;
   cell->flags.may_have_dense_elements = count > 0;
-  if (Ant_ArraySite_Tracked(hint)) cell->inobj[ANT_ARRAY_SITE_SLOT] = Ant_ArraySite_Link(&js->array_sites, site);
   *out_data = cell->u.array.data;
   return arr;
 }

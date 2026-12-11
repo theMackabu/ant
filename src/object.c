@@ -324,7 +324,7 @@ static __attribute__((noinline)) ant_object_t *object_cell_take_collecting(
     object_arena_has_room(js, ant_object_arena_for(js, cell_slots)) ||
     object_arena_has_room(js, ant_object_arena_for(js, inobj_limit))
   )) obj = object_cell_take(js, cell_slots, inobj_limit);
-  Ant_Shape_Share(shape);
+  if (obj) Ant_Shape_Share(shape);
   ant_shape_release(shape);
   return obj;
 }
@@ -518,7 +518,7 @@ ant_value_t js_mkobj_from_template(ant_t *js, ant_value_t template) {
   memcpy(target, source, ant_object_cell_size(ant_object_inobj_limit(source)));
   target->overflow_prop = overflow;
   Ant_Shape_Share(target->shape);
-  if (overflow) Ant_ObjectHeap_RequireRelease(target);
+  if (overflow || target->native_tag) Ant_ObjectHeap_RequireRelease(target);
   target->ic_identity = 0;
   target->flags.generation = 0;
   target->flags.in_remember_set = 0;

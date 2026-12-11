@@ -164,7 +164,7 @@ if (!process.env.ANT_GC_STRESS) {
   assert.ok(outgrown < b20 + (b12 - b20) / 16, `compiled code for a large site whose arrays start outgrowing it should switch to external storage: ${report}`);
   for (const bytes of [bFour, bAssigned, bDefined])
     assert.ok(bytes < (b3 + b8) / 2, `an array that took its fourth named property no longer reports growth to its site: ${report}`);
-  assert.ok(bThree > (b3 + b8) / 2, `an array with three named properties still reports growth to its site: ${report}`);
+  assert.ok(bThree < b20 + (b3 - b20) / 8, `an array with three named properties still reports growth to its site: ${report}`);
 }
 
 console.log('ok', report);

@@ -4706,13 +4706,17 @@ static ir_node_id_t opt_emit_array(opt_builder_t *b, const ir_node_id_t *element
   return array;
 }
 
+static void opt_array_site_guard(opt_builder_t *b, uint32_t site) {
+  if (site >= b->js->array_sites.count || !Ant_ArraySite_Tracked(b->js->array_sites.entries[site].hint)) return;
+  opt_emit_checked(b, ir_op(IR_OP_ASSUME_VALID), NULL, 0, OPT_REPR_NONE);
+}
+
 static opt_array_site_t opt_array_site(opt_builder_t *b, uint32_t site, uint32_t count) {
   if (site >= b->js->array_sites.count) return (opt_array_site_t){.site = ANT_ARRAY_SITE_NONE};
-  uint8_t seen = b->js->array_sites.entries[site].hint, hint = seen;
-  while (hint < ANT_ARRAY_SITE_EXTERNAL && ANT_ARRAY_SITE_CAPACITY[hint] < count) hint++;
+  Ant_ArraySite_Reserve(b->js, site, count);
+  uint8_t hint = b->js->array_sites.entries[site].hint;
   bool linked = Ant_ArraySite_Tracked(hint);
-  if (linked) ir_depend_on(b->graph, (opt_dependency_t){.kind = OPT_DEPENDENCY_ARRAY_SITE, .a = (uint64_t)seen << 32 | site});
-  if (hint < ANT_ARRAY_SITE_LARGE) opt_emit_checked(b, ir_op(IR_OP_ASSUME_VALID), NULL, 0, OPT_REPR_NONE);
+  if (linked) ir_depend_on(b->graph, (opt_dependency_t){.kind = OPT_DEPENDENCY_ARRAY_SITE, .a = (uint64_t)hint << 32 | site});
   return (opt_array_site_t){.site = site, .reserve = ANT_ARRAY_SITE_CAPACITY[hint], .linked = linked};
 }
 
@@ -6073,9 +6077,9 @@ static opt_flow_t opt_build_instruction(opt_builder_t *b);
 
 static opt_flow_t opt_build_array(opt_builder_t *b, const uint8_t *ip) {
   uint32_t count = sv_get_u16(ip + 1), total, site = sv_get_u32(ip + 3);
-  opt_array_site_t sited = opt_array_site(b, site, count);
+  opt_array_site_guard(b, site);
   uint32_t end = count <= OPT_MAX_INLINE_ARRAY && count <= b->frame.sp ? opt_spread_literal_end(b, count, &total) : 0;
-  if (!end) return opt_build_plain_array(b, count, sited);
+  if (!end) return opt_build_plain_array(b, count, opt_array_site(b, site, count));
   opt_eager_frame_state(b);
   opt_frame_t before = opt_frame_clone(b, &b->frame);
   ir_node_id_t elements[OPT_MAX_INLINE_ARRAY];
@@ -6108,12 +6112,12 @@ static opt_flow_t opt_build_array(opt_builder_t *b, const uint8_t *ip) {
     if (flow == OPT_FLOW_CONTINUE) b->skip_to = end + 1;
     if (flow != OPT_FLOW_GENERIC) return flow;
   }
-  ir_node_id_t array = flow == OPT_FLOW_CONTINUE ? opt_emit_array(b, elements, filled, sited) : IR_NONE;
+  ir_node_id_t array = flow == OPT_FLOW_CONTINUE ? opt_emit_array(b, elements, filled, opt_array_site(b, site, filled)) : IR_NONE;
   if (flow == OPT_FLOW_FAILED || flow == OPT_FLOW_ENDED) return flow;
   if (array == IR_NONE) {
     b->frame = before;
     b->skip_to = 0;
-    return opt_build_plain_array(b, count, sited);
+    return opt_build_plain_array(b, count, opt_array_site(b, site, count));
   }
   opt_push(b, array);
   b->skip_to = end;

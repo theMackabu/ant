@@ -20,6 +20,7 @@ void Silver_ArraySites_Assign(ant_t *js, sv_func_t *func, const uint32_t *offset
   uint32_t *sites = sv_func_array_sites(func);
   for (uint32_t i = 0; i < count; i++) {
     sites[i] = Ant_ArraySite_Alloc(js);
+    Ant_ArraySite_Reserve(js, sites[i], sv_get_u16(func->code + offsets[i] + 1));
     memcpy(func->code + offsets[i] + 3, &sites[i], sizeof sites[i]);
   }
   func->array_site_count = (uint16_t)count;

@@ -123,6 +123,17 @@ typedef struct {
 
 typedef struct {
   asm_label_t label;
+  asm_label_t opened;
+  asm_label_t slow;
+  asm_gpr_t out;
+  asm_gpr_t temp;
+  asm_gpr_t js;
+  int32_t arena;
+  int32_t cell_size;
+} opt_cg_next_run_t;
+
+typedef struct {
+  asm_label_t label;
   asm_label_t resume;
   asm_label_t exit;
   uint64_t site;
@@ -166,6 +177,7 @@ typedef struct {
   OPT_VEC(opt_cg_barrier_t) barriers;
   OPT_VEC(opt_cg_generic_t) generics;
   OPT_VEC(opt_cg_allocation_t) allocations;
+  OPT_VEC(opt_cg_next_run_t) next_runs;
   OPT_VEC(opt_cg_epoch_check_t) epoch_checks;
   OPT_VEC(opt_cg_zero_product_t) zero_products;
   OPT_VEC(opt_cg_element_int32_t) element_int32s;
@@ -2137,9 +2149,15 @@ static void opt_cg_take_object(opt_cg_t *cg, asm_gpr_t out, asm_gpr_t count, asm
   masm_load64(m, count, asm_addr(js, total));
   masm_load64(m, temp, asm_addr(js, (int32_t)offsetof(ant_t, gc.alloc_limit)));
   masm_branch64(m, ASM_COND_ABOVE_OR_EQUAL, count, temp, slow);
+  opt_cg_next_run_t next = {
+    .label = masm_new_label(m), .opened = masm_new_label(m), .slow = slow, .out = out, .temp = temp, .js = js,
+    .arena = arena, .cell_size = (int32_t)ant_object_cell_size(inobj_limit),
+  };
+  opt_vec_push(&cg->arena, &cg->next_runs, next);
   masm_load64(m, out, asm_addr(js, arena + (int32_t)offsetof(ant_fixed_arena_t, run_cursor)));
-  masm_add64_imm(m, temp, out, (int64_t)ant_object_cell_size(inobj_limit));
-  masm_branch64_memory(m, ASM_COND_BELOW, asm_addr(js, arena + (int32_t)offsetof(ant_fixed_arena_t, run_end)), temp, slow);
+  masm_add64_imm(m, temp, out, next.cell_size);
+  masm_branch64_memory(m, ASM_COND_BELOW, asm_addr(js, arena + (int32_t)offsetof(ant_fixed_arena_t, run_end)), temp, next.label);
+  masm_bind(m, next.opened);
   masm_store64(m, asm_addr(js, arena + (int32_t)offsetof(ant_fixed_arena_t, run_cursor)), temp);
   masm_add64_imm(m, count, count, 1);
   masm_store64(m, asm_addr(js, total), count);
@@ -2924,6 +2942,22 @@ static void opt_cg_initialize_element(opt_cg_t *cg, ir_node_id_t node) {
   if (!opt_cg_needs_barrier(cg, stored)) return;
   opt_cg_arg_t at = {.constant = true, .bits = index};
   opt_cg_object_barrier(cg, address, value, stored, (uint64_t)(uintptr_t)opt_rt_element_barrier, &at, NULL);
+}
+
+static void opt_cg_emit_next_runs(opt_cg_t *cg) {
+  masm_t *m = &cg->masm;
+  for (uint32_t i = 0; i < cg->next_runs.len; i++) {
+    const opt_cg_next_run_t *next = &cg->next_runs.items[i];
+    masm_bind(m, next->label);
+    masm_load64(m, next->out, asm_addr(next->js, next->arena + (int32_t)offsetof(ant_fixed_arena_t, next_run)));
+    masm_branch64_imm(m, ASM_COND_EQUAL, next->out, 0, next->slow);
+    masm_load64(m, next->temp, asm_addr(next->out, (int32_t)offsetof(ant_object_run_t, next)));
+    masm_store64(m, asm_addr(next->js, next->arena + (int32_t)offsetof(ant_fixed_arena_t, next_run)), next->temp);
+    masm_load64(m, next->temp, asm_addr(next->out, (int32_t)offsetof(ant_object_run_t, end)));
+    masm_store64(m, asm_addr(next->js, next->arena + (int32_t)offsetof(ant_fixed_arena_t, run_end)), next->temp);
+    masm_add64_imm(m, next->temp, next->out, next->cell_size);
+    masm_jump(m, next->opened);
+  }
 }
 
 static void opt_cg_emit_allocations(opt_cg_t *cg) {
@@ -4588,6 +4622,7 @@ static void opt_cg_tails(opt_cg_t *cg, asm_label_t retry) {
     opt_cg_return(cg);
   }
   opt_cg_emit_barriers(cg);
+  opt_cg_emit_next_runs(cg);
   opt_cg_emit_allocations(cg);
   opt_cg_emit_epoch_checks(cg);
   for (uint32_t i = 0; i < cg->object_kinds.len; i++) {

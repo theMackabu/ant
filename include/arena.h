@@ -29,6 +29,8 @@ typedef struct ant_fixed_arena {
   void *free_list;
   uint8_t *run_cursor;
   uint8_t *run_end;
+  uint8_t *next_run;
+  uint8_t *queued_end;
   uint32_t scan_chunk;
   uint32_t *object_scales;
   size_t live_count;
@@ -196,6 +198,11 @@ typedef struct {
 } ant_cell_bits_t;
 
 typedef struct {
+  uint8_t *next;
+  uint8_t *end;
+} ant_object_run_t;
+
+typedef struct {
   uint32_t reciprocal;
   uint32_t first_cell;
   uint32_t elem_size;
@@ -224,7 +231,7 @@ static inline void Ant_ObjectHeap_RequireRelease(const void *cell) {
 bool Ant_Arena_RefillObjectRun(ant_fixed_arena_t *arena);
 void Ant_Arena_FinishObjectRun(ant_fixed_arena_t *arena);
 bool fixed_arena_refill(ant_fixed_arena_t *a);
-bool fixed_arena_init(ant_fixed_arena_t *a, size_t elem_size, size_t epoch_offset, size_t max_size);
+bool fixed_arena_init(ant_fixed_arena_t *a, size_t elem_size, size_t epoch_offset, size_t max_size, bool mapped);
 
 void fixed_arena_destroy(ant_fixed_arena_t *a);
 void fixed_arena_trim(ant_fixed_arena_t *a, uint32_t chunk, size_t used);

@@ -377,12 +377,11 @@ static ant_value_t yyjson_to_jsval(
   }
   
   case YYJSON_TYPE_ARR: {
-    ant_value_t arr = Ant_Array_Create(js);
+    size_t count = yyjson_arr_size(val);
+    if (count > UINT32_MAX) return json_parse_oom(js);
+    ant_value_t arr = alloc_array_with_proto_capacity(js, js->sym.array_proto, (uint32_t)count, 0, true);
     if (is_err(arr)) return arr;
     if (!json_temp_pin(roots, arr)) return json_parse_oom(js);
-
-    size_t count = yyjson_arr_size(val);
-    if (count > MAX_DENSE_INITIAL_CAP) js_arr_reserve(js, arr, (uint32_t)count);
 
     size_t idx, max;
     yyjson_val *item;

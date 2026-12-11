@@ -439,7 +439,8 @@ static inline uint32_t Ant_Object_CellSlots(uint32_t inobj_limit) {
 
 static inline uint32_t Ant_Array_CellSlots(uint32_t named, uint32_t capacity) {
   if (capacity > ANT_INOBJ_MAX_SLOTS - named) return named;
-  return named + capacity <= ANT_INOBJ_WIDE_SLOTS ? named + capacity : ANT_INOBJ_LARGE_SLOTS;
+  if (named + capacity <= ANT_INOBJ_WIDE_SLOTS) return named + capacity;
+  return named + capacity <= ANT_INOBJ_MEDIUM_SLOTS ? ANT_INOBJ_MEDIUM_SLOTS : ANT_INOBJ_LARGE_SLOTS;
 }
 
 static inline uint32_t ant_object_inobj_limit(const ant_object_t *obj) {

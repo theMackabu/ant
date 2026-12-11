@@ -79,6 +79,7 @@ static ant_fixed_arena_t ExhaustObjectArena(ant_fixed_arena_t *arena) {
   ant_fixed_arena_t saved = *arena;
   arena->limit = arena->committed;
   arena->run_end = arena->run_cursor;
+  arena->next_run = NULL;
   arena->cursor = arena->end;
   arena->scan_chunk = arena->chunk_count;
   return saved;

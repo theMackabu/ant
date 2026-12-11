@@ -108,6 +108,7 @@ int main(void) {
 
   reuse_around_survivors(js, ANT_INOBJ_BASE_SLOTS);
   reuse_around_survivors(js, ANT_INOBJ_WIDE_SLOTS);
+  reuse_around_survivors(js, ANT_INOBJ_MEDIUM_SLOTS);
   reuse_around_survivors(js, ANT_INOBJ_LARGE_SLOTS);
   pinned_graph(js);
   pinned_root(js);

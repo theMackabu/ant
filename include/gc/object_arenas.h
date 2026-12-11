@@ -58,7 +58,12 @@ static inline ant_object_t *Ant_ObjectHeap_CellAt(const ant_t *js, const void *p
 }
 
 static inline bool object_in_open_run(const ant_fixed_arena_t *a, const void *ptr) {
-  return (const uint8_t *)ptr >= a->run_cursor && (const uint8_t *)ptr < a->run_end;
+  const uint8_t *cell = ptr;
+  if (cell >= a->run_cursor && cell < a->run_end) return true;
+  if (!a->next_run || cell < a->next_run || cell >= a->queued_end) return false;
+  for (const uint8_t *run = a->next_run; run; run = ((const ant_object_run_t *)run)->next)
+    if (cell >= run && cell < ((const ant_object_run_t *)run)->end) return true;
+  return false;
 }
 
 static inline bool object_mark_bit(ant_object_chunk_t *chunk, uint32_t cell, bool parallel) {

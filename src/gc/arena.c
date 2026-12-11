@@ -112,6 +112,13 @@ static void arena_point_at(ant_fixed_arena_t *a, uint32_t index, size_t used) {
   a->last_end = chunk->base + ANT_ARENA_CHUNK_SIZE;
 }
 
+static void arena_bind_table(ant_fixed_arena_t *a) {
+  a->owners = arena_owners;
+  a->ordinals = arena_ordinals;
+  a->table_base = arena_table_base;
+  a->table_slots = arena_table_slots;
+}
+
 static bool arena_add_chunk(ant_fixed_arena_t *a, size_t want) {
   if (a->committed >= a->limit || a->chunk_count >= ANT_ARENA_MAX_CHUNKS) return false;
 
@@ -140,11 +147,7 @@ static bool arena_add_chunk(ant_fixed_arena_t *a, size_t want) {
     return false;
   }
 
-  a->owners = arena_owners;
-  a->ordinals = arena_ordinals;
-  a->table_base = arena_table_base;
-  a->table_slots = arena_table_slots;
-
+  arena_bind_table(a);
   uint32_t index = a->chunk_count++;
   a->chunks[index] = (ant_arena_chunk_t){ .base = base, .used = 0, .committed = target };
   a->committed += target;
@@ -165,7 +168,7 @@ static bool arena_add_chunk(ant_fixed_arena_t *a, size_t want) {
   return true;
 }
 
-bool fixed_arena_init(ant_fixed_arena_t *a, size_t elem_size, size_t epoch_offset, size_t max_size) {
+bool fixed_arena_init(ant_fixed_arena_t *a, size_t elem_size, size_t epoch_offset, size_t max_size, bool mapped) {
   *a = (ant_fixed_arena_t){
     .elem_size = elem_size,
     .epoch_offset = epoch_offset,
@@ -175,7 +178,9 @@ bool fixed_arena_init(ant_fixed_arena_t *a, size_t elem_size, size_t epoch_offse
 
   if (!a->chunk_bytes) return false;
   a->id = arena_take_id();
-  return arena_add_chunk(a, ARENA_INITIAL_COMMIT);
+  if (mapped || !arena_table_ready()) return arena_add_chunk(a, ARENA_INITIAL_COMMIT);
+  arena_bind_table(a);
+  return true;
 }
 
 void fixed_arena_destroy(ant_fixed_arena_t *a) {
@@ -202,7 +207,7 @@ __attribute__((noinline)) bool fixed_arena_refill(ant_fixed_arena_t *a) {
     chunk->used = used;
   }
 
-  return arena_add_chunk(a, arena_grow_step(a));
+  return arena_add_chunk(a, a->chunk_count ? arena_grow_step(a) : ARENA_INITIAL_COMMIT);
 }
 
 void fixed_arena_trim(ant_fixed_arena_t *a, uint32_t index, size_t used) {
@@ -238,27 +243,27 @@ static void set_object_range(ant_object_chunk_t *chunk, uint32_t cell, uint32_t 
   }
 }
 
+static void release_object_run(ant_fixed_arena_t *a, uint8_t *cursor, uint8_t *end) {
+  ant_object_chunk_t *chunk = Ant_ObjectHeap_Chunk(cursor);
+  uint32_t first = Ant_ObjectHeap_CellIndex(chunk, cursor);
+  set_object_range(chunk, first, (uint32_t)((end - cursor) / a->elem_size), false);
+  uint32_t c = atomic_load_explicit(&a->ordinals[arena_chunk_slot((uint8_t *)chunk)], memory_order_relaxed);
+  if (c < a->scan_chunk) a->scan_chunk = c;
+  if ((first >> 6) < chunk->free_word) chunk->free_word = first >> 6;
+}
+
 void Ant_Arena_FinishObjectRun(ant_fixed_arena_t *a) {
-  if (a->run_cursor != a->run_end) {
-    ant_object_chunk_t *chunk = Ant_ObjectHeap_Chunk(a->run_cursor);
-    uint32_t first = Ant_ObjectHeap_CellIndex(chunk, a->run_cursor);
-    uint32_t count = (uint32_t)((a->run_end - a->run_cursor) / a->elem_size);
-    set_object_range(chunk, first, count, false);
-    uint32_t c = atomic_load_explicit(&a->ordinals[arena_chunk_slot((uint8_t *)chunk)], memory_order_relaxed);
-    if (c < a->scan_chunk) a->scan_chunk = c;
-    if ((first >> 6) < chunk->free_word) chunk->free_word = first >> 6;
+  if (a->run_cursor != a->run_end) release_object_run(a, a->run_cursor, a->run_end);
+  for (uint8_t *run = a->next_run; run;) {
+    ant_object_run_t queued = *(ant_object_run_t *)run;
+    release_object_run(a, run, queued.end);
+    run = queued.next;
   }
-  a->run_end = a->run_cursor = NULL;
+  a->next_run = a->run_end = a->run_cursor = NULL;
 }
 
 static constexpr uint32_t OBJECT_RUN_LIMIT = 1024;
-
-static void reserve_object_run(ant_fixed_arena_t *a, ant_object_chunk_t *chunk, uint32_t first, uint32_t count) {
-  set_object_range(chunk, first, count, true);
-  chunk->dirty = true;
-  a->run_cursor = (uint8_t *)chunk + first * a->elem_size;
-  a->run_end = a->run_cursor + count * a->elem_size;
-}
+static constexpr uint32_t OBJECT_RUN_BATCH = 64;
 
 static uint64_t free_cells_in_word(const ant_object_chunk_t *chunk, uint32_t word, uint32_t limit) {
   uint64_t available = ~(chunk->words[word].allocated | chunk->words[word].release);
@@ -267,35 +272,65 @@ static uint64_t free_cells_in_word(const ant_object_chunk_t *chunk, uint32_t wor
   return available;
 }
 
-static bool take_free_run(ant_fixed_arena_t *a, ant_object_chunk_t *chunk, uint32_t limit) {
+static void open_object_run(ant_fixed_arena_t *a) {
+  ant_object_run_t run = *(ant_object_run_t *)a->next_run;
+  a->run_cursor = a->next_run;
+  a->run_end = run.end;
+  a->next_run = run.next;
+}
+
+static uint8_t **queue_object_run(ant_fixed_arena_t *a, ant_object_chunk_t *chunk, uint32_t first, uint32_t count, uint8_t **tail) {
+  set_object_range(chunk, first, count, true);
+  ant_object_run_t *run = (ant_object_run_t *)((uint8_t *)chunk + (size_t)first * a->elem_size);
+  run->next = NULL;
+  run->end = (uint8_t *)run + (size_t)count * a->elem_size;
+  a->queued_end = run->end;
+  *tail = (uint8_t *)run;
+  return &run->next;
+}
+
+static bool queue_free_runs(ant_fixed_arena_t *a, ant_object_chunk_t *chunk, uint32_t limit) {
   uint32_t word = chunk->free_word > chunk->first_cell >> 6 ? chunk->free_word : chunk->first_cell >> 6;
-  uint64_t available = 0;
-  while (word * 64 < limit && !(available = free_cells_in_word(chunk, word, limit))) word++;
-  if (!available) {
-    chunk->free_word = limit >> 6;
-    return false;
+  uint32_t first = 0, open = 0, cells = 0, runs = 0;
+  uint8_t **tail = &a->next_run;
+
+  for (; word * 64 < limit && open + cells < OBJECT_RUN_LIMIT && runs < OBJECT_RUN_BATCH; word++) {
+    uint64_t available = free_cells_in_word(chunk, word, limit);
+    for (uint32_t bit = 0, n; bit < 64; bit += n) {
+      uint64_t rest = available >> bit;
+      bool is_free = rest & 1;
+      uint64_t change = is_free ? ~rest : rest;
+      n = change ? (uint32_t)__builtin_ctzll(change) : 64 - bit;
+      if (is_free) {
+        if (!open) first = word * 64 + bit;
+        open += n;
+      } else if (open) {
+        tail = queue_object_run(a, chunk, first, open, tail);
+        cells += open;
+        open = 0;
+        runs++;
+      }
+    }
   }
 
-  uint32_t bit = (uint32_t)__builtin_ctzll(available);
-  uint64_t occupied = ~(available >> bit);
-  uint32_t count = occupied ? (uint32_t)__builtin_ctzll(occupied) : 64;
-  uint32_t next = word + 1;
-  bool spans = bit + count == 64;
-  while (spans && next * 64 + 64 <= limit && count + 64 <= OBJECT_RUN_LIMIT && !chunk->words[next].allocated && !chunk->words[next].release) {
-    count += 64;
-    next++;
-  }
-
-  chunk->free_word = bit + count >= 64 ? next : word;
-  reserve_object_run(a, chunk, word * 64 + bit, count);
+  if (open) queue_object_run(a, chunk, first, open, tail);
+  chunk->free_word = word;
+  if (!a->next_run) return false;
+  chunk->dirty = true;
+  open_object_run(a);
   return true;
 }
 
 bool Ant_Arena_RefillObjectRun(ant_fixed_arena_t *a) {
+  if (a->next_run) {
+    open_object_run(a);
+    return true;
+  }
+
   for (; a->scan_chunk < a->chunk_count; a->scan_chunk++) {
     ant_object_chunk_t *chunk = (ant_object_chunk_t *)a->chunks[a->scan_chunk].base;
     uint32_t limit = (uint32_t)(fixed_arena_chunk_used(a, a->scan_chunk) / a->elem_size);
-    if (take_free_run(a, chunk, limit)) return true;
+    if (queue_free_runs(a, chunk, limit)) return true;
   }
 
   if ((size_t)(a->end - a->cursor) < a->elem_size && !fixed_arena_refill(a)) return false;
@@ -303,8 +338,10 @@ bool Ant_Arena_RefillObjectRun(ant_fixed_arena_t *a) {
   uint32_t first = Ant_ObjectHeap_CellIndex(chunk, a->cursor);
   uint32_t count = (uint32_t)((a->end - a->cursor) / a->elem_size);
   if (count > OBJECT_RUN_LIMIT) count = OBJECT_RUN_LIMIT;
-  reserve_object_run(a, chunk, first, count);
-  a->cursor = a->run_end;
+  set_object_range(chunk, first, count, true);
+  chunk->dirty = true;
+  a->run_cursor = a->cursor;
+  a->run_end = a->cursor = a->run_cursor + (size_t)count * a->elem_size;
   a->scan_chunk = a->chunk_count;
   return true;
 }

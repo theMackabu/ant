@@ -268,10 +268,18 @@ common cases but cannot catch a missed site, so review new ones.
 
 Object cells live in 8 MiB chunks whose header holds allocated, mark and
 release bitmaps; the physical cell size comes from the chunk, not the shape.
-The C and compiled allocators bump through a run of free cells, and the
-collector returns the unused tail of the run before it scans roots. Only the
-allocated bitmap says which cells are objects: heap walks and conservative
-roots must check it, never a header field.
+The C and compiled allocators bump through a run of free cells. A refill
+reserves a batch of free runs from one chunk and queues them: the first cell of
+each queued run holds an `ant_object_run_t` with the next run and the run's
+end, and compiled code opens the next queued run inline before it calls C.
+Reserved cells have their allocated bit set, so anything that asks whether a
+pointer is an object outside a collection must also reject the open and queued
+runs (`ant_object_arena_contains`). The collector returns the unused tail of
+the open run and every queued run before it scans roots. Only the allocated
+bitmap says which cells are objects: heap walks and conservative roots must
+check it, never a header field. Each chunk's `free_word` is the lowest bitmap
+word that may hold a free cell; a sweep lowers it only to the first word that
+freed one.
 
 Mark bits persist across minor collections, so a marked object is old. A major
 clears the marks before tracing. Marking an object also sets its generation
@@ -295,18 +303,20 @@ to external storage, which sets the release bit.
 ## Array Allocation Sites
 
 Every `OP_ARRAY` carries an isolate-wide site id (`js->array_sites`) that holds
-a hint: wide, medium, large or external storage. Only a hint selects the
-medium cell; arrays without a site keep the wide and large cells.
-While an array keeps its elements inline and has at most three named
-properties, named slot 3 holds a sentinel-tagged link to its site. Growth out
-of the cell reads the link and raises the hint, so never read named slot 3 of
-an array past `prop_count`, and set it back to `undefined` through the normal
-property paths before it becomes a property. The element count at creation
-also raises the hint to the smallest class that fits. Optimized code reads a
-hint at compile time. For the wide, medium and large hints it stores the link
-and registers on the site, so a rise invalidates the code; the wide and medium
-hints also emit a patchable check that stops a running loop. External
-allocations carry neither.
+a hint: wide, medium, large or external storage. Arrays without a site take
+the smallest cell that holds their requested capacity; the default capacity of
+eight selects the medium cell.
+While an array created at a tracked site has at most three named properties,
+named slot 3 holds a sentinel-tagged link to its site, whether its elements
+are inline or external. Every dense growth reads the link and raises the hint,
+so never read named slot 3 of an array past `prop_count`, and set it back to
+`undefined` through the normal property paths before it becomes a property.
+The literal's element count seeds the hint when the function is compiled, and
+the element count at creation raises it to the smallest class that fits.
+Optimized code raises the hint to its element count and then reads it at
+compile time. For the wide, medium and large hints it stores the link,
+registers on the site, so a rise invalidates the code, and emits a patchable
+check that stops a running loop. External allocations carry none of these.
 Site ids are released with their function and reused. Releasing a site bumps
 its generation, which the link carries, so a link from a released site is
 ignored instead of training the site that reuses the id. An id whose

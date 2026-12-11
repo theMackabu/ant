@@ -67,6 +67,7 @@ static inline uint32_t Ant_ArraySite_CellSlots(uint32_t capacity) {
 
 uint32_t Ant_ArraySite_Alloc(ant_t *js);
 void Ant_ArraySite_Release(ant_t *js, uint32_t site);
+void Ant_ArraySite_Reserve(ant_t *js, uint32_t site, uint64_t needed);
 void Ant_ArraySite_NoteGrowth(ant_t *js, const ant_object_t *obj, uint64_t needed);
 bool Ant_ArraySite_Depend(ant_array_sites_t *sites, uint32_t site, void *owner, ant_array_site_invalidate_fn invalidate);
 
