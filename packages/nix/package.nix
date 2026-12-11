@@ -96,7 +96,7 @@ let
 
   toolsNodeModules = importNpmLock.buildNodeModules {
     package = lib.importJSON ../../src/tools/package.json;
-    packageLock = lib.importJSON ../../src/tools/npm-shrinkwrap.json;
+    packageLock = lib.importJSON ../../src/tools/package-lock.json;
     nodejs = nodejs_22;
   };
 

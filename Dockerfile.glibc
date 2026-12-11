@@ -72,7 +72,7 @@ exit 1
 EOF
 FROM deps AS build
 
-COPY src/tools/package.json src/tools/npm-shrinkwrap.json /tmp/ant-tools/
+COPY src/tools/package.json src/tools/package-lock.json /tmp/ant-tools/
 RUN --mount=type=cache,id=ant-glibc-npm,target=/root/.npm,sharing=locked <<EOF
 set -e
 npm ci --prefix /tmp/ant-tools

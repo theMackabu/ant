@@ -145,7 +145,7 @@ tools_npm_ci = custom_target(
   'tools_npm_ci',
   input: [
     src_root / 'src' / 'tools' / 'package.json',
-    src_root / 'src' / 'tools' / 'npm-shrinkwrap.json',
+    src_root / 'src' / 'tools' / 'package-lock.json',
   ],
   output: 'tools_npm_ci.stamp',
   command: [
