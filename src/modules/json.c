@@ -1568,7 +1568,7 @@ static ant_value_t js_json_raw_json(ant_params_t) {
   if (!json_raw_text_valid(bytes, len))
     return js_mkerr_typed(js, JS_ERR_SYNTAX, "Invalid value for JSON.rawJSON");
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, text);
   ant_value_t raw = Ant_Object_CreateBare(js);
   GC_ROOT_PIN(js, raw);
@@ -1578,7 +1578,6 @@ static ant_value_t js_json_raw_json(ant_params_t) {
   js_set_slot(raw, SLOT_PRIMITIVE, Ant_Value_Null);
   ant_value_t frozen = builtin_object_freeze(js, &raw, 1, Ant_Value_Undefined, Ant_Value_Undefined, Ant_Value_Undefined);
 
-  GC_ROOT_RESTORE(js, mark);
   return is_err(frozen) ? frozen : raw;
 }
 

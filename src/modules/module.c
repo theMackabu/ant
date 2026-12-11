@@ -80,7 +80,7 @@ static ant_value_t builtin_module_deregisterHooks(ant_params_t) {
   ant_value_t hook = js_get_slot(call_func, SLOT_DATA);
   if (vtype(hook) == kTypeUndefined || vtype(js->modules.hooks) != kTypeArray) return Ant_Value_Undefined;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t remaining = Ant_Array_Create(js);
   GC_ROOT_PIN(js, remaining);
 
@@ -99,7 +99,6 @@ static ant_value_t builtin_module_deregisterHooks(ant_params_t) {
   js->modules.hooks = remaining;
   js_set_slot(call_func, SLOT_DATA, Ant_Value_Undefined);
 
-  GC_ROOT_RESTORE(js, root_mark);
   return Ant_Value_Undefined;
 }
 
@@ -124,7 +123,7 @@ static ant_value_t builtin_module_registerHooks(ant_params_t) {
   if (vtype(js->modules.hooks) != kTypeArray) js->modules.hooks = Ant_Array_Create(js);
   js_arr_push(js, js->modules.hooks, args[0]);
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t dereg_obj = Ant_Object_CreateBare(js);
   GC_ROOT_PIN(js, dereg_obj);
   js_set_slot(dereg_obj, SLOT_CFUNC, Ant_Function_Create(builtin_module_deregisterHooks));
@@ -134,7 +133,6 @@ static ant_value_t builtin_module_registerHooks(ant_params_t) {
   GC_ROOT_PIN(js, out);
   js_set(js, out, "deregister", js_obj_to_func(js, dereg_obj));
 
-  GC_ROOT_RESTORE(js, root_mark);
   return out;
 }
 
@@ -154,20 +152,19 @@ enum {
 };
 
 static ant_value_t builtin_module_enableCompileCache(ant_params_t) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   
   ant_value_t out = Ant_Object_Create(js);
   GC_ROOT_PIN(js, out);
   
   js_set(js, out, "status", Ant_Value_FromNumber(COMPILE_CACHE_DISABLED));
   js_set(js, out, "message", js_mkstr(js, "Compile cache is not supported by Ant", 37));
-  GC_ROOT_RESTORE(js, root_mark);
   
   return out;
 }
 
 static ant_value_t module_constants(ant_t *js) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   
   ant_value_t status = Ant_Object_CreateBare(js);
   GC_ROOT_PIN(js, status);
@@ -181,7 +178,6 @@ static ant_value_t module_constants(ant_t *js) {
   GC_ROOT_PIN(js, constants);
   
   js_set(js, constants, "compileCacheStatus", status);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return constants;
 }

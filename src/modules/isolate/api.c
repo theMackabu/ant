@@ -208,17 +208,13 @@ static ant_value_t isolate_heap_object(ant_t *js, guest_call_t *call) {
 }
 
 static ant_value_t isolate_context_object(ant_t *js, ant_guest_t *g, guest_call_t *call) {
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t global = guest_decode_host(js, g, &call->result);
-  if (is_err(global)) {
-    GC_ROOT_RESTORE(js, mark);
-    return global;
-  }
+  if (is_err(global)) return global;
 
   GC_ROOT_PIN(js, global);
   ant_value_t ctx = isolate_make_handle(js, g, HANDLE_CONTEXT, call->result_aux, 0);
   if (!is_err(ctx)) js_set(js, ctx, "global", global);
-  GC_ROOT_RESTORE(js, mark);
 
   return ctx;
 }

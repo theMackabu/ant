@@ -116,21 +116,20 @@ static void usp_push_decoded_pair(ant_t *js, ant_value_t arr, const char *start,
   const char *eq = memchr(start, '=', len);
   size_t key_len = eq ? (size_t)(eq - start) : len;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t key = usp_decoded_string(js, start, key_len);
   GC_ROOT_PIN(js, key);
   ant_value_t value = eq ? usp_decoded_string(js, eq + 1, len - key_len - 1) : js_mkstr(js, "", 0);
   GC_ROOT_PIN(js, value);
 
   js_arr_push(js, arr, usp_make_entry(js, key, value));
-  GC_ROOT_RESTORE(js, root_mark);
 }
 
 static ant_value_t parse_query_to_arr(ant_t *js, const char *query, size_t len) {
   ant_value_t arr = Ant_Array_Create(js);
   if (!query) return arr;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, arr);
 
   const char *end = query + len;
@@ -141,7 +140,6 @@ static ant_value_t parse_query_to_arr(ant_t *js, const char *query, size_t len) 
     p = amp ? amp + 1 : end;
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return arr;
 }
 
@@ -603,7 +601,7 @@ static ant_value_t usp_add_iterated_pairs(ant_t *js, ant_value_t entries, ant_va
 }
 
 static ant_value_t usp_init_from_iterable(ant_t *js, ant_value_t obj, ant_value_t entries, ant_value_t init) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, obj);
   GC_ROOT_PIN(js, entries);
 
@@ -611,7 +609,6 @@ static ant_value_t usp_init_from_iterable(ant_t *js, ant_value_t obj, ant_value_
     ? usp_add_array_pairs(js, entries, init)
     : usp_add_iterated_pairs(js, entries, init);
 
-  GC_ROOT_RESTORE(js, root_mark);
   return is_err(status) ? status : obj;
 }
 

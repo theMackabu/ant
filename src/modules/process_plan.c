@@ -111,7 +111,7 @@ static void process_feeder_pump(ant_process_feeder_t *feeder);
 static void process_native_stage_advance(ant_process_native_stage_t *native);
 
 ant_value_t ant_process_plan_rejected_result(ant_t *js, ant_value_t error) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   error = js_take_thrown(js, error);
   GC_ROOT_PIN(js, error);
 
@@ -121,7 +121,6 @@ ant_value_t ant_process_plan_rejected_result(ant_t *js, ant_value_t error) {
     js_reject_promise(js, promise, error);
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return promise;
 }
 
@@ -1075,20 +1074,16 @@ static ant_value_t process_make_captures(ant_t *js, ant_process_run_t *run) {
   ant_value_t captures = Ant_Array_Create(js);
   if (is_err(captures)) return captures;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, captures);
 
   for (size_t i = 0; i < run->plan.capture_count; i++) {
     ant_process_bytes_t *bytes = &run->captures[i].bytes;
     ant_value_t value = process_make_bytes(js, bytes->data, bytes->len);
-    if (is_err(value)) {
-      GC_ROOT_RESTORE(js, root_mark);
-      return value;
-    }
+    if (is_err(value)) return value;
     js_arr_push(js, captures, value);
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return captures;
 }
 

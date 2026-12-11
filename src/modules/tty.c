@@ -108,10 +108,9 @@ static void tty_read_stream_emit_error(tty_read_stream_state_t *state, const cha
   ant_value_t err = 0;
   if (!state || !state->js || !is_object_type(state->stream_obj)) return;
   err = make_stream_error(state->js, op, state->fd, uv_code);
-  GC_ROOT_SAVE(root_mark, state->js);
+  GC_ROOT_SCOPE(root_mark, state->js);
   GC_ROOT_PIN(state->js, err);
   eventemitter_emit_args(state->js, state->stream_obj, "error", &err, 1);
-  GC_ROOT_RESTORE(state->js, root_mark);
 }
 
 static void tty_read_stream_push_chunk(tty_read_stream_state_t *state, const char *data, size_t len) {

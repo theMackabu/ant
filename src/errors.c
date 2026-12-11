@@ -146,19 +146,18 @@ ant_value_t js_error_display_name(ant_t *js, ant_value_t obj, ant_value_t name) 
 }
 
 ant_value_t js_error_header_parts(ant_t *js, ant_value_t obj, ant_value_t *name, ant_value_t *message) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, obj);
   
   *name = error_header_part(js, obj, "name", 4, "Error");
   GC_ROOT_PIN(js, *name);
   *message = is_err(*name) ? *name : error_header_part(js, obj, "message", 7, "");
   
-  GC_ROOT_RESTORE(js, root_mark);
   return is_err(*message) ? *message : Ant_Value_Undefined;
 }
 
 ant_value_t js_error_header_text(ant_t *js, ant_value_t obj) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t name, msg, failed = js_error_header_parts(js, obj, &name, &msg);
   
   if (!is_err(failed)) name = js_error_display_name(js, obj, name);
@@ -167,10 +166,7 @@ ant_value_t js_error_header_text(ant_t *js, ant_value_t obj) {
   GC_ROOT_PIN(js, name);
   GC_ROOT_PIN(js, msg);
   
-  if (is_err(failed)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return failed;
-  }
+  if (is_err(failed)) return failed;
 
   size_t name_len = 0, msg_len = 0;
   const char *name_text = js_getstr(js, name, &name_len);
@@ -186,7 +182,6 @@ ant_value_t js_error_header_text(ant_t *js, ant_value_t obj) {
     text = errbuf_take_string(js, &eb, n);
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return text;
 }
 
@@ -202,7 +197,7 @@ ant_value_t js_error_stack_value(ant_t *js, ant_value_t obj) {
 
   if (!js_is_error_record(rec) || vtype(text) != kTypeUndefined) return text;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, obj);
   GC_ROOT_PIN(js, rec);
   
@@ -211,7 +206,6 @@ ant_value_t js_error_stack_value(ant_t *js, ant_value_t obj) {
   
   if (!is_err(stack)) stack = js_error_record_stack_text(js, stack, rec);
   js_set_slot_wb(js, obj, SLOT_ERROR_STACK_TEXT, is_err(stack) ? Ant_Value_Undefined : stack);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return stack;
 }
@@ -250,10 +244,9 @@ static bool error_has_captured_stack(ant_value_t obj) {
 }
 
 static void error_capture_stack_at(ant_t *js, ant_value_t call_func, ant_value_t err_obj, const js_error_site_t *site, ant_value_t above) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, err_obj);
   js_error_define_stack(js, err_obj, js_error_record_capture(js, call_func, site, above), Ant_Value_Undefined);
-  GC_ROOT_RESTORE(js, root_mark);
 }
 
 void js_capture_stack(ant_t *js, ant_value_t err_obj) {
@@ -275,16 +268,13 @@ static ant_value_t make_error_value(
   size_t err_name_len = strlen(err_name);
   size_t msg_len = strlen(error_msg);
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, props);
 
   ant_value_t err_obj = Ant_Object_CreateBare(js);
   GC_ROOT_PIN(js, err_obj);
 
-  if (is_err(err_obj)) {
-    GC_ROOT_RESTORE(js, mark);
-    return err_obj;
-  }
+  if (is_err(err_obj)) return err_obj;
 
   ant_value_t message = js_mkstr(js, error_msg, msg_len);
   GC_ROOT_PIN(js, message);
@@ -313,7 +303,6 @@ static ant_value_t make_error_value(
   }
 
   if (!no_stack) error_capture_stack_at(js, Ant_Value_Undefined, err_obj, site, Ant_Value_Undefined);
-  GC_ROOT_RESTORE(js, mark);
 
   return err_obj;
 }
@@ -419,7 +408,7 @@ ant_value_t js_throw_unless(ant_t *js, ant_value_t value, js_throw_caught_fn cau
     return value;
   }
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, value);
 
   ant_value_t stack = Ant_Value_Undefined;
@@ -439,7 +428,6 @@ ant_value_t js_throw_unless(ant_t *js, ant_value_t value, js_throw_caught_fn cau
   if (!no_stack && !(caught && caught(js))) stack = js_error_record_capture(js, Ant_Value_Undefined, NULL, Ant_Value_Undefined);
   ant_value_t result = Ant_Exception_Raise(js, value, stack);
 
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
@@ -667,7 +655,7 @@ static ant_value_t builtin_Error(ant_params_t) {
     else js_set_proto_init(this_val, js->builtins.error_protos[JS_ERR_GENERIC]);
   }
   
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, this_val);
   js_capture_stack_above(js, call_func, this_val, call_new_target);
   
@@ -677,7 +665,6 @@ static ant_value_t builtin_Error(ant_params_t) {
   );
   
   js_set_slot(this_val, SLOT_ERROR_BRAND, Ant_Value_True);
-  GC_ROOT_RESTORE(js, mark);
   
   return is_err(installed) ? installed : this_val;
 }
@@ -768,7 +755,7 @@ static ant_value_t builtin_AggregateError(ant_params_t) {
     else js_set_proto_init(this_val, js->builtins.error_protos[JS_ERR_AGGREGATE]);
   }
   
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, this_val);
   
   ant_value_t installed = error_install_message_cause(
@@ -777,21 +764,16 @@ static ant_value_t builtin_AggregateError(ant_params_t) {
   );
   
   if (is_err(installed)) { 
-    GC_ROOT_RESTORE(js, mark); 
     return installed;
   }
   
   ant_value_t errors = Ant_Iterator_ToList(js, nargs > 0 ? args[0] : Ant_Value_Undefined, "AggregateError errors is not iterable");
-  if (is_err(errors)) {
-    GC_ROOT_RESTORE(js, mark);
-    return errors;
-  }
+  if (is_err(errors)) return errors;
   
   mkprop_bytes(js, this_val, "errors", 6, errors, JS_DESC_W | JS_DESC_C);
   js_set_slot(this_val, SLOT_ERROR_BRAND, Ant_Value_True);
   
   js_capture_stack_above(js, call_func, this_val, call_new_target);
-  GC_ROOT_RESTORE(js, mark);
 
   return this_val;
 }
@@ -924,7 +906,7 @@ static ant_value_t property_error_key_text(ant_t *js, ant_value_t key) {
 static __attribute__((noinline, cold)) ant_value_t property_error(
   ant_t *js, property_error_kind_t kind, ant_value_t receiver, ant_value_t key
 ) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, receiver);
   GC_ROOT_PIN(js, key);
 
@@ -933,10 +915,7 @@ static __attribute__((noinline, cold)) ant_value_t property_error(
   ant_value_t described = is_err(key_text) ? key_text : Ant_Value_Describe(js, receiver);
   GC_ROOT_PIN(js, described);
 
-  if (is_err(described)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return described;
-  }
+  if (is_err(described)) return described;
 
   size_t key_len = 0, described_len = 0;
   const char *key_bytes = js_getstr(js, key_text, &key_len);
@@ -957,7 +936,6 @@ static __attribute__((noinline, cold)) ant_value_t property_error(
     (int)key_len, key_bytes, receiver_kind, (int)described_len, described_bytes
   );
 
-  GC_ROOT_RESTORE(js, root_mark);
   return error;
 }
 

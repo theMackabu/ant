@@ -169,7 +169,7 @@ static ant_value_t sc_clone_keys(ant_t *js, ant_value_t val, ant_value_t clone, 
   ant_value_t keys = js_own_property_keys(js, val, false, true);
   if (is_err(keys)) return keys;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, keys);
   ant_value_t result = Ant_Value_Undefined;
   ant_offset_t count = js_arr_len(js, keys);
@@ -194,7 +194,6 @@ static ant_value_t sc_clone_keys(ant_t *js, ant_value_t val, ant_value_t clone, 
     else result = js_mkprop_fast(js, clone, key, key_len, item);
   }
 
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
@@ -475,7 +474,7 @@ static ant_value_t sc_clone_rec(ant_t *js, ant_value_t val, sc_t *sc) {
   ant_value_t existing = sc_lookup(js, sc, val);
   if (vtype(existing) != kTypeUndefined) return existing;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, val);
 
   ant_object_t *ptr = t == kTypeTypedArray ? NULL : js_obj_ptr(val);
@@ -485,7 +484,6 @@ static ant_value_t sc_clone_rec(ant_t *js, ant_value_t val, sc_t *sc) {
     sc_is_plain(js, ptr) ? sc_clone_plain(js, val, ptr, sc) :
     sc_clone_special(js, val, ptr, sc);
 
-  GC_ROOT_RESTORE(js, mark);
   return clone;
 }
 

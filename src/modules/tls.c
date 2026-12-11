@@ -246,10 +246,9 @@ static void tls_server_maybe_release(ant_tls_server_t *server) {
   Ant_List_Remove(server);
   if (!emit_close) return;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, server->obj);
   eventemitter_emit_args(js, server->obj, "close", NULL, 0);
-  GC_ROOT_RESTORE(js, root_mark);
 }
 
 static void tls_server_socket_closed(ant_tls_server_t *server) {
@@ -1549,14 +1548,13 @@ static ant_value_t js_tls_server_listen(ant_params_t) {
   server->closing = false;
   tls_server_sync_state(server);
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, callback);
   
   if (is_callable(callback)) eventemitter_add_listener(js, server->obj, "listening", callback, true);
   ant_value_t emit = js_make_data_cfunc(js, server->obj, tls_server_emit_listening);
   
   if (!is_err(emit)) queue_next_tick(js, emit);
-  GC_ROOT_RESTORE(js, root_mark);
 
   return call_this;
 }
@@ -2106,14 +2104,13 @@ static ant_value_t js_tls_root_certificates(ant_params_t) {
   if (vtype(cached) == kTypeArray) return cached;
 
   out = Ant_Array_Create(js);
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, out);
   
   tls_load_root_certificates(js, out);
   builtin_object_freeze(js, &out, 1, Ant_Value_Undefined, call_this, call_func);
   
   js_set_slot_wb(js, call_func, SLOT_DATA, out);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return out;
 }

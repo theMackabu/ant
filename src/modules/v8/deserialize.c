@@ -311,7 +311,7 @@ static ant_value_t des_regexp(des_t *d) {
   size_t count = 0;
   uint64_t bits;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t source = des_value(d);
   GC_ROOT_PIN(js, source);
   ant_value_t result = source;
@@ -328,7 +328,6 @@ static ant_value_t des_regexp(des_t *d) {
     }
   }
 
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 

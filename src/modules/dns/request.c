@@ -51,7 +51,7 @@ static void dns_request_deliver(dns_request_t *req, ant_value_t error, ant_value
   dns_request_free(req);
   if (js->destroying) return;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, promise);
   GC_ROOT_PIN(js, callback);
   GC_ROOT_PIN(js, error);
@@ -60,7 +60,6 @@ static void dns_request_deliver(dns_request_t *req, ant_value_t error, ant_value
   if (vtype(promise) == kTypePromise) {
     if (vtype(error) != kTypeUndefined) js_reject_promise(js, promise, error);
     else js_resolve_promise(js, promise, value);
-    GC_ROOT_RESTORE(js, mark);
     return;
   }
 
@@ -76,7 +75,6 @@ static void dns_request_deliver(dns_request_t *req, ant_value_t error, ant_value
     process_microtasks(js);
   }
 
-  GC_ROOT_RESTORE(js, mark);
 }
 
 void dns_request_reject(dns_request_t *req, ant_value_t error) {
@@ -88,7 +86,7 @@ void dns_request_resolve(dns_request_t *req, ant_value_t value, const ant_value_
 }
 
 ant_value_t dns_error(ant_t *js, const char *syscall, const char *code, int errno_value, bool has_errno, const char *hostname) {
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t props = Ant_Object_CreateBare(js);
   GC_ROOT_PIN(js, props);
 
@@ -102,7 +100,6 @@ ant_value_t dns_error(ant_t *js, const char *syscall, const char *code, int errn
   else snprintf(message, sizeof(message), "%s %s", syscall, code);
 
   ant_value_t error = Ant_Error_CreateWithProps(js, JS_ERR_GENERIC, props, message);
-  GC_ROOT_RESTORE(js, mark);
   return error;
 }
 

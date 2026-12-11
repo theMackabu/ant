@@ -361,8 +361,7 @@ static ant_value_t make_key_object(ant_t *js, crypto_key_t *key, uint32_t bits) 
   if (key->kind == CRYPTO_KEY_HMAC && bits % 8)
     key->key[key->key_len - 1] &= (uint8_t)(0xffu << (8 - bits % 8));
 
-  GC_ROOT_SAVE(root_mark, js);
-  defer GC_ROOT_RESTORE(js, root_mark);
+  GC_ROOT_SCOPE(root_mark, js);
   
   defer key_free(key);
   ant_value_t algorithm = Ant_Value_Undefined, usages = Ant_Value_Undefined, obj = Ant_Value_Undefined;

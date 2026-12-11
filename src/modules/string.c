@@ -1,6 +1,5 @@
 #include <compat.h> // IWYU pragma: keep
 #include <limits.h>
-#include <stddefer.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
@@ -76,27 +75,22 @@ double string_number_to_integer(double number) {
 static ant_value_t string_to_number_arg(
   ant_t *js, ant_value_t value, double *out
 ) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, value);
 
   if (is_object_type(value) || vtype(value) == kTypeBuiltin) {
     value = js_to_primitive(js, value, 2);
-    if (is_err(value)) {
-      GC_ROOT_RESTORE(js, root_mark);
-      return value;
-    }
+    if (is_err(value)) return value;
   }
 
   if (vtype(value) == kTypeSymbol || vtype(value) == kTypeBigInt) {
     ant_value_t err = js_mkerr_typed(
       js, JS_ERR_TYPE, "Cannot convert a %s value to a number", 
       vtype(value) == kTypeSymbol ? "Symbol" : "BigInt");
-    GC_ROOT_RESTORE(js, root_mark);
     return err;
   }
 
   *out = js_to_number(js, value);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return Ant_Value_Undefined;
 }
@@ -241,8 +235,7 @@ static ant_value_t string_index_of_strings(
 }
 
 static ant_value_t string_index_of_impl(ant_t *js, ant_value_t this_val, ant_args_t) {
-  GC_ROOT_SAVE(root_mark, js);
-  defer GC_ROOT_RESTORE(js, root_mark);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t receiver = this_val;
   ant_value_t search_arg = nargs > 0 ? args[0] : Ant_Value_Undefined;
   ant_value_t position_arg = nargs > 1 ? args[1] : Ant_Value_Undefined;
@@ -397,8 +390,7 @@ static ant_value_t string_substring_strings(
 }
 
 static ant_value_t string_substring_impl(ant_t *js, ant_value_t this_val, ant_args_t) {
-  GC_ROOT_SAVE(root_mark, js);
-  defer GC_ROOT_RESTORE(js, root_mark);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t receiver = this_val;
   ant_value_t start_arg = nargs > 0 ? args[0] : Ant_Value_Undefined;
   ant_value_t end_arg = nargs > 1 ? args[1] : Ant_Value_Undefined;
@@ -527,7 +519,7 @@ static ant_value_t builtin_string_substr(ant_params_t) {
 }
 
 static ant_value_t string_split_code_units(ant_t *js, ant_value_t str, ant_value_t arr, uint32_t limit) {
-  GC_ROOT_SAVE(roots, js);
+  GC_ROOT_SCOPE(roots, js);
   GC_ROOT_PIN(js, str);
   GC_ROOT_PIN(js, arr);
   
@@ -549,7 +541,6 @@ static ant_value_t string_split_code_units(ant_t *js, ant_value_t str, ant_value
   }
 
   ant_value_t result = is_err(part) ? part : arr;
-  GC_ROOT_RESTORE(js, roots);
   
   return result;
 }
@@ -660,8 +651,7 @@ static ant_value_t string_split_impl(ant_t *js, ant_value_t str, ant_args_t) {
       return string_split_ascii_byte(js, (const char *)(uintptr_t)str_off, (size_t)str_len, sep_byte);
   }
 
-  GC_ROOT_SAVE(root_mark, js);
-  defer GC_ROOT_RESTORE(js, root_mark);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, str);
   GC_ROOT_PIN(js, sep);
 
@@ -746,7 +736,7 @@ static ant_value_t builtin_string_slice(ant_params_t) {
   ant_value_t str = Ant_String_CoerceThis(js, call_this, "slice");
   if (is_err(str)) return str;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, str);
   size_t utf16_len = (size_t)str_utf16_len(js, str);
   ant_offset_t start = 0, end = (ant_offset_t)utf16_len;
@@ -755,7 +745,7 @@ static ant_value_t builtin_string_slice(ant_params_t) {
   if (nargs >= 1) {
     double d;
     ant_value_t status = string_to_integer_or_infinity(js, args[0], &d);
-    if (is_err(status)) { GC_ROOT_RESTORE(js, root_mark); return status; }
+    if (is_err(status)) return status;
     if (d < 0) start = (ant_offset_t) (d + dstr_len < 0 ? 0 : d + dstr_len);
     else start = (ant_offset_t) (d > dstr_len ? dstr_len : d);
   }
@@ -763,7 +753,7 @@ static ant_value_t builtin_string_slice(ant_params_t) {
   if (nargs >= 2 && vtype(args[1]) != kTypeUndefined) {
     double d;
     ant_value_t status = string_to_integer_or_infinity(js, args[1], &d);
-    if (is_err(status)) { GC_ROOT_RESTORE(js, root_mark); return status; }
+    if (is_err(status)) return status;
     if (d < 0) end = (ant_offset_t) (d + dstr_len < 0 ? 0 : d + dstr_len);
     else end = (ant_offset_t) (d > dstr_len ? dstr_len : d);
   }
@@ -771,7 +761,6 @@ static ant_value_t builtin_string_slice(ant_params_t) {
   if (start > end) start = end;
   ant_offset_t byte_len, str_off = vstr(js, str, &byte_len);
   ant_value_t result = js_mkstr_utf16_range(js, (char *)(uintptr_t)str_off, byte_len, start, end);
-  GC_ROOT_RESTORE(js, root_mark);
   return result;
 }
 
@@ -793,8 +782,7 @@ static ant_value_t builtin_string_includes(ant_params_t) {
     if (is_err(maybe_err)) return maybe_err;
   }
 
-  GC_ROOT_SAVE(root_mark, js);
-  defer GC_ROOT_RESTORE(js, root_mark);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, str);
 
   search = string_argument(js, search);
@@ -1356,8 +1344,7 @@ static ant_value_t string_pad_impl(ant_native_params_t, ant_value_t call_this, b
   ant_value_t str = Ant_String_CoerceThis(js, call_this, name);
   if (vtype(str) != kTypeString) return str;
 
-  GC_ROOT_SAVE(root_mark, js);
-  defer GC_ROOT_RESTORE(js, root_mark);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, str);
   ant_value_t result = str;
 
@@ -1543,8 +1530,7 @@ ant_value_t string_last_index_of_slow(ant_t *js, ant_value_t str, ant_args_t) {
   ant_value_t search = nargs > 0 ? args[0] : Ant_Value_Undefined;
   ant_value_t position_arg = nargs > 1 ? args[1] : Ant_Value_Undefined;
 
-  GC_ROOT_SAVE(root_mark, js);
-  defer GC_ROOT_RESTORE(js, root_mark);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, str);
   GC_ROOT_PIN(js, position_arg);
 
@@ -1591,20 +1577,14 @@ static ant_value_t builtin_string_lastIndexOf(ant_params_t) {
 static ant_value_t builtin_string_concat(ant_params_t) {
   if (vtype(call_this) == kTypeUndefined || vtype(call_this) == kTypeNull)
     return js_mkerr_typed(js, JS_ERR_TYPE, "String.prototype.concat called on null or undefined");
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   
   ant_value_t str = Ant_String_CoerceThis(js, call_this, "concat");
   
   GC_ROOT_PIN(js, str);
-  if (is_err(str)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return str;
-  }
+  if (is_err(str)) return str;
 
-  if (nargs == 0) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return str;
-  }
+  if (nargs == 0) return str;
 
   ant_offset_t base_len = 0;
   vstr(js, str, &base_len);
@@ -1619,14 +1599,12 @@ static ant_value_t builtin_string_concat(ant_params_t) {
   if (args_need_free) {
     if ((size_t)nargs > SIZE_MAX / sizeof(*str_args)) {
       ant_value_t err = js_mkerr(js, "string too large");
-      GC_ROOT_RESTORE(js, root_mark);
       return err;
     }
     
     str_args = (ant_value_t *)calloc(1, (size_t)nargs * sizeof(*str_args));
     if (!str_args) {
       ant_value_t err = js_mkerr(js, "oom");
-      GC_ROOT_RESTORE(js, root_mark);
       return err;
     }
   }
@@ -1637,7 +1615,6 @@ static ant_value_t builtin_string_concat(ant_params_t) {
     if (is_err(str_args[i])) {
       ant_value_t err = str_args[i];
       if (args_need_free) free(str_args);
-      GC_ROOT_RESTORE(js, root_mark);
       return err;
     }
 
@@ -1646,7 +1623,6 @@ static ant_value_t builtin_string_concat(ant_params_t) {
     if ((size_t)arg_len > SIZE_MAX - total_len) {
       ant_value_t err = js_mkerr(js, "string too large");
       if (args_need_free) free(str_args);
-      GC_ROOT_RESTORE(js, root_mark);
       return err;
     }
     total_len += (size_t)arg_len;
@@ -1657,7 +1633,6 @@ static ant_value_t builtin_string_concat(ant_params_t) {
   
   if (is_err(ret)) {
     if (args_need_free) free(str_args);
-    GC_ROOT_RESTORE(js, root_mark);
     return ret;
   }
 
@@ -1677,7 +1652,6 @@ static ant_value_t builtin_string_concat(ant_params_t) {
   str_flat_finish(flat, str_detect_ascii_bytes(flat->bytes, pos));
   
   if (args_need_free) free(str_args);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return ret;
 }

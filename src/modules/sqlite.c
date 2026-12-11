@@ -801,7 +801,7 @@ static ant_value_t sqlite_db_ctor(ant_params_t) {
   js_set_native(obj, db, SQLITE_DB_NATIVE_TAG);
   js_set_finalizer(obj, sqlite_db_finalize);
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, obj);
 
   ant_value_t refs = Ant_Array_Create(js);
@@ -810,7 +810,6 @@ static ant_value_t sqlite_db_ctor(ant_params_t) {
   js_arr_push(js, refs, Ant_Value_Undefined);
 
   err = open ? sqlite_db_do_open(js, db) : Ant_Value_Undefined;
-  GC_ROOT_RESTORE(js, mark);
 
   return is_err(err) ? err : obj;
 }
@@ -1857,21 +1856,17 @@ static ant_value_t sqlite_row(ant_t *js, sqlite_stmt_t *st) {
   bool bigint = (st->flags & SQLITE_OPT_READ_BIGINTS) != 0;
 
   ant_value_t row = arrays ? Ant_Array_Create(js) : Ant_Object_CreateBare(js);
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, row);
 
   int count = SQ(column_count)(st->stmt);
   for (int i = 0; i < count; i++) {
     ant_value_t value = sqlite_column_value(js, st->stmt, i, bigint);
-    if (is_err(value)) {
-      GC_ROOT_RESTORE(js, mark);
-      return value;
-    }
+    if (is_err(value)) return value;
     if (arrays) js_arr_push(js, row, value);
     else js_set(js, row, SQ(column_name)(st->stmt, i), value);
   }
 
-  GC_ROOT_RESTORE(js, mark);
   return row;
 }
 
@@ -1881,13 +1876,12 @@ static ant_value_t sqlite_changes(ant_t *js, sqlite_stmt_t *st) {
   sqlite3_int64 changes = SQ_HAS(changes64) ? SQ(changes64)(handle) : SQ(changes)(handle);
 
   ant_value_t result = Ant_Object_Create(js);
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, result);
 
   js_set(js, result, "changes", bigint ? bigint_from_int64(js, changes) : Ant_Value_FromNumber((double)changes));
   js_set(js, result, "lastInsertRowid", sqlite_integer(js, SQ(last_insert_rowid)(handle), bigint));
 
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
@@ -1906,7 +1900,7 @@ static ant_value_t sqlite_stmt_execute(ant_params_t, sqlite_read_mode_t mode) {
   if (is_err(bound)) return bound;
 
   ant_value_t result = mode == SQLITE_READ_ALL ? Ant_Array_Create(js) : Ant_Value_Undefined;
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, result);
 
   st->executing = true;
@@ -1931,7 +1925,6 @@ static ant_value_t sqlite_stmt_execute(ant_params_t, sqlite_read_mode_t mode) {
 
   if (db->has_pending) result = sqlite_take_error(db);
 
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
@@ -2006,7 +1999,7 @@ static ant_value_t sqlite_stmt_columns(ant_params_t) {
   if (!st) return err;
 
   ant_value_t columns = Ant_Array_Create(js);
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, columns);
 
   int count = SQ(column_count)(st->stmt);
@@ -2021,7 +2014,6 @@ static ant_value_t sqlite_stmt_columns(ant_params_t) {
     js_set(js, column, "type", sqlite_string(js, SQ(column_decltype)(st->stmt, i)));
   }
 
-  GC_ROOT_RESTORE(js, mark);
   return columns;
 }
 

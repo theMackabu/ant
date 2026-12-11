@@ -278,7 +278,7 @@ static void job_done(uv_work_t *work, int status) {
   job_free(job);
   if (js->destroying) return;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, target);
   GC_ROOT_PIN(js, callback);
 
@@ -290,7 +290,6 @@ static void job_done(uv_work_t *work, int status) {
   process_report_uncaught_exception_if_pending(js);
   process_microtasks(js);
 
-  GC_ROOT_RESTORE(js, mark);
 }
 
 static ant_value_t fill_async(

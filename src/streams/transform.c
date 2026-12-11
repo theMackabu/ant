@@ -186,7 +186,7 @@ static void ts_ctrl_clear_algorithms(ant_value_t ctrl_obj) {
 }
 
 static void ts_chain_promise(ant_t *js, ant_value_t val, ant_value_t res_fn, ant_value_t rej_fn) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, val);
   GC_ROOT_PIN(js, res_fn);
   GC_ROOT_PIN(js, rej_fn);
@@ -200,7 +200,6 @@ static void ts_chain_promise(ant_t *js, ant_value_t val, ant_value_t res_fn, ant
   }
 
   Ant_Promise_Observe(js, promise, res_fn, rej_fn);
-  GC_ROOT_RESTORE(js, root_mark);
 }
 
 static void ts_error(ant_t *js, ant_value_t ts_obj, ant_value_t e) {

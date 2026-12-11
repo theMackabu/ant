@@ -32,20 +32,16 @@ static ant_value_t Literal_BuildArray(ant_t *js, sv_func_t *func, const sv_liter
   ant_value_t arr = js_mkarr_dense_literal(js, values, site->count);
   if (is_err(arr) || !(site->flags & SV_LITERAL_HAS_CHILDREN)) return arr;
   
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, arr);
   
   for (uint32_t i = 0; i < site->count; i++) {
     if (!sv_literal_is_child(values[i])) continue;
     ant_value_t child = Literal_Value(js, func, values[i]);
-    if (is_err(child)) {
-      GC_ROOT_RESTORE(js, mark);
-      return child;
-    }
+    if (is_err(child)) return child;
     Silver_Literal_InitElement(js, arr, i, child);
   }
   
-  GC_ROOT_RESTORE(js, mark);
   return arr;
 }
 
@@ -69,27 +65,20 @@ static ant_value_t Literal_BuildObject(ant_t *js, sv_func_t *func, const sv_lite
   if (is_err(obj)) return obj;
   if (site->count) Literal_ShapeObject(js, func, site, (ant_object_t *)vptr(obj));
   
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, obj);
   
   const ant_value_t *values = func->constants + site->start;
   for (uint32_t i = 0; i < site->count; i++) {
     ant_value_t value = Literal_Value(js, func, values[i]);
-    if (is_err(value)) {
-      GC_ROOT_RESTORE(js, mark);
-      return value;
-    }
+    if (is_err(value)) return value;
     
     sv_atom_t *key = &func->atoms[site->key_atoms[i]];
     sv_define_slot(js, obj, value, key->str, key->len, i);
     
-    if (Ant_Exception_Pending(js)) {
-      GC_ROOT_RESTORE(js, mark);
-      return Ant_Exception_Current(js);
-    }
+    if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
   }
   
-  GC_ROOT_RESTORE(js, mark);
   return obj;
 }
 
@@ -108,7 +97,7 @@ static ant_value_t Literal_CloneArray(ant_t *js, ant_value_t boilerplate) {
   if (is_err(arr)) return arr;
   
   ant_object_t *dst = (ant_object_t *)vptr(arr);
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   bool pinned = false;
   
   for (uint32_t i = 0; i < count; i++) {
@@ -120,16 +109,12 @@ static ant_value_t Literal_CloneArray(ant_t *js, ant_value_t boilerplate) {
     }
     
     ant_value_t child = Literal_Clone(js, value);
-    if (is_err(child)) {
-      GC_ROOT_RESTORE(js, mark);
-      return child;
-    }
+    if (is_err(child)) return child;
     
     dst->u.array.data[i] = child;
     gc_write_barrier_elem(js, dst, i, child);
   }
   
-  GC_ROOT_RESTORE(js, mark);
   return arr;
 }
 
@@ -139,7 +124,7 @@ static ant_value_t Literal_CloneObject(ant_t *js, ant_value_t boilerplate) {
   
   ant_object_t *src = (ant_object_t *)vptr(boilerplate);
   ant_object_t *dst = (ant_object_t *)vptr(obj);
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   bool pinned = false;
   
   for (uint32_t i = 0; i < src->prop_count; i++) {
@@ -151,16 +136,12 @@ static ant_value_t Literal_CloneObject(ant_t *js, ant_value_t boilerplate) {
     }
     
     ant_value_t child = Literal_Clone(js, value);
-    if (is_err(child)) {
-      GC_ROOT_RESTORE(js, mark);
-      return child;
-    }
+    if (is_err(child)) return child;
     
     ant_object_prop_set_unchecked(dst, i, child);
     gc_write_barrier_prop(js, dst, child);
   }
   
-  GC_ROOT_RESTORE(js, mark);
   return obj;
 }
 

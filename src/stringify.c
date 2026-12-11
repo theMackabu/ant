@@ -214,18 +214,14 @@ static size_t add_indent(char *buf, size_t len, int level) {
 }
 
 const char *get_str_prop(ant_t *js, ant_value_t obj, const char *key, ant_offset_t klen, ant_offset_t *out_len) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, obj);
   ant_value_t v = js_getprop_fallback_len(js, obj, key, (size_t)klen);
   
   GC_ROOT_PIN(js, v);
-  if (vtype(v) != kTypeString) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return NULL;
-  }
+  if (vtype(v) != kTypeString) return NULL;
   
   const char *str = (const char *)(uintptr_t)(vstr(js, v, out_len));
-  GC_ROOT_RESTORE(js, root_mark);
   
   return str;
 }
@@ -573,14 +569,13 @@ static size_t strdate(ant_t *js, ant_value_t obj, char *buf, size_t len) {
 static size_t strobj(ant_t *js, ant_value_t obj, char *buf, size_t len);
 
 static size_t strobj_host_proxy(ant_t *js, ant_value_t obj, char *buf, size_t len) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t copy = Ant_Object_CreateBare(js);
   
   GC_ROOT_PIN(js, copy);
   (void)js_copy_data_props(js, copy, obj, NULL, 0);
   
   size_t n = strobj(js, copy, buf, len);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return n;
 }
@@ -713,7 +708,7 @@ static ant_value_t strobj_call_custom_inspect(ant_t *js, ant_value_t obj) {
   ant_value_t inspect_fn = lkp_sym_proto_val(js, obj, (ant_offset_t)vdata(inspect_sym));
   if (!is_callable(inspect_fn)) return Ant_Value_Undefined;
 
-  GC_ROOT_SAVE(exception_mark, js);
+  GC_ROOT_SCOPE(exception_mark, js);
   ant_value_t saved = Ant_Exception_Peek(js);
   GC_ROOT_PIN(js, saved);
 
@@ -722,12 +717,10 @@ static ant_value_t strobj_call_custom_inspect(ant_t *js, ant_value_t obj) {
 
   if (is_err(result) || Ant_Exception_Pending(js) || vtype(result) != kTypeString) {
     Ant_Exception_Set(js, saved);
-    GC_ROOT_RESTORE(js, exception_mark);
     return Ant_Value_Undefined;
   }
 
   Ant_Exception_Set(js, saved);
-  GC_ROOT_RESTORE(js, exception_mark);
 
   return result;
 }

@@ -584,7 +584,7 @@ static bool compile_inline_literal_eval(sv_compiler_t *c, sv_ast_t *node) {
   sv_ast_t *arg = ast_arg(node, 0);
   if (!arg || arg->type != N_STRING) return false;
 
-  GC_ROOT_SAVE(exception_mark, c->js);
+  GC_ROOT_SCOPE(exception_mark, c->js);
   ant_value_t saved_exception = Ant_Exception_Peek(c->js);
   GC_ROOT_PIN(c->js, saved_exception);
 
@@ -593,7 +593,6 @@ static bool compile_inline_literal_eval(sv_compiler_t *c, sv_ast_t *node) {
   
   if (!source) {
     parse_arena_rewind(c->js, mark);
-    GC_ROOT_RESTORE(c->js, exception_mark);
     return false;
   }
   
@@ -602,7 +601,6 @@ static bool compile_inline_literal_eval(sv_compiler_t *c, sv_ast_t *node) {
   if (!program) {
     parse_arena_rewind(c->js, mark);
     Ant_Exception_Set(c->js, saved_exception);
-    GC_ROOT_RESTORE(c->js, exception_mark);
     return false;
   }
 
@@ -618,7 +616,6 @@ static bool compile_inline_literal_eval(sv_compiler_t *c, sv_ast_t *node) {
   ) expr = ast_arg(program, 0); else {
     parse_arena_rewind(c->js, mark);
     Ant_Exception_Set(c->js, saved_exception);
-    GC_ROOT_RESTORE(c->js, exception_mark);
     return false;
   }
 
@@ -631,7 +628,6 @@ static bool compile_inline_literal_eval(sv_compiler_t *c, sv_ast_t *node) {
   else emit_op(c, OP_UNDEF);
 
   parse_arena_rewind(c->js, mark);
-  GC_ROOT_RESTORE(c->js, exception_mark);
 
   return true;
 }
@@ -894,7 +890,7 @@ void eval_source_visit(
   sv_compiler_t *c, const sv_ast_t *source,
   void (*visit)(void *data, const sv_ast_t *program), void *data
 ) {
-  GC_ROOT_SAVE(exception_mark, c->js);
+  GC_ROOT_SCOPE(exception_mark, c->js);
   ant_value_t saved_exception = Ant_Exception_Peek(c->js);
   GC_ROOT_PIN(c->js, saved_exception);
   code_arena_mark_t mark = parse_arena_mark(c->js);
@@ -903,7 +899,6 @@ void eval_source_visit(
   
   parse_arena_rewind(c->js, mark);
   Ant_Exception_Set(c->js, saved_exception);
-  GC_ROOT_RESTORE(c->js, exception_mark);
 }
 
 typedef struct {

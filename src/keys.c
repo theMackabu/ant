@@ -1,5 +1,4 @@
 #include <compat.h> // IWYU pragma: keep
-#include <stddefer.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -284,8 +283,7 @@ ant_value_t js_own_property_keys(ant_t *js, ant_value_t obj, bool include_symbol
   if (is_proxy(obj)) 
     return proxy_own_keys_filtered(js, obj, include_symbols, enumerable_only);
   
-  GC_ROOT_SAVE(root_mark, js);
-  defer GC_ROOT_RESTORE(js, root_mark);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, obj);
 
   ant_value_t arr = Ant_Array_Create(js);
@@ -463,13 +461,12 @@ ant_value_t js_own_property_keys(ant_t *js, ant_value_t obj, bool include_symbol
 }
 
 static ant_value_t for_in_keys_add(ant_t *js, ant_value_t out, ant_value_t seen, ant_value_t key) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, out);
   GC_ROOT_PIN(js, seen);
   GC_ROOT_PIN(js, key);
   
   if (vtype(key) != kTypeString) return Ant_Value_Undefined;
-  defer GC_ROOT_RESTORE(js, root_mark);
 
   ant_offset_t key_len = 0;
   ant_offset_t key_off = vstr(js, key, &key_len);
@@ -487,10 +484,9 @@ static ant_value_t for_in_keys_add(ant_t *js, ant_value_t out, ant_value_t seen,
 static ant_value_t for_in_keys_add_cstr(
   ant_t *js, ant_value_t out, ant_value_t seen, const char *key, size_t key_len, bool enumerable
 ) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, out);
   GC_ROOT_PIN(js, seen);
-  defer GC_ROOT_RESTORE(js, root_mark);
 
   const char *interned = intern_string(js, key, key_len);
   if (!interned) return js_mkerr(js, "oom");
@@ -526,7 +522,7 @@ static ant_value_t for_in_keys_add_interned(
 }
 
 static ant_value_t for_in_keys_add_indices(ant_t *js, ant_value_t out, ant_value_t seen, ant_offset_t len) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, out);
   GC_ROOT_PIN(js, seen);
   
@@ -538,10 +534,9 @@ static ant_value_t for_in_keys_add_indices(ant_t *js, ant_value_t out, ant_value
     GC_ROOT_PIN(js, key);
     
     ant_value_t r = for_in_keys_add(js, out, seen, key);
-    if (is_err(r)) { GC_ROOT_RESTORE(js, root_mark); return r; }
+    if (is_err(r)) return r;
   }
   
-  GC_ROOT_RESTORE(js, root_mark);
   return Ant_Value_Undefined;
 }
 
@@ -1008,10 +1003,9 @@ static ant_value_t for_in_string_keys(ant_t *js, ant_value_t str) {
   ant_value_t out = alloc_array_with_proto_capacity(js, js->sym.array_proto, len ? (uint32_t)len : 1, 0, false);
   if (is_err(out)) return out;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, out);
   for (ant_offset_t i = 0; i < len; i++) js_arr_push(js, out, for_in_index_key(js, i));
-  GC_ROOT_RESTORE(js, root_mark);
   
   return out;
 }
@@ -1054,7 +1048,7 @@ static __attribute__((noinline)) ant_value_t for_in_keys_collect(ant_t *js, ant_
     return keys;
   }
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t out = Ant_Array_Create(js);
   GC_ROOT_PIN(js, obj);
   GC_ROOT_PIN(js, out);
@@ -1063,7 +1057,6 @@ static __attribute__((noinline)) ant_value_t for_in_keys_collect(ant_t *js, ant_
   GC_ROOT_PIN(js, seen);
 
   ant_value_t result = for_in_keys_collect_chain(js, out, seen, obj, plan.bounded ? plan.visit : UINT32_MAX);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return result;
 }
@@ -1123,7 +1116,7 @@ static bool copy_key_excluded(const copy_ctx_t *cx, copy_key_t key) {
 }
 
 static ant_value_t copy_define_slow(ant_t *js, ant_value_t dst, copy_key_t key, ant_value_t val) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, val);
   
   ant_value_t key_val = copy_key_is_sym(key)
@@ -1141,7 +1134,6 @@ static ant_value_t copy_define_slow(ant_t *js, ant_value_t dst, copy_key_t key, 
   js_set(js, desc, "configurable", Ant_Value_True);
   
   ant_value_t result = object_define_property(js, dst, key_val, desc);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return is_err(result) ? result : val;
 }
@@ -1253,7 +1245,7 @@ static ant_value_t copy_set(ant_t *js, ant_value_t dst, copy_key_t key, ant_valu
   if (plain && slot < 0 && ptr->flags.extensible && chain_lacks_plain_key(ant_object_proto(ptr), key.interned))
     return mkprop_interned_exact(js, dst, key.interned, val, 0);
   
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, val);
   
   ant_value_t key_val = copy_key_is_sym(key)
@@ -1263,7 +1255,6 @@ static ant_value_t copy_set(ant_t *js, ant_value_t dst, copy_key_t key, ant_valu
   GC_ROOT_PIN(js, key_val);
   ant_value_t result = is_err(key_val) ? key_val : js_setprop_throw(js, dst, key_val, false, 0, val);
   
-  GC_ROOT_RESTORE(js, root_mark);
   return result;
 }
 
@@ -1284,7 +1275,7 @@ static ant_value_t copy_host_pairs(ant_t *js, ant_value_t dst, ant_proxy_state_t
   ant_value_t pairs = proxy_host_pairs(js, data, true);
   if (is_err(pairs)) return pairs;
   
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, pairs);
   ant_value_t result = Ant_Value_Undefined;
   
@@ -1295,7 +1286,6 @@ static ant_value_t copy_host_pairs(ant_t *js, ant_value_t dst, ant_proxy_state_t
     else if (!copy_key_excluded(cx, ck)) result = copy_store(js, cx, dst, ck, arr_get(js, pairs, i + 1));
   }
   
-  GC_ROOT_RESTORE(js, root_mark);
   return is_err(result) ? result : Ant_Value_Undefined;
 }
 
@@ -1308,13 +1298,13 @@ static ant_value_t copy_proxy_data_props(
   ant_value_t keys = proxy_own_keys_raw(js, proxy);
   if (is_err(keys)) return keys;
   
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, keys);
   ant_value_t result = Ant_Value_Undefined;
 
   ant_offset_t key_count = js_arr_len(js, keys);
   for (ant_offset_t k = 0; k < key_count && !is_err(result); k++) {
-    GC_ROOT_SAVE(key_mark, js);
+    GC_ROOT_SCOPE(key_mark, js);
     
     ant_value_t key = js_arr_get(js, keys, k);
     GC_ROOT_PIN(js, key);
@@ -1331,10 +1321,8 @@ static ant_value_t copy_proxy_data_props(
       }
     }
     
-    GC_ROOT_RESTORE(js, key_mark);
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return is_err(result) ? result : Ant_Value_Undefined;
 }
 
@@ -1715,14 +1703,14 @@ static ant_value_t copy_object_data_props(ant_t *js, ant_value_t dst, ant_value_
   ant_value_t keys = js_own_property_keys(js, src, true, true);
   if (is_err(keys)) return keys;
   
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, keys);
   ant_value_t view = js_object_view(src);
   ant_value_t result = Ant_Value_Undefined;
   
   ant_offset_t key_count = js_arr_len(js, keys);
   for (ant_offset_t k = 0; k < key_count && !is_err(result); k++) {
-    GC_ROOT_SAVE(key_mark, js);
+    GC_ROOT_SCOPE(key_mark, js);
     
     ant_value_t key = js_arr_get(js, keys, k);
     GC_ROOT_PIN(js, key);
@@ -1739,10 +1727,8 @@ static ant_value_t copy_object_data_props(ant_t *js, ant_value_t dst, ant_value_
       }
     }
     
-    GC_ROOT_RESTORE(js, key_mark);
   }
   
-  GC_ROOT_RESTORE(js, root_mark);
   return is_err(result) ? result : Ant_Value_Undefined;
 }
 
@@ -1761,14 +1747,13 @@ ant_value_t copy_data_props(ant_t *js, ant_value_t dst, ant_value_t src, const c
 ant_value_t object_enum_collect(ant_t *js, ant_value_t obj, enum obj_enum_mode mode) {
   ant_value_t arr = Ant_Array_Create(js);
   
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, arr);
   GC_ROOT_PIN(js, obj);
   
   copy_ctx_t cx = { .collect = true, .mode = mode };
   ant_value_t result = copy_data_props(js, arr, obj, &cx);
   
-  GC_ROOT_RESTORE(js, root_mark);
   return is_err(result) ? result : mkval(kTypeArray, vdata(arr));
 }
 

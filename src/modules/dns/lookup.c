@@ -129,7 +129,7 @@ static ant_value_t dns_address_object(ant_t *js, const char *address, int family
 
 static void dns_lookup_finish(dns_request_t *req, const char *address, int family, ant_value_t list) {
   ant_t *js = req->js;
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, list);
 
   if (req->all) {
@@ -141,7 +141,6 @@ static void dns_lookup_finish(dns_request_t *req, const char *address, int famil
     dns_request_resolve(req, value, args, 2);
   }
 
-  GC_ROOT_RESTORE(js, mark);
 }
 
 static int dns_addrinfo_family(const struct addrinfo *ai) {
@@ -171,7 +170,7 @@ static void dns_getaddrinfo_cb(uv_getaddrinfo_t *uvreq, int status, struct addri
     return;
   }
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t list = Ant_Array_Create(js);
   GC_ROOT_PIN(js, list);
 
@@ -195,7 +194,6 @@ static void dns_getaddrinfo_cb(uv_getaddrinfo_t *uvreq, int status, struct addri
   if (!first_family) dns_request_reject(req, dns_uv_error(js, UV_EAI_NODATA, "getaddrinfo", hostname));
   else dns_lookup_finish(req, first, first_family, list);
 
-  GC_ROOT_RESTORE(js, mark);
 }
 
 ant_value_t dns_lookup_impl(ant_native_params_t, bool promises) {
@@ -230,7 +228,7 @@ ant_value_t dns_lookup_impl(ant_native_params_t, bool promises) {
   req->order = opts.order;
 
   ant_value_t result = vtype(req->promise) == kTypePromise ? req->promise : Ant_Value_Undefined;
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, result);
 
   const char *host = js_truthy(js, hostname) ? js_getstr(js, hostname, NULL) : NULL;
@@ -242,7 +240,6 @@ ant_value_t dns_lookup_impl(ant_native_params_t, bool promises) {
     int family = host ? literal : opts.family == 6 ? 6 : 4;
     if (host && opts.all) js_arr_push(js, list, dns_address_object(js, host, family));
     dns_lookup_finish(req, host, family, list);
-    GC_ROOT_RESTORE(js, mark);
     return result;
   }
 
@@ -257,7 +254,6 @@ ant_value_t dns_lookup_impl(ant_native_params_t, bool promises) {
   if (rc < 0) dns_request_reject(req, dns_uv_error(js, rc, "getaddrinfo", host));
   else dns_request_result(req);
 
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
@@ -300,7 +296,7 @@ static void dns_getnameinfo_cb(uv_getnameinfo_t *uvreq, int status, const char *
     return;
   }
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t args[2] = { js_mkstr(js, hostname, strlen(hostname)), js_mkstr(js, service, strlen(service)) };
   GC_ROOT_PIN(js, args[0]);
   GC_ROOT_PIN(js, args[1]);
@@ -311,7 +307,6 @@ static void dns_getnameinfo_cb(uv_getnameinfo_t *uvreq, int status, const char *
   js_set(js, value, "service", args[1]);
 
   dns_request_resolve(req, value, args, 2);
-  GC_ROOT_RESTORE(js, mark);
 }
 
 ant_value_t dns_lookup_service_impl(ant_native_params_t, bool promises) {
@@ -344,7 +339,7 @@ ant_value_t dns_lookup_service_impl(ant_native_params_t, bool promises) {
   if (!req) return Ant_Error_CreateOutOfMemory(js);
 
   ant_value_t result = vtype(req->promise) == kTypePromise ? req->promise : Ant_Value_Undefined;
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, result);
 
   req->uv.getnameinfo.data = req;
@@ -352,6 +347,5 @@ ant_value_t dns_lookup_service_impl(ant_native_params_t, bool promises) {
   if (rc < 0) dns_request_reject(req, dns_uv_error(js, rc, "getnameinfo", text));
   else dns_request_result(req);
 
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }

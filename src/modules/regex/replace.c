@@ -357,10 +357,9 @@ ant_value_t regexp_replace_fast_function(
   if (!regexp_subject_select(js, fast->compiled, str, &subject)) return subject;
   if (__builtin_expect(subject == str, 1)) return regexp_replace_fast_function_on(js, fast, str, str, replace_fn);
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, subject);
   ant_value_t result = regexp_replace_fast_function_on(js, fast, subject, str, replace_fn);
-  GC_ROOT_RESTORE(js, root_mark);
   return result;
 }
 

@@ -425,8 +425,7 @@ uint8_t *ant_sandbox_build_error_payload(
 ) {
   if (!js || !len_out) return NULL;
 
-  GC_ROOT_SAVE(root_mark, js);
-  defer GC_ROOT_RESTORE(js, root_mark);
+  GC_ROOT_SCOPE(root_mark, js);
   
   GC_ROOT_PIN(js, value);
   GC_ROOT_PIN(js, fallback_stack);
@@ -538,7 +537,7 @@ ant_value_t ant_sandbox_decode_error_value(ant_t *js, const void *payload, size_
   ant_value_t err = Ant_Error_Create(js, JS_ERR_GENERIC, error_message);
 
   free(error_message);
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, err);
 
   if (is_object_type(err)) {
@@ -546,7 +545,6 @@ ant_value_t ant_sandbox_decode_error_value(ant_t *js, const void *payload, size_
     if (stack_len > 0) js_set(js, err, "stack", js_mkstr(js, stack, stack_len));
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return err;
 }
 
@@ -583,7 +581,7 @@ int ant_sandbox_eval_module(ant_t *js, const char *script, size_t len) {
   js_set_slot(ns, SLOT_MODULE_LOADING, Ant_Value_True);
   js_set_filename(js, tag);
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, ns);
 
   ant_value_t result = js_esm_eval_module_source(js, tag, script, len, ns);
@@ -602,6 +600,5 @@ int ant_sandbox_eval_module(ant_t *js, const char *script, size_t len) {
     status = EXIT_SUCCESS;
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return status;
 }

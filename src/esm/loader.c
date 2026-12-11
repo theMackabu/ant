@@ -482,7 +482,7 @@ __attribute__((noinline)) bool js_is_namespace_object(ant_value_t obj) {
 
 static ant_value_t esm_make_namespace_object(ant_t *js) {
   ant_value_t ns = Ant_Object_CreateBare(js);
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, ns);
 
   ant_value_t tag = js_mkstr(js, "Module", 6);
@@ -493,7 +493,6 @@ static ant_value_t esm_make_namespace_object(ant_t *js) {
 
   js_set_slot(ns, SLOT_BRAND, Ant_Value_FromNumber(BRAND_MODULE_NAMESPACE));
   js_set_slot(ns, SLOT_MODULE_LOADING, Ant_Value_True);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return ns;
 }
@@ -513,7 +512,7 @@ static ant_value_t esm_require_esm_exports(ant_t *js, ant_value_t ns) {
     js_try_get_own_data_prop(js, ns, "__esModule", 10, &special)
   ) return ns;
   
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, ns);
   ant_value_t wrapper = esm_make_namespace_object(js);
   
@@ -540,7 +539,6 @@ static ant_value_t esm_require_esm_exports(ant_t *js, ant_value_t ns) {
   
   js_set(js, wrapper, "__esModule", Ant_Value_True);
   js_set_slot(wrapper, SLOT_MODULE_LOADING, Ant_Value_Undefined);
-  GC_ROOT_RESTORE(js, mark);
   
   return wrapper;
 }
@@ -618,7 +616,7 @@ static void esm_seal_namespace(ant_t *js, ant_value_t ns) {
 }
 
 ant_value_t esm_value_namespace(ant_t *js, ant_value_t value, ant_value_t default_value) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, value);
   GC_ROOT_PIN(js, default_value);
 
@@ -645,7 +643,6 @@ ant_value_t esm_value_namespace(ant_t *js, ant_value_t value, ant_value_t defaul
   js_set_slot(ns, SLOT_DEFAULT, default_value);
   esm_seal_namespace(js, ns);
   
-  GC_ROOT_RESTORE(js, root_mark);
   return ns;
 }
 
@@ -656,7 +653,7 @@ static ant_value_t esm_cache_json_require(ant_t *js, esm_module_t *mod, ant_valu
   entry = esm_create_cjs_module(js, mod->resolved_path, js->modules.cjs.parent);
   if (is_err(entry)) return entry;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, entry);
   js_set(js, entry, "exports", value);
   js_set(js, entry, "loaded", Ant_Value_True);
@@ -664,7 +661,6 @@ static ant_value_t esm_cache_json_require(ant_t *js, esm_module_t *mod, ant_valu
   ant_value_t stored = esm_require_cache_store(js, mod->resolved_path, entry);
   if (is_err(stored)) esm_cjs_update_children(js, js->modules.cjs.parent, entry, true);
 
-  GC_ROOT_RESTORE(js, root_mark);
   return is_err(stored) ? stored : entry;
 }
 
@@ -674,7 +670,7 @@ static ant_value_t esm_complete_value_module(ant_t *js, esm_module_t *mod, ant_v
     return value;
   }
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, value);
 
   ant_value_t ns = esm_value_namespace(js, value, value);
@@ -685,7 +681,6 @@ static ant_value_t esm_complete_value_module(ant_t *js, esm_module_t *mod, ant_v
   
   if (is_err(entry)) {
     mod->status = ESM_MODULE_UNLOADED;
-    GC_ROOT_RESTORE(js, root_mark);
     return entry;
   }
 
@@ -694,7 +689,6 @@ static ant_value_t esm_complete_value_module(ant_t *js, esm_module_t *mod, ant_v
   mod->status = ESM_MODULE_LOADED;
   
   js_set_slot(ns, SLOT_MODULE_LOADING, Ant_Value_Undefined);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return ns;
 }
@@ -702,7 +696,7 @@ static ant_value_t esm_complete_value_module(ant_t *js, esm_module_t *mod, ant_v
 static void esm_builtin_default_exports(ant_t *js, const esm_module_t *mod, ant_value_t ns) {
   if (!mod->builtin || vtype(js_get_slot(ns, SLOT_DEFAULT)) != kTypeUndefined) return;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t exports = Ant_Object_Create(js);
   GC_ROOT_PIN(js, exports);
   ant_value_t keys = js_own_property_keys(js, ns, false, true);
@@ -717,7 +711,6 @@ static void esm_builtin_default_exports(ant_t *js, const esm_module_t *mod, ant_
 
   setprop_cstr_attrs(js, ns, "default", 7, exports, ANT_PROP_ATTR_ENUMERABLE);
   js_set_slot_wb(js, ns, SLOT_DEFAULT, exports);
-  GC_ROOT_RESTORE(js, root_mark);
 }
 
 static ant_value_t esm_complete_namespace_module(ant_t *js, esm_module_t *mod, ant_value_t ns) {
@@ -2007,7 +2000,7 @@ static void esm_set_evaluation_promise(ant_t *js, ant_value_t ns, ant_value_t pr
 }
 
 static ant_value_t esm_record_evaluation_failure(ant_t *js, ant_value_t ns, ant_value_t error) {
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t reason = js_take_thrown(js, error);
   GC_ROOT_PIN(js, reason);
   
@@ -2016,7 +2009,6 @@ static ant_value_t esm_record_evaluation_failure(ant_t *js, ant_value_t ns, ant_
   esm_set_evaluation_promise(js, ns, promise);
   js_reject_promise(js, promise, reason);
   
-  GC_ROOT_RESTORE(js, mark);
   return js_throw(js, reason);
 }
 
@@ -2480,7 +2472,7 @@ static ant_value_t esm_defer_evaluation(
   ant_t *js, esm_module_t *mod, sv_func_t *func, ant_value_t module_ctx,
   const esm_pending_evaluations_t *pending
 ) {
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   
   ant_value_t promise = js_mkpromise(js);
   GC_ROOT_PIN(js, promise);
@@ -2512,7 +2504,6 @@ static ant_value_t esm_defer_evaluation(
   for (int i = 0; i < pending->count; i++)
     Ant_Promise_Observe(js, pending->promises[i], ready, failed);
   
-  GC_ROOT_RESTORE(js, mark);
   return mod->namespace_obj;
 }
 
@@ -3133,14 +3124,13 @@ ant_value_t js_esm_import_sync(ant_t *js, ant_value_t specifier) {
 }
 
 ant_value_t js_esm_import_sync_typed(ant_t *js, ant_value_t specifier, const char *type, size_t type_len) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t attrs = Ant_Object_CreateBare(js);
   
   GC_ROOT_PIN(js, attrs);
   js_set(js, attrs, "type", js_mkstr(js, type, type_len));
   
   ant_value_t ns = esm_import_from_attrs(js, specifier, NULL, attrs);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return ns;
 }

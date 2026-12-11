@@ -1,4 +1,3 @@
-#include <stddefer.h>
 
 #include "internal.h"
 #include "primordials.h"
@@ -51,8 +50,7 @@ ant_value_t ant_capture_primordials(ant_t *js) {
 ant_value_t primordial_library(ant_t *js) {
   if (!is_undefined(js->primordials)) return js->primordials;
 
-  GC_ROOT_SAVE(mark, js);
-  defer GC_ROOT_RESTORE(js, mark);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t result = Ant_Object_CreateBare(js);
   
   GC_ROOT_PIN(js, result);

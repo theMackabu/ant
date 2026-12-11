@@ -877,11 +877,10 @@ static ant_value_t js_typedarray_toSorted(ant_params_t) {
     return is_err(sorted) ? sorted : result;
   }
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, result);
   ant_value_t status = typedarray_sort_with(js, result, comparefn);
   
-  GC_ROOT_RESTORE(js, mark);
   return is_err(status) ? status : result;
 }
 

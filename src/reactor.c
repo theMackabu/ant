@@ -135,7 +135,7 @@ js_reactor_await_status_t js_reactor_blocking_await_promise(
       : JS_REACTOR_AWAIT_REJECTED;
   }
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, promise);
   GC_ROOT_PIN(js, settled);
   js_mark_promise_rejection_handled_chain(js, promise);
@@ -202,6 +202,5 @@ js_reactor_await_status_t js_reactor_blocking_await_promise(
     (status == JS_REACTOR_AWAIT_FULFILLED || status == JS_REACTOR_AWAIT_REJECTED)
   ) *value_out = settled;
 
-  GC_ROOT_RESTORE(js, root_mark);
   return status;
 }

@@ -742,7 +742,7 @@ static ant_value_t array_join_body(ant_params_t) {
   ant_value_t arr = array_method_receiver(js, call_this, "join");
   if (is_err(arr)) return arr;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, arr);
 
   const char *sep = ",";
@@ -755,28 +755,20 @@ static ant_value_t array_join_body(ant_params_t) {
   
   ant_offset_t len = 0;
   ant_value_t len_result = proxy_aware_length(js, arr, &len);
-  if (is_err(len_result)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return len_result;
-  }
+  if (is_err(len_result)) return len_result;
 
   if (vtype(sep_arg) != kTypeUndefined) {
     sep_value = coerce_to_str_hint(js, sep_arg, 1);
-    if (is_err(sep_value)) {
-      GC_ROOT_RESTORE(js, root_mark);
-      return sep_value;
-    }
+    if (is_err(sep_value)) return sep_value;
     ant_offset_t sep_off = vstr(js, sep_value, &sep_len);
     sep = (const char *)(uintptr_t)sep_off;
   }
   
   if (len == 0) {
     ant_value_t empty = js_mkstr(js, "", 0);
-    GC_ROOT_RESTORE(js, root_mark);
     return empty;
   }
   if (__builtin_expect(len > (ant_offset_t)ANT_STRING_MAX_LENGTH && (len > UINT32_MAX || sep_len > 0), 0)) {
-    GC_ROOT_RESTORE(js, root_mark);
     return array_join_too_long(js, len);
   }
 
@@ -817,10 +809,7 @@ static ant_value_t array_join_body(ant_params_t) {
   if (fast_primitives) {
     ant_value_t result = js_mkstr(js, NULL, fast_total);
     GC_ROOT_PIN(js, result);
-    if (is_err(result)) {
-      GC_ROOT_RESTORE(js, root_mark);
-      return result;
-    }
+    if (is_err(result)) return result;
 
     ant_flat_string_t *flat = (ant_flat_string_t *)vptr(result);
     fast_arr = array_obj_ptr(arr);
@@ -863,7 +852,6 @@ static ant_value_t array_join_body(ant_params_t) {
     
     flat->bytes[pos] = '\0';
     str_flat_finish(flat, str_detect_ascii_bytes(flat->bytes, pos));
-    GC_ROOT_RESTORE(js, root_mark);
     
     return result;
   }
@@ -882,7 +870,6 @@ static ant_value_t array_join_body(ant_params_t) {
     if (i > 0 && !string_builder_append(&sb, sep, (size_t)sep_len)) {
       string_builder_dispose(&sb);
       ant_value_t err = js_mkerr(js, "oom");
-      GC_ROOT_RESTORE(js, root_mark);
       return err;
     }
 
@@ -891,7 +878,6 @@ static ant_value_t array_join_body(ant_params_t) {
     
     if (is_err(elem)) {
       string_builder_dispose(&sb);
-      GC_ROOT_RESTORE(js, root_mark);
       return elem;
     }
     
@@ -922,7 +908,6 @@ static ant_value_t array_join_body(ant_params_t) {
         elem_str = coerce_to_str_hint(js, elem, 1);
         if (is_err(elem_str)) {
           string_builder_dispose(&sb);
-          GC_ROOT_RESTORE(js, root_mark);
           return elem_str;
         }
         ant_offset_t str_len = 0;
@@ -936,13 +921,11 @@ static ant_value_t array_join_body(ant_params_t) {
     if (!string_builder_append(&sb, elem_ptr, elem_len)) {
       string_builder_dispose(&sb);
       ant_value_t err = js_mkerr(js, "oom");
-      GC_ROOT_RESTORE(js, root_mark);
       return err;
     }
   }
   
   ant_value_t ret = string_builder_finalize(js, &sb);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return ret;
 }
@@ -1695,7 +1678,7 @@ static bool array_index_set_add(array_index_set_t *set, ant_offset_t index) {
 }
 
 static ant_value_t array_concat_present_indices(ant_t *js, ant_value_t source, ant_value_t result, ant_offset_t from, ant_offset_t limit, array_index_set_t *set) {
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t status = Ant_Value_Undefined, keys = Ant_Value_Undefined;
   GC_ROOT_PIN(js, keys);
   *set = (array_index_set_t){ .ordinary = true };
@@ -1716,7 +1699,6 @@ static ant_value_t array_concat_present_indices(ant_t *js, ant_value_t source, a
   }
 
   if (set->count) qsort(set->items, set->count, sizeof(*set->items), array_index_order);
-  GC_ROOT_RESTORE(js, mark);
   return status;
 }
 
@@ -2731,14 +2713,13 @@ static ant_value_t builtin_array_toSorted(ant_params_t) {
 static __attribute__((noinline)) ant_value_t array_to_reversed_generic(ant_t *js, ant_value_t arr, ant_offset_t len) {
   ant_value_t result = Ant_Array_Create(js);
   if (is_err(result)) return result;
-  GC_ROOT_SAVE(roots, js);
+  GC_ROOT_SCOPE(roots, js);
   GC_ROOT_PIN(js, result);
   for (ant_offset_t k = 0; k < len; k++) {
     ant_value_t value = array_method_get_index(js, arr, len - 1 - k);
-    if (is_err(value)) { GC_ROOT_RESTORE(js, roots); return value; }
+    if (is_err(value)) return value;
     js_arr_push(js, result, value);
   }
-  GC_ROOT_RESTORE(js, roots);
   return result;
 }
 
@@ -2922,7 +2903,7 @@ static bool array_try_builtin_string_locale(
   *out = result;
   if (is_err(result)) return true;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, result);
   
   ant_flat_string_t *flat = ant_str_flat_ptr(result);
@@ -2943,7 +2924,6 @@ static bool array_try_builtin_string_locale(
   
   flat->bytes[pos] = '\0';
   str_flat_finish(flat, ascii_state);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return true;
 }
@@ -2952,7 +2932,7 @@ static ant_value_t array_to_locale_string_body(ant_params_t) {
   ant_value_t arr = array_method_receiver(js, call_this, "toLocaleString");
   if (is_err(arr)) return arr;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, arr);
   
   bool input_is_array = real_array_obj_ptr(arr) != NULL;
@@ -2960,27 +2940,19 @@ static ant_value_t array_to_locale_string_body(ant_params_t) {
   
   if (!input_is_array) {
     ant_value_t len_result = proxy_aware_length(js, arr, &len);
-    if (is_err(len_result)) {
-      GC_ROOT_RESTORE(js, root_mark);
-      return len_result;
-    }
+    if (is_err(len_result)) return len_result;
   }
   if (len == 0) {
     ant_value_t empty = js_mkstr(js, "", 0);
-    GC_ROOT_RESTORE(js, root_mark);
     return empty;
   }
-  if (__builtin_expect(len > (ant_offset_t)ANT_STRING_MAX_LENGTH, 0)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return array_join_too_long(js, len);
-  }
+  if (__builtin_expect(len > (ant_offset_t)ANT_STRING_MAX_LENGTH, 0)) return array_join_too_long(js, len);
   
   ant_value_t string_result;
   if (
     input_is_array &&
     array_try_builtin_string_locale(js, arr, len, &string_result)
   ) {
-    GC_ROOT_RESTORE(js, root_mark);
     return string_result;
   }
 
@@ -3025,7 +2997,6 @@ static ant_value_t array_to_locale_string_body(ant_params_t) {
         else if (!string_builder_append(&sb, ",", 1)) {
           string_builder_dispose(&sb);
           ant_value_t err = js_mkerr(js, "oom");
-          GC_ROOT_RESTORE(js, root_mark);
           return err;
         }
       }
@@ -3042,7 +3013,6 @@ static ant_value_t array_to_locale_string_body(ant_params_t) {
       if (localized_len == 0) {
         string_builder_dispose(&sb);
         ant_value_t err = js_mkerr(js, "number formatting failed");
-        GC_ROOT_RESTORE(js, root_mark);
         return err;
       }
 
@@ -3050,13 +3020,11 @@ static ant_value_t array_to_locale_string_body(ant_params_t) {
       else if (!string_builder_append(&sb, localized_buf, localized_len)) {
         string_builder_dispose(&sb);
         ant_value_t err = js_mkerr(js, "oom");
-        GC_ROOT_RESTORE(js, root_mark);
         return err;
       }
     }
 
     ant_value_t ret = string_builder_finalize(js, &sb);
-    GC_ROOT_RESTORE(js, root_mark);
     
     return ret;
   }
@@ -3065,7 +3033,6 @@ static ant_value_t array_to_locale_string_body(ant_params_t) {
     if (i > 0 && !string_builder_append(&sb, ",", 1)) {
       string_builder_dispose(&sb);
       ant_value_t err = js_mkerr(js, "oom");
-      GC_ROOT_RESTORE(js, root_mark);
       return err;
     }
 
@@ -3075,7 +3042,6 @@ static ant_value_t array_to_locale_string_body(ant_params_t) {
     if (is_err(elem)) {
       string_builder_dispose(&sb);
       GC_ROOT_RESTORE(js, elem_mark);
-      GC_ROOT_RESTORE(js, root_mark);
       return elem;
     }
     if (vtype(elem) == kTypeNull || vtype(elem) == kTypeUndefined) {
@@ -3088,7 +3054,6 @@ static ant_value_t array_to_locale_string_body(ant_params_t) {
     if (is_err(method)) {
       string_builder_dispose(&sb);
       GC_ROOT_RESTORE(js, elem_mark);
-      GC_ROOT_RESTORE(js, root_mark);
       return method;
     }
 
@@ -3100,7 +3065,6 @@ static ant_value_t array_to_locale_string_body(ant_params_t) {
         "toLocaleString is not a function"
       );
       GC_ROOT_RESTORE(js, elem_mark);
-      GC_ROOT_RESTORE(js, root_mark);
       return err;
     }
 
@@ -3116,7 +3080,6 @@ static ant_value_t array_to_locale_string_body(ant_params_t) {
         string_builder_dispose(&sb);
         ant_value_t err = js_mkerr(js, "oom");
         GC_ROOT_RESTORE(js, elem_mark);
-        GC_ROOT_RESTORE(js, root_mark);
         return err;
       }
       GC_ROOT_RESTORE(js, elem_mark);
@@ -3129,7 +3092,6 @@ static ant_value_t array_to_locale_string_body(ant_params_t) {
     if (is_err(localized)) {
       string_builder_dispose(&sb);
       GC_ROOT_RESTORE(js, elem_mark);
-      GC_ROOT_RESTORE(js, root_mark);
       return localized;
     }
 
@@ -3138,7 +3100,6 @@ static ant_value_t array_to_locale_string_body(ant_params_t) {
     if (is_err(localized_str)) {
       string_builder_dispose(&sb);
       GC_ROOT_RESTORE(js, elem_mark);
-      GC_ROOT_RESTORE(js, root_mark);
       return localized_str;
     }
 
@@ -3150,14 +3111,12 @@ static ant_value_t array_to_locale_string_body(ant_params_t) {
       string_builder_dispose(&sb);
       ant_value_t err = js_mkerr(js, "oom");
       GC_ROOT_RESTORE(js, elem_mark);
-      GC_ROOT_RESTORE(js, root_mark);
       return err;
     }
     GC_ROOT_RESTORE(js, elem_mark);
   }
   
   ant_value_t ret = string_builder_finalize(js, &sb);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return ret;
 }
@@ -3428,14 +3387,11 @@ static ant_value_t from_async_await(
   ant_t *js, ant_value_t state, ant_value_t value,
   ant_value_t (*on_fulfilled)(ant_params_t), ant_value_t (*on_rejected)(ant_params_t)
 ) {
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, state);
   
   ant_value_t promise = js_promise_assimilate_awaitable(js, value);
-  if (is_err(promise)) {
-    GC_ROOT_RESTORE(js, mark);
-    return from_async_fail(js, state, promise);
-  }
+  if (is_err(promise)) return from_async_fail(js, state, promise);
   
   GC_ROOT_PIN(js, promise);
   ant_value_t fulfill = js_heavy_mkfun(js, on_fulfilled, state);
@@ -3443,14 +3399,13 @@ static ant_value_t from_async_await(
   ant_value_t reject = js_heavy_mkfun(js, on_rejected, state);
   Ant_Promise_Observe(js, promise, fulfill, reject);
   
-  GC_ROOT_RESTORE(js, mark);
   return Ant_Value_Undefined;
 }
 
 static ant_value_t from_async_close_and_reject(ant_t *js, ant_value_t state, ant_value_t reason) {
   if (from_async_kind(js, state) == FROM_ASYNC_ARRAY_LIKE) return from_async_reject(js, state, reason);
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, state);
   GC_ROOT_PIN(js, reason);
   arr_set(js, state, FROM_ASYNC_REASON, reason);
@@ -3467,7 +3422,6 @@ static ant_value_t from_async_close_and_reject(ant_t *js, ant_value_t state, ant
     ? from_async_await(js, state, closed, from_async_on_closed, from_async_on_closed)
     : from_async_reject(js, state, reason);
 
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
@@ -3611,7 +3565,7 @@ static ant_value_t from_async_start(
   ant_value_t lookup = is_object_type(items) ? items : builtin_Object(js, &items, 1, Ant_Value_Undefined, call_this, Ant_Value_Undefined);
   if (is_err(lookup)) return lookup;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, lookup);
 
   from_async_kind_t kind = FROM_ASYNC_ASYNC_ITERATOR;
@@ -3655,7 +3609,6 @@ static ant_value_t from_async_start(
     state = from_async_step(js, state);
   }
 
-  GC_ROOT_RESTORE(js, mark);
   return state;
 }
 
@@ -3663,7 +3616,7 @@ static ant_value_t builtin_Array_fromAsync(ant_params_t) {
   ant_value_t promise = js_mkpromise(js);
   if (is_err(promise)) return promise;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, promise);
   
   ant_value_t started = from_async_start(
@@ -3672,7 +3625,6 @@ static ant_value_t builtin_Array_fromAsync(ant_params_t) {
   );
   
   if (is_err(started)) js_reject_promise(js, promise, Ant_Error_ConsumeMarker(js, started));
-  GC_ROOT_RESTORE(js, mark);
 
   return promise;
 }

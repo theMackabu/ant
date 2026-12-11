@@ -139,19 +139,15 @@ ant_value_t crypto_hmac_digest(ant_t *js, ant_value_t algorithm, const EVP_MD **
 }
 
 static ant_value_t subtle_settle(ant_t *js, ant_value_t result) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, result);
 
   ant_value_t promise = js_mkpromise(js);
-  if (is_err(promise)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return promise;
-  }
+  if (is_err(promise)) return promise;
 
   if (is_err(result) || Ant_Exception_Pending(js)) js_reject_promise(js, promise, js_take_thrown(js, result));
   else js_resolve_promise(js, promise, result);
 
-  GC_ROOT_RESTORE(js, root_mark);
   return promise;
 }
 

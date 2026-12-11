@@ -56,7 +56,7 @@ ant_value_t Ant_Exception_Stack(ant_t *js, ant_value_t completion) {
     js_is_error_record(js_get_slot(value, SLOT_ERROR_STACK));
     
   if (!lazy_record && !lazy_value) return stack;
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   
   ant_value_t previous = Ant_Exception_Peek(js);
   GC_ROOT_PIN(js, previous);
@@ -75,7 +75,6 @@ ant_value_t Ant_Exception_Stack(ant_t *js, ant_value_t completion) {
   }
   
   Ant_Exception_Set(js, previous);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return stack;
 }
@@ -142,7 +141,7 @@ bool print_unhandled_promise_rejection(ant_t *js, ant_value_t value) {
 }
 
 ant_value_t Ant_Exception_CreateRecord(ant_t *js, ant_value_t value, ant_value_t stack) {
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, value);
   GC_ROOT_PIN(js, stack);
 
@@ -152,7 +151,6 @@ ant_value_t Ant_Exception_CreateRecord(ant_t *js, ant_value_t value, ant_value_t
     record->u.exception.stack = stack;
   }
 
-  GC_ROOT_RESTORE(js, mark);
   return record ? mkref(kTypeError, record)
     : is_err(js->exception_oom)
     ? js->exception_oom : mkval(kTypeError, 0);

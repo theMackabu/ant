@@ -522,7 +522,7 @@ static ant_value_t builtin_object_assign(ant_params_t) {
     target = Ant_Object_CreateBare(js);
   }
   
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, target);
   
   copy_ctx_t cx = { .assign = true };
@@ -532,7 +532,6 @@ static ant_value_t builtin_object_assign(ant_params_t) {
   for (int i = 1; i < nargs && !is_err(result); i++)
     result = copy_data_props(js, as_obj, args[i], &cx);
   
-  GC_ROOT_RESTORE(js, root_mark);
   return is_err(result) ? result : target;
 }
 
@@ -613,7 +612,7 @@ static __attribute__((noinline)) ant_value_t object_scan_integrity(ant_t *js, an
   ant_value_t keys = js_own_property_keys(js, obj, true, false);
   if (is_err(keys)) return keys;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, obj);
   GC_ROOT_PIN(js, keys);
 
@@ -636,7 +635,6 @@ static __attribute__((noinline)) ant_value_t object_scan_integrity(ant_t *js, an
     else if (frozen && js_truthy(js, js_get(js, desc, "writable"))) result = Ant_Value_False;
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return result;
 }
 
@@ -752,13 +750,12 @@ static ant_value_t builtin_object_isSealed(ant_params_t) {
 
 static iter_action_t object_from_entries_iter_cb(ant_t *js, ant_value_t entry, void *ctx, ant_value_t *out) {
   ant_value_t *result = ctx;
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, *result);
   GC_ROOT_PIN(js, entry);
 
   if (vtype(entry) != kTypeArray && vtype(entry) != kTypeObject) {
     *out = js_mkerr(js, "Object.fromEntries iterable values must be entry objects");
-    GC_ROOT_RESTORE(js, root_mark);
     return ITER_ERROR;
   }
 
@@ -777,7 +774,6 @@ static iter_action_t object_from_entries_iter_cb(ant_t *js, ant_value_t entry, v
   if (is_err(error)) {
     *out = error;
     property_key_view_dispose(&key_view);
-    GC_ROOT_RESTORE(js, root_mark);
     return ITER_ERROR;
   }
   if (property_key_view_requires_pin(&key_view, false))
@@ -797,12 +793,10 @@ static iter_action_t object_from_entries_iter_cb(ant_t *js, ant_value_t entry, v
   property_key_view_dispose(&key_view);
   if (is_err(added)) {
     *out = added;
-    GC_ROOT_RESTORE(js, root_mark);
     return ITER_ERROR;
   }
 
   *out = *result;
-  GC_ROOT_RESTORE(js, root_mark);
 
   return ITER_CONTINUE;
 }
@@ -810,7 +804,7 @@ static iter_action_t object_from_entries_iter_cb(ant_t *js, ant_value_t entry, v
 static ant_value_t builtin_object_fromEntries(ant_params_t) {
   if (nargs == 0) return js_mkerr(js, "Object.fromEntries requires an iterable argument");
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t iterable = args[0];
   GC_ROOT_PIN(js, iterable);
 
@@ -820,15 +814,12 @@ static ant_value_t builtin_object_fromEntries(ant_params_t) {
   ant_value_t iter_result = iter_foreach(js, iterable, object_from_entries_iter_cb, &result);
   if (is_err(iter_result)) {
     if (vtype(iterable) == kTypeArray || vtype(iterable) == kTypeObject || vtype(iterable) == kTypeFunction) {
-      GC_ROOT_RESTORE(js, root_mark);
       return iter_result;
     }
     ant_value_t err = js_mkerr(js, "Object.fromEntries requires an iterable");
-    GC_ROOT_RESTORE(js, root_mark);
     return err;
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return result;
 }
 
@@ -1098,7 +1089,7 @@ static ant_value_t proxy_own_symbols(ant_t *js, ant_value_t proxy) {
   ant_value_t keys = proxy_own_keys_filtered(js, proxy, true, false);
   if (is_err(keys)) return keys;
   
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, keys);
   ant_value_t arr = Ant_Array_Create(js);
   GC_ROOT_PIN(js, arr);
@@ -1109,7 +1100,6 @@ static ant_value_t proxy_own_symbols(ant_t *js, ant_value_t proxy) {
     if (vtype(key) == kTypeSymbol) js_arr_push(js, arr, key);
   }
   
-  GC_ROOT_RESTORE(js, root_mark);
   return arr;
 }
 

@@ -2,7 +2,6 @@
 
 #include <math.h>
 #include <stdarg.h>
-#include <stddefer.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -680,10 +679,9 @@ static ant_value_t stream_readable_buffer_array(ant_t *js, stream_private_state_
   stream_readable_state_t *rs = &priv->readable;
   ant_value_t arr = Ant_Array_Create(js);
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, arr);
   for (uint32_t i = 0; i < rs->chunk_count; i++) js_arr_push(js, arr, stream_chunk_at(rs, i)->value);
-  GC_ROOT_RESTORE(js, root_mark);
 
   return arr;
 }
@@ -1078,7 +1076,7 @@ static ant_value_t stream_buffer_take_bytes(ant_t *js, stream_private_state_t *p
   ant_value_t out = create_typed_array(js, TYPED_ARRAY_UINT8, ab, 0, (size_t)n, js->builtins.buffer_proto);
   if (is_err(out)) return out;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, out);
 
   size_t filled = 0;
@@ -1091,7 +1089,6 @@ static ant_value_t stream_buffer_take_bytes(ant_t *js, stream_private_state_t *p
       ant_value_t settled = stream_readable_settle_head(js, priv);
       chunk = is_err(settled) ? settled : stream_make_buffer(js, stream_readable_head(rs), Ant_Value_Undefined);
       if (is_err(chunk) || !buffer_source_get_bytes(js, chunk, &bytes, &len)) {
-        GC_ROOT_RESTORE(js, root_mark);
         return is_err(chunk) ? chunk : js_mkerr(js, "readable chunk is not binary");
       }
     } else {
@@ -1110,7 +1107,6 @@ static ant_value_t stream_buffer_take_bytes(ant_t *js, stream_private_state_t *p
     }
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return out;
 }
 
@@ -1857,10 +1853,9 @@ static bool stream_rs_flow_object(ant_t *js, stream_private_state_t *priv) {
   if (rs->length == 0) {
     if (!rs->ended) rs->need_readable = true;
     else {
-      GC_ROOT_SAVE(root_mark, js);
+      GC_ROOT_SCOPE(root_mark, js);
       GC_ROOT_PIN(js, chunk);
       stream_rs_end(js, priv);
-      GC_ROOT_RESTORE(js, root_mark);
     }
   }
 
@@ -1962,7 +1957,7 @@ static ant_value_t stream_rs_read(ant_t *js, stream_private_state_t *priv, doubl
   ant_value_t ret = n > 0 ? stream_rs_from_list(js, priv, n) : Ant_Value_Null;
   if (is_err(ret)) return ret;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, ret);
 
   if (is_null(ret)) {
@@ -1980,7 +1975,6 @@ static ant_value_t stream_rs_read(ant_t *js, stream_private_state_t *priv, doubl
     stream_emit_data(js, priv, ret);
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return ret;
 }
 
@@ -2494,7 +2488,7 @@ static ant_value_t js_writable__write(ant_params_t) {
     return js_mkerr_code(js, JS_ERR_GENERIC, "ERR_METHOD_NOT_IMPLEMENTED", "The _write() method is not implemented");
 
   ant_value_t item = Ant_Object_Create(js);
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, item);
   js_set(js, item, "chunk", nargs > 0 ? args[0] : Ant_Value_Undefined);
   js_set(js, item, "encoding", nargs > 1 ? args[1] : Ant_Value_Undefined);
@@ -2505,7 +2499,6 @@ static ant_value_t js_writable__write(ant_params_t) {
 
   ant_value_t call_args[2] = { chunks, nargs > 2 ? args[2] : Ant_Value_Undefined };
   ant_value_t result = stream_call(js, writev_fn, call_this, call_args, 2);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return result;
 }
@@ -3476,7 +3469,7 @@ static void stream_release_reader(ant_t *js, stream_op_t *op) {
 }
 
 static void stream_readable_from_fail(ant_t *js, stream_op_t *op, ant_value_t error) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   error = Ant_Error_ConsumeMarker(js, error);
   GC_ROOT_PIN(js, error);
 
@@ -3484,7 +3477,6 @@ static void stream_readable_from_fail(ant_t *js, stream_op_t *op, ant_value_t er
   stream_release_reader(js, op);
   if (stream_is_instance(op->from.readable)) stream_destroy(js, op->from.readable, error);
 
-  GC_ROOT_RESTORE(js, root_mark);
 }
 
 static bool stream_readable_from_push(ant_t *js, stream_op_t *op, bool done, ant_value_t value) {
@@ -3789,8 +3781,7 @@ static ant_value_t stream_readable_from_source(ant_t *js, ant_value_t source, an
   js_iter_advance_fn advance = NULL;
   stream_op_t *op = NULL;
 
-  GC_ROOT_SAVE(root_mark, js);
-  defer GC_ROOT_RESTORE(js, root_mark);
+  GC_ROOT_SCOPE(root_mark, js);
   
   GC_ROOT_PIN(js, source);
   GC_ROOT_PIN(js, options);
@@ -4069,7 +4060,7 @@ static stream_iter_step_t stream_iter_step(ant_t *js, stream_op_t *op, ant_value
 
   if (!is_err(chunk) && !op->iter_has_error && !op->iter_ended) return STREAM_ITER_WAIT;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   bool errored = is_err(chunk) || op->iter_has_error;
   ant_value_t error = is_err(chunk) ? js_take_thrown(js, chunk) : op->iter.error;
   GC_ROOT_PIN(js, error);
@@ -4081,7 +4072,6 @@ static stream_iter_step_t stream_iter_step(ant_t *js, stream_op_t *op, ant_value
   }
 
   *out = errored ? error : js_iter_result(js, false, Ant_Value_Undefined);
-  GC_ROOT_RESTORE(js, root_mark);
   return errored ? STREAM_ITER_REJECT : STREAM_ITER_FULFILL;
 }
 
@@ -4112,11 +4102,10 @@ static void stream_iter_drain(ant_t *js, stream_op_t *op) {
       break;
     }
 
-    GC_ROOT_SAVE(step_mark, js);
+    GC_ROOT_SCOPE(step_mark, js);
     GC_ROOT_PIN(js, result);
     if (step == STREAM_ITER_REJECT) js_reject_promise(js, request, result);
     else js_resolve_promise(js, request, result);
-    GC_ROOT_RESTORE(js, step_mark);
   }
 
   if (is_undefined(op->iter.pending)) stream_iter_unwait(op);
@@ -4128,7 +4117,7 @@ static bool stream_iter_deliver(ant_t *js, stream_private_state_t *priv, ant_val
   ant_value_t request = op->iter.pending;
   if (op->iter_draining || op->iter_finished || vtype(request) != kTypePromise) return false;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, chunk);
   GC_ROOT_PIN(js, request);
 
@@ -4141,7 +4130,6 @@ static bool stream_iter_deliver(ant_t *js, stream_private_state_t *priv, ant_val
   js_resolve_promise(js, request, js_iter_result(js, true, chunk));
   stream_iter_drain(js, op);
 
-  GC_ROOT_RESTORE(js, root_mark);
   return true;
 }
 
@@ -4204,11 +4192,10 @@ static ant_value_t stream_iter_return(ant_params_t) {
   ant_value_t promise = js_mkpromise(js);
   if (is_err(promise)) return promise;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, promise);
   const ant_value_t fields[] = { promise, nargs > 0 ? args[0] : Ant_Value_Undefined };
   ant_value_t result = stream_iter_enqueue(js, op, promise, js_mkarr_dense_literal(js, fields, 2));
-  GC_ROOT_RESTORE(js, root_mark);
 
   return result;
 }
@@ -4220,7 +4207,7 @@ static ant_value_t stream_iter_create(ant_t *js, ant_value_t stream_obj, bool de
   stream_op_t *op = stream_op_new(js, iter, &state);
   if (!op) return Ant_Error_CreateOutOfMemory(js);
   
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, state);
 
   op->iter_detached = ended;
@@ -4248,11 +4235,10 @@ static ant_value_t stream_iter_create(ant_t *js, ant_value_t stream_obj, bool de
     const ant_value_t listeners[] = { op->iter.on_readable, op->iter.on_error, op->iter.on_end, op->iter.on_close };
     for (size_t i = 0; i < countof(events); i++) {
       ant_value_t added = stream_add_listener(js, stream_obj, events[i], listeners[i], false);
-      if (is_err(added)) { GC_ROOT_RESTORE(js, root_mark); return added; }
+      if (is_err(added)) return added;
     }
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return iterator;
 }
 
@@ -4420,12 +4406,11 @@ static void stream_sink_finish(ant_t *js, stream_op_t *op, ant_value_t error, bo
     failed = true;
   }
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, error);
   stream_sink_settle(js, &sink->pending, error, failed);
   if (closing) stream_sink_settle(js, &sink->closed, error, failed);
   else ws_default_controller_error(js, ws_stream_controller(sink->stream), error);
-  GC_ROOT_RESTORE(js, root_mark);
 }
 
 static ant_value_t stream_sink_on_drain(ant_params_t) {
@@ -4756,11 +4741,10 @@ static bool stream_has_side(ant_t *js, ant_value_t value, bool writable) {
 }
 
 static void stream_duplex_fail(ant_t *js, stream_op_t *op, ant_value_t error) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   error = Ant_Error_ConsumeMarker(js, error);
   GC_ROOT_PIN(js, error);
   stream_destroy(js, op->duplex.duplex, error);
-  GC_ROOT_RESTORE(js, root_mark);
 }
 
 static ant_value_t stream_duplex_write(ant_params_t) {
@@ -5415,7 +5399,7 @@ static ant_value_t stream_construct_done(ant_params_t) {
 static ant_value_t stream_construct_tick(ant_params_t) {
   ant_value_t stream_obj = nargs > 0 ? args[0] : Ant_Value_Undefined;
   ant_value_t done = stream_make_once(js, js_heavy_mkfun(js, stream_construct_done, stream_obj), Ant_Value_Undefined);
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, done);
 
   ant_value_t result = stream_call_prop(js, stream_obj, "_construct", &done, 1);
@@ -5424,7 +5408,6 @@ static ant_value_t stream_construct_tick(ant_params_t) {
     stream_call_callback(js, done, &err, 1);
   }
 
-  GC_ROOT_RESTORE(js, mark);
   return Ant_Value_Undefined;
 }
 
@@ -5452,10 +5435,9 @@ ant_value_t stream_construct(
 }
 
 ant_value_t stream_destroy(ant_t *js, ant_value_t stream_obj, ant_value_t error) {
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, error);
   ant_value_t result = stream_call_prop(js, stream_obj, "destroy", &error, 1);
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 

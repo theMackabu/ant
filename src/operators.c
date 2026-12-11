@@ -31,14 +31,11 @@ ant_value_t do_string_num_concat(ant_t *js, ant_value_t str, ant_value_t num, bo
     ant_int32_write(digits, num_len, integer);
   } else num_len = js_number_to_chars(num, digits, sizeof(digits));
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, str);
   ant_value_t result;
 
-  if (flat_str && str_len == 0) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return mkstr_with_ascii(js, digits, num_len, true);
-  }
+  if (flat_str && str_len == 0) return mkstr_with_ascii(js, digits, num_len, true);
 
   if (flat_str && num_len > 0 && str_concat_stays_flat(str_len + num_len, ant_str_flat_ptr(str)->bytes, NULL)) {
     size_t total_len = str_len + num_len;
@@ -59,7 +56,6 @@ ant_value_t do_string_num_concat(ant_t *js, ant_value_t str, ant_value_t num, bo
       : do_string_op(js, TOK_PLUS, str, num_str));
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return result;
 }
 

@@ -102,7 +102,7 @@ static ant_value_t durationformat_constructor(ant_params_t) {
   ant_value_t obj = intl_new_object(js, js->builtins.intl_durationformat_proto, call_new_target, BRAND_INTL_DURATIONFORMAT);
   if (is_err(obj)) return obj;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, obj);
   intl_resolved_t resolved;
   ant_value_t status = intl_resolve(js, nargs > 0 ? args[0] : Ant_Value_Undefined, &resolved);
@@ -125,10 +125,7 @@ static ant_value_t durationformat_constructor(ant_params_t) {
     previous = styles[unit];
   }
   if (!is_err(status)) status = intl_option_number(js, options, "fractionalDigits", 0, 9, INTL_OPTION_UNSET, &fraction);
-  if (is_err(status)) {
-    GC_ROOT_RESTORE(js, mark);
-    return status;
-  }
+  if (is_err(status)) return status;
 
   ant_value_t state = intl_state(obj, BRAND_INTL_DURATIONFORMAT);
   js_set(js, state, "locale", resolved.locale);
@@ -140,7 +137,6 @@ static ant_value_t durationformat_constructor(ant_params_t) {
     intl_state_set_int(js, state, du_units[unit], styles[unit]);
     intl_state_set_int(js, state, du_display_keys[unit], displays[unit]);
   }
-  GC_ROOT_RESTORE(js, mark);
   return obj;
 }
 
@@ -250,7 +246,7 @@ static ant_value_t du_format(ant_t *js, ant_value_t self, ant_value_t input, boo
 
   size_t text_len = 0;
   const char *text = ant_intl_out_text(out, &text_len);
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t result = Ant_Array_Create(js);
   GC_ROOT_PIN(js, result);
   size_t count = ant_intl_out_part_count(out);
@@ -263,7 +259,6 @@ static ant_value_t du_format(ant_t *js, ant_value_t self, ant_value_t input, boo
     if (unit >= 1 && unit <= 10) js_set(js, part, "unit", intl_str(js, du_singular[unit - 1]));
   }
   ant_intl_out_free(out);
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
@@ -279,7 +274,7 @@ static ant_value_t durationformat_resolved_options(ant_params_t) {
   ant_value_t state = intl_state(call_this, BRAND_INTL_DURATIONFORMAT);
   if (!is_object_type(state)) return intl_incompatible(js, "Intl.DurationFormat.prototype.resolvedOptions");
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t obj = Ant_Object_Create(js);
   GC_ROOT_PIN(js, obj);
   js_set(js, obj, "locale", js_get(js, state, "locale"));
@@ -293,18 +288,16 @@ static ant_value_t durationformat_resolved_options(ant_params_t) {
   }
   int fraction = intl_state_int(js, state, "fraction");
   if (fraction != INTL_OPTION_UNSET) js_set(js, obj, "fractionalDigits", Ant_Value_FromNumber(fraction));
-  GC_ROOT_RESTORE(js, mark);
   return obj;
 }
 
 ant_value_t Ant_Intl_DurationToLocaleString(ant_t *js, ant_value_t value, ant_value_t locales, ant_value_t options) {
   ant_value_t ctor = js_get(js, js->builtins.intl_durationformat_proto, "constructor");
   ant_value_t ctor_args[2] = { locales, options };
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t formatter = durationformat_constructor(js, ctor_args, 2, ctor, Ant_Value_Undefined, ctor);
   GC_ROOT_PIN(js, formatter);
   ant_value_t result = is_err(formatter) ? formatter : du_format(js, formatter, value, false, "Temporal.Duration.prototype.toLocaleString");
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 

@@ -1990,7 +1990,7 @@ static ant_value_t builtin_FinalizationRegistry(ant_params_t) {
   if (nargs < 1 || (vtype(args[0]) != kTypeFunction && vtype(args[0]) != kTypeBuiltin))
     return js_mkerr_typed(js, JS_ERR_TYPE, "FinalizationRegistry callback must be a function");
   
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t fr_obj = Ant_Object_CreateBare(js);
   GC_ROOT_PIN(js, fr_obj);
   ant_value_t fr_proto = js_instance_proto_from_new_target(js, js->builtins.finreg_proto, call_new_target);
@@ -2004,7 +2004,6 @@ static ant_value_t builtin_FinalizationRegistry(ant_params_t) {
   GC_ROOT_PIN(js, cell);
   if (!is_err(cell) && vtype(registries) == kTypeArray) js_arr_set_index(js, registries, js_arr_len(js, registries), cell);
   
-  GC_ROOT_RESTORE(js, mark);
   return is_err(cell) ? cell : fr_obj;
 }
 
@@ -2038,7 +2037,7 @@ static ant_value_t finreg_register(ant_params_t) {
   if (vtype(unregister_token) != kTypeUndefined && !can_be_held_weakly(unregister_token))
     return js_mkerr_typed(js, JS_ERR_TYPE, "FinalizationRegistry.register token must be an object");
   
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t fields[FINREG_ENTRY_FIELDS] = {Ant_Value_Undefined, held_value, Ant_Value_Undefined};
   GC_ROOT_PIN(js, fields[FINREG_ENTRY_TARGET]);
   GC_ROOT_PIN(js, fields[FINREG_ENTRY_TOKEN]);
@@ -2054,7 +2053,6 @@ static ant_value_t finreg_register(ant_params_t) {
     result = Ant_Value_Undefined;
   }
   
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 

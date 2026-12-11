@@ -459,10 +459,9 @@ ant_value_t js_mkobj_with_proto(ant_t *js, ant_value_t proto) {
 ant_value_t js_mkobj_from_template(ant_t *js, ant_value_t template) {
   if (vtype(template) != kTypeObject) return js_mkerr(js, "invalid object template");
   if (gc_alloc_due(js)) {
-    GC_ROOT_SAVE(mark, js);
+    GC_ROOT_SCOPE(mark, js);
     GC_ROOT_PIN(js, template);
     gc_alloc_check(js);
-    GC_ROOT_RESTORE(js, mark);
   }
 
   ant_object_t *source = js_obj_ptr(template);

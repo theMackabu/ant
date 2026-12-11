@@ -339,7 +339,7 @@ static ant_value_t js_buffer_alloc(ant_params_t) {
   if (size == 0 || vtype(fill) == kTypeUndefined) return result;
   if (vtype(fill) == kTypeNumber && Ant_Value_AsNumberUnchecked(fill) == 0) return result;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, result);
   
   ant_value_t filled = buffer_fill_range(
@@ -347,7 +347,6 @@ static ant_value_t js_buffer_alloc(ant_params_t) {
     vtype(fill) == kTypeString && nargs > 2 ? args[2] : Ant_Value_Undefined
   );
   
-  GC_ROOT_RESTORE(js, root_mark);
   return is_err(filled) ? filled : result;
 }
 
@@ -423,7 +422,7 @@ static ant_value_t js_buffer_toJSON(ant_params_t) {
   size_t len = Ant_Buffer_ViewIsLive(ta_data) ? ta_data->byte_length : 0;
   const uint8_t *bytes = len ? ta_data->buffer->data + ta_data->byte_offset : NULL;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t data = Ant_Array_Create(js);
   GC_ROOT_PIN(js, data);
   for (size_t i = 0; i < len; i++) js_arr_push(js, data, Ant_Value_FromNumber(bytes[i]));
@@ -433,7 +432,6 @@ static ant_value_t js_buffer_toJSON(ant_params_t) {
   js_set(js, result, "type", js_mkstr(js, "Buffer", 6));
   js_set(js, result, "data", data);
   
-  GC_ROOT_RESTORE(js, root_mark);
   return result;
 }
 
