@@ -1,6 +1,12 @@
 #include <stddefer.h>
 #include "regex_internal.h"
 
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#elif defined(__SSE2__)
+#include <emmintrin.h>
+#endif
+
 static __attribute__((noinline)) const char *find_bytes_long(
   const char *haystack,
   size_t haystack_len,
@@ -47,28 +53,125 @@ static __attribute__((noinline)) const char *find_bytes_long(
   return result;
 }
 
+static constexpr ant_offset_t REGEXP_FIND_SKIP_MIN = 256;
+
+static inline bool find_bytes_middle(const unsigned char *at, const unsigned char *needle, size_t span) {
+  for (size_t k = 1; k < span; k++)
+    if (at[k] != needle[k]) return false;
+  return true;
+}
+
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#define FIND_VEC 1
+typedef uint8x16_t find_vec_t;
+
+static inline find_vec_t find_vec_dup(unsigned char c) {
+  return vdupq_n_u8(c);
+}
+
+static inline find_vec_t find_vec_pair(const unsigned char *p, size_t span, find_vec_t first, find_vec_t last) {
+  return vandq_u8(vceqq_u8(vld1q_u8(p), first), vceqq_u8(vld1q_u8(p + span), last));
+}
+
+static inline uint64_t find_vec_mask64(find_vec_t a, find_vec_t b, find_vec_t c, find_vec_t d) {
+  static const uint8_t weights[16] = { 1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128 };
+  uint8x16_t bits = vld1q_u8(weights);
+  uint8x16_t low = vpaddq_u8(vandq_u8(a, bits), vandq_u8(b, bits));
+  uint8x16_t high = vpaddq_u8(vandq_u8(c, bits), vandq_u8(d, bits));
+  uint8x16_t sum = vpaddq_u8(low, high);
+  return vgetq_lane_u64(vreinterpretq_u64_u8(vpaddq_u8(sum, sum)), 0);
+}
+
+static inline uint32_t find_vec_mask16(find_vec_t a) {
+  uint64_t nibbles = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(a), 4)), 0);
+  nibbles &= UINT64_C(0x1111111111111111);
+  nibbles = (nibbles | (nibbles >> 3)) & UINT64_C(0x0303030303030303);
+  nibbles = (nibbles | (nibbles >> 6)) & UINT64_C(0x000F000F000F000F);
+  nibbles = (nibbles | (nibbles >> 12)) & UINT64_C(0x000000FF000000FF);
+  return (uint32_t)((nibbles | (nibbles >> 24)) & 0xFFFF);
+}
+#elif defined(__SSE2__)
+#define FIND_VEC 1
+typedef __m128i find_vec_t;
+
+static inline find_vec_t find_vec_dup(unsigned char c) {
+  return _mm_set1_epi8((char)c);
+}
+
+static inline find_vec_t find_vec_pair(const unsigned char *p, size_t span, find_vec_t first, find_vec_t last) {
+  return _mm_and_si128(
+    _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)(const void *)p), first),
+    _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)(const void *)(p + span)), last)
+  );
+}
+
+static inline uint32_t find_vec_mask16(find_vec_t a) {
+  return (uint32_t)_mm_movemask_epi8(a);
+}
+
+static inline uint64_t find_vec_mask64(find_vec_t a, find_vec_t b, find_vec_t c, find_vec_t d) {
+  return (uint64_t)find_vec_mask16(a) | ((uint64_t)find_vec_mask16(b) << 16) |
+    ((uint64_t)find_vec_mask16(c) << 32) | ((uint64_t)find_vec_mask16(d) << 48);
+}
+#endif
+
+static inline const char *find_bytes_pair(
+  const unsigned char *s, size_t len, const unsigned char *needle, size_t needle_len
+) {
+  size_t span = needle_len - 1, i = 0;
+  unsigned char first = needle[0], last = needle[span];
+
+#ifdef FIND_VEC
+  find_vec_t first_v = find_vec_dup(first), last_v = find_vec_dup(last);
+  for (; i + span + 64 <= len; i += 64) {
+    uint64_t found = find_vec_mask64(
+      find_vec_pair(s + i, span, first_v, last_v), find_vec_pair(s + i + 16, span, first_v, last_v),
+      find_vec_pair(s + i + 32, span, first_v, last_v), find_vec_pair(s + i + 48, span, first_v, last_v)
+    );
+    for (; found; found &= found - 1) {
+      const unsigned char *at = s + i + (unsigned)__builtin_ctzll(found);
+      if (find_bytes_middle(at, needle, span)) return (const char *)at;
+    }
+  }
+  for (; i + span + 16 <= len; i += 16) {
+    uint32_t found = find_vec_mask16(find_vec_pair(s + i, span, first_v, last_v));
+    for (; found; found &= found - 1) {
+      const unsigned char *at = s + i + (unsigned)__builtin_ctz(found);
+      if (find_bytes_middle(at, needle, span)) return (const char *)at;
+    }
+  }
+#endif
+
+  for (; i + span < len; i++)
+    if (s[i] == first && s[i + span] == last && find_bytes_middle(s + i, needle, span)) return (const char *)(s + i);
+  return NULL;
+}
+
+static __attribute__((noinline)) const char *find_bytes_far(
+  const char *haystack, size_t haystack_len, const char *needle, size_t needle_len
+) {
+  size_t span = needle_len - 1;
+  const char *last = memchr(haystack + span, (unsigned char)needle[span], haystack_len - span);
+  if (!last) return NULL;
+  size_t skip = (size_t)(last - haystack) - span;
+  return find_bytes_pair(
+    (const unsigned char *)haystack + skip, haystack_len - skip, (const unsigned char *)needle, needle_len
+  );
+}
+
 const char *find_bytes(const char *haystack, ant_offset_t haystack_len, const char *needle, ant_offset_t needle_len) {
   if (needle_len == 0 || needle_len > haystack_len) return NULL;
+  if (needle_len == 1) return memchr(haystack, (unsigned char)needle[0], (size_t)haystack_len);
   if (needle_len > REGEXP_PLAIN_LITERAL_MAX) {
     return find_bytes_long(
       haystack, (size_t)haystack_len, needle, (size_t)needle_len
     );
   }
-
-  const char *end = haystack + haystack_len - needle_len + 1;
-  if (needle_len > 1) {
-    const char *last = memchr(haystack + needle_len - 1,
-        (unsigned char)needle[needle_len - 1], (size_t)(end - haystack));
-    if (!last) return NULL;
-    haystack = last - needle_len + 1;
-  }
-  while (haystack < end) {
-    const char *match = memchr(haystack, (unsigned char)needle[0], (size_t)(end - haystack));
-    if (!match) return NULL;
-    if (needle_len == 1 || memcmp(match, needle, needle_len) == 0) return match;
-    haystack = match + 1;
-  }
-  return NULL;
+  if (haystack_len >= REGEXP_FIND_SKIP_MIN)
+    return find_bytes_far(haystack, (size_t)haystack_len, needle, (size_t)needle_len);
+  return find_bytes_pair(
+    (const unsigned char *)haystack, (size_t)haystack_len, (const unsigned char *)needle, (size_t)needle_len
+  );
 }
 
 typedef struct {
@@ -193,9 +296,9 @@ static __attribute__((noinline)) bool regexp_replace_append_template(
   return ok;
 }
 
-static __attribute__((always_inline)) inline ant_value_t regexp_replace_fast_string_scan(
+static __attribute__((always_inline)) inline ant_value_t regexp_replace_fast_template(
   ant_t *js, const regexp_fast_t *fast, ant_value_t subject, ant_value_t str,
-  const char *repl_ptr, ant_offset_t repl_len, bool literal, bool literal_pattern
+  const char *repl_ptr, ant_offset_t repl_len
 ) {
   regexp_fast_scan_t scan;
   regexp_fast_scan_begin(js, &scan, fast, subject);
@@ -207,7 +310,7 @@ static __attribute__((always_inline)) inline ant_value_t regexp_replace_fast_str
   for (;;) {
     PCRE2_SIZE *ovector;
     uint32_t ovcount;
-    int rc = regexp_fast_scan_next(js, &scan, &ovector, &ovcount, literal_pattern);
+    int rc = regexp_fast_scan_next(js, &scan, &ovector, &ovcount);
     if (rc < 0) { error = regexp_scan_error(js, rc); break; }
 
     PCRE2_SIZE start = ovector[0];
@@ -221,9 +324,7 @@ static __attribute__((always_inline)) inline ant_value_t regexp_replace_fast_str
     }
     if (
       !str_buf_append(&out.buf, &out.len, &out.cap, scan.str_ptr + next_src_pos, start - next_src_pos) ||
-      !(literal
-        ? str_buf_append(&out.buf, &out.len, &out.cap, repl_ptr, (size_t)repl_len)
-        : regexp_replace_append_template(fast, &scan, repl_ptr, (size_t)repl_len, ovector, ovcount, &out))
+      !regexp_replace_append_template(fast, &scan, repl_ptr, (size_t)repl_len, ovector, ovcount, &out)
     ) {
       error = js_mkerr(js, "oom");
       break;
@@ -240,6 +341,270 @@ static __attribute__((always_inline)) inline ant_value_t regexp_replace_fast_str
   return regexp_out_finish(js, &out, scan.str_ptr + next_src_pos, (size_t)scan.str_len - next_src_pos);
 }
 
+static constexpr size_t REGEXP_INLINE_SPANS = 16;
+static constexpr size_t REGEXP_COPY_RUN_MAX = 128;
+
+typedef struct {
+  PCRE2_SIZE *items;
+  size_t len;
+  size_t cap;
+  regexp_out_t out;
+  PCRE2_SIZE inline_items[REGEXP_INLINE_SPANS * 2];
+} regexp_spans_t;
+
+static inline void regexp_spans_init(regexp_spans_t *spans) {
+  spans->items = spans->inline_items;
+  spans->len = 0;
+  spans->cap = REGEXP_INLINE_SPANS * 2;
+}
+
+static inline void regexp_spans_end(ant_t *js, regexp_spans_t *spans) {
+  if (spans->items != spans->inline_items) regexp_out_end(js, &spans->out);
+}
+
+static __attribute__((noinline)) bool regexp_spans_grow(ant_t *js, regexp_spans_t *spans) {
+  size_t bytes = spans->cap * 2 * sizeof(*spans->items);
+  if (spans->items == spans->inline_items) {
+    if (!regexp_out_begin(js, &spans->out, bytes)) return false;
+    memcpy(spans->out.buf, spans->inline_items, spans->len * sizeof(*spans->items));
+  } else {
+    char *buf = realloc(spans->out.buf, bytes);
+    if (!buf) return false;
+    spans->out.buf = buf;
+    spans->out.cap = bytes;
+  }
+  spans->items = (PCRE2_SIZE *)(void *)spans->out.buf;
+  spans->cap = spans->out.cap / sizeof(*spans->items) & ~(size_t)1;
+  return true;
+}
+
+static __attribute__((always_inline)) inline bool regexp_spans_push(
+  ant_t *js, regexp_spans_t *spans, PCRE2_SIZE start, PCRE2_SIZE end
+) {
+  if (__builtin_expect(spans->len == spans->cap, 0) && !regexp_spans_grow(js, spans)) return false;
+  spans->items[spans->len] = start;
+  spans->items[spans->len + 1] = end;
+  spans->len += 2;
+  return true;
+}
+
+static __attribute__((always_inline)) inline char *regexp_copy_run(
+  char *dst, const char *dst_end, const char *src, const char *src_end, size_t n
+) {
+  if (__builtin_expect(
+    n <= REGEXP_COPY_RUN_MAX && n + 16 <= (size_t)(src_end - src) && n + 16 <= (size_t)(dst_end - dst), 1
+  )) {
+    size_t i = 0;
+    do {
+      memcpy(dst + i, src + i, 16);
+      __asm__ volatile("");
+      i += 16;
+    } while (i < n);
+  } else if (n > REGEXP_COPY_RUN_MAX) memcpy(dst, src, n);
+  else if (n >= 16) {
+    for (size_t i = 0; i + 16 < n; i += 16) {
+      memcpy(dst + i, src + i, 16);
+      __asm__ volatile("");
+    }
+    memcpy(dst + n - 16, src + n - 16, 16);
+  } else if (n >= 8) {
+    uint64_t head, tail;
+    memcpy(&head, src, 8); memcpy(&tail, src + n - 8, 8);
+    memcpy(dst, &head, 8); memcpy(dst + n - 8, &tail, 8);
+  } else if (n >= 4) {
+    uint32_t head, tail;
+    memcpy(&head, src, 4); memcpy(&tail, src + n - 4, 4);
+    memcpy(dst, &head, 4); memcpy(dst + n - 4, &tail, 4);
+  } else if (n >= 2) {
+    uint16_t head, tail;
+    memcpy(&head, src, 2); memcpy(&tail, src + n - 2, 2);
+    memcpy(dst, &head, 2); memcpy(dst + n - 2, &tail, 2);
+  } else if (n) *dst = *src;
+  return dst + n;
+}
+
+typedef struct {
+  ant_value_t subject;
+  ant_value_t replace_str;
+  const char *str_ptr;
+  size_t str_len;
+  const char *repl_ptr;
+  size_t repl_len;
+} regexp_replace_parts_t;
+
+static __attribute__((always_inline)) inline regexp_replace_parts_t regexp_replace_parts(
+  ant_value_t subject, const char *str_ptr, ant_offset_t str_len,
+  ant_value_t replace_str, const char *repl_ptr, ant_offset_t repl_len
+) {
+  return (regexp_replace_parts_t){
+    .subject = subject, .replace_str = replace_str,
+    .str_ptr = str_ptr, .str_len = (size_t)str_len,
+    .repl_ptr = repl_ptr, .repl_len = (size_t)repl_len,
+  };
+}
+
+static __attribute__((noinline)) ant_value_t regexp_replace_build(
+  ant_t *js, regexp_replace_parts_t parts, const PCRE2_SIZE *spans, size_t count, size_t removed
+) {
+  size_t out_len = parts.str_len - removed + (count / 2) * parts.repl_len;
+  if (out_len == 0) return js_mkstr(js, "", 0);
+
+  GC_ROOT_SCOPE(root_mark, js);
+  GC_ROOT_PIN(js, parts.subject);
+  GC_ROOT_PIN(js, parts.replace_str);
+
+  char *bytes;
+  ant_value_t result = js_mkstr_utf8_reserve(js, out_len, &bytes);
+  if (is_err(result)) return result;
+
+  const char *str_ptr = parts.str_ptr, *str_end = str_ptr + parts.str_len;
+  const char *repl_ptr = parts.repl_ptr, *repl_end = repl_ptr + parts.repl_len;
+  char *dst = bytes, *dst_end = bytes + out_len;
+  size_t pos = 0;
+  for (size_t i = 0; i < count; i += 2) {
+    dst = regexp_copy_run(dst, dst_end, str_ptr + pos, str_end, spans[i] - pos);
+    if (parts.repl_len) dst = regexp_copy_run(dst, dst_end, repl_ptr, repl_end, parts.repl_len);
+    pos = spans[i + 1];
+  }
+  regexp_copy_run(dst, dst_end, str_ptr + pos, str_end, parts.str_len - pos);
+
+  bool ascii = regexp_bytes_known_ascii(str_ptr) && regexp_bytes_known_ascii(repl_ptr);
+  str_flat_finish(str_flat_from_bytes(bytes), ascii ? STR_ASCII_YES : str_detect_ascii_bytes(bytes, out_len));
+  return result;
+}
+
+static __attribute__((always_inline)) inline ant_value_t regexp_replace_fast_literal(
+  ant_t *js, const regexp_fast_t *fast, ant_value_t subject, ant_value_t str,
+  ant_value_t replace_str, const char *repl_ptr, ant_offset_t repl_len
+) {
+  regexp_fast_scan_t scan;
+  regexp_fast_scan_begin(js, &scan, fast, subject);
+
+  PCRE2_SIZE *ovector;
+  uint32_t ovcount;
+  int rc = regexp_fast_scan_first(js, &scan, &ovector, &ovcount);
+  if (rc < 0) {
+    regexp_fast_scan_end(js, &scan);
+    ant_value_t error = regexp_scan_error(js, rc);
+    return is_err(error) ? error : str;
+  }
+
+  regexp_spans_t spans;
+  regexp_spans_init(&spans);
+  PCRE2_SIZE *items = spans.items;
+  size_t len = 0, cap = spans.cap, removed = 0;
+  bool empty_repl = repl_len == 0, ok = true;
+
+  do {
+    PCRE2_SIZE start = ovector[0], end = ovector[1];
+    if (start != end || !empty_repl) {
+      if (__builtin_expect(len == cap, 0)) {
+        spans.len = len;
+        if (!(ok = regexp_spans_grow(js, &spans))) break;
+        items = spans.items;
+        cap = spans.cap;
+      }
+      items[len] = start;
+      items[len + 1] = end;
+      len += 2;
+      removed += end - start;
+    }
+    rc = regexp_fast_scan_resume(js, &scan, &ovector, &ovcount);
+  } while (rc >= 0);
+
+  spans.len = len;
+  regexp_fast_scan_end(js, &scan);
+  ant_value_t error = ok ? regexp_scan_error(js, rc) : js_mkerr(js, "oom");
+  ant_value_t result = is_err(error) ? error
+    : len == 0 ? str
+    : regexp_replace_build(
+        js, regexp_replace_parts(subject, scan.str_ptr, scan.str_len, replace_str, repl_ptr, repl_len),
+        items, len, removed
+      );
+  regexp_spans_end(js, &spans);
+  return result;
+}
+
+static __attribute__((always_inline)) inline int regexp_plain_hit(
+  ant_t *js, regexp_spans_t *spans, const unsigned char *s,
+  const unsigned char *needle, size_t span, size_t at, size_t *next
+) {
+  if (at < *next || !find_bytes_middle(s + at, needle, span)) return 0;
+  if (!regexp_spans_push(js, spans, at, at + span + 1)) return -1;
+  *next = at + span + 1;
+  return 1;
+}
+
+static bool regexp_plain_spans(
+  ant_t *js, regexp_spans_t *spans, const unsigned char *s, size_t len,
+  const unsigned char *needle, size_t needle_len, bool global
+) {
+  if (needle_len > len) return true;
+  size_t span = needle_len - 1, i = 0, next = 0;
+  unsigned char first = needle[0], last = needle[span];
+  int hit;
+
+#ifdef FIND_VEC
+  find_vec_t first_v = find_vec_dup(first), last_v = find_vec_dup(last);
+  for (; i + span + 64 <= len; i += 64) {
+    uint64_t found = find_vec_mask64(
+      find_vec_pair(s + i, span, first_v, last_v), find_vec_pair(s + i + 16, span, first_v, last_v),
+      find_vec_pair(s + i + 32, span, first_v, last_v), find_vec_pair(s + i + 48, span, first_v, last_v)
+    );
+    for (; found; found &= found - 1) {
+      hit = regexp_plain_hit(js, spans, s, needle, span, i + (unsigned)__builtin_ctzll(found), &next);
+      if (hit < 0) return false;
+      if (hit && !global) return true;
+    }
+  }
+  for (; i + span + 16 <= len; i += 16) {
+    uint32_t found = find_vec_mask16(find_vec_pair(s + i, span, first_v, last_v));
+    for (; found; found &= found - 1) {
+      hit = regexp_plain_hit(js, spans, s, needle, span, i + (unsigned)__builtin_ctz(found), &next);
+      if (hit < 0) return false;
+      if (hit && !global) return true;
+    }
+  }
+#endif
+
+  for (; i + span < len; i++) {
+    if (s[i] != first || s[i + span] != last) continue;
+    hit = regexp_plain_hit(js, spans, s, needle, span, i, &next);
+    if (hit < 0) return false;
+    if (hit && !global) return true;
+  }
+  return true;
+}
+
+static ant_value_t regexp_replace_fast_plain(
+  ant_t *js, const regexp_fast_t *fast, ant_value_t subject, ant_value_t str,
+  ant_value_t replace_str, const char *repl_ptr, ant_offset_t repl_len
+) {
+  const compiled_regex_cache_entry_t *compiled = fast->compiled;
+  bool global = (fast->flags & REGEXP_FLAG_GLOBAL) != 0;
+  ant_offset_t str_len, str_off = regexp_vstr(js, subject, &str_len);
+  regexp_replace_parts_t parts = regexp_replace_parts(
+    subject, (const char *)(uintptr_t)str_off, str_len, replace_str, repl_ptr, repl_len
+  );
+
+  regexp_spans_t spans;
+  regexp_spans_init(&spans);
+  bool ok = regexp_plain_spans(
+    js, &spans, (const unsigned char *)parts.str_ptr, parts.str_len,
+    (const unsigned char *)compiled->literal, compiled->literal_len, global
+  );
+
+  if (global) regexp_fast_set_last_index(js, Ant_Value_Undefined, fast, 0);
+  ant_value_t result = str;
+  if (!ok) result = js_mkerr(js, "oom");
+  else if (spans.len) {
+    update_regexp_statics(js, parts.subject, spans.items + spans.len - 2, 1);
+    result = regexp_replace_build(js, parts, spans.items, spans.len, (spans.len / 2) * (size_t)compiled->literal_len);
+  }
+  regexp_spans_end(js, &spans);
+  return result;
+}
+
 ant_value_t regexp_replace_fast_string(
   ant_t *js, const regexp_fast_t *fast, ant_value_t str, ant_value_t replace_str
 ) {
@@ -248,9 +613,10 @@ ant_value_t regexp_replace_fast_string(
   bool literal = repl_len == 0 || !memchr(repl_ptr, '$', (size_t)repl_len);
   ant_value_t subject;
   if (!regexp_subject_select(js, fast->compiled, str, &subject)) return subject;
-  return literal && fast->compiled->plain_literal
-    ? regexp_replace_fast_string_scan(js, fast, subject, str, repl_ptr, repl_len, true, true)
-    : regexp_replace_fast_string_scan(js, fast, subject, str, repl_ptr, repl_len, literal, false);
+  if (!literal) return regexp_replace_fast_template(js, fast, subject, str, repl_ptr, repl_len);
+  return fast->compiled->plain_literal
+    ? regexp_replace_fast_plain(js, fast, subject, str, replace_str, repl_ptr, repl_len)
+    : regexp_replace_fast_literal(js, fast, subject, str, replace_str, repl_ptr, repl_len);
 }
 
 static ant_value_t regexp_replace_fast_function_on(
@@ -268,7 +634,7 @@ static ant_value_t regexp_replace_fast_function_on(
   for (;;) {
     PCRE2_SIZE *ovector;
     uint32_t ovcount;
-    int rc = regexp_fast_scan_next(js, &scan, &ovector, &ovcount, false);
+    int rc = regexp_fast_scan_next(js, &scan, &ovector, &ovcount);
     if (rc < 0) { error = regexp_scan_error(js, rc); break; }
     stride = ovcount * 2 + 1;
     PCRE2_SIZE index = utf16_pos_units(&pos, ovector[0]);
