@@ -980,7 +980,7 @@ static ant_value_t rs_from_pull(ant_params_t) {
   if (!is_callable(next_fn))
     return js_mkerr_typed(js, JS_ERR_TYPE, "iterator.next is not a function");
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t result = sv_vm_call(js->vm, js, next_fn, iterator, NULL, 0, NULL, Ant_Value_Undefined);
   GC_ROOT_PIN(js, result);
 
@@ -993,7 +993,6 @@ static ant_value_t rs_from_pull(ant_params_t) {
     promise = js_promise_then(js, promise, on_step, Ant_Value_Undefined);
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return promise;
 }
 
@@ -1007,7 +1006,7 @@ static ant_value_t rs_from_cancel(ant_params_t) {
   if (vtype(return_fn) == kTypeUndefined || vtype(return_fn) == kTypeNull) return Ant_Value_Undefined;
   if (!is_callable(return_fn)) return js_mkerr_typed(js, JS_ERR_TYPE, "iterator.return is not a function");
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t result = sv_vm_call(js->vm, js, return_fn, iterator, &reason, 1, NULL, Ant_Value_Undefined);
   GC_ROOT_PIN(js, result);
 
@@ -1020,7 +1019,6 @@ static ant_value_t rs_from_cancel(ant_params_t) {
     promise = js_promise_then(js, promise, on_return, Ant_Value_Undefined);
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return promise;
 }
 
@@ -1029,22 +1027,16 @@ static ant_value_t js_rs_from(ant_params_t) {
   if (!is_object_type(iterable) && vtype(iterable) != kTypeString)
     return js_mkerr_typed(js, JS_ERR_TYPE, "ReadableStream.from requires an iterable or async iterable");
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t iterator = js_get_async_iterator(js, iterable);
   GC_ROOT_PIN(js, iterator);
   
-  if (is_err(iterator)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return iterator;
-  }
+  if (is_err(iterator)) return iterator;
 
   ant_value_t next_fn = js_getprop_fallback(js, iterator, "next");
   GC_ROOT_PIN(js, next_fn);
   
-  if (is_err(next_fn)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return next_fn;
-  }
+  if (is_err(next_fn)) return next_fn;
 
   ant_value_t record = Ant_Object_CreateBare(js);
   GC_ROOT_PIN(js, record);
@@ -1057,7 +1049,6 @@ static ant_value_t js_rs_from(ant_params_t) {
   GC_ROOT_PIN(js, cancel_fn);
 
   ant_value_t stream = rs_create_stream(js, pull_fn, cancel_fn, 0);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return stream;
 }

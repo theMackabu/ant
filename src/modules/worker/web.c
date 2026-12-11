@@ -29,7 +29,7 @@ static void web_worker_on_message(ant_t *js, ant_value_t target, ant_value_t val
   ant_worker_t *w = worker_data(target);
   if (!w) return;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, value);
   worker_flush_online(js, w);
 
@@ -37,7 +37,6 @@ static void web_worker_on_message(ant_t *js, ant_value_t target, ant_value_t val
   ant_value_t event = ant_message_event_create(js, failed ? "messageerror" : "message", value, failed ? Ant_Value_Undefined : ports);
   if (!is_err(event)) web_worker_dispatch(js, w, event);
 
-  GC_ROOT_RESTORE(js, mark);
 }
 
 static void web_worker_online(ant_t *js, ant_worker_t *w) {
@@ -61,7 +60,7 @@ static void web_worker_error(ant_t *js, ant_worker_t *w, ant_value_t error) {
     return;
   }
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, event);
   bool inline_source = !w->entry || strncmp(w->entry, "data:", 5) == 0;
 
@@ -73,7 +72,6 @@ static void web_worker_error(ant_t *js, ant_worker_t *w, ant_value_t error) {
 
   web_worker_dispatch(js, w, event);
   if (!Ant_Event_Canceled(event)) print_error_value(js, error, Ant_Value_Undefined, "Uncaught (in worker) ");
-  GC_ROOT_RESTORE(js, mark);
 }
 
 static void web_worker_exit(ant_t *js, ant_worker_t *w, int code) {

@@ -47,20 +47,21 @@ produced for each platform listed below.
 | GNU/Linux        | aarch64       | musl       | Yes    | Alpine Edge (CI)             |
 | macOS            | x64           | darwin     | No     | macOS 15 (CI)                |
 | macOS            | aarch64       | darwin     | No     | macOS 15 (CI)                |
-| Windows          | x64           | mingw/msys | No     | MSYS2 MINGW64 toolchain (CI) |
+| Windows          | x64           | mingw/msys | No     | MSYS2 CLANG64 toolchain (CI) |
 
 ### Supported toolchains
 
-Ant is built with the GNU C23 standard (`-std=gnu23`). A compiler with
-C23 support is required.
+Ant is built with the GNU C23 standard (`-std=gnu23`) and the C `defer`
+statement (`-fdefer-ts`). That needs LLVM Clang 22 or newer. GCC and Apple
+Clang do not accept `-fdefer-ts` and cannot build Ant.
 
-| Operating System | Compiler Versions                           |
-| ---------------- | ------------------------------------------- |
-| Linux            | GCC >= 14 or Clang >= 19                    |
-| macOS            | Xcode CLT (Apple Clang >= 17) or LLVM >= 19 |
-| Windows          | MinGW-w64 GCC via MSYS2 (MINGW64)           |
+| Operating System | Compiler Versions                      |
+| ---------------- | -------------------------------------- |
+| Linux            | LLVM Clang >= 22                       |
+| macOS            | LLVM Clang >= 22 (Homebrew `llvm`)     |
+| Windows          | LLVM Clang >= 22 via MSYS2 (CLANG64)   |
 
-Meson stops at configure time when the compiler is older than these versions.
+Meson stops at configure time when the compiler does not accept `-fdefer-ts`.
 
 ### Official binary platforms and toolchains
 
@@ -74,7 +75,7 @@ CI binaries are produced using:
 | ant-linux-aarch64-musl | Alpine Edge (musl), statically linked, Clang |
 | ant-darwin-x64         | macOS 15 Intel, LLVM/Clang                   |
 | ant-darwin-aarch64     | macOS 15 ARM, LLVM/Clang                     |
-| ant-windows-x64        | MSYS2 MINGW64 toolchain                      |
+| ant-windows-x64        | MSYS2 CLANG64 toolchain                      |
 
 ## Building Ant on supported platforms
 
@@ -82,7 +83,7 @@ CI binaries are produced using:
 
 The following tools are required to build Ant regardless of platform:
 
-- **C compiler** with C23 support (GCC >= 14 or Clang >= 19)
+- **C compiler**: LLVM Clang >= 22 (C23 and `-fdefer-ts`)
 - **[Meson](https://mesonbuild.com/)** build system (and Ninja backend)
 - **[CMake](https://cmake.org/)** (for the tlsuv subproject)
 - **pkg-config**
@@ -199,15 +200,22 @@ Installation via package manager:
 - Ubuntu/Debian:
 
   ```bash
-  sudo apt-get install python3 python3-pip gcc-14 g++-14 ninja-build cmake \
+  sudo apt-get install python3 python3-pip ninja-build cmake \
     pkg-config nodejs npm
   pip3 install meson
+  ```
+
+  Install Clang 22 or newer from [apt.llvm.org](https://apt.llvm.org/) and
+  configure with it:
+
+  ```bash
+  CC=clang-23 CXX=clang++-23 meson setup build
   ```
 
 - Fedora:
 
   ```bash
-  sudo dnf install python3 gcc gcc-c++ ninja-build cmake pkgconf \
+  sudo dnf install python3 clang lld llvm ninja-build cmake pkgconf \
     nodejs npm
   pip3 install meson
   ```
@@ -221,16 +229,22 @@ Installation via package manager:
 
 #### macOS prerequisites
 
-- Xcode Command Line Tools (provides Apple Clang):
+- Xcode Command Line Tools (provides the SDK and linker):
 
   ```bash
   xcode-select --install
   ```
 
-- Install remaining tools via [Homebrew](https://brew.sh):
+- Install the compiler and remaining tools via [Homebrew](https://brew.sh):
 
   ```bash
   brew install meson ninja llvm node
+  ```
+
+  Apple Clang cannot build Ant; configure with Homebrew's LLVM:
+
+  ```bash
+  CC="$(brew --prefix llvm)/bin/clang" CXX="$(brew --prefix llvm)/bin/clang++" meson setup build
   ```
 
 #### Building Ant
@@ -555,23 +569,24 @@ meson compile -C build -j2
 
 #### Windows prerequisites
 
-Ant on Windows is built using the MSYS2 MINGW64 toolchain.
+Ant on Windows is built using the MSYS2 CLANG64 toolchain.
 
 > [!IMPORTANT]
-> Native MSVC builds are not currently supported. You must use the MSYS2
-> MINGW64 environment.
+> Native MSVC builds are not currently supported, and the MINGW64 (GCC)
+> environment cannot build Ant. You must use the MSYS2 CLANG64 environment.
 
 1. Install [MSYS2](https://www.msys2.org/)
-2. Open the **MINGW64** shell and install dependencies:
+2. Open the **CLANG64** shell and install dependencies:
    ```bash
-   pacman -S mingw-w64-x86_64-toolchain mingw-w64-x86_64-meson \
-     mingw-w64-x86_64-ninja mingw-w64-x86_64-cmake \
-     mingw-w64-x86_64-lld mingw-w64-x86_64-nodejs git
+   pacman -S mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-llvm-tools \
+     mingw-w64-clang-x86_64-lld mingw-w64-clang-x86_64-pkgconf \
+     mingw-w64-clang-x86_64-meson mingw-w64-clang-x86_64-ninja \
+     mingw-w64-clang-x86_64-cmake mingw-w64-clang-x86_64-nodejs git
    ```
 
 #### Building Ant
 
-From the MSYS2 MINGW64 shell:
+From the MSYS2 CLANG64 shell:
 
 ```bash
 git clone https://github.com/theMackabu/ant.git

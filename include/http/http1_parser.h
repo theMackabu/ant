@@ -81,6 +81,18 @@ ant_http1_parse_result_t ant_http1_conn_parser_execute(
   size_t *consumed_out
 );
 
+bool ant_http1_conn_parser_begin_stream(
+  ant_http1_conn_parser_t *cp,
+  ant_http1_parsed_request_t *head
+);
+
+ant_http1_parse_result_t ant_http1_conn_parser_stream(
+  ant_http1_conn_parser_t *cp,
+  const char *data, size_t len,
+  const char **body_out, size_t *body_len_out,
+  size_t *consumed_out
+);
+
 ant_http1_parse_result_t ant_http1_conn_parser_feed(
   ant_http1_conn_parser_t *cp,
   const char *data, size_t len,

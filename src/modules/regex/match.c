@@ -12,7 +12,7 @@ static __attribute__((always_inline)) inline ant_value_t regexp_match_fast_globa
   for (;;) {
     PCRE2_SIZE *ovector;
     uint32_t ovcount;
-    int rc = regexp_fast_scan_next(js, &scan, &ovector, &ovcount, false);
+    int rc = regexp_fast_scan_next(js, &scan, &ovector, &ovcount);
     if (rc < 0) { error = regexp_scan_error(js, rc); break; }
     ant_value_t match = js_mkstr_byte_range(js, scan.str_ptr, ovector[0], ovector[1] - ovector[0]);
     if (is_err(match)) { error = match; break; }

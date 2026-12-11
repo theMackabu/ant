@@ -141,7 +141,7 @@ static void thread_request_free(thread_request_t *req) {
 }
 
 static void thread_request_settle(ant_t *js, thread_request_t *req, ant_value_t err) {
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t promise = req->promise;
   GC_ROOT_PIN(js, promise);
   thread_request_free(req);
@@ -150,7 +150,6 @@ static void thread_request_settle(ant_t *js, thread_request_t *req, ant_value_t 
     GC_ROOT_PIN(js, err);
     js_reject_promise(js, promise, err);
   }
-  GC_ROOT_RESTORE(js, mark);
 }
 
 static void thread_request_timeout(uv_timer_t *timer) {

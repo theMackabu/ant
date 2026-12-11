@@ -323,14 +323,13 @@ static int trace_resolve_dep(trace_ctx_t *ctx, uint32_t parent_idx, const trace_
 }
 
 static sv_ast_t *trace_parse(ant_t *js, const char *code, size_t len, sv_parse_goal_t goal) {
-  GC_ROOT_SAVE(exception_mark, js);
+  GC_ROOT_SCOPE(exception_mark, js);
   ant_value_t saved_exception = Ant_Exception_Peek(js);
   GC_ROOT_PIN(js, saved_exception);
 
   sv_ast_t *program = sv_parse(js, code, (ant_offset_t)len, goal, false);
   if (!program) Ant_Exception_Set(js, saved_exception);
 
-  GC_ROOT_RESTORE(js, exception_mark);
   return program;
 }
 

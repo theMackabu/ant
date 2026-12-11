@@ -398,15 +398,15 @@ static ant_value_t os_new_cpu_times(ant_t *js) {
 }
 
 static ant_value_t push_cpu_entry(ant_t *js, ant_value_t arr, const char *model, double speed, cpu_times_t *times) {
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, arr);
   
   ant_value_t cpu = os_new_cpu_record(js);
-  if (is_err(cpu)) { GC_ROOT_RESTORE(js, mark); return cpu; }
+  if (is_err(cpu)) return cpu;
   GC_ROOT_PIN(js, cpu);
   
   ant_value_t t = os_new_cpu_times(js);
-  if (is_err(t)) { GC_ROOT_RESTORE(js, mark); return t; }
+  if (is_err(t)) return t;
   GC_ROOT_PIN(js, t);
   
   ant_object_t *timing = js_obj_ptr(t);
@@ -417,7 +417,7 @@ static ant_value_t push_cpu_entry(ant_t *js, ant_value_t arr, const char *model,
   ant_object_prop_set_unchecked(timing, CPU_TIME_IRQ, Ant_Value_FromNumber(times->irq));
 
   ant_value_t name = js_mkstr(js, model, strlen(model));
-  if (is_err(name)) { GC_ROOT_RESTORE(js, mark); return name; }
+  if (is_err(name)) return name;
   
   ant_object_t *obj = js_obj_ptr(cpu);
   ant_object_prop_set_unchecked(obj, CPU_MODEL, name);
@@ -427,7 +427,6 @@ static ant_value_t push_cpu_entry(ant_t *js, ant_value_t arr, const char *model,
   
   gc_write_barrier(js, obj, t);
   js_arr_push(js, arr, cpu);
-  GC_ROOT_RESTORE(js, mark);
   
   return Ant_Exception_Pending(js) ? Ant_Exception_Current(js) : Ant_Value_Undefined;
 }

@@ -22,25 +22,19 @@
 static constexpr uint32_t STRING_ITERATOR_NATIVE_TAG = Ant_NativeTag("STRI");
 
 ant_value_t Ant_Iterator_CreateResult(ant_t *js, ant_value_t value, bool done) {
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, value);
 
   ant_value_t seed = js->mutable_roots.iterator_result_template;
   if (vtype(seed) != kTypeObject) {
     seed = Ant_Object_Create(js);
-    if (is_err(seed)) {
-      GC_ROOT_RESTORE(js, mark);
-      return seed;
-    }
+    if (is_err(seed)) return seed;
 
     GC_ROOT_PIN(js, seed);
     js_mkprop_fast(js, seed, "value", 5, Ant_Value_Undefined);
     js_mkprop_fast(js, seed, "done", 4, Ant_Value_False);
 
-    if (Ant_Exception_Pending(js)) {
-      GC_ROOT_RESTORE(js, mark);
-      return Ant_Exception_Current(js);
-    }
+    if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
 
     js->mutable_roots.iterator_result_template = seed;
   }
@@ -53,7 +47,6 @@ ant_value_t Ant_Iterator_CreateResult(ant_t *js, ant_value_t value, bool done) {
     gc_write_barrier(js, obj, value);
   }
 
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
@@ -199,12 +192,11 @@ ant_value_t make_array_iterator(ant_t *js, ant_value_t array, array_iter_kind_t 
 }
 
 ant_value_t js_array_iterator_at(ant_t *js, ant_value_t array, uint32_t index) {
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, array);
   
   ant_value_t iter = make_array_iterator(js, array, ARR_ITER_VALUES);
   if (!is_err(iter)) js_set_slot(iter, SLOT_ITER_STATE, Ant_Value_FromNumber((double)iter_state_pack(ARR_ITER_VALUES, index)));
-  GC_ROOT_RESTORE(js, mark);
   
   return iter;
 }
@@ -241,20 +233,19 @@ static ant_value_t string_iterator(ant_params_t) {
   ant_value_t str = js_template_to_string(js, call_this);
   if (is_err(str)) return str;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, str);
   ant_value_t iter = Ant_Object_CreateBare(js);
 
   js_set_native(iter, (void *)(uintptr_t)0, STRING_ITERATOR_NATIVE_TAG);
   js_set_slot_wb(js, iter, SLOT_DATA, str);
   js_set_proto_init(iter, get_string_iterator_prototype(js));
-  GC_ROOT_RESTORE(js, mark);
 
   return iter;
 }
 
 ant_value_t js_string_iterator_at(ant_t *js, ant_value_t str, uint32_t offset) {
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, str);
   ant_value_t iter = Ant_Object_CreateBare(js);
   
@@ -264,7 +255,6 @@ ant_value_t js_string_iterator_at(ant_t *js, ant_value_t str, uint32_t offset) {
     js_set_proto_init(iter, get_string_iterator_prototype(js));
   }
   
-  GC_ROOT_RESTORE(js, mark);
   return iter;
 }
 
@@ -401,12 +391,11 @@ ant_value_t Ant_Iterator_ToList(ant_t *js, ant_value_t iterable, const char *not
   ant_value_t list = Ant_Array_Create(js);
   if (is_err(list)) return list;
   
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, list);
   
   iterator_t it;
   if (!js_iter_open(js, iterable, &it)) {
-    GC_ROOT_RESTORE(js, mark);
     return Ant_Exception_Pending(js) ? Ant_Exception_Current(js) : js_mkerr_typed(js, JS_ERR_TYPE, "%s", not_iterable);
   }
   
@@ -415,7 +404,6 @@ ant_value_t Ant_Iterator_ToList(ant_t *js, ant_value_t iterable, const char *not
   
   ant_value_t value;
   while (js_iter_next(js, &it, &value)) js_arr_push(js, list, value);
-  GC_ROOT_RESTORE(js, mark);
   
   return Ant_Exception_Pending(js) ? Ant_Exception_Current(js) : list;
 }
@@ -466,7 +454,7 @@ void js_iter_close(ant_t *js, iterator_t *it) {
     return;
   }
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t completion = Ant_Exception_Peek(js);
 
   GC_ROOT_PIN(js, completion);
@@ -474,7 +462,6 @@ void js_iter_close(ant_t *js, iterator_t *it) {
   js_iter_call_return(js, it);
 
   Ant_Exception_Set(js, completion);
-  GC_ROOT_RESTORE(js, root_mark);
 }
 
 enum {
@@ -548,14 +535,13 @@ static ant_value_t wrap_iter_close_after(ant_t *js, ant_value_t iterator, ant_va
   if (!is_err(completion)) return wrap_iter_close(js, iterator);
   if (Ant_Exception_Pending(js)) completion = Ant_Exception_Peek(js);
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, completion);
 
   Ant_Exception_Clear(js);
   wrap_iter_close(js, iterator);
   Ant_Exception_Set(js, completion);
 
-  GC_ROOT_RESTORE(js, root_mark);
   return completion;
 }
 
@@ -1035,7 +1021,7 @@ static ant_value_t iter_from(ant_params_t) {
 }
 
 static ant_value_t iter_concat(ant_params_t) {
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t items = Ant_Array_Create(js);
   GC_ROOT_PIN(js, items);
 
@@ -1047,10 +1033,7 @@ static ant_value_t iter_concat(ant_params_t) {
     if (!is_err(method) && !is_callable(method))
       method = js_mkerr_typed(js, JS_ERR_TYPE, "Iterator.concat: object is not iterable");
 
-    if (is_err(method)) {
-      GC_ROOT_RESTORE(js, mark);
-      return method;
-    }
+    if (is_err(method)) return method;
 
     js_arr_push(js, items, args[i]);
     js_arr_push(js, items, method);
@@ -1060,7 +1043,6 @@ static ant_value_t iter_concat(ant_params_t) {
     js, js->builtins.wrap_iter_proto, items, Ant_Value_Undefined,
     iter_state_pack(WRAP_CONCAT, 0), Ant_Value_Undefined
   );
-  GC_ROOT_RESTORE(js, mark);
 
   return iterator;
 }
@@ -2184,7 +2166,7 @@ static ant_value_t async_iter_dispose_done(ant_params_t) {
 }
 
 static ant_value_t async_iter_async_dispose(ant_params_t) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, call_this);
   
   ant_value_t out;
@@ -2201,7 +2183,6 @@ static ant_value_t async_iter_async_dispose(ant_params_t) {
     out = is_err(result) ? rejected_promise(js, result) : js_promise_then(js, result, Ant_Function_Create(async_iter_dispose_done), Ant_Value_Undefined);
   }
   
-  GC_ROOT_RESTORE(js, root_mark);
   return out;
 }
 
@@ -2216,7 +2197,7 @@ static ant_value_t iterator_tag_set(ant_params_t) {
     call_this == js->sym.iterator_proto || call_this == js->sym.async_iterator_proto
   ) return js_mkerr_typed(js, JS_ERR_TYPE, "cannot set iterator prototype tag");
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, call_this);
   ant_value_t value = nargs ? args[0] : Ant_Value_Undefined;
   
@@ -2230,7 +2211,6 @@ static ant_value_t iterator_tag_set(ant_params_t) {
   js_set(js, descriptor, "configurable", Ant_Value_True);
   
   ant_value_t result = js_define_property(js, call_this, js->sym.toStringTag_sym, descriptor, false);
-  GC_ROOT_RESTORE(js, mark);
   
   return is_err(result) ? result : Ant_Value_Undefined;
 }
@@ -2338,13 +2318,10 @@ void init_iterator_module(ant_t *js) {
 ant_value_t iter_foreach_method(ant_t *js, ant_value_t iterable, ant_value_t iter_method, iter_callback_t cb, void *ctx) {
   if (!is_callable(iter_method)) return js_mkerr_typed(js, JS_ERR_TYPE, "not iterable");
   
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   iterator_t it;
   
-  if (!js_iter_open_method(js, iterable, iter_method, &it)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return Ant_Exception_Current(js);
-  }
+  if (!js_iter_open_method(js, iterable, iter_method, &it)) return Ant_Exception_Current(js);
   
   GC_ROOT_PIN(js, it.iterator);
   GC_ROOT_PIN(js, it.next_fn);
@@ -2368,7 +2345,6 @@ ant_value_t iter_foreach_method(ant_t *js, ant_value_t iterable, ant_value_t ite
     break;
   }
   
-  GC_ROOT_RESTORE(js, root_mark);
   return out;
 }
 

@@ -133,14 +133,10 @@ static ant_value_t bigint_alloc_binary_payload(
   size_t capacity,
   bigint_payload_t **payload_out
 ) {
-  GC_ROOT_SAVE(root_mark, js);
-  if (!gc_push_root(js, &a) || !gc_push_root(js, &b)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return js_mkerr(js, "oom");
-  }
+  GC_ROOT_SCOPE(root_mark, js);
+  if (!gc_push_root(js, &a) || !gc_push_root(js, &b)) return js_mkerr(js, "oom");
 
   ant_value_t out = bigint_alloc_payload_in(js, capacity, payload_out, false);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return out;
 }
@@ -151,14 +147,10 @@ static ant_value_t bigint_alloc_unary_payload(
   size_t capacity,
   bigint_payload_t **payload_out
 ) {
-  GC_ROOT_SAVE(root_mark, js);
-  if (!gc_push_root(js, &value)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return js_mkerr(js, "oom");
-  }
+  GC_ROOT_SCOPE(root_mark, js);
+  if (!gc_push_root(js, &value)) return js_mkerr(js, "oom");
 
   ant_value_t out = bigint_alloc_payload_in(js, capacity, payload_out, false);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return out;
 }

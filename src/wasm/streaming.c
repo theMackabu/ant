@@ -25,7 +25,7 @@ static ant_value_t wasm_streaming_on_bytes(ant_params_t) {
   ant_value_t api = js_get_slot(state, SLOT_ENTRIES);
   ant_value_t module = Ant_Value_Undefined;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, state);
   size_t api_len = 0;
   ant_value_t err = wasm_module_from_bytes(js, nargs > 0 ? args[0] : Ant_Value_Undefined, &module, js_getstr(js, api, &api_len));
@@ -40,7 +40,6 @@ static ant_value_t wasm_streaming_on_bytes(ant_params_t) {
     else js_resolve_promise(js, promise, wasm_instantiate_result(js, module, instance));
   }
 
-  GC_ROOT_RESTORE(js, mark);
   return Ant_Value_Undefined;
 }
 
@@ -113,7 +112,7 @@ fail:
 
 static ant_value_t wasm_streaming_start(ant_native_params_t, bool instantiate) {
   ant_value_t promise = js_mkpromise(js);
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, promise);
 
   ant_value_t state = Ant_Object_CreateBare(js);
@@ -138,7 +137,6 @@ static ant_value_t wasm_streaming_start(ant_native_params_t, bool instantiate) {
   if (is_err(next)) js_reject_promise(js, promise, Ant_Exception_Value(js, next));
   else promise_mark_handled(next);
 
-  GC_ROOT_RESTORE(js, mark);
   return promise;
 }
 

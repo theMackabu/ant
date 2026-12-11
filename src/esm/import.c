@@ -62,7 +62,7 @@ static const char *js_import_base_path(ant_t *js, ant_value_t module_ctx) {
 }
 
 static ant_value_t js_import_check_attribute_values(ant_t *js, ant_value_t attrs) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, attrs);
   
   ant_value_t keys = is_proxy(attrs)
@@ -70,10 +70,7 @@ static ant_value_t js_import_check_attribute_values(ant_t *js, ant_value_t attrs
     : js_own_property_keys(js, attrs, false, true);
   
   GC_ROOT_PIN(js, keys);
-  if (is_err(keys)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return keys;
-  }
+  if (is_err(keys)) return keys;
 
   ant_value_t key = Ant_Value_Undefined;
   GC_ROOT_PIN(js, key);
@@ -86,13 +83,9 @@ static ant_value_t js_import_check_attribute_values(ant_t *js, ant_value_t attrs
     ant_value_t val = js_get(js, attrs, js_getstr(js, key, NULL));
     if (!is_err(val) && vtype(val) != kTypeString)
       val = js_mkerr_typed(js, JS_ERR_TYPE, "Import attribute values must be strings");
-    if (is_err(val)) {
-      GC_ROOT_RESTORE(js, root_mark);
-      return val;
-    }
+    if (is_err(val)) return val;
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return Ant_Value_Undefined;
 }
 
@@ -204,7 +197,7 @@ static ant_value_t js_import_source_phase(ant_t *js, ant_value_t specifier, ant_
 
 ant_value_t js_builtin_import(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "import() requires a string specifier");
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
 
   ant_value_t specifier = vtype(args[0]) == kTypeString ? args[0] : coerce_to_str_hint(js, args[0], 1);
   if (specifier != args[0]) GC_ROOT_PIN(js, specifier);
@@ -217,7 +210,6 @@ ant_value_t js_builtin_import(ant_params_t) {
   
   if (is_err(attrs)) {
     ant_value_t rejected = js_promise_reject_with_ctor(js, js->sym.promise_ctor, js_take_thrown(js, attrs));
-    GC_ROOT_RESTORE(js, root_mark);
     return rejected;
   }
 
@@ -233,7 +225,6 @@ ant_value_t js_builtin_import(ant_params_t) {
   };
   
   queue_microtask_with_args(js, Ant_Function_Create(builtin_import_job), fields, IMPORT_JOB_FIELD_COUNT);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return promise;
 }
@@ -361,38 +352,28 @@ static ant_value_t js_create_import_meta_for_context(
 ant_value_t js_create_module_context(ant_t *js, const char *filename, bool is_main) {
   if (!filename || !filename[0]) return Ant_Value_Undefined;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t module_ctx = Ant_Object_CreateBare(js);
-  if (is_err(module_ctx)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return module_ctx;
-  }
+  if (is_err(module_ctx)) return module_ctx;
   GC_ROOT_PIN(js, module_ctx);
 
   char *filename_copy = strdup(filename);
-  if (!filename_copy) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return Ant_Error_CreateOutOfMemory(js);
-  }
+  if (!filename_copy) return Ant_Error_CreateOutOfMemory(js);
 
   js_set_native(module_ctx, filename_copy, MODULE_CTX_NATIVE_TAG);
   js_set_finalizer(module_ctx, module_ctx_finalize);
 
   ant_value_t import_meta = js_create_import_meta_for_context(js, module_ctx, filename, is_main);
-  if (is_err(import_meta)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return import_meta;
-  }
+  if (is_err(import_meta)) return import_meta;
   
   GC_ROOT_PIN(js, import_meta);
   js_set_slot_wb(js, module_ctx, SLOT_IMPORT_META, import_meta);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return module_ctx;
 }
 
 ant_value_t js_get_module_import_binding(ant_t *js) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   
   ant_value_t module_ctx = js_get_execution_module_ctx(js);
   ant_value_t import_meta = js_get_module_ctx_import_meta(module_ctx);
@@ -400,16 +381,10 @@ ant_value_t js_get_module_import_binding(ant_t *js) {
   GC_ROOT_PIN(js, module_ctx);
   GC_ROOT_PIN(js, import_meta);
 
-  if (!is_object_type(module_ctx) || vtype(import_meta) != kTypeObject) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return Ant_Value_Undefined;
-  }
+  if (!is_object_type(module_ctx) || vtype(import_meta) != kTypeObject) return Ant_Value_Undefined;
 
   ant_value_t import_obj = Ant_Object_CreateBare(js);
-  if (is_err(import_obj)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return import_obj;
-  }
+  if (is_err(import_obj)) return import_obj;
 
   GC_ROOT_PIN(js, import_obj);
   ant_value_t function_proto = js->sym.function_proto;
@@ -422,7 +397,6 @@ ant_value_t js_get_module_import_binding(ant_t *js) {
   setprop_cstr(js, import_obj, "meta", 4, import_meta);
 
   ant_value_t import_fn = js_obj_to_func(js, import_obj);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return import_fn;
 }

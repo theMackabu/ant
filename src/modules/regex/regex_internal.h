@@ -206,10 +206,15 @@ typedef struct {
   PCRE2_SIZE offset;
   utf16_pos_t pos;
   regex_match_scope_t scope;
+  pcre2_code *lean_code;
+  pcre2_match_context *lean_ctx;
   bool global;
   bool sticky;
   bool done;
+  bool captures;
+  bool near;
   size_t count;
+  PCRE2_SIZE last_start;
   PCRE2_SIZE last_end;
 } regexp_fast_scan_t;
 
@@ -230,6 +235,7 @@ ant_value_t regexp_subject_input(ant_t *js, ant_value_t subject);
 __attribute__((noinline)) ant_value_t regexp_subject_view(ant_t *js, ant_value_t str);
 __attribute__((noinline, cold)) ant_value_t regexp_match_error(ant_t *js, int rc);
 static constexpr size_t REGEXP_DEEP_SUBJECT_MIN = 4096;
+static constexpr size_t REGEXP_SCAN_NEAR = 4;
 
 void regexp_deep_stack_release(ant_regex_state_t *state);
 size_t regexp_join_pairs(const char *str, size_t len, char *out);
@@ -608,6 +614,16 @@ int pcre2_jit_match_lean(
   const pcre2_code *code, PCRE2_SPTR subject, PCRE2_SIZE length, PCRE2_SIZE start_offset,
   pcre2_match_data *match_data, pcre2_match_context *mcontext, PCRE2_SIZE **ovector, uint32_t *ovcount
 );
+int pcre2_jit_match_lean_near(
+  const pcre2_code *code, PCRE2_SPTR subject, PCRE2_SIZE length, PCRE2_SIZE start_offset,
+  pcre2_match_data *match_data, pcre2_match_context *mcontext, PCRE2_SIZE **ovector, uint32_t *ovcount,
+  int near
+);
+
+static __attribute__((always_inline)) inline pcre2_match_context *regexp_match_context(ant_t *js) {
+  ant_regex_state_t *state = js->regex_state;
+  return __builtin_expect(state && state->match_ctx, 1) ? state->match_ctx : regex_get_match_context(js);
+}
 
 static __attribute__((always_inline)) inline int regexp_match_code(
   ant_t *js,
@@ -629,7 +645,7 @@ static __attribute__((always_inline)) inline int regexp_match_code(
     return PCRE2_ERROR_NOMATCH;
 
   if (!scope->match_data && !regex_match_scope_begin(compiled, scope)) return PCRE2_ERROR_NOMEMORY;
-  pcre2_match_context *match_ctx = regex_get_match_context(js);
+  pcre2_match_context *match_ctx = regexp_match_context(js);
   if (__builtin_expect(compiled->legacy_backrefs, 0) && match_ctx)
     pcre2_set_callout(match_ctx, regexp_legacy_backref_callout, compiled);
   uint32_t match_options = sticky ? PCRE2_ANCHORED : 0;
@@ -809,11 +825,13 @@ static __attribute__((always_inline)) inline void regexp_fast_scan_begin(
   scan->str_len = str_len;
   scan->offset = 0;
   scan->scope.match_data = NULL;
+  scan->lean_code = NULL;
   scan->scope.line_checked = false;
   scan->scope.interpreted = false;
   scan->global = (fast->flags & REGEXP_FLAG_GLOBAL) != 0;
   scan->sticky = (fast->flags & REGEXP_FLAG_STICKY) != 0;
   scan->done = false;
+  scan->captures = false;
   scan->count = 0;
   scan->last_end = 0;
   if (scan->global || !scan->sticky) return;
@@ -823,37 +841,108 @@ static __attribute__((always_inline)) inline void regexp_fast_scan_begin(
   scan->done = true;
 }
 
-static __attribute__((always_inline)) inline int regexp_fast_scan_next(
-  ant_t *js, regexp_fast_scan_t *scan, PCRE2_SIZE **ovector, uint32_t *ovcount, bool literal
+static __attribute__((always_inline)) inline pcre2_code *regexp_fast_scan_lean_code(
+  ant_t *js, regexp_fast_scan_t *scan
 ) {
-  if (scan->done || scan->offset > (PCRE2_SIZE)scan->str_len) return PCRE2_ERROR_NOMATCH;
-  int rc = literal
-    ? regexp_match_literal(
-        scan->fast->compiled, scan->str_ptr, scan->str_len, scan->offset,
-        &scan->scope, ovector, ovcount
-      )
-    : regexp_match(
-        js, scan->fast->compiled, scan->str_ptr, scan->str_len, scan->offset,
-        scan->sticky, &scan->scope, ovector, ovcount
-      );
+  const compiled_regex_cache_entry_t *compiled = scan->fast->compiled;
+  size_t deep = compiled->deep_subject_len;
+  if (
+    !compiled->jit_ready || scan->sticky || compiled->plain_literal || compiled->anchored_literal ||
+    compiled->legacy_backrefs || compiled->line_state != REGEXP_LINE_NONE ||
+    ((size_t)scan->str_len >= REGEXP_DEEP_SUBJECT_MIN && deep && (size_t)scan->str_len >= deep)
+  ) return NULL;
+  scan->lean_ctx = regexp_match_context(js);
+  return scan->lean_ctx ? compiled->code : NULL;
+}
+
+static __attribute__((always_inline)) inline int regexp_fast_scan_finish(
+  ant_t *js, regexp_fast_scan_t *scan, PCRE2_SIZE **ovector, uint32_t *ovcount, int rc
+) {
   if (rc < 0) {
     scan->done = true;
     return rc;
   }
 
   PCRE2_SIZE start = (*ovector)[0], end = (*ovector)[1];
-  update_regexp_statics(js, scan->str, *ovector, *ovcount);
+  if (!scan->global) {
+    update_regexp_statics(js, scan->str, *ovector, *ovcount);
+    scan->done = true;
+  } else {
+    if (*ovcount > 1) {
+      update_regexp_statics(js, scan->str, *ovector, *ovcount);
+      scan->captures = true;
+    }
+    if (scan->count == 0) scan->lean_code = regexp_fast_scan_lean_code(js, scan);
+    scan->near = start - scan->offset < REGEXP_SCAN_NEAR;
+  }
   scan->count++;
+  scan->last_start = start;
   scan->last_end = end;
-  if (!scan->global) scan->done = true;
   scan->offset = start == end ? regexp_advance_empty_match(scan->str_ptr, scan->str_len, end) : end;
   return rc;
 }
 
+static __attribute__((noinline)) int regexp_fast_scan_match(
+  ant_t *js, regexp_fast_scan_t *scan, PCRE2_SIZE **ovector, uint32_t *ovcount
+) {
+  return regexp_match(
+    js, scan->fast->compiled, scan->str_ptr, scan->str_len, scan->offset,
+    scan->sticky, &scan->scope, ovector, ovcount
+  );
+}
+
+static __attribute__((always_inline)) inline int regexp_fast_scan_first(
+  ant_t *js, regexp_fast_scan_t *scan, PCRE2_SIZE **ovector, uint32_t *ovcount
+) {
+  if (scan->done || scan->offset > (PCRE2_SIZE)scan->str_len) return PCRE2_ERROR_NOMATCH;
+  return regexp_fast_scan_finish(js, scan, ovector, ovcount, regexp_match(
+    js, scan->fast->compiled, scan->str_ptr, scan->str_len, scan->offset,
+    scan->sticky, &scan->scope, ovector, ovcount
+  ));
+}
+
+static __attribute__((always_inline)) inline int regexp_fast_scan_resume(
+  ant_t *js, regexp_fast_scan_t *scan, PCRE2_SIZE **ovector, uint32_t *ovcount
+) {
+  if (scan->done || scan->offset > (PCRE2_SIZE)scan->str_len) return PCRE2_ERROR_NOMATCH;
+  int rc;
+  if (
+    !scan->lean_code ||
+    __builtin_expect((rc = pcre2_jit_match_lean_near(
+      scan->lean_code, (PCRE2_SPTR)scan->str_ptr, scan->str_len, scan->offset,
+      scan->scope.match_data, scan->lean_ctx, ovector, ovcount, scan->near
+    )) == PCRE2_ERROR_JIT_STACKLIMIT, 0)
+  ) rc = regexp_fast_scan_match(js, scan, ovector, ovcount);
+  return regexp_fast_scan_finish(js, scan, ovector, ovcount, rc);
+}
+
+static __attribute__((always_inline)) inline int regexp_fast_scan_next(
+  ant_t *js, regexp_fast_scan_t *scan, PCRE2_SIZE **ovector, uint32_t *ovcount
+) {
+  if (scan->done || scan->offset > (PCRE2_SIZE)scan->str_len) return PCRE2_ERROR_NOMATCH;
+  int rc;
+  if (
+    !scan->lean_code ||
+    __builtin_expect((rc = pcre2_jit_match_lean_near(
+      scan->lean_code, (PCRE2_SPTR)scan->str_ptr, scan->str_len, scan->offset,
+      scan->scope.match_data, scan->lean_ctx, ovector, ovcount, scan->near
+    )) == PCRE2_ERROR_JIT_STACKLIMIT, 0)
+  ) rc = regexp_match(
+    js, scan->fast->compiled, scan->str_ptr, scan->str_len, scan->offset,
+    scan->sticky, &scan->scope, ovector, ovcount
+  );
+  return regexp_fast_scan_finish(js, scan, ovector, ovcount, rc);
+}
+
 static __attribute__((always_inline)) inline void regexp_fast_scan_end(ant_t *js, regexp_fast_scan_t *scan) {
   regex_match_scope_end(&scan->scope);
-  if (scan->global) regexp_fast_set_last_index(js, Ant_Value_Undefined, scan->fast, 0);
-  else if (scan->sticky) regexp_fast_set_last_index(
+  if (scan->global) {
+    if (scan->count && !scan->captures) {
+      PCRE2_SIZE last[2] = { scan->last_start, scan->last_end };
+      update_regexp_statics(js, scan->str, last, 1);
+    }
+    regexp_fast_set_last_index(js, Ant_Value_Undefined, scan->fast, 0);
+  } else if (scan->sticky) regexp_fast_set_last_index(
     js, Ant_Value_Undefined, scan->fast,
     scan->count ? (double)utf16_pos_units(&scan->pos, scan->last_end) : 0
   );

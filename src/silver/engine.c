@@ -650,10 +650,9 @@ static inline void sv_drop_frame_runtime_state(ant_t *js, sv_frame_t *frame) {
 
 static inline void sv_drop_frame_runtime_state_keep(ant_t *js, sv_frame_t *frame, ant_value_t keep) {
   if (vtype(frame->arguments_obj) == kTypeUndefined) return;
-  GC_ROOT_SAVE(keep_mark, js);
+  GC_ROOT_SCOPE(keep_mark, js);
   GC_ROOT_PIN(js, keep);
   sv_drop_frame_runtime_state(js, frame);
-  GC_ROOT_RESTORE(js, keep_mark);
 }
 
 void sv_activation_discard(sv_vm_t *vm, int entry_fp) {
@@ -1004,7 +1003,7 @@ static bool sv_try_short_string_append(
   if (left->len == 0) { *result = rhs; return true; }
   if (right->len == 0) { *result = lhs; return true; }
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, lhs);
   GC_ROOT_PIN(js, rhs);
   size_t len = (size_t)(left->len + right->len);
@@ -1016,7 +1015,6 @@ static bool sv_try_short_string_append(
     right->bytes, (size_t)right->len, str_flat_ascii_state(right)
   ); 
   
-  GC_ROOT_RESTORE(js, mark);
   return true;
 }
 
@@ -1686,7 +1684,7 @@ static __attribute__((noinline)) ant_value_t sv_async_inline_reject(
   sv_vm_t *vm, ant_t *js, ant_value_t err, int boundary_fp
 ) {
   ant_value_t reason = is_err(err) ? js_take_thrown(js, err) : err;
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, reason);
 
   for (int f = vm->fp; f >= boundary_fp; f--) {
@@ -1700,7 +1698,6 @@ static __attribute__((noinline)) ant_value_t sv_async_inline_reject(
   vm->fp = boundary_fp - 1;
 
   ant_value_t promise = sv_async_inline_settle(vm, js, reason, true, false);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return promise;
 }
@@ -1741,14 +1738,13 @@ int sv_async_entry_begin(sv_vm_t *vm, uint8_t next_op) {
 }
 
 static ant_value_t sv_async_rejected(ant_t *js, ant_value_t err) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t reason = js_take_thrown(js, err);
   
   GC_ROOT_PIN(js, reason);
   ant_value_t promise = js_mkpromise(js);
   
   if (!is_err(promise)) js_reject_promise(js, promise, reason);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return promise;
 }
@@ -1765,12 +1761,11 @@ static ant_value_t sv_async_settle_direct(ant_t *js, ant_value_t result, uint8_t
   if (is_err(result)) return js_terminating_error(js, result) ? result : sv_async_rejected(js, result);
   if (sv_await_type_is_primitive(vtype(result)) && (next_op == OP_AWAIT || next_op == OP_AWAIT_RETURN)) return result;
   
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, result);
   
   ant_value_t promise = js_mkpromise(js);
   if (!is_err(promise)) js_resolve_promise(js, promise, result);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return promise;
 }
@@ -1964,10 +1959,9 @@ ant_value_t sv_execute_frame(sv_vm_t *vm, sv_func_t *func, ant_value_t this, ant
     frame->super_val = super_val;
     
     if (vtype(frame->arguments_obj) != kTypeUndefined) {
-      GC_ROOT_SAVE(entry_mark, js);
+      GC_ROOT_SCOPE(entry_mark, js);
       sv_pin_entry_values(js, vm, args, argc);
       sv_drop_frame_runtime_state(js, frame);
-      GC_ROOT_RESTORE(js, entry_mark);
     }
     
     frame->ip = ip;

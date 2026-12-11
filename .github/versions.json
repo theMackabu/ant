@@ -1,6 +1,6 @@
 {
   "tools": {
-    "llvm": "21",
+    "llvm": "23",
     "node": "22"
   },
   "dependencies": {

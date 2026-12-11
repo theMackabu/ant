@@ -202,7 +202,7 @@ ant_value_t dns_channel_get_servers(ant_t *js, dns_channel_t *channel) {
   char *csv = ares_get_servers_csv(channel->ares);
   if (!csv) return list;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, list);
 
   for (char *entry = csv, *next; entry && *entry; entry = next) {
@@ -228,7 +228,6 @@ ant_value_t dns_channel_get_servers(ant_t *js, dns_channel_t *channel) {
   }
 
   ares_free_string(csv);
-  GC_ROOT_RESTORE(js, mark);
   return list;
 }
 

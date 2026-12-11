@@ -4425,12 +4425,11 @@ static ant_value_t opt_cg_catch(sv_vm_t *vm, uint8_t *locals, const opt_site_t *
   const opt_handler_t *handler = &code->handlers[site->handler];
   if (js->terminating) return opt_rt_leave_frame(opt_rt_throw(error, vm), vm, entry);
   ant_value_t caught = is_err(error) ? js_take_thrown(js, error) : error;
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, caught);
   sv_tfb_record1(code->func, code->func->code + handler->catch_off, caught);
   if (handler->entry != UINT32_MAX && !code->invalidated && opt_cg_site_values_plain(code, site, dump, spills)) {
     ant_value_t result = opt_cg_catch_in_place(vm, locals, site, code, dump, caught);
-    GC_ROOT_RESTORE(js, mark);
     return result == OPT_CAUGHT ? result : opt_rt_leave_frame(result, vm, entry);
   }
   uint32_t params = code->param_count, local_count = code->local_count, depth = handler->depth;
@@ -4442,10 +4441,7 @@ static ant_value_t opt_cg_catch(sv_vm_t *vm, uint8_t *locals, const opt_site_t *
   ant_value_t *frame_locals = frame + params, *stack = frame + params + local_count;
   ant_value_t objects[opt_cg_site_object_count(code, site) + 1];
   ant_value_t failed = opt_cg_materialize_objects(vm, code, site, dump, spills, objects);
-  if (failed) {
-    GC_ROOT_RESTORE(js, mark);
-    return opt_rt_leave_frame(failed, vm, entry);
-  }
+  if (failed) return opt_rt_leave_frame(failed, vm, entry);
   opt_exit_cursor_t cursor = opt_exit_cursor((opt_exit_view_t){code->values, code->chunks, code->refs}, site->values);
   for (const opt_site_value_t *value; (value = opt_exit_next(&cursor));) {
     if (value->repr == OPT_REPR_POINTER) continue;
@@ -4468,7 +4464,6 @@ static ant_value_t opt_cg_catch(sv_vm_t *vm, uint8_t *locals, const opt_site_t *
   vm->jit.resume.throwing = handler->finally;
   ant_value_t result = opt_rt_resume(vm, code, entry, site->bc_off, depth + 1, frame, frame_locals, stack, pending);
   opt_rt_close_storage(vm, frame, frame + total + 1);
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 

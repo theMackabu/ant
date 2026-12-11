@@ -3,6 +3,7 @@
 #include "sandbox/sandbox.h"
 
 #include <errno.h>
+#include <stddefer.h>
 #include <stdio.h>
 
 #if defined(__aarch64__)
@@ -172,12 +173,23 @@ int ant_hvf_run(ant_hvf_vm_t *vm, unsigned int timeout_ms, bool timeout_until_re
       pthread_mutex_destroy(&timeout.lock);
     }
   }
+  defer {
+    if (timeout_thread_started) {
+      pthread_mutex_lock(&timeout.lock);
+      timeout.stop = true;
+      pthread_cond_signal(&timeout.cond);
+      pthread_mutex_unlock(&timeout.lock);
+      pthread_join(timeout_thread, NULL);
+      pthread_cond_destroy(&timeout.cond);
+      pthread_mutex_destroy(&timeout.lock);
+    }
+  }
 
   for (;;) {
     rc = ant_hvf_vsock_maybe_send_request(vm);
-    if (rc != 0 && rc != -EAGAIN) goto done;
+    if (rc != 0 && rc != -EAGAIN) return rc;
     rc = ant_hvf_virtio_net_drain_rx_if_wake(vm);
-    if (rc != 0) goto done;
+    if (rc != 0) return rc;
 
     atomic_store_explicit(&vm->vcpu_running, true, memory_order_release);
     if (atomic_exchange_explicit(&vm->vsock_wake_pending, false, memory_order_acq_rel)) {
@@ -186,7 +198,7 @@ int ant_hvf_run(ant_hvf_vm_t *vm, unsigned int timeout_ms, bool timeout_until_re
     }
     rc = ant_hvf_check(ant_hvf_api.vcpu_run(vm->vcpu), "hv_vcpu_run");
     atomic_store_explicit(&vm->vcpu_running, false, memory_order_release);
-    if (rc != 0) goto done;
+    if (rc != 0) return rc;
 
     vm->last_exit_reason = vm->vcpu_exit->reason;
     ant_hvf_api.vcpu_get_reg(vm->vcpu, HV_REG_PC, &vm->last_exit_pc);
@@ -200,54 +212,37 @@ int ant_hvf_run(ant_hvf_vm_t *vm, unsigned int timeout_ms, bool timeout_until_re
       uint32_t ec = (uint32_t)(vm->vcpu_exit->exception.syndrome >> ESR_EC_SHIFT);
       if (ec == ESR_EC_WFX_TRAP) rc = ant_hvf_handle_wfx(vm);
       else rc = ant_hvf_handle_mmio(vm, &vm->vcpu_exit->exception);
-      if (rc == ANT_HVF_GUEST_SHUTDOWN) { rc = 0; goto done; }
+      if (rc == ANT_HVF_GUEST_SHUTDOWN) return 0;
       if (rc != 0) {
         ant_hvf_report_exception(vm);
-        goto done;
+        return rc;
       }
       if (ant_hvf_vsock_exit_received(vm)) {
-        rc = ant_hvf_vsock_exit_code(vm);
-        goto done;
+        return ant_hvf_vsock_exit_code(vm);
       }
     } else if (vm->vcpu_exit->reason == HV_EXIT_REASON_VTIMER_ACTIVATED) {
       rc = ant_hvf_raise_vtimer(vm);
-      if (rc != 0) goto done;
+      if (rc != 0) return rc;
     } else if (vm->vcpu_exit->reason == HV_EXIT_REASON_CANCELED) {
       if (atomic_load_explicit(&vm->cpu_timed_out, memory_order_acquire)) {
-        rc = ANT_SANDBOX_CPU_TIME_LIMIT_CODE;
-        goto done;
+        return ANT_SANDBOX_CPU_TIME_LIMIT_CODE;
       } else if (atomic_load_explicit(&vm->canceled, memory_order_acquire)) {
-        rc = -ECANCELED;
-        goto done;
+        return -ECANCELED;
       } else if (atomic_load_explicit(&vm->timed_out, memory_order_acquire)) {
         ant_hvf_report_timeout(vm);
-        rc = -ETIMEDOUT;
-        goto done;
+        return -ETIMEDOUT;
       } else {
         rc = ant_hvf_virtio_net_drain_rx_if_wake(vm);
-        if (rc != 0) goto done;
+        if (rc != 0) return rc;
         rc = ant_hvf_sync_vtimer(vm);
-        if (rc != 0) goto done;
+        if (rc != 0) return rc;
         continue;
       }
     } else {
       fprintf(stderr, "sandbox vm: unknown vCPU exit reason %u\n", vm->vcpu_exit->reason);
-      rc = -EIO;
-      goto done;
+      return -EIO;
     }
   }
-
-done:
-  if (timeout_thread_started) {
-    pthread_mutex_lock(&timeout.lock);
-    timeout.stop = true;
-    pthread_cond_signal(&timeout.cond);
-    pthread_mutex_unlock(&timeout.lock);
-    pthread_join(timeout_thread, NULL);
-    pthread_cond_destroy(&timeout.cond);
-    pthread_mutex_destroy(&timeout.lock);
-  }
-  return rc;
 }
 
 typedef struct {

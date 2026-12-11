@@ -79,20 +79,16 @@ static ant_value_t disposable_stack_push_record(
   if (!is_callable(method))
     return js_mkerr_typed(js, JS_ERR_TYPE, "%s requires a callable disposer", name);
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, stack);
   GC_ROOT_PIN(js, value);
   GC_ROOT_PIN(js, method);
 
   ant_value_t entries = disposable_stack_entries_checked(js, stack, brand, name);
   GC_ROOT_PIN(js, entries);
-  if (is_err(entries)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return entries;
-  }
+  if (is_err(entries)) return entries;
 
   sv_disposal_push(js, entries, Ant_Value_FromNumber((double)kind), value, method);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return Ant_Value_Undefined;
 }
@@ -194,27 +190,20 @@ static ant_value_t builtin_AsyncDisposableStack_use(ant_params_t) {
 }
 
 static ant_value_t disposable_stack_move(ant_t *js, ant_value_t call_this, int brand, const char *name, ant_value_t proto) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, call_this);
 
   ant_value_t entries = disposable_stack_entries_checked(js, call_this, brand, name);
   GC_ROOT_PIN(js, entries);
-  if (is_err(entries)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return entries;
-  }
+  if (is_err(entries)) return entries;
 
   ant_value_t moved = disposable_stack_init(js, Ant_Value_Undefined, brand, proto, entries);
   GC_ROOT_PIN(js, moved);
-  if (is_err(moved)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return moved;
-  }
+  if (is_err(moved)) return moved;
 
   js_set_slot(call_this, SLOT_ENTRIES, Ant_Value_Undefined);
   js_set_slot(call_this, SLOT_SETTLED, Ant_Value_True);
 
-  GC_ROOT_RESTORE(js, root_mark);
   return moved;
 }
 
@@ -231,7 +220,7 @@ static ant_value_t builtin_DisposableStack_dispose(ant_params_t) {
     return js_mkerr_typed(js, JS_ERR_TYPE, "DisposableStack method called on incompatible receiver");
   if (js_get_slot(call_this, SLOT_SETTLED) == Ant_Value_True) return Ant_Value_Undefined;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, call_this);
   ant_value_t entries = js_get_slot(call_this, SLOT_ENTRIES);
   
@@ -245,19 +234,14 @@ static ant_value_t builtin_DisposableStack_dispose(ant_params_t) {
   bool has_completion = false;
   if (len > 0) completion = sv_dispose_records_sync(js, entries, &completion, &has_completion, false);
 
-  if (is_err(completion)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return completion;
-  }
+  if (is_err(completion)) return completion;
 
   js_set_slot(call_this, SLOT_ENTRIES, Ant_Value_Undefined);
   if (has_completion) {
     ant_value_t thrown = js_throw(js, completion);
-    GC_ROOT_RESTORE(js, root_mark);
     return thrown;
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return Ant_Value_Undefined;
 }
 
@@ -278,7 +262,7 @@ static ant_value_t builtin_AsyncDisposableStack_disposeAsync(ant_params_t) {
     return result_promise;
   }
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, call_this);
   GC_ROOT_PIN(js, result_promise);
 
@@ -290,7 +274,6 @@ static ant_value_t builtin_AsyncDisposableStack_disposeAsync(ant_params_t) {
   js_set_slot(call_this, SLOT_ITER_STATE, Ant_Value_FromNumber((double)sv_disposal_count(js, entries)));
 
   ant_value_t result = sv_async_dispose_continue(js, call_this, false, Ant_Value_Undefined, SV_DISPOSE_STACK_ENTRY);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return result;
 }

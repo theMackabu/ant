@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
+#include <stddefer.h>
 #include <limits.h>
 #include <math.h>
 #include <sys/stat.h>
@@ -412,7 +413,7 @@ static void fs_stream_on_open(uv_fs_t *uv_req) {
   ant_value_t callback = req->callback_fn;
   int result = (int)uv_req->result;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, stream_obj);
   GC_ROOT_PIN(js, callback);
   free_fs_request(req);
@@ -427,7 +428,6 @@ static void fs_stream_on_open(uv_fs_t *uv_req) {
     fs_stream_callback(js, callback, Ant_Value_Null);
   }
 
-  GC_ROOT_RESTORE(js, mark);
 }
 
 static ant_value_t fs_stream_construct(ant_params_t) {
@@ -726,7 +726,7 @@ static void fs_readstream_take(ant_t *js, ant_value_t stream_obj, fs_readstream_
     return;
   }
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, head);
 
   size_t len = ta->length;
@@ -736,7 +736,6 @@ static void fs_readstream_take(ant_t *js, ant_value_t stream_obj, fs_readstream_
 
   if (is_err(chunk) || is_err(rest)) {
     stream_destroy(js, stream_obj, js_take_thrown(js, is_err(chunk) ? chunk : rest));
-    GC_ROOT_RESTORE(js, mark);
     return;
   }
 
@@ -746,7 +745,6 @@ static void fs_readstream_take(ant_t *js, ant_value_t stream_obj, fs_readstream_
 
   fs_readstream_push(js, stream_obj, chunk, take);
   fs_readstream_fill(js, stream_obj, st, false);
-  GC_ROOT_RESTORE(js, mark);
 }
 
 static void fs_readstream_deliver(ant_t *js, ant_value_t stream_obj, fs_readstream_state_t *st, ant_value_t chunk, ssize_t result, uint64_t seq) {
@@ -1197,7 +1195,7 @@ static ant_value_t fs_new_stats_record(ant_t *js, bool bigint) {
 }
 
 static ant_value_t fs_new_io_result(ant_t *js, bool written, double bytes, ant_value_t buffer) {
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, buffer);
   
   ant_value_t *cache = written
@@ -1207,14 +1205,14 @@ static ant_value_t fs_new_io_result(ant_t *js, bool written, double bytes, ant_v
   ant_value_t seed = *cache;
   if (vtype(seed) != kTypeObject) {
     seed = Ant_Object_CreateBare(js);
-    if (is_err(seed)) { GC_ROOT_RESTORE(js, mark); return seed; }
+    if (is_err(seed)) return seed;
     
     GC_ROOT_PIN(js, seed);
     if (written) js_mkprop_fast(js, seed, "bytesWritten", 12, Ant_Value_FromNumber(0));
     else js_mkprop_fast(js, seed, "bytesRead", 9, Ant_Value_FromNumber(0));
     
     js_mkprop_fast(js, seed, "buffer", 6, Ant_Value_Undefined);
-    if (Ant_Exception_Pending(js)) { GC_ROOT_RESTORE(js, mark); return Ant_Exception_Current(js); }
+    if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
     *cache = seed;
   }
   
@@ -1226,7 +1224,6 @@ static ant_value_t fs_new_io_result(ant_t *js, bool written, double bytes, ant_v
     gc_write_barrier(js, obj, buffer);
   }
   
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
@@ -1291,7 +1288,7 @@ static ant_value_t fs_stats_object_new(ant_t *js, const fs_stat_fields_t *f, boo
   ant_value_t stat_obj = fs_new_stats_record(js, bigint);
   if (is_err(stat_obj)) return stat_obj;
   
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, stat_obj);
   
   js_set_proto_init(stat_obj, js->builtins.stats_proto);
@@ -1327,11 +1324,9 @@ static ant_value_t fs_stats_object_new(ant_t *js, const fs_stat_fields_t *f, boo
     !fs_stats_set_date(js, stat_obj, FS_STATS_BIRTHTIME, date_ms(birthtime_ms)) ||
     (bigint && !fs_stats_fill_bigint(js, stat_obj, f))
   ) {
-    GC_ROOT_RESTORE(js, mark);
     return Ant_Exception_Current(js);
   }
   
-  GC_ROOT_RESTORE(js, mark);
   return stat_obj;
 }
 
@@ -2083,29 +2078,24 @@ static ant_value_t encode_data(ant_t *js, const char *data, size_t len, fs_encod
 }
 
 static ant_value_t fs_rejected_promise(ant_t *js, ant_value_t err) {
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   if (is_err(err)) err = js_take_thrown(js, err);
   GC_ROOT_PIN(js, err);
 
   ant_value_t promise = js_mkpromise(js);
   if (!is_err(promise)) js_reject_promise(js, promise, err);
-  GC_ROOT_RESTORE(js, mark);
   return promise;
 }
 
 static ant_value_t fs_resolved_promise(ant_t *js, ant_value_t value) {
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, value);
   
   ant_value_t promise = js_mkpromise(js);
-  if (is_err(promise)) {
-    GC_ROOT_RESTORE(js, mark);
-    return promise;
-  }
+  if (is_err(promise)) return promise;
   
   GC_ROOT_PIN(js, promise);
   js_resolve_promise(js, promise, value);
-  GC_ROOT_RESTORE(js, mark);
   
   return promise;
 }
@@ -2617,13 +2607,15 @@ static size_t mkdirp_root_length(const char *path, size_t len) {
 static int mkdirp(const char *path, mode_t mode) {
   int result = -1;
   char *tmp = strdup(path);
-  if (!tmp) goto done;
+  
+  if (!tmp) return result;
+  defer free(tmp);
 
   size_t len = strlen(tmp);
 #ifdef _WIN32
   if (len >= 2 && tmp[1] == ':' && (len == 2 || !mkdirp_is_separator(tmp[2]))) {
     errno = EINVAL;
-    goto cleanup;
+    return result;
   }
 #endif
 
@@ -2631,7 +2623,7 @@ static int mkdirp(const char *path, mode_t mode) {
   while (len > root_len && mkdirp_is_separator(tmp[len - 1])) tmp[--len] = '\0';
   if (len == 0) {
     errno = ENOENT;
-    goto cleanup;
+    return result;
   }
 
   for (char *p = tmp + root_len; *p; p++) {
@@ -2653,10 +2645,6 @@ static int mkdirp(const char *path, mode_t mode) {
   result = mkdir(tmp, mode);
 #endif
   if (result != 0 && errno == EEXIST) result = 0;
-
-cleanup:
-  free(tmp);
-done:
   return result;
 }
 
@@ -2736,7 +2724,7 @@ static ant_value_t fs_glob_dispatch(ant_t *js, const char *name, ant_value_t thi
   ant_value_t ns = js_esm_import_sync_cstr(js, module, sizeof(module) - 1);
   if (is_err(ns)) return ns;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t mod = esm_require_unwrap(js, ns);
   GC_ROOT_PIN(js, mod);
 
@@ -2744,7 +2732,6 @@ static ant_value_t fs_glob_dispatch(ant_t *js, const char *name, ant_value_t thi
   GC_ROOT_PIN(js, fn);
 
   ant_value_t result = sv_call_value(js, fn, this_val, args, nargs);
-  GC_ROOT_RESTORE(js, root_mark);
   return result;
 }
 
@@ -2797,14 +2784,13 @@ static ant_value_t create_dirent_object(
 ) {
   ant_value_t name_value = fs_path_result(js, name, name_len, as_buffer);
   if (is_err(name_value)) return name_value;
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, name_value);
   ant_value_t obj = Ant_Object_Create(js);
   js_set_proto(js, obj, js->builtins.dirent_proto);
   js_set(js, obj, "name", name_value);
   js_set(js, obj, "parentPath", parent_path);
   js_set_slot(obj, SLOT_DATA, Ant_Value_FromNumber((double)type));
-  GC_ROOT_RESTORE(js, root_mark);
   return obj;
 }
 
@@ -5236,7 +5222,7 @@ static ant_value_t fs_walk_result(
     return fs_mk_uv_error(js, w->error, "scandir", path ? path : w->root, NULL);
   }
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t arr = Ant_Array_Create(js);
   GC_ROOT_PIN(js, arr);
   ant_value_t result = arr;
@@ -5274,7 +5260,6 @@ static ant_value_t fs_walk_result(
     }
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return result;
 }
 
@@ -5369,7 +5354,7 @@ static ant_value_t builtin_fs_readdirSync(ant_params_t) {
   
   free(path_cstr);
   
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t parent = fs_parent_path_value(original_path, args[0]);
   GC_ROOT_PIN(js, parent);
   
@@ -5383,14 +5368,12 @@ static ant_value_t builtin_fs_readdirSync(ant_params_t) {
       : fs_path_result(js, dirent.name, strlen(dirent.name), as_buffer);
     if (is_err(entry)) {
       uv_fs_req_cleanup(&req);
-      GC_ROOT_RESTORE(js, root_mark);
       return entry;
     }
     js_arr_push(js, arr, entry);
   }
   
   uv_fs_req_cleanup(&req);
-  GC_ROOT_RESTORE(js, root_mark);
   return arr;
 }
 
@@ -6409,7 +6392,7 @@ static ant_value_t fs_callback_attach_promise(
   ant_value_t callback,
   bool exists_style
 ) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t success_fn = Ant_Value_Undefined;
   ant_value_t error_fn = Ant_Value_Undefined;
 
@@ -6434,12 +6417,11 @@ static ant_value_t fs_callback_attach_promise(
   GC_ROOT_PIN(js, error_fn);
 
   Ant_Promise_Observe(js, promise, success_fn, error_fn);
-  GC_ROOT_RESTORE(js, root_mark);
   return Ant_Value_Undefined;
 }
 
 static ant_value_t fs_callback_wrapper_call(ant_params_t) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t config = js_get_slot(call_func, SLOT_DATA);
   ant_value_t original = js_get_slot(config, SLOT_DATA);
   
@@ -6463,28 +6445,22 @@ static ant_value_t fs_callback_wrapper_call(ant_params_t) {
   result = sv_call_value(js, original, call_this, args, call_nargs);
   GC_ROOT_PIN(js, result);
 
-  if (!is_callable(callback)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return result;
-  }
+  if (!is_callable(callback)) return result;
 
   if (is_err(result) || Ant_Exception_Pending(js)) {
     ex = js_take_thrown(js, result);
     GC_ROOT_PIN(js, ex);
     fs_callback_emit_error(js, callback, exists_style, ex);
-    GC_ROOT_RESTORE(js, root_mark);
     return Ant_Value_Undefined;
   }
 
   result = js_promise_adopt_thenable(js, result);
   if (vtype(result) != kTypePromise) {
     fs_callback_emit_success(js, callback, exists_style, result);
-    GC_ROOT_RESTORE(js, root_mark);
     return Ant_Value_Undefined;
   }
 
   ant_value_t attach_result = fs_callback_attach_promise(js, result, callback, exists_style);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return attach_result;
 }
@@ -6502,7 +6478,7 @@ static ant_value_t fs_make_callback_wrapper(ant_t *js, ant_value_t original, boo
 }
 
 static ant_value_t fs_promise_wrapper_call(ant_params_t) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   
   ant_value_t original = js_get_slot(call_func, SLOT_DATA);
   ant_value_t result = Ant_Value_Undefined;
@@ -6520,7 +6496,6 @@ static ant_value_t fs_promise_wrapper_call(ant_params_t) {
     result = fs_rejected_promise(js, error);
   } else if (vtype(result) != kTypePromise) result = fs_resolved_promise(js, result);
 
-  GC_ROOT_RESTORE(js, root_mark);
   return result;
 }
 
@@ -6678,7 +6653,7 @@ static ant_value_t fs_dir_queue_subdir(ant_t *js, fs_dir_t *d, const char *name)
 
 static ant_value_t fs_dir_take_entry(ant_t *js, ant_value_t dir_obj, fs_dir_t *d) {
   fs_dir_entry_t *entry = &d->entries[d->pos++];
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
 
   ant_value_t parent = d->current
     ? js_mkstr_utf8(js, d->current, strlen(d->current))
@@ -6696,7 +6671,6 @@ static ant_value_t fs_dir_take_entry(ant_t *js, ant_value_t dir_obj, fs_dir_t *d
     if (is_err(queued)) dirent = queued;
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return dirent;
 }
 
@@ -7010,7 +6984,7 @@ static ant_value_t fs_dir_iter_return(ant_params_t) {
   ant_value_t value = nargs > 0 ? args[0] : Ant_Value_Undefined;
 
   fs_dir_t *d = (fs_dir_t *)js_get_native(dir_obj, FS_DIR_NATIVE_TAG);
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   
   ant_value_t done = Ant_Iterator_CreateResult(js, value, true);
   GC_ROOT_PIN(js, done);
@@ -7019,7 +6993,6 @@ static ant_value_t fs_dir_iter_return(ant_params_t) {
     ? fs_resolved_promise(js, done)
     : fs_dir_enqueue(js, dir_obj, d, FS_OP_DIR_ITER_RETURN, done);
   
-  GC_ROOT_RESTORE(js, root_mark);
   return promise;
 }
 
@@ -7027,7 +7000,7 @@ static ant_value_t builtin_fs_dir_asyncIterator(ant_params_t) {
   if (!js_get_native(call_this, FS_DIR_NATIVE_TAG))
     return js_mkerr_typed(js, JS_ERR_TYPE, "Value of \"this\" must be of type Dir");
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t iter = Ant_Object_CreateBare(js);
   GC_ROOT_PIN(js, iter);
 
@@ -7035,7 +7008,6 @@ static ant_value_t builtin_fs_dir_asyncIterator(ant_params_t) {
   js_set(js, iter, "next", js_heavy_mkfun(js, fs_dir_iter_next, call_this));
   js_set(js, iter, "return", js_heavy_mkfun(js, fs_dir_iter_return, call_this));
 
-  GC_ROOT_RESTORE(js, root_mark);
   return iter;
 }
 
@@ -7131,7 +7103,7 @@ static ant_value_t fs_make_dir(ant_t *js, uv_dir_t *handle, fs_opendir_options_t
   d->recursive = opts->recursive;
 
   fs_init_dir_proto(js);
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
 
   ant_value_t obj = Ant_Object_CreateBare(js);
   GC_ROOT_PIN(js, obj);
@@ -7141,7 +7113,6 @@ static ant_value_t fs_make_dir(ant_t *js, uv_dir_t *handle, fs_opendir_options_t
   js_set_finalizer(obj, fs_dir_finalize);
   js_set(js, obj, "path", opts->path_value);
 
-  GC_ROOT_RESTORE(js, root_mark);
   return obj;
 }
 
@@ -7153,7 +7124,7 @@ static ant_value_t builtin_fs_opendirSync(ant_params_t) {
     return parsed;
   }
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, opts.path_value);
 
   uv_fs_t req;
@@ -7173,7 +7144,6 @@ static ant_value_t builtin_fs_opendirSync(ant_params_t) {
     : fs_make_dir(js, handle, &opts);
 
   if (rc < 0) free(opts.path);
-  GC_ROOT_RESTORE(js, root_mark);
 
   return result;
 }
@@ -7202,11 +7172,10 @@ static void on_opendir_complete(uv_fs_t *uv_req) {
       .buffer_encoding = req->buffer_encoding,
       .recursive = req->recursive,
     };
-    GC_ROOT_SAVE(root_mark, js);
+    GC_ROOT_SCOPE(root_mark, js);
     GC_ROOT_PIN(js, opts.path_value);
     req->path = NULL;
     result = fs_make_dir(js, handle, &opts);
-    GC_ROOT_RESTORE(js, root_mark);
   }
 
   if (is_err(result)) js_reject_promise(js, req->promise, js_take_thrown(js, result));

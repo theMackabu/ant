@@ -31,7 +31,7 @@ static void pipes_chain_promise(
   ant_t *js, ant_value_t value,
   ant_value_t on_resolve, ant_value_t on_reject
 ) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, value);
   GC_ROOT_PIN(js, on_resolve);
   GC_ROOT_PIN(js, on_reject);
@@ -45,7 +45,6 @@ static void pipes_chain_promise(
   }
 
   Ant_Promise_Observe(js, promise, on_resolve, on_reject);
-  GC_ROOT_RESTORE(js, root_mark);
 }
 
 static void pipe_state_finalize(ant_t *js, ant_object_t *obj) {
@@ -318,11 +317,10 @@ static void pipes_pump(ant_t *js, ant_value_t state) {
 }
 
 static ant_value_t pipe_create_rejected(ant_t *js, ant_value_t error) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, error);
   ant_value_t promise = js_mkpromise(js);
   js_reject_promise(js, promise, error);
-  GC_ROOT_RESTORE(js, root_mark);
   return promise;
 }
 

@@ -111,11 +111,10 @@ ant_value_t jit_helper_concat(ant_t *js, ant_value_t l, ant_value_t r) {
   if (vtype(l) == kTypeString && vtype(r) == kTypeNumber) return do_string_num_concat(js, l, r, false);
   if (vtype(l) == kTypeNumber && vtype(r) == kTypeString) return do_string_num_concat(js, r, l, true);
   
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, l);
   GC_ROOT_PIN(js, r);
   ant_value_t res = do_string_op(js, TOK_PLUS, l, r);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return res;
 }
@@ -140,11 +139,10 @@ JIT_ARITH_HELPERS(X)
 #undef X
 
 ant_value_t jit_helper_str_read_value(ant_t *js, ant_value_t value) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, value);
   
   ant_value_t out = sv_string_builder_read_value(js, value);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return out;
 }
@@ -509,7 +507,7 @@ ant_value_t jit_helper_special_obj(sv_vm_t *vm, ant_t *js, uint32_t which) {
 ant_value_t jit_helper_strict_arguments(
   sv_vm_t *vm, ant_t *js, ant_value_t *args, int argc
 ) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   for (int i = 0; i < argc; i++) GC_ROOT_PIN(js, args[i]);
 
   sv_frame_t frame = {
@@ -524,7 +522,6 @@ ant_value_t jit_helper_strict_arguments(
     &frame, argc, 0, true
   );
     
-  GC_ROOT_RESTORE(js, root_mark);
   return result;
 }
 
@@ -745,7 +742,7 @@ ant_value_t sv_map_template_build_key(
     desc->substitution_count > SV_MAP_TEMPLATE_MAX_SUBSTITUTIONS)
     return js_mkerr(js, "invalid map template descriptor");
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t values[SV_MAP_TEMPLATE_MAX_SUBSTITUTIONS] = {0};
   ant_value_t strings[SV_MAP_TEMPLATE_MAX_SUBSTITUTIONS] = {0};
   
@@ -760,13 +757,11 @@ ant_value_t sv_map_template_build_key(
     GC_ROOT_PIN(js, strings[i]);
     if (is_err(strings[i])) {
       ant_value_t err = strings[i];
-      GC_ROOT_RESTORE(js, root_mark);
       return err;
     }
     strings[i] = str_materialize(js, strings[i]);
     if (is_err(strings[i])) {
       ant_value_t err = strings[i];
-      GC_ROOT_RESTORE(js, root_mark);
       return err;
     }
   }
@@ -774,7 +769,6 @@ ant_value_t sv_map_template_build_key(
   if (desc->substitution_count == 1 &&
       desc->segments[0].len == 0 && desc->segments[1].len == 0) {
     ant_value_t key = strings[0];
-    GC_ROOT_RESTORE(js, root_mark);
     return key;
   }
 
@@ -790,14 +784,12 @@ ant_value_t sv_map_template_build_key(
     const sv_atom_t *segment = &desc->segments[i];
     if (segment->len > SIZE_MAX - key_len ||
         string_lens[i] > SIZE_MAX - key_len - segment->len) {
-      GC_ROOT_RESTORE(js, root_mark);
       return Ant_Error_CreateOutOfMemory(js);
     }
     key_len += segment->len + string_lens[i];
   }
   
   if (desc->segments[desc->substitution_count].len > SIZE_MAX - key_len) {
-    GC_ROOT_RESTORE(js, root_mark);
     return Ant_Error_CreateOutOfMemory(js);
   }
   
@@ -807,10 +799,7 @@ ant_value_t sv_map_template_build_key(
   
   if (key_len > sizeof(inline_key)) {
     key_bytes = malloc(key_len);
-    if (!key_bytes) {
-      GC_ROOT_RESTORE(js, root_mark);
-      return Ant_Error_CreateOutOfMemory(js);
-    }
+    if (!key_bytes) return Ant_Error_CreateOutOfMemory(js);
   }
 
   char *out = key_bytes;
@@ -830,7 +819,6 @@ ant_value_t sv_map_template_build_key(
 
   ant_value_t key = js_mkstr(js, key_bytes, key_len);
   if (key_bytes != inline_key) free(key_bytes);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return key;
 }
@@ -845,21 +833,17 @@ ant_value_t sv_op_call_map_template(
     js, call_func, call_this, substitutions, desc);
   if (!sv_is_jit_bailout(result)) return result;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, call_func);
   GC_ROOT_PIN(js, call_this);
   
   ant_value_t key = sv_map_template_build_key(js, substitutions, desc);
   GC_ROOT_PIN(js, key);
   
-  if (is_err(key)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return key;
-  }
+  if (is_err(key)) return key;
 
   ant_value_t args[1] = { key };
   result = sv_vm_call(vm, js, call_func, call_this, args, 1, NULL, Ant_Value_Undefined);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return result;
 }
@@ -1605,12 +1589,11 @@ ant_value_t jit_helper_has_private(
 // END TODO
 
 ant_value_t jit_helper_spread(sv_vm_t *vm, ant_t *js, ant_value_t arr, ant_value_t iterable) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, arr);
   GC_ROOT_PIN(js, iterable);
   
   ant_value_t status = sv_spread_into(vm, js, arr, iterable);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return status;
 }
@@ -1759,7 +1742,7 @@ ant_value_t jit_helper_object_template(sv_vm_t *vm, ant_t *js, sv_func_t *func, 
   if (vtype(site->literal_template) != kTypeObject) {
     ant_value_t seed = jit_helper_object(vm, js, func, site);
     if (is_err(seed)) return seed;
-    GC_ROOT_SAVE(mark, js);
+    GC_ROOT_SCOPE(mark, js);
     GC_ROOT_PIN(js, seed);
     
     uint8_t *ip = func->code + site->bc_off + sv_op_size[OP_OBJECT];
@@ -1771,21 +1754,14 @@ ant_value_t jit_helper_object_template(sv_vm_t *vm, ant_t *js, sv_func_t *func, 
       sv_atom_t *key = &func->atoms[site->key_atoms[i]];
       sv_define_slot(js, seed, value, key->str, key->len, i);
       
-      if (Ant_Exception_Pending(js)) {
-        GC_ROOT_RESTORE(js, mark);
-        return Ant_Exception_Current(js);
-      }
+      if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
 
       ip += size + sv_op_size[OP_DEFINE_SLOT];
     }
     
-    if (!sv_code_unit_retain_template(js, func, seed)) {
-      GC_ROOT_RESTORE(js, mark);
-      return js_mkerr(js, "oom");
-    }
+    if (!sv_code_unit_retain_template(js, func, seed)) return js_mkerr(js, "oom");
     
     site->literal_template = seed;
-    GC_ROOT_RESTORE(js, mark);
   }
   
   return js_mkobj_from_template(js, site->literal_template);
@@ -1824,11 +1800,10 @@ ant_value_t jit_helper_put_super_field(
 
 ant_value_t jit_helper_get_super(sv_vm_t *vm, ant_t *js, sv_func_t *func, ant_value_t receiver, ant_value_t home, ant_value_t prop) {
   ant_value_t roots[2] = {Ant_Value_Undefined, Ant_Value_Undefined};
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, roots[0]);
   GC_ROOT_PIN(js, roots[1]);
   ant_value_t result = Silver_Super_Get(js, func, receiver, home, prop, roots);
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
@@ -1837,11 +1812,10 @@ ant_value_t jit_helper_put_super(
   ant_value_t home, ant_value_t prop, ant_value_t value
 ) {
   ant_value_t roots[2] = {Ant_Value_Undefined, Ant_Value_Undefined};
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, roots[0]);
   GC_ROOT_PIN(js, roots[1]);
   ant_value_t result = Silver_Super_Put(js, func, receiver, home, prop, value, roots);
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 

@@ -124,7 +124,7 @@ static ant_value_t fetch_network_error(fetch_request_t *req, int error_code, con
   else if (code) snprintf(message, sizeof(message), "%s: %s", code, detail);
   else snprintf(message, sizeof(message), "%s", detail);
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t cause_props = Ant_Object_CreateBare(js);
   GC_ROOT_PIN(js, cause_props);
 
@@ -141,7 +141,6 @@ static ant_value_t fetch_network_error(fetch_request_t *req, int error_code, con
   js_set(js, props, "cause", cause);
 
   ant_value_t error = Ant_Error_CreateWithProps(js, JS_ERR_TYPE, props, "fetch failed");
-  GC_ROOT_RESTORE(js, root_mark);
   return error;
 }
 
@@ -171,7 +170,7 @@ static void fetch_error_response_body(fetch_request_t *req, ant_value_t reason) 
 static void fetch_reject(fetch_request_t *req, ant_value_t reason) {
   if (!req) return;
 
-  GC_ROOT_SAVE(root_mark, req->js);
+  GC_ROOT_SCOPE(root_mark, req->js);
   reason = Ant_Error_ConsumeMarker(req->js, reason);
   GC_ROOT_PIN(req->js, reason);
 
@@ -182,7 +181,6 @@ static void fetch_reject(fetch_request_t *req, ant_value_t reason) {
 
   fetch_cancel_request_body(req, reason);
   if (is_object_type(req->response_obj)) fetch_error_response_body(req, reason);
-  GC_ROOT_RESTORE(req->js, root_mark);
 }
 
 static void fetch_resolve(fetch_request_t *req, ant_value_t response_obj) {

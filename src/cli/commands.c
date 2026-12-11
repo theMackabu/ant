@@ -10,6 +10,7 @@
 #include "messages.h"
 #include "cli/commands.h"
 #include "cli/compile.h"
+#include "cli/completions.h"
 #include "cli/registry.h"
 #include "cli/version.h"
 #include "sandbox/cli.h"
@@ -56,6 +57,7 @@ static const subcommand_t subcommands[] = {
 #endif
   NATIVE_COMMAND(compile, NULL,      "Compile a script into a standalone executable", ant_cmd_compile),
   NATIVE_COMMAND(upgrade, NULL,      "Upgrade Ant to the latest version", ant_upgrade),
+  NATIVE_COMMAND(completions, NULL,  "Print a shell completion script", ant_cmd_completions),
 };
 
 #undef PKG_COMMAND
@@ -67,6 +69,13 @@ static const subcommand_t *find_subcommand(const char *name) {
     if (cmd->alias && strcmp(name, cmd->alias) == 0) return cmd;
   }
   return NULL;
+}
+
+bool ant_cli_subcommand_at(int index, const char **name, const char **desc) {
+  if (index < 0 || index >= (int)countof(subcommands)) return false;
+  *name = subcommands[index].name;
+  *desc = subcommands[index].desc;
+  return true;
 }
 
 void ant_cli_print_subcommands(void) {

@@ -211,10 +211,9 @@ bool ant_worker_report_uncaught(ant_t *js, ant_value_t reason) {
   bool oom = is_err(js->exception_oom) && reason == Ant_Exception_Value(js, js->exception_oom);
   ant_wire_t *wire = NULL;
   if (!oom) {
-    GC_ROOT_SAVE(mark, js);
+    GC_ROOT_SCOPE(mark, js);
     GC_ROOT_PIN(js, reason);
     wire = worker_serialize_error(js, reason);
-    GC_ROOT_RESTORE(js, mark);
   }
 
   worker_post(w, WORKER_EVENT_ERROR, oom ? WORKER_ERROR_OOM : WORKER_ERROR_THROWN, wire);
@@ -434,7 +433,7 @@ static void worker_finish(ant_t *js, ant_worker_t *w, int code) {
   worker_join(w);
   worker_close_parent_async(w);
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t obj = w->obj;
   ant_value_t promise = w->exit_promise;
   GC_ROOT_PIN(js, obj);
@@ -446,7 +445,6 @@ static void worker_finish(ant_t *js, ant_worker_t *w, int code) {
 
   if (vtype(promise) == kTypePromise) js_resolve_promise(js, promise, Ant_Value_FromNumber(code));
   w->exit_promise = Ant_Value_Undefined;
-  GC_ROOT_RESTORE(js, mark);
 }
 
 ant_value_t worker_error_value(ant_t *js, worker_event_t *e) {
@@ -461,10 +459,9 @@ ant_value_t worker_error_value(ant_t *js, worker_event_t *e) {
 static void worker_dispatch_error(ant_t *js, ant_worker_t *w, worker_event_t *e) {
   ant_value_t error = worker_error_value(js, e);
   if (is_err(error)) error = js_take_thrown(js, error);
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, error);
   w->ops->error(js, w, error);
-  GC_ROOT_RESTORE(js, mark);
 }
 
 static void worker_parent_wake(uv_async_t *handle) {

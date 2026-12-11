@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 
-FROM alpine:3.23 AS toolchain
+FROM alpine:3.25 AS toolchain
 WORKDIR /work
 
 RUN apk add --no-cache                                  \
@@ -27,7 +27,7 @@ exit 1
 EOF
 FROM deps AS build
 
-COPY src/tools/package.json src/tools/npm-shrinkwrap.json /tmp/ant-tools/
+COPY src/tools/package.json src/tools/package-lock.json /tmp/ant-tools/
 RUN --mount=type=cache,id=ant-musl-npm,target=/root/.npm,sharing=locked <<EOF
 set -e
 npm ci --prefix /tmp/ant-tools

@@ -1,3 +1,4 @@
+
 #include "internal.h"
 #include "primordials.h"
 #include "gc/roots.h"
@@ -49,14 +50,14 @@ ant_value_t ant_capture_primordials(ant_t *js) {
 ant_value_t primordial_library(ant_t *js) {
   if (!is_undefined(js->primordials)) return js->primordials;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t result = Ant_Object_CreateBare(js);
   
   GC_ROOT_PIN(js, result);
   ant_value_t captured = Ant_Value_Undefined;
   
   GC_ROOT_PIN(js, captured);
-  if (is_err(result)) goto done;
+  if (is_err(result)) return result;
   js_set_proto_init(result, Ant_Value_Null);
 
   for (size_t i = 0; i < ANT_PRIMORDIAL_EXPORT_COUNT; i++) {
@@ -70,7 +71,7 @@ ant_value_t primordial_library(ant_t *js) {
 
       if (is_err(captured)) {
         result = captured;
-        goto done;
+        return result;
       }
     }
 
@@ -78,14 +79,13 @@ ant_value_t primordial_library(ant_t *js) {
 
     if (Ant_Exception_Pending(js)) {
       result = Ant_Exception_Current(js);
-      goto done;
+      return result;
     }
   }
 
   captured = builtin_object_freeze(js, &result, 1, Ant_Value_Undefined, Ant_Value_Undefined, Ant_Value_Undefined);
-  if (is_err(captured)) { result = captured; goto done; }
+  if (is_err(captured)) { result = captured; return result; }
   js->primordials = result;
-done:
-  GC_ROOT_RESTORE(js, mark);
+  
   return result;
 }

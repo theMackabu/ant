@@ -216,7 +216,7 @@ const char *Ant_Embed_Version(void) {
 
 static bool Stack_IsThreadStack(void) {
   uintptr_t top = (uintptr_t)os_thread_stack_top();
-  uintptr_t here = (uintptr_t)__builtin_frame_address(0);
+  uintptr_t here = ant_stack_address();
   return here <= top && top - here <= os_thread_stack_size();
 }
 
@@ -351,7 +351,7 @@ ant_value_t Ant_Embed_CreateFunction(
 
   *binding = (embed_binding_t){ .data = data, .fn = fn, .finalize = finalize };
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, function);
 
   js_set_finalizer(function, Function_Finalize);
@@ -360,7 +360,6 @@ ant_value_t Ant_Embed_CreateFunction(
   if (name && name_len) js_set_function_name(js, function, name, name_len);
 
   Ant_Exception_Clear(js);
-  GC_ROOT_RESTORE(js, root_mark);
 
   return function;
 }

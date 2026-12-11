@@ -4,8 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: 'Build All Platforms run id to release'
-        required: true
+        description: 'Build All Platforms run id to release, defaults to the latest stable build'
+        required: false
         type: string
 
 permissions:
@@ -21,6 +21,16 @@ jobs:
       GH_REPO: ${{ github.repository }}
       RUN_ID: ${{ inputs.run_id }}
     steps:
+      - name: Resolve run
+        run: |
+          set -euo pipefail
+          if [[ -z "$RUN_ID" ]]; then
+            RUN_ID=$(curl -fsS https://manifest.antjs.org/v1/latest | jq -er '.ant[] | select(.target == "linux-x64") | .source.run_id')
+          fi
+          echo "RUN_ID=$RUN_ID" >> "$GITHUB_ENV"
+          gh run view "$RUN_ID" --json workflowName,headBranch,headSha,conclusion,url \
+            -q '"\(.workflowName) on \(.headBranch) @ \(.headSha[0:9]): \(.conclusion)\n\(.url)"'
+
       - name: Download build
         run: gh run download "$RUN_ID" -p 'ant-*' -p version-ant-linux-x64 -D artifacts
 
@@ -44,5 +54,9 @@ jobs:
         run: |
           set -euo pipefail
           tag="v$(cat artifacts/version-ant-linux-x64/version.txt)"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::error::$tag is already released; publish a new stable build first"
+            exit 1
+          fi
           sha=$(gh run view "$RUN_ID" --json headSha -q .headSha)
           gh release create "$tag" dist/* --draft --target "$sha" --title "$tag" --notes ""

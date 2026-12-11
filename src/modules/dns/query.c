@@ -161,7 +161,7 @@ static void dns_collect(ant_t *js, ant_value_t list, const ares_dns_record_t *re
 
 static ant_value_t dns_records(ant_t *js, const ares_dns_record_t *rec, dns_rr_t kind, dns_shape_t shape) {
   size_t count = rec ? ares_dns_record_rr_cnt(rec, ARES_SECTION_ANSWER) : 0;
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t list = Ant_Array_Create(js);
   GC_ROOT_PIN(js, list);
 
@@ -172,7 +172,6 @@ static ant_value_t dns_records(ant_t *js, const ares_dns_record_t *rec, dns_rr_t
   ant_value_t result = js_arr_len(js, list) == 0 ? Ant_Value_Undefined
     : kind == DNS_RR_SOA ? js_arr_get(js, list, 0) : list;
   
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
@@ -201,10 +200,9 @@ static void dns_query_cb(void *arg, ares_status_t status, size_t timeouts, const
     return;
   }
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, value);
   dns_request_resolve(req, value, &value, 1);
-  GC_ROOT_RESTORE(js, mark);
 }
 
 static ant_value_t dns_query_issue(
@@ -222,7 +220,7 @@ static ant_value_t dns_query_issue(
   req->owner = call_this;
 
   ant_value_t result = vtype(req->promise) == kTypePromise ? req->promise : Ant_Value_Undefined;
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, result);
 
   bool completed = false;
@@ -239,7 +237,6 @@ static ant_value_t dns_query_issue(
   dns_channel_schedule(channel);
   dns_channel_leave(channel);
 
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 

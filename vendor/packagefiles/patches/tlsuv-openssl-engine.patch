@@ -1,5 +1,5 @@
 diff --git a/src/openssl/engine.c b/src/openssl/engine.c
-index 215c281..6f7f161 100644
+index 767f943..8e0c53d 100644
 --- a/src/openssl/engine.c
 +++ b/src/openssl/engine.c
 @@ -32,6 +32,9 @@
@@ -12,7 +12,7 @@ index 215c281..6f7f161 100644
  
  #include "keys.h"
  #include "../keychain.h"
-@@ -41,10 +44,13 @@
+@@ -46,10 +49,13 @@
  #ifndef PATH_MAX
  #define PATH_MAX MAX_PATH
  #endif
@@ -26,7 +26,7 @@ index 215c281..6f7f161 100644
  #endif
  
  struct openssl_ctx {
-@@ -60,6 +66,8 @@ struct openssl_ctx {
+@@ -65,6 +71,8 @@ struct openssl_ctx {
      // it, and only request a client cert when it (or cert_verify_f) is set.
      X509_STORE* ca_store;
  
@@ -35,7 +35,7 @@ index 215c281..6f7f161 100644
      int (*cert_verify_f)(const struct tlsuv_certificate_s * cert, void *v_ctx);
      void *verify_ctx;
  };
-@@ -147,8 +155,9 @@ static BIO_METHOD *BIO_s_engine(void);
+@@ -152,8 +160,9 @@ static BIO_METHOD *BIO_s_engine(void);
  
  static X509_LOOKUP_METHOD * old_hash_lookup(void);
  
@@ -47,7 +47,7 @@ index 215c281..6f7f161 100644
  #endif
  
  static tls_context openssl_context_api = {
-@@ -462,41 +471,140 @@ static X509_LOOKUP_METHOD * old_hash_lookup(void) {
+@@ -467,41 +476,140 @@ static X509_LOOKUP_METHOD * old_hash_lookup(void) {
  }
  
  #if __APPLE__
@@ -201,7 +201,7 @@ index 215c281..6f7f161 100644
  static int set_ca_bundle(tls_context *tls, const char *ca, size_t ca_len) {
      struct openssl_ctx *c = (struct openssl_ctx *) tls;
      SSL_CTX *ctx = c->ctx;
-@@ -514,6 +622,7 @@ static int set_ca_bundle(tls_context *tls, const char *ca, size_t ca_len) {
+@@ -519,6 +627,7 @@ static int set_ca_bundle(tls_context *tls, const char *ca, size_t ca_len) {
      // may be called more than once on the same context
      X509_STORE_free(c->ca_store);
      c->ca_store = NULL;
@@ -209,7 +209,7 @@ index 215c281..6f7f161 100644
  
      SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
      if (custom) {
-@@ -525,13 +634,7 @@ static int set_ca_bundle(tls_context *tls, const char *ca, size_t ca_len) {
+@@ -530,13 +639,7 @@ static int set_ca_bundle(tls_context *tls, const char *ca, size_t ca_len) {
          // loaders below fill, so drop the one a previous bundle set
          SSL_CTX_set0_verify_cert_store(ctx, NULL);
          // try loading default CA stores
@@ -224,10 +224,10 @@ index 215c281..6f7f161 100644
          // Apple deprecated all access to system CA roots store on macOS and iOS(was never available).
          // use native Apple trust verification
          SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, apple_ca_verify);
-@@ -539,13 +642,66 @@ static int set_ca_bundle(tls_context *tls, const char *ca, size_t ca_len) {
-         X509_STORE *ca = SSL_CTX_get_cert_store(ctx);
-         X509_LOOKUP *lu = X509_STORE_add_lookup(ca, old_hash_lookup());
-         X509_LOOKUP_set_method_data(lu, (void*)"/etc/security/cacerts");
+@@ -546,13 +649,66 @@ static int set_ca_bundle(tls_context *tls, const char *ca, size_t ca_len) {
+         // the Conscrypt APEX directory if the device has it (root updates go there since
+         // Android 14), otherwise /etc/security/cacerts. The lookup keeps this string literal.
+         X509_LOOKUP_set_method_data(lu, (void*)tlsuv__android_ca_dir());
 -#else
 -        SSL_CTX_set_default_verify_paths(ctx);
  #endif
@@ -293,7 +293,7 @@ index 215c281..6f7f161 100644
  static void init_ssl_context(struct openssl_ctx *c) {
      // a single SSL_CTX serves both roles; the role is fixed per-SSL with
      // SSL_set_connect_state()/SSL_set_accept_state()
-@@ -566,6 +722,7 @@ static void init_ssl_context(struct openssl_ctx *c) {
+@@ -573,6 +729,7 @@ static void init_ssl_context(struct openssl_ctx *c) {
      // TLS_method() defaults to SSL_SESS_CACHE_SERVER, but tlsuv implements no
      // session resumption - don't grow a cache nothing reads.
      SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_OFF);
@@ -301,7 +301,7 @@ index 215c281..6f7f161 100644
  
      set_ca_bundle((tls_context *) c, NULL, 0);
      SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
-@@ -776,12 +933,25 @@ tlsuv_engine_t new_openssl_engine(tls_context *ctx, const char *host) {
+@@ -783,12 +940,25 @@ tlsuv_engine_t new_openssl_engine(tls_context *ctx, const char *host) {
  
      X509_VERIFY_PARAM* vfy_param = SSL_get0_param(engine->ssl);
      X509_VERIFY_PARAM_set_purpose(vfy_param, X509_PURPOSE_ANY);
@@ -328,7 +328,7 @@ index 215c281..6f7f161 100644
      if (context->pkey != NULL) {
          if (tls_set_cert_internal(engine->ssl, context->store, context->pkey) != 0) {
              UM_LOG(ERR, "failed to set cert/key pair");
-@@ -1347,7 +1517,7 @@ tls_read(tlsuv_engine_t self, char *out, size_t *out_bytes, size_t maxout) {
+@@ -1354,7 +1524,7 @@ tls_read(tlsuv_engine_t self, char *out, size_t *out_bytes, size_t maxout) {
  
      *out_bytes = 0;
  
@@ -337,7 +337,7 @@ index 215c281..6f7f161 100644
          return TLS_EOF;
      }
  
-@@ -1481,26 +1651,25 @@ goto on_error;            \
+@@ -1496,26 +1666,25 @@ goto on_error;            \
  #include <wincrypt.h>
  #pragma comment (lib, "crypt32.lib")
  
@@ -381,7 +381,7 @@ index 215c281..6f7f161 100644
  #endif
  
 diff --git a/src/openssl/keys.c b/src/openssl/keys.c
-index c496379..b59f72d 100644
+index a4fd808..c0217e8 100644
 --- a/src/openssl/keys.c
 +++ b/src/openssl/keys.c
 @@ -393,8 +393,8 @@ static int load_pkcs11_ec(EVP_PKEY *pkey, p11_key_ctx *p11_key, const char *id,

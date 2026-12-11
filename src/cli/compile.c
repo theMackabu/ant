@@ -8,7 +8,6 @@
 
 #include "ant.h"
 #include "bootstrap.h"
-#include "isolate.h"
 #include "runtime.h"
 #include "utils.h"
 #include "vfs_bundle.h"
@@ -18,6 +17,7 @@
 #include <argtable3.h>
 #include <crprintf.h>
 #include <errno.h>
+#include <stddefer.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -224,25 +224,30 @@ static int compile_macho_cover_trailer(const char *path, char *err, size_t err_l
   }
 
   int rc = -1;
-  struct mach_header_64 hdr;
-  if (fread(&hdr, 1, sizeof(hdr), f) != sizeof(hdr)) goto done;
-  if (hdr.magic != MH_MAGIC_64) {
-    snprintf(err, err_len, "unsupported runtime binary format (not a 64-bit Mach-O)");
-    goto done;
+  defer {
+    if (rc != 0 && !err[0]) snprintf(err, err_len, "failed to update runtime binary layout");
+    fclose(f);
   }
 
-  if (fseek(f, 0, SEEK_END) != 0) goto done;
+  struct mach_header_64 hdr;
+  if (fread(&hdr, 1, sizeof(hdr), f) != sizeof(hdr)) return rc;
+  if (hdr.magic != MH_MAGIC_64) {
+    snprintf(err, err_len, "unsupported runtime binary format (not a 64-bit Mach-O)");
+    return rc;
+  }
+
+  if (fseek(f, 0, SEEK_END) != 0) return rc;
   long file_size = ftell(f);
-  if (file_size <= 0) goto done;
+  if (file_size <= 0) return rc;
 
   long off = (long)sizeof(hdr);
   for (uint32_t i = 0; i < hdr.ncmds; i++) {
     struct load_command lc;
-    if (fseek(f, off, SEEK_SET) != 0 || fread(&lc, 1, sizeof(lc), f) != sizeof(lc)) goto done;
+    if (fseek(f, off, SEEK_SET) != 0 || fread(&lc, 1, sizeof(lc), f) != sizeof(lc)) return rc;
 
     if (lc.cmd == LC_SEGMENT_64) {
       struct segment_command_64 seg;
-      if (fseek(f, off, SEEK_SET) != 0 || fread(&seg, 1, sizeof(seg), f) != sizeof(seg)) goto done;
+      if (fseek(f, off, SEEK_SET) != 0 || fread(&seg, 1, sizeof(seg), f) != sizeof(seg)) return rc;
 
       if (strncmp(seg.segname, SEG_LINKEDIT, sizeof(seg.segname)) == 0) {
         uint64_t covered = (uint64_t)file_size - seg.fileoff;
@@ -250,18 +255,14 @@ static int compile_macho_cover_trailer(const char *path, char *err, size_t err_l
         const uint64_t page = 0x4000;
         seg.vmsize = (covered + page - 1) & ~(page - 1);
 
-        if (fseek(f, off, SEEK_SET) != 0 || fwrite(&seg, 1, sizeof(seg), f) != sizeof(seg)) goto done;
+        if (fseek(f, off, SEEK_SET) != 0 || fwrite(&seg, 1, sizeof(seg), f) != sizeof(seg)) return rc;
         rc = 0;
-        goto done;
+        return rc;
       }
     }
     off += lc.cmdsize;
   }
   snprintf(err, err_len, "runtime binary has no __LINKEDIT segment");
-
-done:
-  if (rc != 0 && !err[0]) snprintf(err, err_len, "failed to update runtime binary layout");
-  fclose(f);
   return rc;
 }
 #endif
@@ -330,6 +331,16 @@ int ant_cmd_compile(int argc, char **argv) {
   ant_trace_result_t trace = {0};
   char tmp_path[4096] = {0};
 
+  defer {
+    if (tmp_path[0]) remove(tmp_path);
+    if (traced) ant_esm_trace_free(&trace);
+    if (js) Ant_Destroy(js);
+
+    free(entry_abs);
+    free(resolved_entry);
+    arg_freetable(argtable, sizeof(argtable) / sizeof(argtable[0]));
+  }
+
   if (help->count > 0 || nerrors > 0 || entry->count == 0) {
     if (help->count == 0 && entry->count == 0) crfprintf(stderr, "{error}: missing entry script\n\n");
     else if (help->count == 0 && nerrors > 0) print_errors(stderr, end);
@@ -340,19 +351,19 @@ int ant_cmd_compile(int argc, char **argv) {
     print_flags_help(stdout, argtable);
 
     rc = help->count > 0 ? EXIT_SUCCESS : EXIT_FAILURE;
-    goto cleanup;
+    return rc;
   }
 
   resolved_entry = resolve_js_file(entry->filename[0]);
   if (!resolved_entry) {
     crfprintf(stderr, "{error}: cannot find entry module: %s\n", entry->filename[0]);
-    goto cleanup;
+    return rc;
   }
 
   entry_abs = realpath(resolved_entry, NULL);
   if (!entry_abs) {
     crfprintf(stderr, "{error}: cannot resolve %s: %s\n", resolved_entry, strerror(errno));
-    goto cleanup;
+    return rc;
   }
 
   char root_dir[4096];
@@ -360,13 +371,13 @@ int ant_cmd_compile(int argc, char **argv) {
     char *root_abs = realpath(root->filename[0], NULL);
     if (!root_abs) {
       crfprintf(stderr, "{error}: invalid --root %s: %s\n", root->filename[0], strerror(errno));
-      goto cleanup;
+      return rc;
     }
     snprintf(root_dir, sizeof(root_dir), "%s", root_abs);
     free(root_abs);
   } else if (ant_trace_default_root(entry_abs, root_dir, sizeof(root_dir)) != 0) {
     crfprintf(stderr, "{error}: cannot determine pack root for %s\n", entry_abs);
-    goto cleanup;
+    return rc;
   }
 
   volatile char stack_base;
@@ -378,7 +389,7 @@ int ant_cmd_compile(int argc, char **argv) {
 
   if (!(js = Ant_Create(&options))) {
     crfprintf(stderr, "{error}: failed to allocate runtime\n");
-    goto cleanup;
+    return rc;
   }
 
   char *init_argv[] = { argv[0], NULL };
@@ -387,7 +398,7 @@ int ant_cmd_compile(int argc, char **argv) {
 
   if (ant_esm_trace_graph(js, entry_abs, root_dir, &trace) != 0) {
     crfprintf(stderr, "{error}: %s\n", trace.error);
-    goto cleanup;
+    return rc;
   }
   traced = true;
 
@@ -403,26 +414,26 @@ int ant_cmd_compile(int argc, char **argv) {
   if (written < 0 || (size_t)written >= sizeof(tmp_path)) {
     crfprintf(stderr, "{error}: output path is too long\n");
     tmp_path[0] = '\0';
-    goto cleanup;
+    return rc;
   }
 
   FILE *out = fopen(tmp_path, "wb");
   if (!out) {
     crfprintf(stderr, "{error}: cannot open %s: %s\n", tmp_path, strerror(errno));
     tmp_path[0] = '\0';
-    goto cleanup;
+    return rc;
   }
 
   char err[512] = {0};
   if (compile_write_runtime(out, runtime->count > 0 ? runtime->filename[0] : NULL, no_cache->count > 0, err, sizeof(err)) != 0) {
     crfprintf(stderr, "{error}: %s\n", err);
     fclose(out);
-    goto cleanup;
+    return rc;
   }
 
   if (fclose(out) != 0) {
     crfprintf(stderr, "{error}: failed to write %s: %s\n", tmp_path, strerror(errno));
-    goto cleanup;
+    return rc;
   }
 
 #ifdef __APPLE__
@@ -432,7 +443,7 @@ int ant_cmd_compile(int argc, char **argv) {
   out = fopen(tmp_path, "r+b");
   if (!out) {
     crfprintf(stderr, "{error}: cannot reopen %s: %s\n", tmp_path, strerror(errno));
-    goto cleanup;
+    return rc;
   }
 
   ant_bundle_build_module_t *mods = try_oom(sizeof(*mods) * trace.module_count);
@@ -475,20 +486,20 @@ int ant_cmd_compile(int argc, char **argv) {
 
   if (write_rc != 0) {
     crfprintf(stderr, "{error}: failed to write %s\n", tmp_path);
-    goto cleanup;
+    return rc;
   }
 
 #ifdef __APPLE__
   err[0] = '\0';
   if (compile_macho_cover_trailer(tmp_path, err, sizeof(err)) != 0) {
     crfprintf(stderr, "{error}: %s\n", err);
-    goto cleanup;
+    return rc;
   }
 
   if (compile_run_codesign(tmp_path, false) != 0) {
 #ifdef __aarch64__
     crfprintf(stderr, "{error}: codesign failed for %s; macOS will refuse to run unsigned arm64 binaries\n", tmp_path);
-    goto cleanup;
+    return rc;
 #else
     crfprintf(stderr, "{warn}: codesign failed for %s\n", tmp_path);
 #endif
@@ -498,13 +509,13 @@ int ant_cmd_compile(int argc, char **argv) {
 #ifndef _WIN32
   if (chmod(tmp_path, 0755) != 0) {
     crfprintf(stderr, "{error}: failed to mark %s executable: %s\n", tmp_path, strerror(errno));
-    goto cleanup;
+    return rc;
   }
 #endif
 
   if (rename(tmp_path, out_path) != 0) {
     crfprintf(stderr, "{error}: failed to write %s: %s\n", out_path, strerror(errno));
-    goto cleanup;
+    return rc;
   }
   tmp_path[0] = '\0';
 
@@ -523,16 +534,6 @@ int ant_cmd_compile(int argc, char **argv) {
   }
 
   rc = EXIT_SUCCESS;
-
-cleanup:
-  if (tmp_path[0]) remove(tmp_path);
-  if (traced) ant_esm_trace_free(&trace);
-  if (js) Ant_Destroy(js);
-  
-  free(entry_abs);
-  free(resolved_entry);
-  arg_freetable(argtable, sizeof(argtable) / sizeof(argtable[0]));
-  
   return rc;
 }
 

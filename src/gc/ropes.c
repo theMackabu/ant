@@ -438,30 +438,23 @@ ant_value_t rope_flatten(ant_t *js, ant_value_t rope) {
   assert(vtype(rope) == kTypeString);
   if (!str_is_heap_rope(rope)) return rope;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, rope);
   
   ant_value_t cached = rope_cached_flat(rope);
   GC_ROOT_PIN(js, cached);
-  if (vtype(cached) == kTypeString && !str_is_heap_rope(cached)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return cached;
-  }
+  if (vtype(cached) == kTypeString && !str_is_heap_rope(cached)) return cached;
   
   ant_offset_t total_len = rope_len(rope);
   ant_value_t flat = js_mkstr(js, NULL, total_len);
   GC_ROOT_PIN(js, flat);
 
-  if (is_err(flat)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return flat;
-  }
+  if (is_err(flat)) return flat;
 
   ant_flat_string_t *flat_ptr = (ant_flat_string_t *)vptr(flat);
   ant_offset_t start = 0;
   
   if (!rope_flatten_into(rope, flat_ptr->bytes, total_len, &start)) {
-    GC_ROOT_RESTORE(js, root_mark);
     return js_mkerr(js, "string flatten failed");
   }
   
@@ -472,7 +465,6 @@ ant_value_t rope_flatten(ant_t *js, ant_value_t rope) {
   if (vtype(cached) == kTypeNumber) str_flat_set_utf16_len(flat_ptr, (ant_offset_t)Ant_Value_AsNumberUnchecked(cached));
 
   rope_canonicalize_flat(rope, flat);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return flat;
 }
@@ -481,14 +473,13 @@ ant_value_t builder_flatten(ant_t *js, ant_value_t builder) {
   assert(vtype(builder) == kTypeString);
   if (!str_is_heap_builder(builder)) return builder;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, builder);
 
   ant_value_t cached = builder_cached_flat(builder);
   GC_ROOT_PIN(js, cached);
   
   if (vtype(cached) == kTypeString && !str_is_heap_rope(cached) && !str_is_heap_builder(cached)) {
-    GC_ROOT_RESTORE(js, root_mark);
     return cached;
   }
 
@@ -498,20 +489,14 @@ ant_value_t builder_flatten(ant_t *js, ant_value_t builder) {
   ant_value_t flat = js_mkstr(js, NULL, (size_t)ptr->len);
   
   GC_ROOT_PIN(js, flat);
-  if (is_err(flat)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return flat;
-  }
+  if (is_err(flat)) return flat;
 
   ant_flat_string_t *flat_ptr = (ant_flat_string_t *)vptr(flat);
   size_t cursor = 0;
 
   if (vtype(snapshot) == kTypeString) {
     snapshot = str_materialize(js, snapshot);
-    if (is_err(snapshot)) {
-      GC_ROOT_RESTORE(js, root_mark);
-      return snapshot;
-    }
+    if (is_err(snapshot)) return snapshot;
 
     ant_flat_string_t *snapshot_flat = ant_str_flat_ptr(snapshot);
     if (snapshot_flat && snapshot_flat->len > 0) {
@@ -525,7 +510,6 @@ ant_value_t builder_flatten(ant_t *js, ant_value_t builder) {
     if (str_is_heap_rope(chunk_value) || str_is_heap_builder(chunk_value)) {
     chunk_value = str_materialize(js, chunk_value);
     if (is_err(chunk_value)) {
-      GC_ROOT_RESTORE(js, root_mark);
       return chunk_value;
     }}
     
@@ -553,7 +537,6 @@ ant_value_t builder_flatten(ant_t *js, ant_value_t builder) {
   ptr->tail_len = 0;
   
   builder_set_cached_flat(builder, flat);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return flat;
 }

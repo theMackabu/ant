@@ -48,13 +48,12 @@ static bool js_inspect_each_hidden(ant_t *js, ant_value_t obj, js_inspect_hidden
   if (vtype(obj) == kTypeBuiltin) obj = js_cfunc_promote(js, obj);
   if (!is_object_type(obj) || is_proxy(js_as_obj(obj))) return true;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, obj);
   ant_value_t keys = js_own_property_keys(js, obj, true, false);
   GC_ROOT_PIN(js, keys);
   if (is_err(keys)) {
     Ant_Exception_Clear(js);
-    GC_ROOT_RESTORE(js, mark);
     return true;
   }
 
@@ -75,7 +74,6 @@ static bool js_inspect_each_hidden(ant_t *js, ant_value_t obj, js_inspect_hidden
     ok = visit(ctx, args[1], desc);
   }
 
-  GC_ROOT_RESTORE(js, mark);
   return ok;
 }
 
@@ -820,7 +818,7 @@ static bool js_inspect_hidden_own(ant_t *js, ant_value_t obj, const char *key, s
 
 bool js_inspect_error(js_inspect_builder_t *builder, ant_value_t obj) {
   ant_t *js = builder->js;
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, obj);
 
   ant_value_t stack = js_getprop_fallback_len(js, obj, "stack", 5);
@@ -858,7 +856,6 @@ bool js_inspect_error(js_inspect_builder_t *builder, ant_value_t obj) {
     if (mark < builder->len) builder->buf[mark] = '\0';
   } else if (ok) ok = js_inspect_close(builder);
 
-  GC_ROOT_RESTORE(js, root_mark);
   return ok;
 }
 

@@ -169,7 +169,7 @@ static ant_value_t sc_clone_keys(ant_t *js, ant_value_t val, ant_value_t clone, 
   ant_value_t keys = js_own_property_keys(js, val, false, true);
   if (is_err(keys)) return keys;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, keys);
   ant_value_t result = Ant_Value_Undefined;
   ant_offset_t count = js_arr_len(js, keys);
@@ -194,7 +194,6 @@ static ant_value_t sc_clone_keys(ant_t *js, ant_value_t val, ant_value_t clone, 
     else result = js_mkprop_fast(js, clone, key, key_len, item);
   }
 
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
@@ -468,13 +467,13 @@ static ant_value_t sc_clone_rec(ant_t *js, ant_value_t val, sc_t *sc) {
   if (t != kTypeObject && t != kTypeArray && t != kTypeTypedArray) return sc_clone_error(js, "Value could not be cloned");
   if (sv_check_c_stack_overflow(js)) return js_mkerr_typed(js, JS_ERR_RANGE, "Maximum call stack size exceeded");
   
-  uintptr_t frame = (uintptr_t)__builtin_frame_address(0);
+  uintptr_t frame = ant_stack_address();
   if (frame < sc->deepest) sc->deepest = frame;
 
   ant_value_t existing = sc_lookup(js, sc, val);
   if (vtype(existing) != kTypeUndefined) return existing;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, val);
 
   ant_object_t *ptr = t == kTypeTypedArray ? NULL : js_obj_ptr(val);
@@ -484,7 +483,6 @@ static ant_value_t sc_clone_rec(ant_t *js, ant_value_t val, sc_t *sc) {
     sc_is_plain(js, ptr) ? sc_clone_plain(js, val, ptr, sc) :
     sc_clone_special(js, val, ptr, sc);
 
-  GC_ROOT_RESTORE(js, mark);
   return clone;
 }
 
@@ -547,7 +545,7 @@ static void sc_commit_transfer(ant_t *js, sc_t *sc) {
 ant_value_t js_structured_clone(ant_params_t) {
   if (nargs < 1) return Ant_Value_Undefined;
 
-  sc_t sc = { .deepest = (uintptr_t)__builtin_frame_address(0) };
+  sc_t sc = { .deepest = ant_stack_address() };
   gc_temp_root_scope_begin(js, &sc.roots);
 
   ant_value_t result = sc_collect_transfer(js, &sc, nargs > 1 ? args[1] : Ant_Value_Undefined);

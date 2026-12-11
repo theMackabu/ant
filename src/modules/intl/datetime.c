@@ -243,7 +243,7 @@ static ant_value_t dt_init(ant_t *js, ant_value_t obj, ant_value_t locales, ant_
   ant_value_t list = intl_resolve(js, locales, &resolved);
   if (is_err(list)) return list;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, resolved.locale);
   GC_ROOT_PIN(js, resolved.requested);
   ant_value_t state = intl_state(obj, BRAND_INTL_DATETIMEFORMAT);
@@ -313,10 +313,7 @@ static ant_value_t dt_init(ant_t *js, ant_value_t obj, ant_value_t locales, ant_
     if (need_defaults && defaults == DT_DEFAULT_ZONED && !d.zone) d.zone = 1;
   }
 
-  if (is_err(status)) {
-    GC_ROOT_RESTORE(js, mark);
-    return status;
-  }
+  if (is_err(status)) return status;
 
   if (vtype(calendar) != kTypeString) {
     calendar = js_mkstr(js, "gregory", 7);
@@ -379,7 +376,6 @@ static ant_value_t dt_init(ant_t *js, ant_value_t obj, ant_value_t locales, ant_
   double fixed = vtype(offset) == kTypeNumber ? Ant_Value_AsNumberUnchecked(offset) : 0;
   js_arr_push(js, hot, Ant_Value_FromNumber(mode + (fixed + 1440) * 4));
   intl_state_set_int(js, state, "cycle", cycle);
-  GC_ROOT_RESTORE(js, mark);
   return obj;
 }
 
@@ -715,14 +711,13 @@ static ant_value_t datetimeformat_constructor(ant_params_t) {
   ant_value_t obj = intl_new_object(js, js->builtins.intl_datetimeformat_proto, new_target, BRAND_INTL_DATETIMEFORMAT);
   if (is_err(obj)) return obj;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, obj);
   ant_value_t result = dt_init(
     js, obj, nargs > 0 ? args[0] : Ant_Value_Undefined, nargs > 1 ? args[1] : Ant_Value_Undefined, DT_ANY, DT_DEFAULT_DATE,
     Ant_Value_Undefined
   );
   if (!is_err(result)) result = intl_chain(js, call_this, obj, call_new_target, js->builtins.intl_datetimeformat_proto);
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
@@ -797,7 +792,7 @@ static ant_value_t datetimeformat_resolved_options(ant_params_t) {
   dt_unpack((uint64_t)Ant_Value_AsNumberUnchecked(js_get(js, state, "bits")), &d);
   int cycle = intl_state_int(js, state, "cycle");
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t obj = Ant_Object_Create(js);
   GC_ROOT_PIN(js, obj);
   js_set(js, obj, "locale", js_get(js, state, "locale"));
@@ -823,7 +818,6 @@ static ant_value_t datetimeformat_resolved_options(ant_params_t) {
   }
   dt_set_choice(js, obj, "dateStyle", d.date_style, dt_styles);
   dt_set_choice(js, obj, "timeStyle", d.time_style, dt_styles);
-  GC_ROOT_RESTORE(js, mark);
   return obj;
 }
 
@@ -845,7 +839,7 @@ ant_value_t Ant_Intl_DateToLocaleString(ant_t *js, double time, ant_value_t loca
     }
   }
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t obj = intl_new_object(js, js->builtins.intl_datetimeformat_proto, Ant_Value_Undefined, BRAND_INTL_DATETIMEFORMAT);
   GC_ROOT_PIN(js, obj);
   ant_value_t result = is_err(obj) ? obj : dt_init(js, obj, locales, options, required, defaults, Ant_Value_Undefined);
@@ -861,7 +855,6 @@ ant_value_t Ant_Intl_DateToLocaleString(ant_t *js, double time, ant_value_t loca
     }
     result = dt_run(js, intl_state(obj, BRAND_INTL_DATETIMEFORMAT), &value, NULL, false);
   }
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
@@ -891,7 +884,7 @@ ant_value_t Ant_Intl_TemporalToLocaleString(ant_t *js, ant_value_t value, ant_va
   default: break;
   }
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, zone);
   ant_value_t obj = intl_new_object(js, js->builtins.intl_datetimeformat_proto, Ant_Value_Undefined, BRAND_INTL_DATETIMEFORMAT);
   GC_ROOT_PIN(js, obj);
@@ -907,7 +900,6 @@ ant_value_t Ant_Intl_TemporalToLocaleString(ant_t *js, ant_value_t value, ant_va
       result = dt_run(js, state, &formattable, NULL, false);
     }
   }
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 #endif

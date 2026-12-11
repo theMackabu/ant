@@ -65,7 +65,9 @@ on:
 
 permissions:
   actions: read
+  attestations: write
   contents: read
+  id-token: write
 
 jobs:
   nanos:
@@ -258,6 +260,14 @@ jobs:
           echo "| ant binary | $ANT_SIZE |" >> $GITHUB_STEP_SUMMARY
           echo "| patched kernel | $KERNEL_SIZE |" >> $GITHUB_STEP_SUMMARY
           echo "| nanos image | $IMG_SIZE |" >> $GITHUB_STEP_SUMMARY
+
+      - name: Attest build provenance
+        if: github.event_name != 'pull_request'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: |
+            packages/sandbox/ant-sandbox-${{ inputs.arch }}.img
+            packages/sandbox/ant-kernel-${{ inputs.arch }}.img
 
       - name: Upload image
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f

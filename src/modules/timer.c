@@ -592,11 +592,10 @@ static ant_value_t timers_promises_on_abort(ant_params_t) {
   if (abort_signal_is_signal(signal)) reason = abort_signal_make_error(js, signal);
   else reason = Ant_Error_Create(js, JS_ERR_TYPE, "The operation was aborted");
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, reason);
 
   timers_promises_settle(js, state, true, reason);
-  GC_ROOT_RESTORE(js, root_mark);
 
   return Ant_Value_Undefined;
 }
@@ -752,7 +751,7 @@ static ant_value_t timers_interval_on_abort(ant_params_t) {
   if (!is_object_type(state) || js_truthy(js, js_get(js, state, "finished"))) return Ant_Value_Undefined;
 
   ant_value_t reason = abort_signal_make_error(js, js_get(js, state, "signal"));
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, reason);
 
   timers_interval_stop(js, state);
@@ -762,7 +761,6 @@ static ant_value_t timers_interval_on_abort(ant_params_t) {
     timers_interval_finish_parked(js, state);
   } else js_set(js, state, "storedError", reason);
 
-  GC_ROOT_RESTORE(js, root_mark);
   return Ant_Value_Undefined;
 }
 
@@ -866,7 +864,7 @@ static ant_value_t js_timers_promises_setInterval(ant_params_t) {
   if (is_err(error)) error = js_take_thrown(js, error);
 
   ant_value_t state = Ant_Object_CreateBare(js);
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, state);
 
   js_set(js, state, "delay", Ant_Value_FromNumber(nargs > 0 ? Ant_Value_AsNumberUnchecked(args[0]) : 1));
@@ -889,7 +887,6 @@ static ant_value_t js_timers_promises_setInterval(ant_params_t) {
   js_set(js, iter, "return", js_heavy_mkfun(js, timers_interval_return, state));
   js_set(js, iter, "throw", js_heavy_mkfun(js, timers_interval_throw, state));
 
-  GC_ROOT_RESTORE(js, root_mark);
   return iter;
 }
 

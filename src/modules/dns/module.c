@@ -235,7 +235,7 @@ static ant_value_t dns_make_promises(ant_t *js) {
 }
 
 ant_value_t dns_library(ant_t *js) {
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t lib = Ant_Object_CreateBare(js);
   GC_ROOT_PIN(js, lib);
 
@@ -254,7 +254,6 @@ ant_value_t dns_library(ant_t *js) {
   js_set(js, lib, "promises", dns_make_promises(js));
   js_set(js, lib, "default", lib);
 
-  GC_ROOT_RESTORE(js, mark);
   return lib;
 }
 

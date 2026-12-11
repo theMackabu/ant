@@ -369,7 +369,7 @@ static ant_value_t url_create_object_url(ant_params_t) {
     return js_mkerr_typed(js, JS_ERR_TYPE, "URL.createObjectURL requires a Blob");
 
   char uuid[37];
-  if (crypto_random_uuid(uuid) < 0) return js_mkerr(js, "failed to generate blob URL");
+  if (Ant_Crypto_RandomUUID(uuid) < 0) return js_mkerr(js, "failed to generate blob URL");
 
   char url[sizeof("blob:ant/") + 36];
   snprintf(url, sizeof(url), "blob:ant/%s", uuid);

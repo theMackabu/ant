@@ -1,6 +1,7 @@
 #include <compat.h> // IWYU pragma: keep
 
 #include <stdbool.h>
+#include <stddefer.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -248,19 +249,17 @@ static bool websocket_inflate_message(
 
   buf = malloc(cap);
   if (!buf) return false;
+  defer free(buf);
 
-  if (!websocket_inflate_chunk(strm, data, len, max_len, &buf, &cap, &done)) goto fail;
-  if (!done && !websocket_inflate_chunk(strm, ws_deflate_flush_tail, sizeof(ws_deflate_flush_tail), max_len, &buf, &cap, &done)) goto fail;
+  if (!websocket_inflate_chunk(strm, data, len, max_len, &buf, &cap, &done)) return false;
+  if (!done && !websocket_inflate_chunk(strm, ws_deflate_flush_tail, sizeof(ws_deflate_flush_tail), max_len, &buf, &cap, &done)) return false;
 
-  if (max_len > 0 && strm->total_out > max_len) goto fail;
+  if (max_len > 0 && strm->total_out > max_len) return false;
   *out_len = strm->total_out;
   *out = buf;
+  buf = NULL;
   
   return true;
-
-fail:
-  free(buf);
-  return false;
 }
 
 static void websocket_emit_simple(ant_t *js, websocket_state_t *ws, int idx) {
@@ -299,7 +298,7 @@ static bool websocket_emit_message(ant_t *js, websocket_state_t *ws, const uint8
   ant_value_t event = Ant_EventTarget_CreateEvent(js, ws->obj, js->builtins.message_event_proto, ANT_EVENT_MESSAGE, "message");
   if (!is_object_type(event)) return true;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, event);
 
   ant_value_t data_val;
@@ -318,7 +317,6 @@ static bool websocket_emit_message(ant_t *js, websocket_state_t *ws, const uint8
   }
   
   js_maybe_drain_microtasks(js);
-  GC_ROOT_RESTORE(js, mark);
   
   return valid == len;
 }
@@ -1021,6 +1019,26 @@ void ant_websocket_server_on_read(ant_t *js, ant_value_t socket_obj, ant_conn_t 
   size_t len = ant_conn_buffer_len(conn);
   size_t used = websocket_feed(js, ws, (uint8_t *)(uintptr_t)ant_conn_buffer(conn), len);
   ant_conn_consume(conn, ws->read_stopped ? len : used);
+}
+
+bool ant_websocket_server_ping(ant_value_t socket_obj) {
+  websocket_state_t *ws = websocket_data(socket_obj);
+  if (!ws || ws->ready_state != WS_OPEN) return false;
+  websocket_send_control(ws, ANT_WS_OPCODE_PING, NULL, 0);
+  return true;
+}
+
+bool ant_websocket_server_idle_close(ant_t *js, ant_value_t socket_obj) {
+  static const char reason[] = "No response from ping frame.";
+  websocket_state_t *ws = websocket_data(socket_obj);
+  if (!ws || ws->ready_state != WS_OPEN) return false;
+
+  ws->read_stopped = true;
+  websocket_server_close_with_code(ws, ws->server_conn, 1001, reason);
+  websocket_emit_simple(js, ws, WS_HANDLER_ERROR);
+  websocket_emit_close(js, ws, 1001, reason, false);
+
+  return true;
 }
 
 void ant_websocket_server_on_close(ant_t *js, ant_value_t socket_obj) {

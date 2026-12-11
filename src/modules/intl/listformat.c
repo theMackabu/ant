@@ -19,7 +19,7 @@ static ant_value_t listformat_constructor(ant_params_t) {
   ant_value_t obj = intl_new_object(js, js->builtins.intl_listformat_proto, call_new_target, BRAND_INTL_LISTFORMAT);
   if (is_err(obj)) return obj;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, obj);
   intl_resolved_t resolved;
   ant_value_t status = intl_resolve(js, nargs > 0 ? args[0] : Ant_Value_Undefined, &resolved);
@@ -31,16 +31,12 @@ static ant_value_t listformat_constructor(ant_params_t) {
   if (!is_err(status)) status = intl_locale_matcher(js, options);
   if (!is_err(status)) status = intl_option_enum(js, options, "type", lf_types, 3, 0, &type);
   if (!is_err(status)) status = intl_option_enum(js, options, "style", lf_styles, 3, 0, &style);
-  if (is_err(status)) {
-    GC_ROOT_RESTORE(js, mark);
-    return status;
-  }
+  if (is_err(status)) return status;
 
   ant_value_t state = intl_state(obj, BRAND_INTL_LISTFORMAT);
   js_set(js, state, "locale", resolved.locale);
   intl_state_set_int(js, state, "type", type);
   intl_state_set_int(js, state, "style", style);
-  GC_ROOT_RESTORE(js, mark);
   return obj;
 }
 
@@ -57,15 +53,14 @@ ant_value_t intl_string_list(ant_t *js, ant_value_t list) {
   ant_value_t items = Ant_Array_Create(js);
   if (is_err(items) || vtype(list) == kTypeUndefined) return items;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, items);
   ant_value_t result = js_iter_foreach(js, list, listformat_collect, &items);
-  GC_ROOT_RESTORE(js, mark);
   return is_err(result) ? result : items;
 }
 
 ant_value_t intl_list_format(ant_t *js, ant_value_t locale, int type, int style, ant_value_t items, bool parts) {
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, items);
   size_t count = (size_t)js_arr_len(js, items);
   const char **ptrs = calloc(count + 1, sizeof(*ptrs));
@@ -73,7 +68,6 @@ ant_value_t intl_list_format(ant_t *js, ant_value_t locale, int type, int style,
   if (!ptrs || !lens) {
     free(ptrs);
     free(lens);
-    GC_ROOT_RESTORE(js, mark);
     return js_mkerr(js, "oom");
   }
   for (size_t i = 0; i < count; i++) ptrs[i] = js_getstr(js, js_arr_get(js, items, (ant_offset_t)i), &lens[i]);
@@ -84,7 +78,6 @@ ant_value_t intl_list_format(ant_t *js, ant_value_t locale, int type, int style,
   free(ptrs);
   if (!out) {
     free(lens);
-    GC_ROOT_RESTORE(js, mark);
     return js_mkerr(js, "list formatting failed");
   }
 
@@ -108,7 +101,6 @@ ant_value_t intl_list_format(ant_t *js, ant_value_t locale, int type, int style,
 
   free(lens);
   ant_intl_out_free(out);
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 

@@ -914,7 +914,7 @@ static ant_value_t set_with_receiver(ant_t *js, ant_value_t target, ant_value_t 
   ant_value_t update = Ant_Object_CreateBare(js);
   if (is_err(update)) return update;
   
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, update);
   
   js_set(js, update, "value", value);
@@ -926,7 +926,6 @@ static ant_value_t set_with_receiver(ant_t *js, ant_value_t target, ant_value_t 
   
   GC_ROOT_PIN(js, write);
   ant_value_t result = js_define_property(js, write, key, update, true);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return result;
 }
@@ -934,7 +933,7 @@ static ant_value_t set_with_receiver(ant_t *js, ant_value_t target, ant_value_t 
 ant_value_t js_set_with_receiver(ant_t *js, ant_value_t target, ant_value_t key, ant_value_t value, ant_value_t receiver) {
   if (receiver == target) return js_set_reporting(js, target, key, value);
   
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, target);
   GC_ROOT_PIN(js, key);
   GC_ROOT_PIN(js, value);
@@ -942,7 +941,6 @@ ant_value_t js_set_with_receiver(ant_t *js, ant_value_t target, ant_value_t key,
   
   ant_value_t result = set_with_receiver_fast(js, target, key, value, receiver);
   if (result == T_EMPTY) result = set_with_receiver(js, target, key, value, receiver);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return result;
 }
@@ -951,7 +949,7 @@ ant_value_t js_set_with_receiver_interned(
   ant_t *js, ant_value_t target, const char *interned,
   size_t key_len, ant_value_t value, ant_value_t receiver
 ) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, target);
   GC_ROOT_PIN(js, value);
   GC_ROOT_PIN(js, receiver);
@@ -963,7 +961,6 @@ ant_value_t js_set_with_receiver_interned(
     result = is_err(key) ? key : set_with_receiver(js, target, key, value, receiver);
   }
   
-  GC_ROOT_RESTORE(js, root_mark);
   return result;
 }
 

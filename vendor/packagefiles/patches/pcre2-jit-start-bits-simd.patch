@@ -1,6 +1,15 @@
 --- a/src/pcre2_jit_compile.c
 +++ b/src/pcre2_jit_compile.c
-@@ -7008,6 +7008,15 @@ if (common->match_end_ptr != 0)
+@@ -194,6 +194,8 @@
+   sljit_u32 options;
+ } jit_arguments;
+ 
++#define JIT_START_NEAR 0x00100000u
++
+ #define JIT_NUMBER_OF_COMPILE_MODES 3
+ 
+ typedef struct executable_functions {
+@@ -7008,6 +7010,15 @@
    SELECT(SLJIT_GREATER, STR_END, TMP1, 0, STR_END);
    }
  
@@ -16,9 +25,69 @@
  start = LABEL();
  
  partial_quit = CMP(SLJIT_GREATER_EQUAL, STR_PTR, 0, STR_END, 0);
+--- a/src/pcre2_jit_match_inc.h
++++ b/src/pcre2_jit_match_inc.h
+@@ -213,10 +213,10 @@
+ /* End of pcre2_jit_match_inc.h */
+ 
+ #if PCRE2_CODE_UNIT_WIDTH == 8
+-PCRE2_EXP_DEFN int PCRE2_CALL_CONVENTION
+-pcre2_jit_match_lean(const pcre2_code *code, PCRE2_SPTR subject, PCRE2_SIZE length,
++static __attribute__((always_inline)) inline int
++jit_match_lean(const pcre2_code *code, PCRE2_SPTR subject, PCRE2_SIZE length,
+   PCRE2_SIZE start_offset, pcre2_match_data *match_data, pcre2_match_context *mcontext,
+-  PCRE2_SIZE **ovector, uint32_t *ovcount)
++  PCRE2_SIZE **ovector, uint32_t *ovcount, uint32_t options)
+ {
+ #ifndef SUPPORT_JIT
+ 
+@@ -227,6 +227,7 @@
+ (void)mcontext;
+ (void)ovector;
+ (void)ovcount;
++(void)options;
+ return match_data->rc = PCRE2_ERROR_JIT_BADOPTION;
+ 
+ #else
+@@ -245,7 +246,7 @@
+ arguments.match_data = match_data;
+ arguments.startchar_ptr = subject;
+ arguments.mark_ptr = NULL;
+-arguments.options = 0;
++arguments.options = options;
+ arguments.callout = mcontext->callout;
+ arguments.callout_data = mcontext->callout_data;
+ arguments.offset_limit = PCRE2_UNSET;
+@@ -269,4 +270,26 @@
+ 
+ #endif
+ }
++
++__attribute__((always_inline)) PCRE2_EXP_DEFN int PCRE2_CALL_CONVENTION
++pcre2_jit_match_lean(const pcre2_code *code, PCRE2_SPTR subject, PCRE2_SIZE length,
++  PCRE2_SIZE start_offset, pcre2_match_data *match_data, pcre2_match_context *mcontext,
++  PCRE2_SIZE **ovector, uint32_t *ovcount)
++{
++return jit_match_lean(code, subject, length, start_offset, match_data, mcontext, ovector, ovcount, 0);
++}
++
++__attribute__((always_inline)) PCRE2_EXP_DEFN int PCRE2_CALL_CONVENTION
++pcre2_jit_match_lean_near(const pcre2_code *code, PCRE2_SPTR subject, PCRE2_SIZE length,
++  PCRE2_SIZE start_offset, pcre2_match_data *match_data, pcre2_match_context *mcontext,
++  PCRE2_SIZE **ovector, uint32_t *ovcount, int near)
++{
++#ifdef SUPPORT_JIT
++return jit_match_lean(code, subject, length, start_offset, match_data, mcontext, ovector, ovcount,
++  near ? JIT_START_NEAR : 0);
++#else
++(void)near;
++return jit_match_lean(code, subject, length, start_offset, match_data, mcontext, ovector, ovcount, 0);
++#endif
++}
+ #endif
 --- a/src/pcre2_jit_simd_inc.h
 +++ b/src/pcre2_jit_simd_inc.h
-@@ -1257,6 +1257,109 @@ if (common->match_end_ptr != 0)
+@@ -1257,6 +1257,145 @@
    OP1(SLJIT_MOV, STR_END, 0, TMP3, 0);
  }
  
@@ -51,13 +120,19 @@
 +sljit_emit_op_custom(compiler, &instruction, sizeof(sljit_u32));
 +}
 +
++#define START_BITS_SCALAR_PROBES 4
++
 +static void fast_forward_start_bits_simd(compiler_common *common, const sljit_u8 *start_bits)
 +{
 +DEFINE_COMPILER;
 +sljit_u32 instruction;
 +struct sljit_label *start;
 +struct sljit_jump *quit;
++struct sljit_jump *far;
++struct sljit_jump *skip;
++struct sljit_jump *found[START_BITS_SCALAR_PROBES];
 +sljit_u8 *tables;
++sljit_u8 *probes;
 +sljit_u32 data_ind = (sljit_u32)sljit_get_register_index(SLJIT_SIMD_REG_128, SLJIT_VR0);
 +sljit_u32 tmp1_ind = (sljit_u32)sljit_get_register_index(SLJIT_SIMD_REG_128, SLJIT_VR1);
 +sljit_u32 tmp2_ind = (sljit_u32)sljit_get_register_index(SLJIT_SIMD_REG_128, SLJIT_VR2);
@@ -72,6 +147,13 @@
 +if (tables == NULL)
 +  return;
 +
++probes = (sljit_u8 *)allocate_read_only_data(common, 256);
++if (probes == NULL)
++  return;
++
++for (i = 0; i < 256; i++)
++  probes[i] = (start_bits[i >> 3] & (1 << (i & 0x7))) != 0;
++
 +for (i = 0; i < 16; i++)
 +  {
 +  tables[i] = 0;
@@ -82,6 +164,24 @@
 +for (i = 0; i < 256; i++)
 +  if (start_bits[i >> 3] & (1 << (i & 0x7)))
 +    tables[(i < 128 ? 0 : 16) + (i & 0xf)] |= (sljit_u8)(1 << ((i >> 4) & 0x7));
++
++OP2U(SLJIT_AND32 | SLJIT_SET_Z, SLJIT_MEM1(ARGUMENTS), SLJIT_OFFSETOF(jit_arguments, options), SLJIT_IMM, JIT_START_NEAR);
++far = JUMP(SLJIT_ZERO);
++OP2(SLJIT_SUB, TMP1, 0, STR_END, 0, STR_PTR, 0);
++skip = CMP(SLJIT_LESS, TMP1, 0, SLJIT_IMM, START_BITS_SCALAR_PROBES);
++OP1(SLJIT_MOV, TMP3, 0, SLJIT_IMM, (sljit_sw)probes);
++
++for (i = 0; i < START_BITS_SCALAR_PROBES; i++)
++  {
++  OP1(SLJIT_MOV_U8, TMP1, 0, SLJIT_MEM1(STR_PTR), 0);
++  OP1(SLJIT_MOV_U8, TMP1, 0, SLJIT_MEM2(TMP3, TMP1), 0);
++  found[i] = CMP(SLJIT_NOT_EQUAL, TMP1, 0, SLJIT_IMM, 0);
++  OP2(SLJIT_ADD, STR_PTR, 0, STR_PTR, 0, SLJIT_IMM, 1);
++  }
++
++add_jump(compiler, &common->failed_match, CMP(SLJIT_GREATER_EQUAL, STR_PTR, 0, STR_END, 0));
++JUMPHERE(far);
++JUMPHERE(skip);
 +
 +OP1(SLJIT_MOV, TMP1, 0, SLJIT_IMM, (sljit_sw)tables);
 +sljit_emit_simd_mov(compiler, SLJIT_SIMD_LOAD | SLJIT_SIMD_REG_128 | SLJIT_SIMD_ELEM_8, SLJIT_VR4, SLJIT_MEM1(TMP1), 0);
@@ -121,7 +221,12 @@
 +OP2(SLJIT_ADD, STR_PTR, 0, STR_PTR, 0, TMP1, 0);
 +
 +add_jump(compiler, &common->failed_match, CMP(SLJIT_GREATER_EQUAL, STR_PTR, 0, STR_END, 0));
++
++for (i = 0; i < START_BITS_SCALAR_PROBES; i++)
++  JUMPHERE(found[i]);
 +}
++
++#undef START_BITS_SCALAR_PROBES
 +
 +#endif
 +

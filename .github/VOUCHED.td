@@ -7,3 +7,5 @@ pgray
 shiroksh
 stan-kondrat
 themackabu
+mrantivirus-ops
+taskylizard

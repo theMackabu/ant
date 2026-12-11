@@ -1,3 +1,4 @@
+#include <stddefer.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -140,7 +141,7 @@ static ant_value_t describe_function(ant_t *js, ant_value_t fn) {
   double units = (double)str_utf16_len(js, source);
   if (units <= 128) return source;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, source);
   
   ant_value_t head = js_string_slice(js, source, 0, 111);
@@ -148,7 +149,6 @@ static ant_value_t describe_function(ant_t *js, ant_value_t fn) {
   
   ant_value_t tail = is_err(head) ? head : js_string_slice(js, source, units - 2, units);
   ant_value_t result = is_err(tail) ? tail : describe_join_omitted(js, head, tail);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return result;
 }
@@ -356,7 +356,7 @@ static __attribute__((noinline)) bool string_wrapper_define(
 }
 
 ant_value_t define_desc_object(ant_t *js, const define_desc_raw_t *raw) {
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   define_desc_raw_t pinned = *raw;
   for (int f = 0; f < DESC_FIELD_COUNT; f++) GC_ROOT_PIN(js, pinned.val[f]);
   
@@ -372,7 +372,6 @@ ant_value_t define_desc_object(ant_t *js, const define_desc_raw_t *raw) {
     if (is_err(set)) object = set;
   }
   
-  GC_ROOT_RESTORE(js, mark);
   return object;
 }
 
@@ -927,7 +926,7 @@ ant_value_t reflect_define_property_raw(ant_t *js, ant_value_t obj, ant_value_t 
     return is_err(trapped) ? trapped : Ant_Value_FromBool(js_truthy(js, trapped));
   }
   
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t saved = Ant_Exception_Peek(js);
   GC_ROOT_PIN(js, saved);
   
@@ -939,12 +938,11 @@ ant_value_t reflect_define_property_raw(ant_t *js, ant_value_t obj, ant_value_t 
     result = Ant_Value_False;
   } else if (!is_err(result)) result = Ant_Value_True;
   
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
 static ant_value_t reflect_define_property(ant_t *js, ant_value_t obj, ant_value_t prop, ant_value_t descriptor) {
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, obj);
   
   char key_stack[128];
@@ -954,10 +952,7 @@ static ant_value_t reflect_define_property(ant_t *js, ant_value_t obj, ant_value
   if (!is_err(key_val)) key_val = property_key_view_materialize(js, &key);
   property_key_view_dispose(&key);
   
-  if (is_err(key_val)) {
-    GC_ROOT_RESTORE(js, mark);
-    return key_val;
-  }
+  if (is_err(key_val)) return key_val;
   
   GC_ROOT_PIN(js, key_val);
   if (vtype(descriptor) == kTypeBuiltin) descriptor = js_cfunc_promote(js, descriptor);
@@ -967,15 +962,11 @@ static ant_value_t reflect_define_property(ant_t *js, ant_value_t obj, ant_value
     ? define_desc_read(js, descriptor, &raw)
     : descriptor_value_error(js, "Property description must be an object: ", descriptor);
   
-  if (is_err(read)) {
-    GC_ROOT_RESTORE(js, mark);
-    return read;
-  }
+  if (is_err(read)) return read;
   
   for (int f = 0; f < DESC_FIELD_COUNT; f++) GC_ROOT_PIN(js, raw.val[f]);
   ant_value_t result = reflect_define_property_raw(js, obj, key_val, &raw);
   
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
@@ -1041,6 +1032,7 @@ static ant_value_t object_define_properties_from_data(ant_t *js, ant_value_t obj
   define_desc_raw_t *raws = count <= 32 ? stack_raws : calloc(count, sizeof(*raws));
   
   if (!raws) return js_mkerr(js, "oom");
+  defer { if (raws != stack_raws) free(raws); }
   if (raws == stack_raws) memset(stack_raws, 0, count * sizeof(*raws));
 
   ant_value_t result = Ant_Value_Undefined;
@@ -1049,36 +1041,34 @@ static ant_value_t object_define_properties_from_data(ant_t *js, ant_value_t obj
   for (uint32_t i = 0; i < count; i++) {
     if (!(ant_shape_get_attrs(ptr->shape, i) & ANT_PROP_ATTR_ENUMERABLE)) continue;
     ant_value_t desc = ant_object_prop_get_unchecked(ptr, i);
-    if (vtype(desc) == kTypeBuiltin) goto done;
+    
+    if (vtype(desc) == kTypeBuiltin) return result;
     target_is_descriptor |= desc == js_as_obj(obj);
     
     if (!is_object_type(desc)) {
       *handled = true;
       result = descriptor_value_error(js, "Property description must be an object: ", desc);
-      goto done;
+      return result;
     }
     
-    if (!define_desc_read_plain(js, desc, &raws[i])) goto done;
-    
+    if (!define_desc_read_plain(js, desc, &raws[i])) return result;
     ant_value_t err = define_desc_check(js, desc, &raws[i]);
+    
     if (is_err(err)) {
       *handled = true;
       result = err;
-      goto done;
+      return result;
     }
   }
 
   *handled = true;
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   for (uint32_t i = 0; target_is_descriptor && i < count; i++)
     for (int f = 0; f < DESC_FIELD_COUNT; f++) if (raws[i].has[f]) GC_ROOT_PIN(js, raws[i].val[f]);
 
   result = object_define_properties_from_slots(js, obj, ptr, count, raws, false);
   if (!is_err(result)) result = object_define_properties_from_slots(js, obj, ptr, count, raws, true);
-  GC_ROOT_RESTORE(js, root_mark);
 
-done:
-  if (raws != stack_raws) free(raws);
   return result;
 }
 
@@ -1103,16 +1093,13 @@ ant_value_t object_define_properties(ant_t *js, ant_value_t obj, ant_value_t pro
   } else if (pt == kTypeBuiltin) props = js_cfunc_promote(js, props);
   else if (!is_object_type(props)) return obj;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, obj);
   GC_ROOT_PIN(js, props);
 
   bool handled = false;
   ant_value_t result = object_define_properties_from_data(js, obj, props, &handled);
-  if (handled) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return result;
-  }
+  if (handled) return result;
 
   ant_value_t source = js_as_obj(props);
   bool proxied = is_proxy(source);
@@ -1123,10 +1110,7 @@ ant_value_t object_define_properties(ant_t *js, ant_value_t obj, ant_value_t pro
   ant_value_t descriptors = is_err(keys) ? keys : Ant_Array_Create(js);
   GC_ROOT_PIN(js, descriptors);
   
-  if (is_err(descriptors)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return descriptors;
-  }
+  if (is_err(descriptors)) return descriptors;
 
   ant_offset_t key_count = js_arr_len(js, keys);
   for (ant_offset_t i = 0; i < key_count; i++) {
@@ -1134,31 +1118,21 @@ ant_value_t object_define_properties(ant_t *js, ant_value_t obj, ant_value_t pro
     if (vtype(desc) == kTypeBuiltin) desc = js_cfunc_promote(js, desc);
     if (!is_err(desc) && !is_object_type(desc))
       desc = descriptor_value_error(js, "Property description must be an object: ", desc);
-    if (is_err(desc)) {
-      GC_ROOT_RESTORE(js, root_mark);
-      return desc;
-    }
+    if (is_err(desc)) return desc;
     js_arr_push(js, descriptors, desc);
   }
 
   for (ant_offset_t i = 0; i < key_count; i++) {
     ant_value_t desc = define_desc_snapshot(js, js_arr_get(js, descriptors, i));
-    if (is_err(desc)) {
-      GC_ROOT_RESTORE(js, root_mark);
-      return desc;
-    }
+    if (is_err(desc)) return desc;
     arr_set(js, descriptors, i, desc);
   }
 
   for (ant_offset_t i = 0; i < key_count; i++) {
     result = object_define_property(js, obj, js_arr_get(js, keys, i), js_arr_get(js, descriptors, i));
-    if (is_err(result)) {
-      GC_ROOT_RESTORE(js, root_mark);
-      return result;
-    }
+    if (is_err(result)) return result;
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return obj;
 }
 

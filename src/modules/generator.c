@@ -55,18 +55,14 @@ static inline ant_value_t generator_out(ant_t *js, bool *raw_done, bool done, an
 static ant_value_t generator_out_raw(ant_t *js, bool *raw_done, ant_value_t result) {
   if (!raw_done) return result;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, result);
   ant_value_t done = js_getprop_fallback(js, result, "done");
 
-  if (is_err(done)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return done;
-  }
+  if (is_err(done)) return done;
 
   *raw_done = js_truthy(js, done);
   ant_value_t value = js_getprop_fallback(js, result, "value");
-  GC_ROOT_RESTORE(js, root_mark);
 
   return value;
 }
@@ -168,7 +164,7 @@ static void generator_finish_return(
   if (!data) return;
   data->awaiting_return = false;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, gen);
   GC_ROOT_PIN(js, promise);
   GC_ROOT_PIN(js, settled);
@@ -182,20 +178,18 @@ static void generator_finish_return(
     js_maybe_drain_microtasks_after_async_settle(js);
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
 }
 
 static ant_value_t generator_await_return_settle(
   ant_t *js, ant_value_t state, ant_value_t settled, sv_resume_kind_t kind
 ) {
   ant_value_t gen = js_get_slot(state, SLOT_DATA);
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, gen);
 
   generator_finish_return(js, gen, js_get_slot(state, SLOT_CTOR), settled, kind);
   generator_process_queue(js, gen);
 
-  GC_ROOT_RESTORE(js, root_mark);
   return Ant_Value_Undefined;
 }
 
@@ -210,7 +204,7 @@ static ant_value_t generator_await_return_rejected(ant_params_t) {
 static ant_value_t generator_await_return(
   ant_t *js, ant_value_t gen, generator_data_t *data, ant_value_t value, ant_value_t promise
 ) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, gen);
   GC_ROOT_PIN(js, value);
   data->awaiting_return = true;
@@ -226,7 +220,6 @@ static ant_value_t generator_await_return(
   
   if (is_err(promise)) {
     data->awaiting_return = false;
-    GC_ROOT_RESTORE(js, root_mark);
     return promise;
   }
 
@@ -234,14 +227,12 @@ static ant_value_t generator_await_return(
     ant_value_t thrown = js_take_thrown(js, awaited);
     GC_ROOT_PIN(js, thrown);
     generator_finish_return(js, gen, promise, thrown, SV_RESUME_THROW);
-    GC_ROOT_RESTORE(js, root_mark);
     return promise;
   }
 
   if (vtype(awaited) != kTypePromise) {
     bool queued = queue_generator_return_job(js, gen, promise, value);
     if (!queued) data->awaiting_return = false;
-    GC_ROOT_RESTORE(js, root_mark);
     return queued ? promise : Ant_Error_CreateOutOfMemory(js);
   }
 
@@ -263,7 +254,6 @@ static ant_value_t generator_await_return(
     generator_finish_return(js, gen, promise, thrown, SV_RESUME_THROW);
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return promise;
 }
 
@@ -271,7 +261,7 @@ static void generator_process_queue(ant_t *js, ant_value_t gen) {
   generator_data_t *data = generator_data(gen);
   if (!data || !data->queue_head || data->awaiting_return || data->state == GEN_EXECUTING) return;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, gen);
 
   while (data->state != GEN_EXECUTING && !data->awaiting_return && data->queue_head) {
@@ -310,7 +300,6 @@ static void generator_process_queue(ant_t *js, ant_value_t gen) {
     if (!data) break;
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
 }
 
 static coroutine_t *generator_coro(ant_value_t gen) {
@@ -341,20 +330,19 @@ void generator_mark_for_gc(ant_t *js, ant_value_t gen) {
 }
 
 void Ant_Generator_FinishReturn(ant_t *js, ant_value_t gen, ant_value_t promise, ant_value_t value) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, gen);
 
   generator_finish_return(js, gen, promise, value, SV_RESUME_RETURN);
   generator_process_queue(js, gen);
 
-  GC_ROOT_RESTORE(js, root_mark);
 }
 
 void Ant_Generator_SettleYield(ant_t *js, ant_value_t gen, ant_value_t value) {
   coroutine_t *coro = generator_coro(gen);
   if (!coro || vtype(coro->async_promise) != kTypePromise) return;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, gen);
   ant_value_t pending = coro->async_promise;
   GC_ROOT_PIN(js, pending);
@@ -368,7 +356,6 @@ void Ant_Generator_SettleYield(ant_t *js, ant_value_t gen, ant_value_t value) {
   js_maybe_drain_microtasks_after_async_settle(js);
   generator_process_queue(js, gen);
 
-  GC_ROOT_RESTORE(js, root_mark);
 }
 
 static void generator_queue_yield_tick(ant_t *js, ant_value_t gen, coroutine_t *coro, ant_value_t value) {
@@ -384,7 +371,7 @@ bool generator_resume_pending_request(ant_t *js, coroutine_t *coro, ant_value_t 
   generator_data_t *data = generator_data(gen);
   if (!data || !data->is_async) return false;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, gen);
   GC_ROOT_PIN(js, result);
 
@@ -402,7 +389,6 @@ bool generator_resume_pending_request(ant_t *js, coroutine_t *coro, ant_value_t 
     js_reject_promise(js, pending, reject_value);
     js_maybe_drain_microtasks_after_async_settle(js);
     generator_process_queue(js, gen);
-    GC_ROOT_RESTORE(js, root_mark);
     
     return true;
   }
@@ -410,13 +396,11 @@ bool generator_resume_pending_request(ant_t *js, coroutine_t *coro, ant_value_t 
   if (coro->act && coro->act->frame_count > 0) {
     if (coro->await_registered) {
       generator_set_state(gen, GEN_EXECUTING);
-      GC_ROOT_RESTORE(js, root_mark);
       return true;
     }
 
     if (coro->yield_tick) {
       generator_queue_yield_tick(js, gen, coro, result);
-      GC_ROOT_RESTORE(js, root_mark);
       return true;
     }
 
@@ -428,7 +412,6 @@ bool generator_resume_pending_request(ant_t *js, coroutine_t *coro, ant_value_t 
     js_resolve_promise(js, pending, out);
     js_maybe_drain_microtasks_after_async_settle(js);
     generator_process_queue(js, gen);
-    GC_ROOT_RESTORE(js, root_mark);
     
     return true;
   }
@@ -443,7 +426,6 @@ bool generator_resume_pending_request(ant_t *js, coroutine_t *coro, ant_value_t 
   js_resolve_promise(js, pending, out);
   js_maybe_drain_microtasks_after_async_settle(js);
   generator_process_queue(js, gen);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return true;
 }
@@ -464,7 +446,7 @@ static ant_value_t generator_resume_kind_inner(
   ant_t *js, ant_value_t gen, ant_value_t resume_value,
   sv_resume_kind_t resume_kind, bool *raw_done, generator_data_t *data
 ) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, gen);
   GC_ROOT_PIN(js, resume_value);
   
@@ -473,30 +455,24 @@ static ant_value_t generator_resume_kind_inner(
   
   if ((coro && state == GEN_EXECUTING) || (data && data->awaiting_return)) {
     ant_value_t queued = generator_enqueue_request(js, gen, resume_kind, resume_value);
-    GC_ROOT_RESTORE(js, root_mark);
     return queued;
   }
 
   if (!coro || state == GEN_COMPLETED || (!coro->act && state != GEN_SUSPENDED_START)) {
     if (data) data->state = GEN_COMPLETED;
-    if (resume_kind == SV_RESUME_THROW) {
-      GC_ROOT_RESTORE(js, root_mark);
-      return js_throw(js, resume_value);
-    }
+    if (resume_kind == SV_RESUME_THROW) return js_throw(js, resume_value);
     
     ant_value_t out = generator_out(
       js, raw_done, true, resume_kind == SV_RESUME_RETURN
       ? resume_value : Ant_Value_Undefined
     );
     
-    GC_ROOT_RESTORE(js, root_mark);
     return out;
   }
 
   if (state == GEN_SUSPENDED_START && resume_kind == SV_RESUME_THROW) {
     data->state = GEN_COMPLETED;
     generator_clear_coro(data, coro);
-    GC_ROOT_RESTORE(js, root_mark);
     return js_throw(js, resume_value);
   }
   
@@ -505,7 +481,6 @@ static ant_value_t generator_resume_kind_inner(
     generator_clear_coro(data, coro);
     
     ant_value_t out = generator_out(js, raw_done, true, resume_value);
-    GC_ROOT_RESTORE(js, root_mark);
     
     return out;
   }
@@ -568,7 +543,6 @@ static ant_value_t generator_resume_kind_inner(
   if (is_err(result)) {
     data->state = GEN_COMPLETED;
     generator_clear_coro(data, coro);
-    GC_ROOT_RESTORE(js, root_mark);
     return result;
   }
 
@@ -583,7 +557,6 @@ static ant_value_t generator_resume_kind_inner(
       if (coro->yield_tick) generator_queue_yield_tick(js, gen, coro, result);
       
       ant_value_t out = coro->async_promise;
-      GC_ROOT_RESTORE(js, root_mark);
       return out;
     }
     
@@ -595,7 +568,6 @@ static ant_value_t generator_resume_kind_inner(
       ? generator_out_raw(js, raw_done, result)
       : generator_out(js, raw_done, false, result);
     
-    GC_ROOT_RESTORE(js, root_mark);
     return out;
   }
 
@@ -603,7 +575,6 @@ static ant_value_t generator_resume_kind_inner(
   generator_clear_coro(data, coro);
   
   ant_value_t out = generator_out(js, raw_done, true, result);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return out;
 }
@@ -660,10 +631,9 @@ static ant_value_t generator_return(ant_params_t) {
     ant_value_t promise = generator_await_return(js, call_this, data, value, Ant_Value_Undefined);
     if (is_err(promise)) promise = generator_async_wrap_result(js, promise);
     if (data->queue_head && !data->awaiting_return) {
-      GC_ROOT_SAVE(mark, js);
+      GC_ROOT_SCOPE(mark, js);
       GC_ROOT_PIN(js, promise);
       generator_process_queue(js, call_this);
-      GC_ROOT_RESTORE(js, mark);
     }
     return promise;
   }

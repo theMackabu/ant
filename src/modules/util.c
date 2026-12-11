@@ -3,6 +3,7 @@
 #include <compat.h> // IWYU pragma: keep
 
 #include <ctype.h>
+#include <stddefer.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -232,37 +233,35 @@ static ant_value_t util_parse_args(ant_params_t) {
   }
 
   util_parse_arg_option_t *options = NULL;
+  defer util_free_parse_options(options, option_count);
   if (option_count > 0) {
     options = calloc(option_count, sizeof(*options));
     if (!options) return Ant_Error_CreateOutOfMemory(js);
     
     ant_iter_t iter = js_prop_iter_begin(js, options_obj);
+    defer js_prop_iter_end(&iter);
     const char *key = NULL;
     size_t key_len = 0;
     size_t idx = 0;
     
     while (idx < option_count && js_prop_iter_next(&iter, &key, &key_len, NULL)) {
       ant_value_t spec = js_get(js, options_obj, key);
-      if (is_err(spec)) goto option_error;
+      if (is_err(spec)) return Ant_Exception_Current(js);
 
       ant_value_t type_val = is_object_type(spec) ? js_get(js, spec, "type") : Ant_Value_Undefined;
-      if (is_err(type_val)) goto option_error;
+      if (is_err(type_val)) return Ant_Exception_Current(js);
 
       ant_value_t short_val = is_object_type(spec) ? js_get(js, spec, "short") : Ant_Value_Undefined;
-      if (is_err(short_val)) goto option_error;
+      if (is_err(short_val)) return Ant_Exception_Current(js);
 
       ant_value_t multiple_val = is_object_type(spec) ? js_get(js, spec, "multiple") : Ant_Value_Undefined;
-      if (is_err(multiple_val)) goto option_error;
+      if (is_err(multiple_val)) return Ant_Exception_Current(js);
 
       ant_value_t default_val = is_object_type(spec) ? js_get(js, spec, "default") : Ant_Value_Undefined;
-      if (is_err(default_val)) goto option_error;
+      if (is_err(default_val)) return Ant_Exception_Current(js);
       
       options[idx].name = strndup(key, key_len);
-      if (!options[idx].name) {
-        js_prop_iter_end(&iter);
-        util_free_parse_options(options, option_count);
-        return Ant_Error_CreateOutOfMemory(js);
-      }
+      if (!options[idx].name) return Ant_Error_CreateOutOfMemory(js);
       
       options[idx].type = UTIL_PARSE_ARG_TYPE_BOOLEAN;
       if (vtype(type_val) == kTypeString) {
@@ -282,15 +281,7 @@ static ant_value_t util_parse_args(ant_params_t) {
       options[idx].multiple = js_truthy(js, multiple_val);
       options[idx].default_value = default_val;
       idx++;
-      continue;
-
-option_error:
-      js_prop_iter_end(&iter);
-      util_free_parse_options(options, option_count);
-      return Ant_Exception_Current(js);
     }
-    
-    js_prop_iter_end(&iter);
   }
 
   ant_value_t values = Ant_Object_CreateBare(js);
@@ -332,16 +323,12 @@ option_error:
       }
       
       char *name_buf = strndup(name, name_len);
-      if (!name_buf) {
-        util_free_parse_options(options, option_count);
-        return Ant_Error_CreateOutOfMemory(js);
-      }
+      if (!name_buf) return Ant_Error_CreateOutOfMemory(js);
       
       util_parse_arg_option_t *opt = util_find_option_by_name(options, option_count, name_buf);
       if (!opt) {
         if (strict) {
           free(name_buf);
-          util_free_parse_options(options, option_count);
           return js_mkerr_typed(js, JS_ERR_TYPE, "Unknown option '--%.*s'", (int)name_len, name);
         }
         
@@ -361,14 +348,12 @@ option_error:
         else if (i + 1 < arg_len) parsed_value = js_arr_get(js, args_list, ++i);
         else {
           free(name_buf);
-          util_free_parse_options(options, option_count);
           return js_mkerr_typed(js, JS_ERR_TYPE, "Option '--%s' requires a value", opt->name);
         }
       } else if (inline_value) parsed_value = js_mkstr(js, inline_value, inline_len);
       
       if (!util_set_named_value(js, values, opt->name, parsed_value, opt->multiple)) {
         free(name_buf);
-        util_free_parse_options(options, option_count);
         return Ant_Exception_Pending(js) ? Ant_Exception_Current(js) : js_mkerr(js, "parseArgs failed");
       }
       
@@ -380,10 +365,7 @@ option_error:
       for (size_t j = 1; j < arg_slen; j++) {
         util_parse_arg_option_t *opt = util_find_option_by_short(options, option_count, arg[j]);
         if (!opt) {
-          if (strict) {
-            util_free_parse_options(options, option_count);
-            return js_mkerr_typed(js, JS_ERR_TYPE, "Unknown option '-%c'", arg[j]);
-          }
+          if (strict) return js_mkerr_typed(js, JS_ERR_TYPE, "Unknown option '-%c'", arg[j]);
           char key[2] = {arg[j], '\0'};
           js_set(js, values, key, Ant_Value_True);
           continue;
@@ -397,26 +379,18 @@ option_error:
           } else if (i + 1 < arg_len) {
             parsed_value = js_arr_get(js, args_list, ++i);
             j = arg_slen;
-          } else {
-            util_free_parse_options(options, option_count);
-            return js_mkerr_typed(js, JS_ERR_TYPE, "Option '-%c' requires a value", arg[j]);
-          }
+          } else return js_mkerr_typed(js, JS_ERR_TYPE, "Option '-%c' requires a value", arg[j]);
         }
         
-        if (!util_set_named_value(js, values, opt->name, parsed_value, opt->multiple)) {
-          util_free_parse_options(options, option_count);
+        if (!util_set_named_value(js, values, opt->name, parsed_value, opt->multiple))
           return Ant_Exception_Pending(js) ? Ant_Exception_Current(js) : js_mkerr(js, "parseArgs failed");
-        }
         
         if (opt->type == UTIL_PARSE_ARG_TYPE_STRING) break;
       }
       continue;
     }
     
-    if (!allow_positionals) {
-      util_free_parse_options(options, option_count);
-      return js_mkerr_typed(js, JS_ERR_TYPE, "Unexpected positional argument '%s'", arg);
-    }
+    if (!allow_positionals) return js_mkerr_typed(js, JS_ERR_TYPE, "Unexpected positional argument '%s'", arg);
     js_arr_push(js, positionals, arg_val);
   }
 
@@ -426,7 +400,6 @@ option_error:
     js_set(js, values, options[i].name, options[i].default_value);
   }
   
-  util_free_parse_options(options, option_count);
   js_set(js, out, "values", values);
   js_set(js, out, "positionals", positionals);
   

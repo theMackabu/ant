@@ -25,7 +25,7 @@ static ant_value_t relativetime_constructor(ant_params_t) {
   ant_value_t obj = intl_new_object(js, js->builtins.intl_relativetimeformat_proto, call_new_target, BRAND_INTL_RELATIVETIMEFORMAT);
   if (is_err(obj)) return obj;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, obj);
   intl_resolved_t resolved;
   ant_value_t status = intl_resolve(js, nargs > 0 ? args[0] : Ant_Value_Undefined, &resolved);
@@ -41,10 +41,7 @@ static ant_value_t relativetime_constructor(ant_params_t) {
   GC_ROOT_PIN(js, numbering);
   if (!is_err(status)) status = intl_option_enum(js, options, "style", rtf_styles, 3, 0, &style);
   if (!is_err(status)) status = intl_option_enum(js, options, "numeric", rtf_numerics, 2, 0, &numeric);
-  if (is_err(status)) {
-    GC_ROOT_RESTORE(js, mark);
-    return status;
-  }
+  if (is_err(status)) return status;
 
   ant_value_t state = intl_state(obj, BRAND_INTL_RELATIVETIMEFORMAT);
   js_set(js, state, "locale", resolved.locale);
@@ -52,7 +49,6 @@ static ant_value_t relativetime_constructor(ant_params_t) {
   js_set(js, state, "nu", numbering);
   intl_state_set_int(js, state, "style", style);
   intl_state_set_int(js, state, "numeric", numeric);
-  GC_ROOT_RESTORE(js, mark);
   return obj;
 }
 

@@ -1,8 +1,8 @@
 diff --git a/include/tlsuv/tlsuv.h b/include/tlsuv/tlsuv.h
-index c39837f..f8929e3 100644
+index 1364c8e..d45a434 100644
 --- a/include/tlsuv/tlsuv.h
 +++ b/include/tlsuv/tlsuv.h
-@@ -150,6 +150,8 @@
+@@ -151,6 +151,8 @@ int tlsuv_stream_write(uv_write_t *req, tlsuv_stream_t *clt, uv_buf_t *buf, uv_w
  
  int tlsuv_stream_close(tlsuv_stream_t *clt, uv_close_cb close_cb);
  
@@ -12,10 +12,10 @@ index c39837f..f8929e3 100644
  
  int tlsuv_stream_peername(const tlsuv_stream_t *clt, struct sockaddr *addr, int *namelen);
 diff --git a/src/tlsuv.c b/src/tlsuv.c
-index afe42b4..0cca4a7 100644
+index 460c75c..750d711 100644
 --- a/src/tlsuv.c
 +++ b/src/tlsuv.c
-@@ -238,6 +238,27 @@
+@@ -238,6 +238,27 @@ int tlsuv_stream_close(tlsuv_stream_t *clt, uv_close_cb close_cb) {
      return 0;
  }
  

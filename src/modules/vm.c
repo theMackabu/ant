@@ -140,7 +140,7 @@ static ant_value_t vm_global_own_keys(ant_params_t) {
   ant_value_t global_keys = js_own_property_keys(js, target, true, false);
   if (is_err(global_keys)) return global_keys;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, keys);
   GC_ROOT_PIN(js, global_keys);
 
@@ -148,14 +148,10 @@ static ant_value_t vm_global_own_keys(ant_params_t) {
   for (ant_offset_t i = 0; i < count; i++) {
     ant_value_t global_key = js_arr_get(js, global_keys, i);
     ant_value_t shadow = js_get_own_property_descriptor(js, sandbox, global_key);
-    if (is_err(shadow)) {
-      GC_ROOT_RESTORE(js, mark);
-      return shadow;
-    }
+    if (is_err(shadow)) return shadow;
     if (!is_object_type(shadow)) js_arr_push(js, keys, global_key);
   }
 
-  GC_ROOT_RESTORE(js, mark);
   return keys;
 }
 
@@ -385,7 +381,7 @@ ant_value_t js_vm_dynamic_import(ant_t *js, sv_code_unit_t *unit, ant_value_t sp
     return sv_vm_call(js->vm, js, import_fn, global, argv, 2, NULL, Ant_Value_Undefined);
   }
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t promise = js_mkpromise(js);
   
   GC_ROOT_PIN(js, promise);
@@ -406,7 +402,6 @@ ant_value_t js_vm_dynamic_import(ant_t *js, sv_code_unit_t *unit, ant_value_t sp
   if (is_err(outcome)) js_reject_promise(js, promise, js_take_thrown(js, outcome));
   else js_resolve_promise(js, promise, outcome);
   
-  GC_ROOT_RESTORE(js, mark);
   return promise;
 }
 
@@ -488,7 +483,7 @@ static ant_value_t vm_script_run(ant_t *js, ant_value_t script, ant_realm_t *rea
   ant_value_t compiled = vm_script_compiled(js, script, realm);
   if (is_err(compiled)) return compiled;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, compiled);
 
   ant_realm_t *prev = ant_realm_switch(js, realm);
@@ -503,7 +498,6 @@ static ant_value_t vm_script_run(ant_t *js, ant_value_t script, ant_realm_t *rea
   result = vm_interrupt_end(&interrupt, result);
   ant_realm_restore(js, prev);
 
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
@@ -686,12 +680,11 @@ static ant_value_t vm_run_in_new_context(ant_params_t) {
   ant_value_t script = vm_new_script(js, nargs > 0 ? args[0] : Ant_Value_Undefined, options);
   if (is_err(script)) return script;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, script);
   ant_value_t context = vm_context_for(js, nargs > 1 ? args[1] : Ant_Value_Undefined, vtype(options) == kTypeString ? Ant_Value_Undefined : options, true);
 
   ant_value_t result = is_err(context) ? context : vm_script_run(js, script, vm_context_realm(context), options);
-  GC_ROOT_RESTORE(js, mark);
 
   return result;
 }
@@ -742,16 +735,13 @@ static ant_value_t vm_function_with_extensions(
   memcpy(text + pos, tail, sizeof(tail) - 1);
   pos += sizeof(tail) - 1;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t source = js_mkstr(js, text, pos);
   free(text);
   GC_ROOT_PIN(js, source);
 
   ant_value_t wrapper = js_function_from_source(js, &source, 1);
-  if (is_err(wrapper)) {
-    GC_ROOT_RESTORE(js, mark);
-    return wrapper;
-  }
+  if (is_err(wrapper)) return wrapper;
   GC_ROOT_PIN(js, wrapper);
 
   ant_value_t scopes = Ant_Array_Create(js);
@@ -759,7 +749,6 @@ static ant_value_t vm_function_with_extensions(
   for (ant_offset_t i = 0; i < count; i++) js_arr_push(js, scopes, js_arr_get(js, extensions, i));
 
   ant_value_t fn = sv_vm_call(js->vm, js, wrapper, scopes, NULL, 0, NULL, Ant_Value_Undefined);
-  GC_ROOT_RESTORE(js, mark);
   return fn;
 }
 
@@ -816,7 +805,7 @@ static ant_value_t vm_compile_function(ant_params_t) {
   ant_value_t *parts = malloc(((size_t)param_count + 1) * sizeof(*parts));
   if (!parts) return Ant_Error_CreateOutOfMemory(js);
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   for (ant_offset_t i = 0; i < param_count; i++) {
     parts[i] = js_arr_get(js, params, i);
     if (vtype(parts[i]) != kTypeString) {
@@ -824,7 +813,6 @@ static ant_value_t vm_compile_function(ant_params_t) {
       snprintf(arg, sizeof(arg), "params[%u]", (unsigned)i);
       ant_value_t error = Ant_Error_CreateInvalidArgType(js, arg, "of type string", parts[i]);
       free(parts);
-      GC_ROOT_RESTORE(js, mark);
       return error;
     }
     GC_ROOT_PIN(js, parts[i]);
@@ -849,7 +837,6 @@ static ant_value_t vm_compile_function(ant_params_t) {
   ant_realm_restore(js, prev);
 
   free(parts);
-  GC_ROOT_RESTORE(js, mark);
   return fn;
 }
 

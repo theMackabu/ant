@@ -335,7 +335,7 @@ static ant_value_t nf_init(ant_t *js, ant_value_t obj, ant_value_t locales, ant_
   ant_value_t list = intl_resolve(js, locales, &resolved);
   if (is_err(list)) return list;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, resolved.locale);
   GC_ROOT_PIN(js, resolved.requested);
   ant_value_t data_locale = Ant_Value_Undefined, numbering = Ant_Value_Undefined;
@@ -406,10 +406,7 @@ static ant_value_t nf_init(ant_t *js, ant_value_t obj, ant_value_t locales, ant_
   }
   if (!is_err(status)) status = intl_option_enum(js, options, "signDisplay", nf_sign_displays, 5, 0, &n.sign_display);
 
-  if (is_err(status)) {
-    GC_ROOT_RESTORE(js, mark);
-    return status;
-  }
+  if (is_err(status)) return status;
 
   bool simple = n.style == STYLE_DECIMAL && n.notation == NOTATION_STANDARD && n.rounding_type == ROUND_FRACTION &&
     n.rounding_mode == 6 && n.increment == 0 && !n.strip && n.sign_display == 0 &&
@@ -422,7 +419,6 @@ static ant_value_t nf_init(ant_t *js, ant_value_t obj, ant_value_t locales, ant_
     once->currency = n.style == STYLE_CURRENCY
       ? (uint32_t)(unsigned char)code[0] << 16 | (uint32_t)(unsigned char)code[1] << 8 | (unsigned char)code[2] : 0;
     once->simple = simple;
-    GC_ROOT_RESTORE(js, mark);
     return Ant_Value_Undefined;
   }
 
@@ -438,7 +434,6 @@ static ant_value_t nf_init(ant_t *js, ant_value_t obj, ant_value_t locales, ant_
   if (simple) fast = 1 + n.min_int * 2.0 + n.min_frac * 64.0 + n.max_frac * 8192.0 + (n.grouping == GROUPING_FALSE ? 1048576.0 : 0);
   js_set_slot(state, SLOT_DATA, Ant_Value_FromNumber(fast));
 
-  GC_ROOT_RESTORE(js, mark);
   return obj;
 }
 
@@ -501,7 +496,7 @@ static ant_value_t nf_parts_array(ant_t *js, ant_intl_out_t *out, bool with_sour
 #include "intl/parts.h"
   };
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t result = Ant_Array_Create(js);
   GC_ROOT_PIN(js, result);
   size_t count = ant_intl_out_part_count(out);
@@ -514,7 +509,6 @@ static ant_value_t nf_parts_array(ant_t *js, ant_intl_out_t *out, bool with_sour
     if (with_source) js_set(js, part, "source", intl_str(js, sources[source & 3]));
     if (vtype(unit) == kTypeString && kind != ANT_INTL_PART_LITERAL) js_set(js, part, "unit", unit);
   }
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
@@ -590,11 +584,10 @@ static ant_value_t numberformat_constructor(ant_params_t) {
   ant_value_t obj = intl_new_object(js, js->builtins.intl_numberformat_proto, new_target, BRAND_INTL_NUMBERFORMAT);
   if (is_err(obj)) return obj;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, obj);
   ant_value_t result = nf_init(js, obj, nargs > 0 ? args[0] : Ant_Value_Undefined, nargs > 1 ? args[1] : Ant_Value_Undefined, NULL);
   if (!is_err(result)) result = intl_chain(js, call_this, obj, call_new_target, js->builtins.intl_numberformat_proto);
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
@@ -637,7 +630,7 @@ static ant_value_t nf_range(ant_t *js, ant_value_t self, ant_args_t, bool parts,
 
   ant_value_t start = nf_text(js, args[0]);
   if (is_err(start)) return start;
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, start);
   ant_value_t end = nf_text(js, args[1]);
   GC_ROOT_PIN(js, end);
@@ -651,7 +644,6 @@ static ant_value_t nf_range(ant_t *js, ant_value_t self, ant_args_t, bool parts,
     if (!out) result = js_mkerr(js, "number formatting failed");
     else result = parts ? intl_out_parts(js, out, true, Ant_Value_Undefined) : intl_out_take(js, out);
   }
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
@@ -669,7 +661,7 @@ static ant_value_t numberformat_resolved_options(ant_params_t) {
 
   intl_number_t n;
   nf_load(js, state, &n);
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t obj = Ant_Object_Create(js);
   GC_ROOT_PIN(js, obj);
   js_set(js, obj, "locale", js_get(js, state, "locale"));
@@ -690,7 +682,6 @@ static ant_value_t numberformat_resolved_options(ant_params_t) {
   if (n.notation == NOTATION_COMPACT) js_set(js, obj, "compactDisplay", intl_str(js, nf_compact_displays[n.compact_long]));
   js_set(js, obj, "signDisplay", intl_str(js, nf_sign_displays[n.sign_display]));
   nf_resolved_rounding(js, obj, &n);
-  GC_ROOT_RESTORE(js, mark);
   return obj;
 }
 
@@ -737,7 +728,7 @@ ant_value_t Ant_Intl_NumberToLocaleString(ant_t *js, ant_value_t value, ant_valu
     if (len) return js_mkstr(js, buf, len);
   }
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, once.data);
   GC_ROOT_PIN(js, once.unit);
   ant_value_t text = nf_text(js, value);
@@ -750,7 +741,6 @@ ant_value_t Ant_Intl_NumberToLocaleString(ant_t *js, ant_value_t value, ant_valu
     ant_intl_out_t *out = ant_intl_number_format(locale, locale_len, nf_pack(&once.n), once.currency, unit, unit_len, number, text_len);
     result = out ? intl_out_take(js, out) : js_mkerr(js, "number formatting failed");
   }
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
@@ -770,7 +760,7 @@ static ant_value_t pluralrules_constructor(ant_params_t) {
   ant_value_t obj = intl_new_object(js, js->builtins.intl_pluralrules_proto, call_new_target, BRAND_INTL_PLURALRULES);
   if (is_err(obj)) return obj;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, obj);
   intl_resolved_t resolved;
   ant_value_t status = intl_resolve(js, nargs > 0 ? args[0] : Ant_Value_Undefined, &resolved);
@@ -785,10 +775,7 @@ static ant_value_t pluralrules_constructor(ant_params_t) {
   if (!is_err(status)) status = intl_option_enum(js, options, "notation", nf_notations, 4, 0, &n.notation);
   if (!is_err(status)) status = intl_option_enum(js, options, "compactDisplay", nf_compact_displays, 2, 0, &n.compact_long);
   if (!is_err(status)) status = intl_read_digit_options(js, options, 0, 3, n.notation == NOTATION_COMPACT, &n);
-  if (is_err(status)) {
-    GC_ROOT_RESTORE(js, mark);
-    return status;
-  }
+  if (is_err(status)) return status;
 
   if (n.notation != NOTATION_COMPACT) n.compact_long = 0;
   n.grouping = GROUPING_AUTO;
@@ -796,7 +783,6 @@ static ant_value_t pluralrules_constructor(ant_params_t) {
   js_set(js, state, "locale", resolved.locale);
   intl_state_set_int(js, state, "type", type);
   nf_store(js, state, &n);
-  GC_ROOT_RESTORE(js, mark);
   return obj;
 }
 
@@ -837,7 +823,7 @@ static ant_value_t pluralrules_select_range(ant_params_t) {
 
   ant_value_t start = pr_number_text(js, args[0]);
   if (is_err(start)) return start;
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, start);
   ant_value_t end = pr_number_text(js, args[1]);
   GC_ROOT_PIN(js, end);
@@ -857,7 +843,6 @@ static ant_value_t pluralrules_select_range(ant_params_t) {
     );
     result = intl_str(js, pr_categories[category < 6 ? category : 5]);
   }
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
@@ -869,7 +854,7 @@ static ant_value_t pluralrules_resolved_options(ant_params_t) {
   nf_load(js, state, &n);
   int type = intl_state_int(js, state, "type");
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t obj = Ant_Object_Create(js);
   GC_ROOT_PIN(js, obj);
   ant_value_t locale = js_get(js, state, "locale");
@@ -888,7 +873,6 @@ static ant_value_t pluralrules_resolved_options(ant_params_t) {
     if (mask & (1 << i)) js_arr_push(js, categories, intl_str(js, pr_categories[i]));
   js_set(js, obj, "pluralCategories", categories);
   nf_resolved_rounding(js, obj, &n);
-  GC_ROOT_RESTORE(js, mark);
   return obj;
 }
 

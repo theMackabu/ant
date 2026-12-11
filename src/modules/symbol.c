@@ -238,11 +238,10 @@ const inline char *js_sym_desc(ant_value_t sym) {
 ant_value_t js_symbol_description_value(ant_t *js, ant_value_t symbol) {
   ant_symbol_heap_t *ptr = sym_ptr(symbol);
   if (!ptr || !(ptr->flags & SYM_FLAG_HAS_DESC)) return Ant_Value_Undefined;
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, symbol);
   ant_value_t result = mkstr_with_ascii(
     js, ptr->desc, ptr->desc_len, (ptr->flags & SYM_FLAG_DESC_ASCII) != 0);
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 

@@ -290,7 +290,7 @@ ant_value_t ant_message_event_create(ant_t *js, const char *type, ant_value_t da
 }
 
 static void port_dispatch(ant_t *js, ant_value_t target, const char *type, ant_value_t data, ant_value_t ports) {
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, data);
   GC_ROOT_PIN(js, ports);
   
@@ -300,7 +300,6 @@ static void port_dispatch(ant_t *js, ant_value_t target, const char *type, ant_v
     Ant_EventTarget_Dispatch(js, target, event);
   }
   
-  GC_ROOT_RESTORE(js, mark);
 }
 
 static void binding_dispatch(ant_port_binding_t *binding, const char *type, ant_value_t data, ant_value_t ports) {
@@ -308,7 +307,7 @@ static void binding_dispatch(ant_port_binding_t *binding, const char *type, ant_
   port_dispatch(js, binding->target, type, data, ports);
   if (!binding->mirror_global || Ant_Exception_Pending(js)) return;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, data);
   GC_ROOT_PIN(js, ports);
   ant_value_t event = ant_message_event_create(js, type, data, ports);
@@ -316,16 +315,14 @@ static void binding_dispatch(ant_port_binding_t *binding, const char *type, ant_
     GC_ROOT_PIN(js, event);
     js_dispatch_global_event(js, event);
   }
-  GC_ROOT_RESTORE(js, mark);
 }
 
 static void port_dispatch_close(ant_t *js, ant_value_t target) {
   ant_value_t event = Ant_EventTarget_CreateEvent(js, target, js->builtins.event_proto, ANT_EVENT_BASE, "close");
   if (is_err(event)) return;
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, event);
   Ant_EventTarget_Dispatch(js, target, event);
-  GC_ROOT_RESTORE(js, mark);
 }
 
 static void binding_deliver(ant_port_binding_t *binding, ant_port_message_t *msg) {
@@ -532,11 +529,10 @@ ant_value_t ant_message_port_receive(ant_t *js, ant_value_t port) {
   message_free(msg);
   if (is_err(value)) return value;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, value);
   ant_value_t out = Ant_Object_Create(js);
   if (!is_err(out)) js_set(js, out, "message", value);
-  GC_ROOT_RESTORE(js, mark);
   return out;
 }
 
@@ -701,24 +697,19 @@ static ant_value_t js_message_channel_ctor(ant_params_t) {
   ant_port_end_t *a = NULL, *b = NULL;
   if (!ant_port_end_pair(&a, &b)) return Ant_Error_CreateOutOfMemory(js);
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t port1 = ant_message_port_adopt(js, a);
   if (is_err(port1)) {
     ant_port_end_release(b);
-    GC_ROOT_RESTORE(js, mark);
     return port1;
   }
   GC_ROOT_PIN(js, port1);
   ant_value_t port2 = ant_message_port_adopt(js, b);
-  if (is_err(port2)) {
-    GC_ROOT_RESTORE(js, mark);
-    return port2;
-  }
+  if (is_err(port2)) return port2;
   GC_ROOT_PIN(js, port2);
 
   js_set(js, call_this, "port1", port1);
   js_set(js, call_this, "port2", port2);
-  GC_ROOT_RESTORE(js, mark);
   return call_this;
 }
 

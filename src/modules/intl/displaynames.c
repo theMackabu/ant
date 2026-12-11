@@ -50,7 +50,7 @@ static ant_value_t displaynames_constructor(ant_params_t) {
   ant_value_t obj = intl_new_object(js, js->builtins.intl_displaynames_proto, call_new_target, BRAND_INTL_DISPLAYNAMES);
   if (is_err(obj)) return obj;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, obj);
   intl_resolved_t resolved;
   ant_value_t status = intl_resolve(js, nargs > 0 ? args[0] : Ant_Value_Undefined, &resolved);
@@ -65,10 +65,7 @@ static ant_value_t displaynames_constructor(ant_params_t) {
   if (!is_err(status) && type == INTL_OPTION_UNSET) status = js_mkerr_typed(js, JS_ERR_TYPE, "Required option \"type\" must be provided");
   if (!is_err(status)) status = intl_option_enum(js, options, "fallback", dn_fallbacks, 2, 0, &fallback);
   if (!is_err(status)) status = intl_option_enum(js, options, "languageDisplay", dn_language_displays, 2, 0, &display);
-  if (is_err(status)) {
-    GC_ROOT_RESTORE(js, mark);
-    return status;
-  }
+  if (is_err(status)) return status;
 
   ant_value_t state = intl_state(obj, BRAND_INTL_DISPLAYNAMES);
   js_set(js, state, "locale", resolved.locale);
@@ -76,7 +73,6 @@ static ant_value_t displaynames_constructor(ant_params_t) {
   intl_state_set_int(js, state, "type", type);
   intl_state_set_int(js, state, "fallback", fallback);
   intl_state_set_int(js, state, "display", display);
-  GC_ROOT_RESTORE(js, mark);
   return obj;
 }
 

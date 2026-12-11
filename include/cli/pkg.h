@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdio.h>
 #include "types.h"
 
 typedef struct {
@@ -19,6 +20,7 @@ bool pkg_script_argv(
 );
 
 int pkg_run(ant_t *js);
+void pkg_print_scripts(FILE *out);
 void pkg_argv_free(pkg_argv_t *pkg);
 
 bool pkg_parse_global_flag(const char *arg);

@@ -28,14 +28,11 @@ ant_value_t setup_func_prototype(ant_t *js, ant_value_t func) {
 }
 
 ant_value_t js_make_data_cfunc(ant_t *js, ant_value_t data, ant_cfunc_t fn) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, data);
 
   ant_value_t obj = mkobj(js, 0);
-  if (is_err(obj)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return obj;
-  }
+  if (is_err(obj)) return obj;
 
   GC_ROOT_PIN(js, obj);
   obj_extra_reserve(js_obj_ptr(obj), 3);
@@ -43,7 +40,6 @@ ant_value_t js_make_data_cfunc(ant_t *js, ant_value_t data, ant_cfunc_t fn) {
   js_set_slot(obj, SLOT_CFUNC, js_mkfun_dyn(fn));
 
   ant_value_t func = js_obj_to_func(js, obj);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return func;
 }

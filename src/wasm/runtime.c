@@ -94,13 +94,12 @@ static ant_value_t wasm_make_error(ant_t *js, ant_value_t proto, const char *mes
   ant_value_t err = Ant_Object_CreateBare(js);
   if (is_err(err)) return err;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, err);
   js_set_proto_init(err, proto);
   defhidden(js, err, "message", 7, js_mkstr(js, message ? message : "", message ? strlen(message) : 0));
   js_set_slot(err, SLOT_ERROR_BRAND, Ant_Value_True);
   js_capture_stack(js, err);
-  GC_ROOT_RESTORE(js, root_mark);
 
   return err;
 }

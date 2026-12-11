@@ -1,5 +1,5 @@
 diff --git a/src/connector.c b/src/connector.c
-index effe601..b41faf2 100644
+index bb836cc..814ddea 100644
 --- a/src/connector.c
 +++ b/src/connector.c
 @@ -53,6 +53,7 @@
@@ -28,7 +28,7 @@ index effe601..b41faf2 100644
  };
  
  static tlsuv_connector_req direct_connect(uv_loop_t *loop, const tlsuv_connector_t *self,
-@@ -198,24 +206,39 @@ static int err_to_uv(int err) {
+@@ -200,24 +208,39 @@ static int err_to_uv(int err) {
  #endif
  }
  
@@ -77,7 +77,7 @@ index effe601..b41faf2 100644
      }
  }
  
-@@ -234,6 +257,68 @@ static void close_poll_handle(struct conn_req_s *cr, uv_handle_t *poll) {
+@@ -236,6 +259,68 @@ static void close_poll_handle(struct conn_req_s *cr, uv_handle_t *poll) {
      }
  }
  
@@ -146,7 +146,7 @@ index effe601..b41faf2 100644
  static void on_connect_poll(uv_poll_t *p, int status, int events) {
      struct conn_req_s *cr = p->data;
      uv_os_sock_t sock = INVALID_SOCKET;
-@@ -243,6 +328,7 @@ static void on_connect_poll(uv_poll_t *p, int status, int events) {
+@@ -245,6 +330,7 @@ static void on_connect_poll(uv_poll_t *p, int status, int events) {
      if (sock == INVALID_SOCKET) {
          CR_LOG(ERR, "poll file no error: %d/%s", rc, uv_strerror(rc));
          cr->error = UV_EINVAL;
@@ -154,7 +154,7 @@ index effe601..b41faf2 100644
          return;
      }
      CR_LOG(TRACE, "poll fd[%ld] status=%d events=%d", (long)sock, status, events);
-@@ -259,6 +345,7 @@ static void on_connect_poll(uv_poll_t *p, int status, int events) {
+@@ -261,6 +347,7 @@ static void on_connect_poll(uv_poll_t *p, int status, int events) {
          CR_LOG(TRACE, "closing fd[%ld]: poll error %s", (long)sock, uv_strerror(status));
          cr->error = status;
          closesocket(sock);
@@ -162,7 +162,7 @@ index effe601..b41faf2 100644
          return;
      }
  
-@@ -270,6 +357,8 @@ static void on_connect_poll(uv_poll_t *p, int status, int events) {
+@@ -272,6 +359,8 @@ static void on_connect_poll(uv_poll_t *p, int status, int events) {
      }
  
      CR_LOG(TRACE, "connected fd[%ld]", (long)sock);
@@ -171,7 +171,7 @@ index effe601..b41faf2 100644
      cr->cb(sock, 0, cr->ctx);
      cr->cb = NULL;
  
-@@ -293,79 +382,48 @@ static void on_resolve(uv_getaddrinfo_t *r, int status, struct addrinfo *addrlis
+@@ -295,79 +384,48 @@ static void on_resolve(uv_getaddrinfo_t *r, int status, struct addrinfo *addrlis
      if (status != 0) {
          CR_LOG(TRACE, "closing request: failed to resolve: %s", uv_strerror(status));
          uv_freeaddrinfo(addrlist);
@@ -282,7 +282,7 @@ index effe601..b41faf2 100644
      }
  }
  
-@@ -380,6 +438,8 @@ tlsuv_connector_req direct_connect(uv_loop_t *loop, const tlsuv_connector_t *sel
+@@ -382,6 +440,8 @@ tlsuv_connector_req direct_connect(uv_loop_t *loop, const tlsuv_connector_t *sel
      if (source_addr != NULL) {
          memcpy(&cr->source_addr, source_addr, sockaddr_len(source_addr));
      }
@@ -291,7 +291,7 @@ index effe601..b41faf2 100644
  
      struct addrinfo hints = {
              .ai_socktype = SOCK_STREAM,
-@@ -398,6 +458,8 @@ void direct_cancel(tlsuv_connector_req req) {
+@@ -400,6 +460,8 @@ void direct_cancel(tlsuv_connector_req req) {
      // try to cancel resolve/connect request before it started
      uv_cancel((uv_req_t *) &cr->resolve);
      cr->error = UV_ECANCELED;

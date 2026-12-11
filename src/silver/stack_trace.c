@@ -586,7 +586,7 @@ ant_value_t js_error_record_capture(ant_t *js, ant_value_t call_func, const js_e
   rec->line = site.line;
   rec->col = site.col;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t rendered = Ant_Value_Undefined, file_str = Ant_Value_Undefined;
   GC_ROOT_PIN(js, rendered);
   GC_ROOT_PIN(js, file_str);
@@ -612,7 +612,6 @@ ant_value_t js_error_record_capture(ant_t *js, ant_value_t call_func, const js_e
     record = Ant_Value_Undefined;
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return record;
 }
 
@@ -745,7 +744,7 @@ ant_value_t js_error_record_throw_text(ant_t *js, ant_value_t value, ant_value_t
   
   if (!rec || !errbuf_init(&eb, 4096)) return Ant_Value_Undefined;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, value);
   GC_ROOT_PIN(js, record);
 
@@ -760,7 +759,6 @@ ant_value_t js_error_record_throw_text(ant_t *js, ant_value_t value, ant_value_t
   error_render_end(&r);
 
   ant_value_t text = errbuf_take_string(js, &eb, n);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return text;
 }
@@ -771,7 +769,7 @@ ant_value_t js_error_record_stack_text(ant_t *js, ant_value_t header, ant_value_
   
   if (!rec || !errbuf_init(&eb, 1024)) return Ant_Value_Undefined;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, header);
   GC_ROOT_PIN(js, record);
 
@@ -785,7 +783,6 @@ ant_value_t js_error_record_stack_text(ant_t *js, ant_value_t header, ant_value_
   error_render_end(&r);
 
   ant_value_t stack = errbuf_take_string(js, &eb, n);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return stack;
 }
@@ -865,7 +862,7 @@ static ant_value_t callsite_proto(ant_t *js) {
 }
 
 ant_value_t js_build_callsite_array(ant_t *js, ant_value_t call_func, ant_value_t above) {
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t proto = callsite_proto(js);
   ant_value_t arr = Ant_Array_Create(js);
   GC_ROOT_PIN(js, arr);
@@ -894,7 +891,6 @@ ant_value_t js_build_callsite_array(ant_t *js, ant_value_t call_func, ant_value_
   }
   
   if (frames != local) free(frames);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return arr;
 }

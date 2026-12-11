@@ -247,7 +247,7 @@ bool ant_inspector_start(ant_t *js, const ant_inspector_options_t *options) {
   g_inspector.port = options->port > 0 ? options->port : 9229;
   
   snprintf(g_inspector.host, sizeof(g_inspector.host), "%s", options->host[0] ? options->host : "127.0.0.1");
-  if (crypto_random_uuid(g_inspector.uuid) < 0) return false;
+  if (Ant_Crypto_RandomUUID(g_inspector.uuid) < 0) return false;
 
   static const ant_listener_callbacks_t callbacks = {
     .on_accept = inspector_on_accept,

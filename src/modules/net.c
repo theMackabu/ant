@@ -1012,12 +1012,11 @@ static ant_value_t js_net_socket_write(ant_params_t) {
   bool ok = ant_conn_write_queue_size(socket->conn) < NET_SOCKET_HIGH_WATER_MARK;
   if (!ok) socket->need_drain = true;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, parsed.callback);
   net_socket_sync_state(socket);
   
   if (is_callable(parsed.callback)) sv_call_value(js, parsed.callback, Ant_Value_Undefined, NULL, 0);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return Ant_Value_FromBool(ok);
 }
@@ -1030,17 +1029,16 @@ static ant_value_t js_net_socket_end(ant_params_t) {
   if (!socket->conn) return call_this;
   if (!net_parse_write_args(js, args, nargs, &parsed)) return parsed.error;
   
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, parsed.callback);
   
   if (parsed.len > 0) {
     ant_value_t write_result = js_net_socket_write(js, args, nargs, Ant_Value_Undefined, call_this, call_func);
-    if (is_err(write_result)) { GC_ROOT_RESTORE(js, root_mark); return write_result; }
+    if (is_err(write_result)) return write_result;
   }
   
   ant_conn_shutdown_write(socket->conn);
   if (is_callable(parsed.callback)) sv_call_value(js, parsed.callback, Ant_Value_Undefined, NULL, 0);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return call_this;
 }

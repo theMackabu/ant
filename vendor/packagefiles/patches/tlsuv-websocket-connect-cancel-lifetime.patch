@@ -1,20 +1,21 @@
 diff --git a/src/websocket.c b/src/websocket.c
-index ea9ecd8..f8e219e 100644
+index 3335665..5f61c0d 100644
 --- a/src/websocket.c
 +++ b/src/websocket.c
-@@ -25,6 +25,10 @@
- #include <string.h>
- #include <tlsuv/http.h>
+@@ -27,6 +27,11 @@
  
+ #include "util.h"
+ #include "tlsuv/tlsuv.h"
++
 +#ifndef _WIN32
 +#include <unistd.h>
 +#endif
 +
- #include "util.h"
- #include "tlsuv/tlsuv.h"
  static const char *DEFAULT_PATH = "/";
-@@ -156,12 +160,29 @@ static int tls_write_shim(uv_write_t *r, tlsuv_stream_t *s, uv_buf_t *b, int c,
-     return tlsuv_stream_write(r, s, b, cb);
+ 
+ #define WS_FIN 0x80U
+@@ -173,12 +178,29 @@ static void tcp_close_shim(void *s, uv_close_cb cb) {
+     uv_close(s, cb);
  }
  
 +static void on_ws_close(tlsuv_websocket_t *ws);
@@ -43,7 +44,7 @@ index ea9ecd8..f8e219e 100644
      if (status < 0) {
          UM_LOG(ERR, "connection failed: %s", uv_strerror(status));
          ws->conn_req = NULL;
-@@ -543,7 +564,9 @@ static void on_ws_close(tlsuv_websocket_t *ws) {
+@@ -598,7 +620,9 @@ static void on_ws_close(tlsuv_websocket_t *ws) {
      }
  
      if (ws->close_cb) {
@@ -54,15 +55,15 @@ index ea9ecd8..f8e219e 100644
      }
  }
  
-@@ -567,10 +590,7 @@ int tlsuv_websocket_close(tlsuv_websocket_t *ws, uv_close_cb cb) {
+@@ -622,9 +646,8 @@ int tlsuv_websocket_close(tlsuv_websocket_t *ws, uv_close_cb cb) {
      if (ws->connect_req) {
          UM_LOG(TRACE, "closing ws connect req");
          const tlsuv_connector_t *c = ws->connector ? ws->connector : tlsuv_global_connector();
 -        tlsuv_connector_req cr = ws->connect_req;
 -        ws->connect_req = NULL;
 -        c->cancel(cr);
--        on_ws_close(ws);
 +        c->cancel(ws->connect_req);
-         return 0;
++        return 0;
      }
  
+     if (ws->src != NULL) {

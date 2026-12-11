@@ -1,4 +1,5 @@
 #include <compat.h> // IWYU pragma: keep
+#include <stddefer.h>
 #include <stdlib.h>
 #include <limits.h>
 #include <math.h>
@@ -744,7 +745,7 @@ static ant_value_t array_join_body(ant_params_t) {
   ant_value_t arr = array_method_receiver(js, call_this, "join");
   if (is_err(arr)) return arr;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, arr);
 
   const char *sep = ",";
@@ -757,28 +758,20 @@ static ant_value_t array_join_body(ant_params_t) {
   
   ant_offset_t len = 0;
   ant_value_t len_result = proxy_aware_length(js, arr, &len);
-  if (is_err(len_result)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return len_result;
-  }
+  if (is_err(len_result)) return len_result;
 
   if (vtype(sep_arg) != kTypeUndefined) {
     sep_value = coerce_to_str_hint(js, sep_arg, 1);
-    if (is_err(sep_value)) {
-      GC_ROOT_RESTORE(js, root_mark);
-      return sep_value;
-    }
+    if (is_err(sep_value)) return sep_value;
     ant_offset_t sep_off = vstr(js, sep_value, &sep_len);
     sep = (const char *)(uintptr_t)sep_off;
   }
   
   if (len == 0) {
     ant_value_t empty = js_mkstr(js, "", 0);
-    GC_ROOT_RESTORE(js, root_mark);
     return empty;
   }
   if (__builtin_expect(len > (ant_offset_t)ANT_STRING_MAX_LENGTH && (len > UINT32_MAX || sep_len > 0), 0)) {
-    GC_ROOT_RESTORE(js, root_mark);
     return array_join_too_long(js, len);
   }
 
@@ -819,10 +812,7 @@ static ant_value_t array_join_body(ant_params_t) {
   if (fast_primitives) {
     ant_value_t result = js_mkstr(js, NULL, fast_total);
     GC_ROOT_PIN(js, result);
-    if (is_err(result)) {
-      GC_ROOT_RESTORE(js, root_mark);
-      return result;
-    }
+    if (is_err(result)) return result;
 
     ant_flat_string_t *flat = (ant_flat_string_t *)vptr(result);
     fast_arr = array_obj_ptr(arr);
@@ -865,7 +855,6 @@ static ant_value_t array_join_body(ant_params_t) {
     
     flat->bytes[pos] = '\0';
     str_flat_finish(flat, str_detect_ascii_bytes(flat->bytes, pos));
-    GC_ROOT_RESTORE(js, root_mark);
     
     return result;
   }
@@ -884,7 +873,6 @@ static ant_value_t array_join_body(ant_params_t) {
     if (i > 0 && !string_builder_append(&sb, sep, (size_t)sep_len)) {
       string_builder_dispose(&sb);
       ant_value_t err = js_mkerr(js, "oom");
-      GC_ROOT_RESTORE(js, root_mark);
       return err;
     }
 
@@ -893,7 +881,6 @@ static ant_value_t array_join_body(ant_params_t) {
     
     if (is_err(elem)) {
       string_builder_dispose(&sb);
-      GC_ROOT_RESTORE(js, root_mark);
       return elem;
     }
     
@@ -924,7 +911,6 @@ static ant_value_t array_join_body(ant_params_t) {
         elem_str = coerce_to_str_hint(js, elem, 1);
         if (is_err(elem_str)) {
           string_builder_dispose(&sb);
-          GC_ROOT_RESTORE(js, root_mark);
           return elem_str;
         }
         ant_offset_t str_len = 0;
@@ -938,13 +924,11 @@ static ant_value_t array_join_body(ant_params_t) {
     if (!string_builder_append(&sb, elem_ptr, elem_len)) {
       string_builder_dispose(&sb);
       ant_value_t err = js_mkerr(js, "oom");
-      GC_ROOT_RESTORE(js, root_mark);
       return err;
     }
   }
   
   ant_value_t ret = string_builder_finalize(js, &sb);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return ret;
 }
@@ -1697,7 +1681,7 @@ static bool array_index_set_add(array_index_set_t *set, ant_offset_t index) {
 }
 
 static ant_value_t array_concat_present_indices(ant_t *js, ant_value_t source, ant_value_t result, ant_offset_t from, ant_offset_t limit, array_index_set_t *set) {
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t status = Ant_Value_Undefined, keys = Ant_Value_Undefined;
   GC_ROOT_PIN(js, keys);
   *set = (array_index_set_t){ .ordinary = true };
@@ -1718,7 +1702,6 @@ static ant_value_t array_concat_present_indices(ant_t *js, ant_value_t source, a
   }
 
   if (set->count) qsort(set->items, set->count, sizeof(*set->items), array_index_order);
-  GC_ROOT_RESTORE(js, mark);
   return status;
 }
 
@@ -2358,8 +2341,10 @@ static inline bool array_sort_writes_dense(ant_value_t arr, ant_offset_t len) {
     ptr->u.array.len == len && ptr->u.array.cap >= len && ptr->flags.extensible && !ptr->flags.sealed;
 }
 
-static __attribute__((noinline)) ant_value_t array_sort_write_generic(
-  ant_t *js, ant_value_t arr, const ant_value_t *vals, ant_offset_t count, ant_offset_t filled, ant_offset_t len
+__attribute__((noinline)) 
+static ant_value_t array_sort_write_generic(
+  ant_t *js, ant_value_t arr, const ant_value_t *vals, 
+  ant_offset_t count, ant_offset_t filled, ant_offset_t len
 ) {
   for (ant_offset_t i = 0; i < len; i++) {
     ant_value_t step = i < filled
@@ -2372,22 +2357,20 @@ static __attribute__((noinline)) ant_value_t array_sort_write_generic(
 
 static ant_value_t builtin_array_sort(ant_params_t) {
   ant_value_t arr = call_this;
-  ant_value_t compareFn = Ant_Value_Undefined;
   
-  ant_value_t result = arr;
+  ant_value_t compareFn = Ant_Value_Undefined;
   ant_value_t *vals = NULL, *keys = NULL, *temp_vals = NULL, *temp_keys = NULL;
   
   uint64_t *int_keys = NULL, *temp_int_keys = NULL;
   uint64_t inline_int_keys[SORT_INLINE_KEYS * 2];
+  
   ant_value_t inline_vals[SORT_INLINE_KEYS * 2];
   ant_offset_t count = 0, undef_count = 0, len = 0;
-  
   gc_temp_root_scope_t temp_scope = {0};
-  bool temp_scope_active = false;
   
   arr = array_method_receiver(js, arr, "sort");
   if (is_err(arr)) return arr;
-  result = arr;
+  
   ant_offset_t string_len;
   if (array_string_wrapper_length(js, arr, &string_len) && string_len > 1) return array_string_wrapper_write_error(js, "0");
   
@@ -2398,23 +2381,35 @@ static ant_value_t builtin_array_sort(ant_params_t) {
   }
 
   gc_temp_root_scope_begin(js, &temp_scope);
-  temp_scope_active = true;
-  
-  if (!gc_temp_root_handle_valid(gc_temp_root_add(&temp_scope, arr))) goto oom;
-  if (!gc_temp_root_handle_valid(gc_temp_root_add(&temp_scope, compareFn))) goto oom;
-  
-  ant_value_t len_result = array_like_length_checked(js, arr, &len);
-  if (is_err(len_result)) { result = len_result; goto done; }
-  if (len < 2) goto done;
-  
-  ant_object_t *target = is_proxy(arr) ? NULL : js_obj_ptr(js_as_obj(arr));
-  if (target && target->flags.frozen && !Ant_Array_TryUnshare(js, target) && len > 1) { 
-    result = Ant_Error_CreateReadOnlyProperty(js, arr, Ant_Value_FromNumber(0)); 
-    goto done; 
+  defer {
+    gc_temp_root_scope_end(&temp_scope);
+    
+    if (int_keys != inline_int_keys) {
+      free(temp_int_keys);
+      free(int_keys);
+    }
+    
+    free(temp_keys);
+    free(keys);
+    if (vals != inline_vals) {
+      free(temp_vals);
+      free(vals);
+    }
   }
   
+  if (!gc_temp_root_handle_valid(gc_temp_root_add(&temp_scope, arr))) return Ant_Error_CreateOutOfMemory(js);
+  if (!gc_temp_root_handle_valid(gc_temp_root_add(&temp_scope, compareFn))) return Ant_Error_CreateOutOfMemory(js);
+  
+  ant_value_t len_result = array_like_length_checked(js, arr, &len);
+  if (is_err(len_result)) return len_result;
+  if (len < 2) return arr;
+  
+  ant_object_t *target = is_proxy(arr) ? NULL : js_obj_ptr(js_as_obj(arr));
+  if (target && target->flags.frozen && !Ant_Array_TryUnshare(js, target) && len > 1)
+    return Ant_Error_CreateReadOnlyProperty(js, arr, Ant_Value_FromNumber(0));
+  
   vals = len <= SORT_INLINE_KEYS ? inline_vals : malloc(len * sizeof(ant_value_t));
-  if (!vals) goto oom;
+  if (!vals) return Ant_Error_CreateOutOfMemory(js);
   
   ant_object_t *dense = array_dense_source(js, arr);
   bool packed = dense && len <= dense->u.array.len && len <= dense->u.array.cap;
@@ -2427,27 +2422,28 @@ static ant_value_t builtin_array_sort(ant_params_t) {
     }
   } else for (ant_offset_t i = 0; i < len; i++) {
     ant_value_t has = array_method_has_index(js, arr, i);
-    if (is_err(has)) { result = has; goto done; }
+    if (is_err(has)) return has;
     if (has != Ant_Value_True) continue;
     
     ant_value_t v = array_method_get_index(js, arr, i);
     
-    if (is_err(v)) { result = v; goto done; }
+    if (is_err(v)) return v;
     if (vtype(v) == kTypeUndefined) undef_count++;
     else vals[count++] = v;
-    if (!gc_temp_root_push(&temp_scope, v)) goto oom;
+    if (!gc_temp_root_push(&temp_scope, v)) return Ant_Error_CreateOutOfMemory(js);
   }
   
   if (count <= 1) goto writeback;
   for (ant_offset_t i = 0; packed && i < count; i++)
-    if (!gc_temp_root_handle_valid(gc_temp_root_add(&temp_scope, vals[i]))) goto oom;
+    if (!gc_temp_root_handle_valid(gc_temp_root_add(&temp_scope, vals[i]))) return Ant_Error_CreateOutOfMemory(js);
   
   bool use_cmp = vtype(compareFn) != kTypeUndefined;
   bool use_ints = !use_cmp;
   
+  int32_t int_probe;
   for (ant_offset_t i = 0; use_ints && i < count; i++) use_ints = 
     vtype(vals[i]) == kTypeNumber && 
-    Ant_Value_AsNumberUnchecked(vals[i]) == (double)(int32_t)Ant_Value_AsNumberUnchecked(vals[i]);
+    ant_number_as_int32(Ant_Value_AsNumberUnchecked(vals[i]), &int_probe);
   
   bool use_keys = !use_cmp && !use_ints;
   sv_callback_t cb = sv_callback_prepare(js, compareFn, Ant_Value_Undefined);
@@ -2455,29 +2451,26 @@ static ant_value_t builtin_array_sort(ant_params_t) {
   if (use_ints) {
     int_keys = count <= SORT_INLINE_KEYS ? inline_int_keys : malloc(count * sizeof(*int_keys));
     temp_int_keys = count <= SORT_INLINE_KEYS ? inline_int_keys + SORT_INLINE_KEYS : malloc(count * sizeof(*temp_int_keys));
-    if (!int_keys || !temp_int_keys) goto oom;
+    if (!int_keys || !temp_int_keys) return Ant_Error_CreateOutOfMemory(js);
     for (ant_offset_t i = 0; i < count; i++) int_keys[i] = sort_int_string_key((int32_t)Ant_Value_AsNumberUnchecked(vals[i]));
   }
 
   if (use_keys) {
     keys = malloc(count * sizeof(ant_value_t));
-    if (!keys) goto oom;
+    if (!keys) return Ant_Error_CreateOutOfMemory(js);
     
     for (ant_offset_t i = 0; i < count; i++) {
       ant_value_t key = js_tostring_val(js, vals[i]);
-      if (is_err(key)) {
-        result = key;
-        goto done;
-      }
+      if (is_err(key)) return key;
       
       keys[i] = key;
-      if (!gc_temp_root_push(&temp_scope, key)) goto oom;
+      if (!gc_temp_root_push(&temp_scope, key)) return Ant_Error_CreateOutOfMemory(js);
     }
   }
   
   temp_vals = vals == inline_vals ? inline_vals + SORT_INLINE_KEYS : malloc(count * sizeof(ant_value_t));
   if (use_keys) temp_keys = malloc(count * sizeof(ant_value_t));
-  if (!temp_vals || (use_keys && !temp_keys)) goto oom;
+  if (!temp_vals || (use_keys && !temp_keys)) return Ant_Error_CreateOutOfMemory(js);
   
   for (ant_offset_t width = 1; width < count; width *= 2) {
     for (ant_offset_t left = 0; left < count; left += width * 2) {
@@ -2496,7 +2489,7 @@ static ant_value_t builtin_array_sort(ant_params_t) {
           if (vtype(order) != kTypeNumber && !is_err(order)) order = js_to_numeric(js, order);
           if (!is_err(order) && vtype(order) == kTypeBigInt)
             order = js_mkerr_typed(js, JS_ERR_TYPE, "Cannot convert a BigInt value to a number");
-          if (is_err(order)) { result = order; goto done; }
+          if (is_err(order)) return order;
           double d = Ant_Value_AsNumberUnchecked(order);
           cmp = (d > 0) - (d < 0);
         }
@@ -2538,29 +2531,10 @@ writeback:;
     for (ant_offset_t i = 0; i < len; i++)
       dense_set_owned(js, doff, i, i < count ? vals[i] : i < filled ? Ant_Value_Undefined : T_EMPTY);
     if (filled < len) array_mark_may_have_holes(arr);
-    result = arr;
-  } else result = array_sort_write_generic(js, arr, vals, count, filled, len);
-  goto done;
-  
-oom:
-  result = Ant_Error_CreateOutOfMemory(js);
-
-done:
-  if (temp_scope_active) gc_temp_root_scope_end(&temp_scope);
-  
-  if (int_keys != inline_int_keys) {
-    free(temp_int_keys);
-    free(int_keys);
+    return arr;
   }
   
-  free(temp_keys);
-  free(keys);
-  if (vals != inline_vals) {
-    free(temp_vals);
-    free(vals);
-  }
-  
-  return result;
+  return array_sort_write_generic(js, arr, vals, count, filled, len);
 }
 
 static __attribute__((noinline)) ant_value_t array_splice_large(
@@ -2742,14 +2716,13 @@ static ant_value_t builtin_array_toSorted(ant_params_t) {
 static __attribute__((noinline)) ant_value_t array_to_reversed_generic(ant_t *js, ant_value_t arr, ant_offset_t len) {
   ant_value_t result = Ant_Array_Create(js);
   if (is_err(result)) return result;
-  GC_ROOT_SAVE(roots, js);
+  GC_ROOT_SCOPE(roots, js);
   GC_ROOT_PIN(js, result);
   for (ant_offset_t k = 0; k < len; k++) {
     ant_value_t value = array_method_get_index(js, arr, len - 1 - k);
-    if (is_err(value)) { GC_ROOT_RESTORE(js, roots); return value; }
+    if (is_err(value)) return value;
     js_arr_push(js, result, value);
   }
-  GC_ROOT_RESTORE(js, roots);
   return result;
 }
 
@@ -2933,7 +2906,7 @@ static bool array_try_builtin_string_locale(
   *out = result;
   if (is_err(result)) return true;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, result);
   
   ant_flat_string_t *flat = ant_str_flat_ptr(result);
@@ -2954,7 +2927,6 @@ static bool array_try_builtin_string_locale(
   
   flat->bytes[pos] = '\0';
   str_flat_finish(flat, ascii_state);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return true;
 }
@@ -2963,7 +2935,7 @@ static ant_value_t array_to_locale_string_body(ant_params_t) {
   ant_value_t arr = array_method_receiver(js, call_this, "toLocaleString");
   if (is_err(arr)) return arr;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, arr);
   
   bool input_is_array = real_array_obj_ptr(arr) != NULL;
@@ -2971,27 +2943,19 @@ static ant_value_t array_to_locale_string_body(ant_params_t) {
   
   if (!input_is_array) {
     ant_value_t len_result = proxy_aware_length(js, arr, &len);
-    if (is_err(len_result)) {
-      GC_ROOT_RESTORE(js, root_mark);
-      return len_result;
-    }
+    if (is_err(len_result)) return len_result;
   }
   if (len == 0) {
     ant_value_t empty = js_mkstr(js, "", 0);
-    GC_ROOT_RESTORE(js, root_mark);
     return empty;
   }
-  if (__builtin_expect(len > (ant_offset_t)ANT_STRING_MAX_LENGTH, 0)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return array_join_too_long(js, len);
-  }
+  if (__builtin_expect(len > (ant_offset_t)ANT_STRING_MAX_LENGTH, 0)) return array_join_too_long(js, len);
   
   ant_value_t string_result;
   if (
     input_is_array &&
     array_try_builtin_string_locale(js, arr, len, &string_result)
   ) {
-    GC_ROOT_RESTORE(js, root_mark);
     return string_result;
   }
 
@@ -3036,7 +3000,6 @@ static ant_value_t array_to_locale_string_body(ant_params_t) {
         else if (!string_builder_append(&sb, ",", 1)) {
           string_builder_dispose(&sb);
           ant_value_t err = js_mkerr(js, "oom");
-          GC_ROOT_RESTORE(js, root_mark);
           return err;
         }
       }
@@ -3053,7 +3016,6 @@ static ant_value_t array_to_locale_string_body(ant_params_t) {
       if (localized_len == 0) {
         string_builder_dispose(&sb);
         ant_value_t err = js_mkerr(js, "number formatting failed");
-        GC_ROOT_RESTORE(js, root_mark);
         return err;
       }
 
@@ -3061,13 +3023,11 @@ static ant_value_t array_to_locale_string_body(ant_params_t) {
       else if (!string_builder_append(&sb, localized_buf, localized_len)) {
         string_builder_dispose(&sb);
         ant_value_t err = js_mkerr(js, "oom");
-        GC_ROOT_RESTORE(js, root_mark);
         return err;
       }
     }
 
     ant_value_t ret = string_builder_finalize(js, &sb);
-    GC_ROOT_RESTORE(js, root_mark);
     
     return ret;
   }
@@ -3076,7 +3036,6 @@ static ant_value_t array_to_locale_string_body(ant_params_t) {
     if (i > 0 && !string_builder_append(&sb, ",", 1)) {
       string_builder_dispose(&sb);
       ant_value_t err = js_mkerr(js, "oom");
-      GC_ROOT_RESTORE(js, root_mark);
       return err;
     }
 
@@ -3086,7 +3045,6 @@ static ant_value_t array_to_locale_string_body(ant_params_t) {
     if (is_err(elem)) {
       string_builder_dispose(&sb);
       GC_ROOT_RESTORE(js, elem_mark);
-      GC_ROOT_RESTORE(js, root_mark);
       return elem;
     }
     if (vtype(elem) == kTypeNull || vtype(elem) == kTypeUndefined) {
@@ -3099,7 +3057,6 @@ static ant_value_t array_to_locale_string_body(ant_params_t) {
     if (is_err(method)) {
       string_builder_dispose(&sb);
       GC_ROOT_RESTORE(js, elem_mark);
-      GC_ROOT_RESTORE(js, root_mark);
       return method;
     }
 
@@ -3111,7 +3068,6 @@ static ant_value_t array_to_locale_string_body(ant_params_t) {
         "toLocaleString is not a function"
       );
       GC_ROOT_RESTORE(js, elem_mark);
-      GC_ROOT_RESTORE(js, root_mark);
       return err;
     }
 
@@ -3127,7 +3083,6 @@ static ant_value_t array_to_locale_string_body(ant_params_t) {
         string_builder_dispose(&sb);
         ant_value_t err = js_mkerr(js, "oom");
         GC_ROOT_RESTORE(js, elem_mark);
-        GC_ROOT_RESTORE(js, root_mark);
         return err;
       }
       GC_ROOT_RESTORE(js, elem_mark);
@@ -3140,7 +3095,6 @@ static ant_value_t array_to_locale_string_body(ant_params_t) {
     if (is_err(localized)) {
       string_builder_dispose(&sb);
       GC_ROOT_RESTORE(js, elem_mark);
-      GC_ROOT_RESTORE(js, root_mark);
       return localized;
     }
 
@@ -3149,7 +3103,6 @@ static ant_value_t array_to_locale_string_body(ant_params_t) {
     if (is_err(localized_str)) {
       string_builder_dispose(&sb);
       GC_ROOT_RESTORE(js, elem_mark);
-      GC_ROOT_RESTORE(js, root_mark);
       return localized_str;
     }
 
@@ -3161,14 +3114,12 @@ static ant_value_t array_to_locale_string_body(ant_params_t) {
       string_builder_dispose(&sb);
       ant_value_t err = js_mkerr(js, "oom");
       GC_ROOT_RESTORE(js, elem_mark);
-      GC_ROOT_RESTORE(js, root_mark);
       return err;
     }
     GC_ROOT_RESTORE(js, elem_mark);
   }
   
   ant_value_t ret = string_builder_finalize(js, &sb);
-  GC_ROOT_RESTORE(js, root_mark);
   
   return ret;
 }
@@ -3439,14 +3390,11 @@ static ant_value_t from_async_await(
   ant_t *js, ant_value_t state, ant_value_t value,
   ant_value_t (*on_fulfilled)(ant_params_t), ant_value_t (*on_rejected)(ant_params_t)
 ) {
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, state);
   
   ant_value_t promise = js_promise_assimilate_awaitable(js, value);
-  if (is_err(promise)) {
-    GC_ROOT_RESTORE(js, mark);
-    return from_async_fail(js, state, promise);
-  }
+  if (is_err(promise)) return from_async_fail(js, state, promise);
   
   GC_ROOT_PIN(js, promise);
   ant_value_t fulfill = js_heavy_mkfun(js, on_fulfilled, state);
@@ -3454,14 +3402,13 @@ static ant_value_t from_async_await(
   ant_value_t reject = js_heavy_mkfun(js, on_rejected, state);
   Ant_Promise_Observe(js, promise, fulfill, reject);
   
-  GC_ROOT_RESTORE(js, mark);
   return Ant_Value_Undefined;
 }
 
 static ant_value_t from_async_close_and_reject(ant_t *js, ant_value_t state, ant_value_t reason) {
   if (from_async_kind(js, state) == FROM_ASYNC_ARRAY_LIKE) return from_async_reject(js, state, reason);
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, state);
   GC_ROOT_PIN(js, reason);
   arr_set(js, state, FROM_ASYNC_REASON, reason);
@@ -3478,7 +3425,6 @@ static ant_value_t from_async_close_and_reject(ant_t *js, ant_value_t state, ant
     ? from_async_await(js, state, closed, from_async_on_closed, from_async_on_closed)
     : from_async_reject(js, state, reason);
 
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
@@ -3622,7 +3568,7 @@ static ant_value_t from_async_start(
   ant_value_t lookup = is_object_type(items) ? items : builtin_Object(js, &items, 1, Ant_Value_Undefined, call_this, Ant_Value_Undefined);
   if (is_err(lookup)) return lookup;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, lookup);
 
   from_async_kind_t kind = FROM_ASYNC_ASYNC_ITERATOR;
@@ -3666,7 +3612,6 @@ static ant_value_t from_async_start(
     state = from_async_step(js, state);
   }
 
-  GC_ROOT_RESTORE(js, mark);
   return state;
 }
 
@@ -3674,7 +3619,7 @@ static ant_value_t builtin_Array_fromAsync(ant_params_t) {
   ant_value_t promise = js_mkpromise(js);
   if (is_err(promise)) return promise;
 
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, promise);
   
   ant_value_t started = from_async_start(
@@ -3683,7 +3628,6 @@ static ant_value_t builtin_Array_fromAsync(ant_params_t) {
   );
   
   if (is_err(started)) js_reject_promise(js, promise, Ant_Error_ConsumeMarker(js, started));
-  GC_ROOT_RESTORE(js, mark);
 
   return promise;
 }

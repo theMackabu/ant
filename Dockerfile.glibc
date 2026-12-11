@@ -3,7 +3,7 @@
 FROM node:22-trixie-slim AS toolchain
 WORKDIR /work
 
-ARG LLVM_VERSION=21
+ARG LLVM_VERSION=23
 ARG LLVM_KEY=6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
 ARG MESON_VERSION=1.12.1
 ARG MESON_SHA256=930bc7542cbd9f57009e182fd014eba48cf1a0180a7b9006d2d32d8f168d8b02
@@ -72,7 +72,7 @@ exit 1
 EOF
 FROM deps AS build
 
-COPY src/tools/package.json src/tools/npm-shrinkwrap.json /tmp/ant-tools/
+COPY src/tools/package.json src/tools/package-lock.json /tmp/ant-tools/
 RUN --mount=type=cache,id=ant-glibc-npm,target=/root/.npm,sharing=locked <<EOF
 set -e
 npm ci --prefix /tmp/ant-tools

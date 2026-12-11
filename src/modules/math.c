@@ -240,7 +240,7 @@ static ant_value_t builtin_Math_min(ant_params_t) {
 
 static ant_value_t builtin_Math_random(ant_params_t) {
   uint64_t r = 0;
-  if (crypto_fill_random(&r, sizeof(r)) < 0) {
+  if (Ant_Crypto_FillRandom(&r, sizeof(r)) < 0) {
     return js_mkerr(js, "secure random generation failed");
   }
   

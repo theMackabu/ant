@@ -423,7 +423,7 @@ static ant_value_t js_execute_compiled_repl_bytecode(
   ant_t *js, sv_func_t *func, coroutine_t **async_coro_out
 ) {
   if (async_coro_out) *async_coro_out = NULL;
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
 
   ant_value_t compiled = mkref(kTypeFunctionInfo, func);
   GC_ROOT_PIN(js, compiled);
@@ -432,7 +432,6 @@ static ant_value_t js_execute_compiled_repl_bytecode(
   if (!is_err(result))
     result = js_execute_compiled_bytecode(js, func, async_coro_out);
 
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
@@ -440,7 +439,7 @@ static inline __attribute__((always_inline)) ant_value_t js_execute_compiled_eva
   ant_t *js, sv_func_t *func, js_eval_scope_t scope, sv_frame_t *caller
 ) {
   if (sv_debug_unlikely(SV_DEBUG_DUMP_BC)) sv_disasm(js, func, js->filename);
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
 
   ant_value_t compiled = mkref(kTypeFunctionInfo, func);
   GC_ROOT_PIN(js, compiled);
@@ -452,7 +451,6 @@ static inline __attribute__((always_inline)) ant_value_t js_execute_compiled_eva
   if (!is_err(result)) result = sv_eval_declare_vars(js, func, scope.env, true);
   if (!is_err(result)) result = sv_execute_eval_entry(js->vm, func, scope.this_val, scope.env, scope.new_target);
 
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 
@@ -578,7 +576,7 @@ ant_value_t js_eval_in_frame(
   bool strict = sv_frame_is_strict(frame) || sv_is_strict_context(js);
   ant_value_t result;
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   js_eval_scope_t scope = {
     .this_val = frame->this, .env = Ant_Value_Undefined,
     .new_target = new_target, .layout = layout,
@@ -587,7 +585,6 @@ ant_value_t js_eval_in_frame(
 
   if (layout->eval_bits & js_eval_env_bits) {
     result = js_eval_in_frame_with_env(vm, js, frame, source, len, &scope, mode, strict);
-    GC_ROOT_RESTORE(js, root_mark);
     return result;
   }
 
@@ -611,7 +608,6 @@ ant_value_t js_eval_in_frame(
     if (leaf) sv_eval_leaf_env_release(scope.env);
   }
 
-  GC_ROOT_RESTORE(js, root_mark);
   return result;
 }
 
@@ -697,7 +693,7 @@ static bool Eval_BytecodeIsSideEffectFree(const sv_func_t *func) {
 }
 
 bool Ant_Eval_WithoutSideEffects(ant_t *js, const char *expr, size_t len, ant_value_t *out) {
-  GC_ROOT_SAVE(mark, js);
+  GC_ROOT_SCOPE(mark, js);
   ant_value_t saved_exception = Ant_Exception_Peek(js);
 
   GC_ROOT_PIN(js, saved_exception);
@@ -732,7 +728,6 @@ bool Ant_Eval_WithoutSideEffects(ant_t *js, const char *expr, size_t len, ant_va
 
   js->quiet_errors = false;
   Ant_Exception_Set(js, saved_exception);
-  GC_ROOT_RESTORE(js, mark);
 
   return ok;
 }

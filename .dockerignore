@@ -67,6 +67,7 @@ node_modules
 **/bun.lock
 **/pnpm-lock.yaml
 **/package-lock.json
+!/src/tools/package-lock.json
 
 /build-*
 

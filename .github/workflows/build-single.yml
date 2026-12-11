@@ -18,7 +18,9 @@ on:
 
 permissions:
   actions: read
+  attestations: write
   contents: read
+  id-token: write
 
 jobs:
   prepare:
