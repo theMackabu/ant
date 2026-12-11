@@ -173,13 +173,14 @@ void mir_load_imm(MIR_context_t ctx, MIR_item_t fn,
                                MIR_new_uint_op(ctx, imm)));
 }
 
-void mir_emit_fill_param_slots_from_args(
+static void mir_emit_fill_param_slots(
     MIR_context_t ctx, MIR_item_t fn,
     MIR_reg_t r_slotbuf, MIR_reg_t r_args, MIR_reg_t r_argc,
-    bool *captured_params, int param_count, bool fill_all) {
+    const bool *captured_params, int param_count,
+    bool fill_all, bool captured_only) {
   if (!captured_params && !fill_all) return;
   for (int i = 0; i < param_count; i++) {
-    if (!fill_all && !captured_params[i]) continue;
+    if (!fill_all && captured_params[i] != captured_only) continue;
     MIR_label_t arg_present = MIR_new_label(ctx);
     MIR_label_t arg_done = MIR_new_label(ctx);
     MIR_append_insn(ctx, fn,
@@ -206,37 +207,20 @@ void mir_emit_fill_param_slots_from_args(
   }
 }
 
+void mir_emit_fill_param_slots_from_args(
+    MIR_context_t ctx, MIR_item_t fn,
+    MIR_reg_t r_slotbuf, MIR_reg_t r_args, MIR_reg_t r_argc,
+    bool *captured_params, int param_count, bool fill_all) {
+  mir_emit_fill_param_slots(ctx, fn, r_slotbuf, r_args, r_argc,
+                            captured_params, param_count, fill_all, true);
+}
+
 void mir_emit_fill_uncaptured_param_slots_from_args(
     MIR_context_t ctx, MIR_item_t fn,
     MIR_reg_t r_slotbuf, MIR_reg_t r_args, MIR_reg_t r_argc,
     bool *captured_params, int param_count) {
-  if (!captured_params) return;
-  for (int i = 0; i < param_count; i++) {
-    if (captured_params[i]) continue;
-    MIR_label_t arg_present = MIR_new_label(ctx);
-    MIR_label_t arg_done = MIR_new_label(ctx);
-    MIR_append_insn(ctx, fn,
-                    MIR_new_insn(ctx, MIR_UBGT,
-                                 MIR_new_label_op(ctx, arg_present),
-                                 MIR_new_reg_op(ctx, r_argc),
-                                 MIR_new_int_op(ctx, (int64_t)i)));
-    MIR_append_insn(ctx, fn,
-                    MIR_new_insn(ctx, MIR_MOV,
-                                 MIR_new_mem_op(ctx, MIR_T_I64,
-                                                (MIR_disp_t)(i * (int)sizeof(ant_value_t)), r_slotbuf, 0, 1),
-                                 MIR_new_uint_op(ctx, mkval(kTypeUndefined, 0))));
-    MIR_append_insn(ctx, fn,
-                    MIR_new_insn(ctx, MIR_JMP,
-                                 MIR_new_label_op(ctx, arg_done)));
-    MIR_append_insn(ctx, fn, arg_present);
-    MIR_append_insn(ctx, fn,
-                    MIR_new_insn(ctx, MIR_MOV,
-                                 MIR_new_mem_op(ctx, MIR_T_I64,
-                                                (MIR_disp_t)(i * (int)sizeof(ant_value_t)), r_slotbuf, 0, 1),
-                                 MIR_new_mem_op(ctx, MIR_T_I64,
-                                                (MIR_disp_t)(i * (int)sizeof(ant_value_t)), r_args, 0, 1)));
-    MIR_append_insn(ctx, fn, arg_done);
-  }
+  mir_emit_fill_param_slots(ctx, fn, r_slotbuf, r_args, r_argc,
+                            captured_params, param_count, false, false);
 }
 
 static void mir_emit_close_single_upvalue(
