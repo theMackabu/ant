@@ -45,7 +45,11 @@ let
     fi
   '';
 
-  ccacheLinks = (ccache.links {
+  # ccache's test suite pulls in elfutils, which is unavailable on Darwin.
+  antCcache = if stdenv.hostPlatform.isDarwin
+    then ccache.overrideAttrs { doCheck = false; }
+    else ccache;
+  ccacheLinks = (antCcache.links {
     unwrappedCC = antBaseStdenv.cc.cc;
     extraConfig = ccacheConfig;
   }).overrideAttrs (prev: {

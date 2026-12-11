@@ -34,6 +34,22 @@
         "type": "github"
       }
     },
+    "nixpkgs-intel-darwin": {
+      "locked": {
+        "lastModified": 1796950630,
+        "narHash": "sha256-j1iFJvKC281Gaa86UG7NnqKth6Lgh8860ihKcBnQrGA=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "4f20addfa414fa0a4a02818ed93f9f0c755d257b",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixpkgs-26.05-darwin",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
     "nixpkgs-node": {
       "locked": {
         "lastModified": 1793341285,
@@ -54,6 +70,7 @@
       "inputs": {
         "flake-utils": "flake-utils",
         "nixpkgs": "nixpkgs",
+        "nixpkgs-intel-darwin": "nixpkgs-intel-darwin",
         "nixpkgs-node": "nixpkgs-node",
         "rust-overlay": "rust-overlay"
       }
