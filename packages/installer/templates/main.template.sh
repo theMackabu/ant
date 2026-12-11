@@ -57,15 +57,6 @@ main() {
 
   success "$app_name installed to $(tildify "$exe")"
 
-  if has_cmd "$binary_name"; then
-    printf '\n'
-    dim 'Ready.'
-    printf '   '
-    bold "$binary_name --help"
-    printf '\n'
-    exit 0
-  fi
-
   local tilde_bin_dir quoted_install_dir bin_env shell_path shell_name configured_refresh_command
   tilde_bin_dir="$(tildify "$bin_dir")"
   quoted_install_dir="\"$install_dir\""
@@ -76,6 +67,20 @@ main() {
   shell_path="${SHELL:-/bin/sh}"
   shell_name="$(basename "$shell_path")"
   configured_refresh_command=""
+
+  if (cd "$bin_dir" && "$exe" completions "$shell_name") >/dev/null 2>&1; then
+    configure_completions "$shell_name" "$install_dir" "$quoted_install_dir" ||
+      detail "skipped $shell_name completions"
+  fi
+
+  if has_cmd "$binary_name"; then
+    printf '\n'
+    dim 'Ready.'
+    printf '   '
+    bold "$binary_name --help"
+    printf '\n'
+    exit 0
+  fi
 
   printf '\n'
   status "Updating shell profile"

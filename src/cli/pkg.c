@@ -106,6 +106,24 @@ static bool pkg_script_exists(const char *name) {
   return found;
 }
 
+void pkg_print_scripts(FILE *out) {
+  yyjson_doc *doc = yyjson_read_file("package.json", 0, NULL, NULL);
+  if (!doc) return;
+
+  yyjson_val *scripts = yyjson_obj_get(yyjson_doc_get_root(doc), "scripts");
+  yyjson_val *name, *script;
+  size_t at, count;
+
+  yyjson_obj_foreach(scripts, at, count, name, script) {
+    const char *text = yyjson_get_str(name);
+    if (!yyjson_is_str(script) || yyjson_get_len(script) == 0) continue;
+    if (yyjson_get_len(name) == 0 || strpbrk(text, "\r\n")) continue;
+    fprintf(out, "%s\n", text);
+  }
+
+  yyjson_doc_free(doc);
+}
+
 bool pkg_script_argv(
   pkg_argv_t *out, const char *argv0, const char *name,
   int argc, char **argv, int tail_argc, char **tail_argv

@@ -170,6 +170,7 @@ export function targets() {
     'test_class_export_scope.mjs',
     'test_class_constructor_members.cjs',
     'test_class_expression_name_scope.cjs',
+    'test_cli_completions.cjs',
     'test_cli_stdin_script.cjs',
     'test_class_ctor_sizing.cjs',
     'test_clone_error_own_props.mjs',
