@@ -212,6 +212,15 @@ jobs:
           binary_name: ${{ steps.config.outputs.binary_name }}
 
       # === UPLOAD ARTIFACTS ===
+      - name: Attest build provenance
+        if: github.event_name != 'pull_request'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: |
+            build/${{ steps.config.outputs.binary_name }}
+            build/ant-runtime
+            build/ant-runtime.exe
+
       - name: Upload binary
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:

@@ -19,7 +19,9 @@ on:
 
 permissions:
   actions: read
+  attestations: write
   contents: read
+  id-token: write
 
 concurrency:
   group: arm64-bench
