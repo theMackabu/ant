@@ -1,4 +1,5 @@
 #include <compat.h> // IWYU pragma: keep
+#include <stddefer.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -284,6 +285,7 @@ ant_value_t js_own_property_keys(ant_t *js, ant_value_t obj, bool include_symbol
     return proxy_own_keys_filtered(js, obj, include_symbols, enumerable_only);
   
   GC_ROOT_SAVE(root_mark, js);
+  defer GC_ROOT_RESTORE(js, root_mark);
   GC_ROOT_PIN(js, obj);
 
   ant_value_t arr = Ant_Array_Create(js);
@@ -296,7 +298,7 @@ ant_value_t js_own_property_keys(ant_t *js, ant_value_t obj, bool include_symbol
   }
   
   if (vtype(obj) == kTypeFunction) obj = js_func_obj(obj);
-  if (vtype(obj) != kTypeObject && vtype(obj) != kTypeArray) goto done;
+  if (vtype(obj) != kTypeObject && vtype(obj) != kTypeArray) return arr;
 
   ant_object_t *ptr = js_obj_ptr(obj);
   bool has_string_exotic = false;
@@ -315,7 +317,7 @@ ant_value_t js_own_property_keys(ant_t *js, ant_value_t obj, bool include_symbol
   if (Ant_Buffer_ViewIsLive(typed))
     own_keys_push_string_indexes(js, arr, &out_idx, (ant_offset_t)typed->length);
 
-  if (!ptr || !ptr->shape) goto done;
+  if (!ptr || !ptr->shape) return arr;
   bool is_arr = (vtype(obj) == kTypeArray);
   uint32_t count = ant_shape_count(ptr->shape);
 
@@ -353,7 +355,7 @@ ant_value_t js_own_property_keys(ant_t *js, ant_value_t obj, bool include_symbol
         if (enumerable_only && !own_key_is_enumerable(js, obj, ptr, i)) continue;
         arr_set_owned(js, arr, out_idx++, mkval(kTypeSymbol, prop->key.sym_off));
       }
-      goto done;
+      return arr;
     }
 
     arr = Ant_Array_Create(js);
@@ -405,7 +407,7 @@ ant_value_t js_own_property_keys(ant_t *js, ant_value_t obj, bool include_symbol
         own_index_list_free(&indices);
         if (string_slots != stack_string_slots) free(string_slots);
         arr = js_mkerr(js, "oom");
-        goto done;
+        return arr;
       }
       continue;
     }
@@ -420,7 +422,7 @@ ant_value_t js_own_property_keys(ant_t *js, ant_value_t obj, bool include_symbol
       own_index_list_free(&indices);
       if (string_slots != stack_string_slots) free(string_slots);
       arr = js_mkerr(js, "oom");
-      goto done;
+      return arr;
     }
   }
 
@@ -457,8 +459,6 @@ ant_value_t js_own_property_keys(ant_t *js, ant_value_t obj, bool include_symbol
   own_index_list_free(&indices);
   if (string_slots != stack_string_slots) free(string_slots);
 
-done:
-  GC_ROOT_RESTORE(js, root_mark);
   return arr;
 }
 
@@ -469,22 +469,18 @@ static ant_value_t for_in_keys_add(ant_t *js, ant_value_t out, ant_value_t seen,
   GC_ROOT_PIN(js, key);
   
   if (vtype(key) != kTypeString) return Ant_Value_Undefined;
+  defer GC_ROOT_RESTORE(js, root_mark);
 
   ant_offset_t key_len = 0;
   ant_offset_t key_off = vstr(js, key, &key_len);
   const char *key_ptr = (const char *)(uintptr_t)(key_off);
 
-  if (lkp(js, seen, key_ptr, key_len).obj) goto done;
+  if (lkp(js, seen, key_ptr, key_len).obj) return Ant_Value_Undefined;
 
   ant_value_t mark = setprop_cstr(js, seen, key_ptr, key_len, Ant_Value_True);
-  if (is_err(mark)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return mark;
-  }
+  if (is_err(mark)) return mark;
 
   if (vtype(out) == kTypeArray) js_arr_push(js, out, key);
-done:
-  GC_ROOT_RESTORE(js, root_mark);
   return Ant_Value_Undefined;
 }
 
@@ -494,20 +490,14 @@ static ant_value_t for_in_keys_add_cstr(
   GC_ROOT_SAVE(root_mark, js);
   GC_ROOT_PIN(js, out);
   GC_ROOT_PIN(js, seen);
+  defer GC_ROOT_RESTORE(js, root_mark);
 
   const char *interned = intern_string(js, key, key_len);
-  if (!interned) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return js_mkerr(js, "oom");
-  }
-
-  if (lkp_interned(seen, interned).obj) goto done;
+  if (!interned) return js_mkerr(js, "oom");
+  if (lkp_interned(seen, interned).obj) return Ant_Value_Undefined;
 
   ant_value_t mark = mkprop_interned(js, seen, interned, Ant_Value_True, 0);
-  if (is_err(mark)) {
-    GC_ROOT_RESTORE(js, root_mark);
-    return mark;
-  }
+  if (is_err(mark)) return mark;
 
   if (enumerable && vtype(out) == kTypeArray) {
     ant_value_t key_val = js_mkstr(js, key, key_len);
@@ -515,8 +505,6 @@ static ant_value_t for_in_keys_add_cstr(
     js_arr_push(js, out, key_val);
   }
 
-done:
-  GC_ROOT_RESTORE(js, root_mark);
   return Ant_Value_Undefined;
 }
 

@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
+#include <stddefer.h>
 #include <limits.h>
 #include <math.h>
 #include <sys/stat.h>
@@ -2617,13 +2618,15 @@ static size_t mkdirp_root_length(const char *path, size_t len) {
 static int mkdirp(const char *path, mode_t mode) {
   int result = -1;
   char *tmp = strdup(path);
-  if (!tmp) goto done;
+  
+  if (!tmp) return result;
+  defer free(tmp);
 
   size_t len = strlen(tmp);
 #ifdef _WIN32
   if (len >= 2 && tmp[1] == ':' && (len == 2 || !mkdirp_is_separator(tmp[2]))) {
     errno = EINVAL;
-    goto cleanup;
+    return result;
   }
 #endif
 
@@ -2631,7 +2634,7 @@ static int mkdirp(const char *path, mode_t mode) {
   while (len > root_len && mkdirp_is_separator(tmp[len - 1])) tmp[--len] = '\0';
   if (len == 0) {
     errno = ENOENT;
-    goto cleanup;
+    return result;
   }
 
   for (char *p = tmp + root_len; *p; p++) {
@@ -2653,10 +2656,6 @@ static int mkdirp(const char *path, mode_t mode) {
   result = mkdir(tmp, mode);
 #endif
   if (result != 0 && errno == EEXIST) result = 0;
-
-cleanup:
-  free(tmp);
-done:
   return result;
 }
 

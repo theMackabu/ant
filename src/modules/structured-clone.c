@@ -469,7 +469,7 @@ static ant_value_t sc_clone_rec(ant_t *js, ant_value_t val, sc_t *sc) {
   if (t != kTypeObject && t != kTypeArray && t != kTypeTypedArray) return sc_clone_error(js, "Value could not be cloned");
   if (sv_check_c_stack_overflow(js)) return js_mkerr_typed(js, JS_ERR_RANGE, "Maximum call stack size exceeded");
   
-  uintptr_t frame = (uintptr_t)__builtin_frame_address(0);
+  uintptr_t frame = ant_stack_address();
   if (frame < sc->deepest) sc->deepest = frame;
 
   ant_value_t existing = sc_lookup(js, sc, val);
@@ -548,7 +548,7 @@ static void sc_commit_transfer(ant_t *js, sc_t *sc) {
 ant_value_t js_structured_clone(ant_params_t) {
   if (nargs < 1) return Ant_Value_Undefined;
 
-  sc_t sc = { .deepest = (uintptr_t)__builtin_frame_address(0) };
+  sc_t sc = { .deepest = ant_stack_address() };
   gc_temp_root_scope_begin(js, &sc.roots);
 
   ant_value_t result = sc_collect_transfer(js, &sc, nargs > 1 ? args[1] : Ant_Value_Undefined);

@@ -1,4 +1,5 @@
 #include <compat.h> // IWYU pragma: keep
+#include <stddefer.h>
 #include <stdlib.h>
 
 #include "ant.h"
@@ -17,8 +18,11 @@ static ant_value_t pbkdf2_derive(
   ant_t *js, ant_value_t password_val, ant_value_t salt_val,
   ant_value_t iterations_val, ant_value_t keylen_val, ant_value_t digest_val
 ) {
-  autofree crypto_input_t password = {0};
-  autofree crypto_input_t salt = {0};
+  crypto_input_t password = {0};
+  defer free(password.owned);
+  
+  crypto_input_t salt = {0};
+  defer free(salt.owned);
 
   ant_value_t err = crypto_input_read(js, password_val, Ant_Value_Undefined, &password);
   if (is_err(err)) return err;
@@ -40,12 +44,17 @@ static ant_value_t pbkdf2_derive(
   if (!crypto_input_intact(js, password_val, &password) || !crypto_input_intact(js, salt_val, &salt))
     return js_mkerr_typed(js, JS_ERR_TYPE, "PBKDF2 input was detached");
 
-  autofree uint8_t *out = malloc((size_t)keylen ? (size_t)keylen : 1);
+  uint8_t *out = malloc((size_t)keylen ? (size_t)keylen : 1);
+  defer free(out);
   if (!out) return Ant_Error_CreateOutOfMemory(js);
 
-  if (PKCS5_PBKDF2_HMAC((const char *)password.bytes, (int)password.len, salt.bytes, (int)salt.len, iterations, md, keylen, out) != 1)
-    return js_mkerr(js, "PBKDF2 failed");
-
+  int ok = PKCS5_PBKDF2_HMAC(
+    (const char *)password.bytes, (int)password.len,
+    salt.bytes, (int)salt.len,
+    iterations, md, keylen, out
+  );
+  
+  if (ok != 1) return js_mkerr(js, "PBKDF2 failed");
   return crypto_make_buffer(js, out, (size_t)keylen);
 }
 
@@ -60,20 +69,26 @@ ant_value_t crypto_pbkdf2(ant_params_t) {
 }
 
 static ant_value_t scrypt_option(ant_t *js, ant_value_t options, const char *name, const char *alias, uint64_t *out) {
+  if (!is_object_type(options)) return Ant_Value_Undefined;
   ant_value_t value = js_get(js, options, name);
+  
   if (alias && is_undefined(value)) value = js_get(js, options, alias);
   if (is_err(value)) return value;
-
   if (vtype(value) == kTypeNumber) *out = (uint64_t)Ant_Value_AsNumberUnchecked(value);
+  
   return Ant_Value_Undefined;
 }
 
 static ant_value_t scrypt_derive(ant_native_params_t, int options_index) {
-  autofree crypto_input_t password = {0};
-  autofree crypto_input_t salt = {0};
+  crypto_input_t password = {0};
+  defer free(password.owned);
+  
+  crypto_input_t salt = {0};
+  defer free(salt.owned);
 
   ant_value_t err = crypto_input_read(js, args[0], Ant_Value_Undefined, &password);
   if (is_err(err)) return err;
+  
   err = crypto_input_read(js, args[1], Ant_Value_Undefined, &salt);
   if (is_err(err)) return err;
 
@@ -81,25 +96,28 @@ static ant_value_t scrypt_derive(ant_native_params_t, int options_index) {
   if (keylen < 0) return js_mkerr(js, "Invalid scrypt key length");
 
   uint64_t N = 16384, r = 8, p = 1, maxmem = 32 * 1024 * 1024;
-  if (options_index >= 0 && options_index < nargs && is_object_type(args[options_index])) {
-    ant_value_t options = args[options_index];
-    if (
-      is_err(err = scrypt_option(js, options, "N", "cost", &N)) ||
-      is_err(err = scrypt_option(js, options, "r", "blockSize", &r)) ||
-      is_err(err = scrypt_option(js, options, "p", "parallelization", &p)) ||
-      is_err(err = scrypt_option(js, options, "maxmem", NULL, &maxmem))
-    ) return err;
-  }
+  ant_value_t options = options_index >= 0 && options_index < nargs ? args[options_index] : Ant_Value_Undefined;
+  if (
+    is_err(err = scrypt_option(js, options, "N", "cost", &N)) ||
+    is_err(err = scrypt_option(js, options, "r", "blockSize", &r)) ||
+    is_err(err = scrypt_option(js, options, "p", "parallelization", &p)) ||
+    is_err(err = scrypt_option(js, options, "maxmem", NULL, &maxmem))
+  ) return err;
 
   if (!crypto_input_intact(js, args[0], &password) || !crypto_input_intact(js, args[1], &salt))
     return js_mkerr_typed(js, JS_ERR_TYPE, "scrypt input was detached");
 
-  autofree uint8_t *out = malloc((size_t)keylen ? (size_t)keylen : 1);
+  uint8_t *out = malloc((size_t)keylen ? (size_t)keylen : 1);
+  defer free(out); 
   if (!out) return Ant_Error_CreateOutOfMemory(js);
 
-  if (EVP_PBE_scrypt((const char *)password.bytes, password.len, salt.bytes, salt.len, N, r, p, maxmem, out, (size_t)keylen) != 1)
-    return js_mkerr(js, "scrypt failed");
-
+  int ok = EVP_PBE_scrypt(
+    (const char *)password.bytes, password.len,
+    salt.bytes, salt.len,
+    N, r, p, maxmem, out, (size_t)keylen
+  );
+  
+  if (ok != 1) return js_mkerr(js, "scrypt failed");
   return crypto_make_buffer(js, out, (size_t)keylen);
 }
 

@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
+#include <stddefer.h>
 #include <limits.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -123,21 +124,20 @@ int ant_watch_start(
 
   watch_path = ant_watch_resolve_path(path);
   if (!watch_path) return UV_ENOMEM;
+  defer free(watch_path);
 
   rc = uv_fs_event_init(loop, event);
-  if (rc != 0) goto cleanup;
+  if (rc != 0) return rc;
 
   event->data = data;
   rc = uv_fs_event_start(event, callback, watch_path, flags);
-  if (rc != 0) goto cleanup;
+  if (rc != 0) return rc;
 
-  if (resolved_path_out) *resolved_path_out = watch_path;
-  else free(watch_path);
+  if (resolved_path_out) {
+    *resolved_path_out = watch_path;
+    watch_path = NULL;
+  }
   return 0;
-
-cleanup:
-  free(watch_path);
-  return rc;
 }
 
 void ant_watch_stop(uv_fs_event_t *event) {

@@ -216,7 +216,7 @@ const char *Ant_Embed_Version(void) {
 
 static bool Stack_IsThreadStack(void) {
   uintptr_t top = (uintptr_t)os_thread_stack_top();
-  uintptr_t here = (uintptr_t)__builtin_frame_address(0);
+  uintptr_t here = ant_stack_address();
   return here <= top && top - here <= os_thread_stack_size();
 }
 

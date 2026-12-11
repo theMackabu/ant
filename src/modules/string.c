@@ -1,5 +1,6 @@
 #include <compat.h> // IWYU pragma: keep
 #include <limits.h>
+#include <stddefer.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
@@ -241,6 +242,7 @@ static ant_value_t string_index_of_strings(
 
 static ant_value_t string_index_of_impl(ant_t *js, ant_value_t this_val, ant_args_t) {
   GC_ROOT_SAVE(root_mark, js);
+  defer GC_ROOT_RESTORE(js, root_mark);
   ant_value_t receiver = this_val;
   ant_value_t search_arg = nargs > 0 ? args[0] : Ant_Value_Undefined;
   ant_value_t position_arg = nargs > 1 ? args[1] : Ant_Value_Undefined;
@@ -249,34 +251,28 @@ static ant_value_t string_index_of_impl(ant_t *js, ant_value_t this_val, ant_arg
   GC_ROOT_PIN(js, search_arg);
   GC_ROOT_PIN(js, position_arg);
 
-  ant_value_t result;
   uint8_t receiver_type = vtype(receiver);
   if (receiver_type == kTypeNull || receiver_type == kTypeUndefined) {
-    result = js_mkerr_typed(
+    return js_mkerr_typed(
       js, JS_ERR_TYPE, "String.prototype.indexOf called on null or undefined");
-    goto done;
   }
 
   ant_value_t str = string_argument(js, receiver);
   GC_ROOT_PIN(js, str);
-  if (is_err(str)) { result = str; goto done; }
+  if (is_err(str)) return str;
 
   ant_value_t search = string_argument(js, search_arg);
   GC_ROOT_PIN(js, search);
-  if (is_err(search)) { result = search; goto done; }
+  if (is_err(search)) return search;
 
   double position = 0.0;
   if (nargs > 1) {
     ant_value_t status = string_to_integer_or_infinity(
       js, position_arg, &position);
-    if (is_err(status)) { result = status; goto done; }
+    if (is_err(status)) return status;
   }
 
-  result = string_index_of_strings(js, str, search, position);
-
-done:
-  GC_ROOT_RESTORE(js, root_mark);
-  return result;
+  return string_index_of_strings(js, str, search, position);
 }
 
 static ant_value_t js_mkstr_utf16_range(
@@ -402,6 +398,7 @@ static ant_value_t string_substring_strings(
 
 static ant_value_t string_substring_impl(ant_t *js, ant_value_t this_val, ant_args_t) {
   GC_ROOT_SAVE(root_mark, js);
+  defer GC_ROOT_RESTORE(js, root_mark);
   ant_value_t receiver = this_val;
   ant_value_t start_arg = nargs > 0 ? args[0] : Ant_Value_Undefined;
   ant_value_t end_arg = nargs > 1 ? args[1] : Ant_Value_Undefined;
@@ -410,36 +407,30 @@ static ant_value_t string_substring_impl(ant_t *js, ant_value_t this_val, ant_ar
   GC_ROOT_PIN(js, start_arg);
   GC_ROOT_PIN(js, end_arg);
 
-  ant_value_t result;
   uint8_t receiver_type = vtype(receiver);
   if (receiver_type == kTypeNull || receiver_type == kTypeUndefined) {
-    result = js_mkerr_typed(
+    return js_mkerr_typed(
       js, JS_ERR_TYPE, "String.prototype.substring called on null or undefined");
-    goto done;
   }
 
   ant_value_t str = string_argument(js, receiver);
   GC_ROOT_PIN(js, str);
-  if (is_err(str)) { result = str; goto done; }
+  if (is_err(str)) return str;
 
   double start_number = 0.0;
   ant_value_t status = string_to_integer_or_infinity(
     js, start_arg, &start_number);
-  if (is_err(status)) { result = status; goto done; }
+  if (is_err(status)) return status;
 
   bool default_end = nargs <= 1 || vtype(end_arg) == kTypeUndefined;
   double end_number = 0.0;
   if (!default_end) {
     status = string_to_integer_or_infinity(js, end_arg, &end_number);
-    if (is_err(status)) { result = status; goto done; }
+    if (is_err(status)) return status;
   }
 
-  result = string_substring_strings(
+  return string_substring_strings(
     js, str, start_number, end_number, default_end);
-
-done:
-  GC_ROOT_RESTORE(js, root_mark);
-  return result;
 }
 
 static bool string_fast_integer_arg(ant_args_t, int index, double *out) {
@@ -670,6 +661,7 @@ static ant_value_t string_split_impl(ant_t *js, ant_value_t str, ant_args_t) {
   }
 
   GC_ROOT_SAVE(root_mark, js);
+  defer GC_ROOT_RESTORE(js, root_mark);
   GC_ROOT_PIN(js, str);
   GC_ROOT_PIN(js, sep);
 
@@ -677,18 +669,14 @@ static ant_value_t string_split_impl(ant_t *js, ant_value_t str, ant_args_t) {
   bool whole = vtype(sep) == kTypeUndefined;
   
   ant_value_t result = regexp_split_limit(js, limit_arg, &limit);
-  if (is_err(result)) goto done;
+  if (is_err(result)) return result;
 
   if (!whole) {
     sep = string_argument(js, sep);
-    if (is_err(sep)) { result = sep; goto done; }
+    if (is_err(sep)) return sep;
   }
 
-  result = string_split_by_string(js, str, sep, whole, limit);
-
-done:
-  GC_ROOT_RESTORE(js, root_mark);
-  return result;
+  return string_split_by_string(js, str, sep, whole, limit);
 }
 
 static ant_value_t builtin_string_split(ant_params_t) {
@@ -806,23 +794,23 @@ static ant_value_t builtin_string_includes(ant_params_t) {
   }
 
   GC_ROOT_SAVE(root_mark, js);
+  defer GC_ROOT_RESTORE(js, root_mark);
   GC_ROOT_PIN(js, str);
-  ant_value_t result;
 
   search = string_argument(js, search);
   GC_ROOT_PIN(js, search);
-  if (is_err(search)) { result = search; goto done; }
+  if (is_err(search)) return search;
 
   double position = 0.0;
   if (nargs >= 2) {
     ant_value_t status = string_to_integer_or_infinity(js, args[1], &position);
-    if (is_err(status)) { result = status; goto done; }
+    if (is_err(status)) return status;
   }
 
   ant_offset_t str_len, search_len;
   ant_offset_t search_off = vstr(js, search, &search_len);
   ant_offset_t str_off = vstr(js, str, &str_len);
-  if (search_len == 0) { result = Ant_Value_True; goto done; }
+  if (search_len == 0) return Ant_Value_True;
 
   size_t start = 0;
   if (position > 0.0) {
@@ -833,11 +821,7 @@ static ant_value_t builtin_string_includes(ant_params_t) {
   ptrdiff_t found = string_find_utf16(
     (const char *)(uintptr_t)str_off, (size_t)str_len,
     (const char *)(uintptr_t)search_off, (size_t)search_len, start, false);
-  result = found == STRING_FIND_OOM ? js_mkerr(js, "oom") : Ant_Value_FromBool(found >= 0);
-
-done:
-  GC_ROOT_RESTORE(js, root_mark);
-  return result;
+  return found == STRING_FIND_OOM ? js_mkerr(js, "oom") : Ant_Value_FromBool(found >= 0);
 }
 
 static inline ant_offset_t string_clamped_position(ant_t *js, ant_value_t value, ant_offset_t len) {
@@ -1373,28 +1357,28 @@ static ant_value_t string_pad_impl(ant_native_params_t, ant_value_t call_this, b
   if (vtype(str) != kTypeString) return str;
 
   GC_ROOT_SAVE(root_mark, js);
+  defer GC_ROOT_RESTORE(js, root_mark);
   GC_ROOT_PIN(js, str);
   ant_value_t result = str;
 
   double max_length = 0.0;
   if (nargs >= 1) {
     ant_value_t status = string_to_integer_or_infinity(js, args[0], &max_length);
-    if (is_err(status)) { result = status; goto done; }
+    if (is_err(status)) return status;
   }
 
   size_t str_units = (size_t)str_utf16_len(js, str);
-  if (max_length <= (double)str_units) goto done;
+  if (max_length <= (double)str_units) return result;
 
   ant_value_t pad_val = nargs >= 2 && vtype(args[1]) != kTypeUndefined
     ? string_argument(js, args[1]) : js_mkstr(js, " ", 1);
-  if (is_err(pad_val)) { result = pad_val; goto done; }
+  if (is_err(pad_val)) return pad_val;
   GC_ROOT_PIN(js, pad_val);
 
   size_t pad_units = (size_t)str_utf16_len(js, pad_val);
-  if (pad_units == 0) goto done;
+  if (pad_units == 0) return result;
   if (max_length > ANT_STRING_MAX_LENGTH) {
-    result = js_mkerr_typed(js, JS_ERR_RANGE, "Invalid string length");
-    goto done;
+    return js_mkerr_typed(js, JS_ERR_RANGE, "Invalid string length");
   }
 
   ant_offset_t pad_len, pad_off = vstr(js, pad_val, &pad_len);
@@ -1416,7 +1400,7 @@ static ant_value_t string_pad_impl(ant_native_params_t, ant_value_t call_this, b
   ant_offset_t str_len = 0;
   vstr(js, str, &str_len);
   result = js_mkstr(js, NULL, (ant_offset_t)(fill_bytes + (size_t)str_len));
-  if (is_err(result)) goto done;
+  if (is_err(result)) return result;
 
   ant_offset_t result_len, result_off = vstr(js, result, &result_len);
   char *result_ptr = (char *)(uintptr_t)result_off;
@@ -1439,8 +1423,6 @@ static ant_value_t string_pad_impl(ant_native_params_t, ant_value_t call_this, b
     (str_is_ascii(pad_str) && str_is_ascii(str_ptr)) ? STR_ASCII_YES : STR_ASCII_NO
   );
 
-done:
-  GC_ROOT_RESTORE(js, root_mark);
   return result;
 }
 
@@ -1562,26 +1544,22 @@ ant_value_t string_last_index_of_slow(ant_t *js, ant_value_t str, ant_args_t) {
   ant_value_t position_arg = nargs > 1 ? args[1] : Ant_Value_Undefined;
 
   GC_ROOT_SAVE(root_mark, js);
+  defer GC_ROOT_RESTORE(js, root_mark);
   GC_ROOT_PIN(js, str);
   GC_ROOT_PIN(js, position_arg);
-  ant_value_t result;
 
   if (vtype(search) != kTypeString) search = string_argument(js, search);
   GC_ROOT_PIN(js, search);
-  if (is_err(search)) { result = search; goto done; }
+  if (is_err(search)) return search;
 
   double position = ANT_NAN;
   if (vtype(position_arg) != kTypeUndefined) {
     ant_value_t status = string_to_number_arg(js, position_arg, &position);
-    if (is_err(status)) { result = status; goto done; }
+    if (is_err(status)) return status;
   }
   ant_offset_t str_len;
   const char *hay = (const char *)(uintptr_t)vstr(js, str, &str_len);
-  result = string_last_index_of_strings(js, str, hay, str_len, search, position);
-
-done:
-  GC_ROOT_RESTORE(js, root_mark);
-  return result;
+  return string_last_index_of_strings(js, str, hay, str_len, search, position);
 }
 
 static ant_value_t builtin_string_lastIndexOf(ant_params_t) {

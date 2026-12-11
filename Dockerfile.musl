@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 
-FROM alpine:3.23 AS toolchain
+FROM alpine:3.25 AS toolchain
 WORKDIR /work
 
 RUN apk add --no-cache                                  \

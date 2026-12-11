@@ -1,5 +1,6 @@
 #include <compat.h> // IWYU pragma: keep
 #include <ctype.h>
+#include <stddefer.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -118,40 +119,35 @@ static ant_value_t builtin_esm_next_load(ant_params_t) {
 }
 
 static ant_value_t esm_run_hook_level(
-  ant_t *js,
-  ant_value_t fn,
-  ant_value_t next,
-  ant_value_t arg0,
-  ant_value_t ctx,
-  const char *hook_name
+  ant_t *js, ant_value_t fn, ant_value_t next, 
+  ant_value_t arg0, ant_value_t ctx, const char *hook_name
 ) {
   GC_ROOT_SAVE(root_mark, js);
+  defer GC_ROOT_RESTORE(js, root_mark);
   GC_ROOT_PIN(js, next);
 
   ant_value_t call_args[3] = { arg0, ctx, next };
   ant_value_t result = sv_vm_call(js->vm, js, fn, Ant_Value_Undefined, call_args, 3, NULL, Ant_Value_Undefined);
 
   GC_ROOT_PIN(js, result);
-  if (is_err(result)) goto done;
+  if (is_err(result)) return result;
 
   if (!is_object_type(result)) {
     result = js_mkerr_typed(js, JS_ERR_TYPE, "%s hook must return an object", hook_name);
-    goto done;
+    return result;
   }
 
-  if (esm_hook_next_was_called(js, next)) goto done;
+  if (esm_hook_next_was_called(js, next)) return result;
 
   ant_value_t short_circuit = js_get(js, result, "shortCircuit");
   if (is_err(short_circuit)) {
     result = short_circuit;
-    goto done;
+    return result;
   }
 
   if (!js_truthy(js, short_circuit))
     result = js_mkerr_typed(js, JS_ERR_TYPE, "%s hook must call next() or set shortCircuit: true", hook_name);
 
-done:
-  GC_ROOT_RESTORE(js, root_mark);
   return result;
 }
 

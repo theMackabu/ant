@@ -2,6 +2,7 @@
 
 #include <limits.h>
 #include <math.h>
+#include <stddefer.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -182,7 +183,9 @@ ant_value_t crypto_subtle_digest(ant_params_t) {
 static ant_value_t hmac_compute(
   ant_t *js, const crypto_key_t *key, ant_value_t data, unsigned char out[EVP_MAX_MD_SIZE], unsigned int *out_len
 ) {
-  autofree crypto_input_t input = {0};
+  crypto_input_t input = {0};
+  defer free(input.owned);
+  
   ant_value_t err = crypto_input_read(js, data, Ant_Value_Undefined, &input);
   if (is_err(err)) return err;
 
@@ -393,7 +396,8 @@ ant_value_t crypto_subtle_derive_bits(ant_params_t) {
     return js_mkerr_typed(js, JS_ERR_TYPE, "PBKDF2 salt was detached");
 
   size_t out_len = (size_t)(length / 8);
-  autofree uint8_t *out = malloc(out_len ? out_len : 1);
+  uint8_t *out = malloc(out_len ? out_len : 1);
+  defer free(out);
   if (!out) return Ant_Error_CreateOutOfMemory(js);
 
   if (PKCS5_PBKDF2_HMAC((const char *)key->key, (int)key->key_len, salt, (int)salt_len, (int)iterations, md, (int)out_len, out) != 1)

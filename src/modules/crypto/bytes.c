@@ -1,5 +1,6 @@
 #include <compat.h> // IWYU pragma: keep
 
+#include <stddefer.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -61,7 +62,8 @@ static text_encoding_t parse_encoding(ant_t *js, ant_value_t encoding) {
 static uint8_t *decode_hex(const char *str, size_t len, size_t *out_len) {
   if (len & 1u) return NULL;
 
-  autofree uint8_t *buf = malloc(len ? len / 2u : 1);
+  uint8_t *buf = malloc(len ? len / 2u : 1);
+  defer free(buf);
   if (!buf) return NULL;
 
   for (size_t i = 0; i < len; i += 2u) {

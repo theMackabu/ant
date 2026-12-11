@@ -31,6 +31,7 @@
 #include "watch.h"
 
 #include <ctype.h>
+#include <stddefer.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1346,6 +1347,8 @@ static char *esm_resolve_node_module(ant_t *js, const char *specifier, const cha
 static char *esm_resolve_relative_path(ant_t *js, const char *specifier, const char *base_path) {
   char *base_copy = strdup(base_path);
   if (!base_copy) return NULL;
+  defer free(base_copy);
+  
   char *dir = dirname(base_copy);
   char *result = NULL;
 
@@ -1353,33 +1356,27 @@ static char *esm_resolve_relative_path(ant_t *js, const char *specifier, const c
   if (strncmp(specifier, "./", 2) == 0) spec = specifier + 2;
   
   bool has_ext = esm_has_extension(spec);
-  if ((result = esm_try_resolve(js, dir, spec, ""))) goto cleanup;
+  if ((result = esm_try_resolve(js, dir, spec, ""))) return result;
 
   if (has_ext) {
     result = esm_try_resolve_relative_typescript_source_fallback(js, dir, spec, base_path);
-    goto cleanup;
+    return result;
   }
 
   char *base_ext = esm_get_extension(base_path);
-  if (!base_ext) goto cleanup;
+  if (!base_ext) return result;
+  defer free(base_ext);
 
-  if ((result = esm_try_resolve_from_extension_list(js, dir, spec, base_ext, base_ext))) goto cleanup_ext;
+  if ((result = esm_try_resolve_from_extension_list(js, dir, spec, base_ext, base_ext))) return result;
 
   char idx[PATH_MAX];
   snprintf(idx, sizeof(idx), "%s/index%s", spec, base_ext);
-  if ((result = esm_try_resolve(js, dir, idx, ""))) goto cleanup_ext;
+  if ((result = esm_try_resolve(js, dir, idx, ""))) return result;
 
   snprintf(idx, sizeof(idx), "%s/index", spec);
-  if ((result = esm_try_resolve_from_extension_list(js, dir, idx, base_ext, base_ext))) goto cleanup_ext;
-
-  cleanup_ext: {
-    free(base_ext);
-  }
+  result = esm_try_resolve_from_extension_list(js, dir, idx, base_ext, base_ext);
   
-  cleanup: {
-    free(base_copy);
-    return result;
-  }
+  return result;
 }
 
 static char *esm_probe_tsconfig_target(ant_t *js, const char *candidate, void *ctx) {
@@ -3025,12 +3022,18 @@ static ant_value_t esm_require_file(ant_t *js, const char *specifier, const char
   GC_ROOT_PIN(js, ns);
   
   esm_module_t *loaded_mod = NULL;
-  if (is_err(entry)) goto require_done;
+  defer {
+    if (reload_key && loaded_mod) esm_remove_module(js->modules.state, loaded_mod);
+    free(reload_key);
+    GC_ROOT_RESTORE(js, mark);
+  }
+
+  if (is_err(entry)) return ns;
   ns = esm_require_cache_store(js, resolved_path, entry);
   
   if (is_err(ns)) {
     esm_cjs_update_children(js, js->modules.cjs.parent, entry, true);
-    goto require_done;
+    return ns;
   }
 
   loaded_mod = esm_find_module(js, module_key);
@@ -3057,10 +3060,6 @@ static ant_value_t esm_require_file(ant_t *js, const char *specifier, const char
     js_set(js, entry, "exports", esm_require_unwrap(js, ns));
     js_set(js, entry, "loaded", Ant_Value_True);
   }
-require_done:
-  if (reload_key && loaded_mod) esm_remove_module(js->modules.state, loaded_mod);
-  free(reload_key);
-  GC_ROOT_RESTORE(js, mark);
 
   return ns;
 }

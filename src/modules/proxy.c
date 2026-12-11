@@ -1,4 +1,5 @@
 #include <compat.h> // IWYU pragma: keep
+#include <stddefer.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -1009,38 +1010,33 @@ __attribute__((noinline, cold)) ant_value_t proxy_receiver_set_error(
   if (is_err(key)) return key;
 
   GC_ROOT_SAVE(root_mark, js);
+  defer GC_ROOT_RESTORE(js, root_mark);
   GC_ROOT_PIN(js, key);
-  ant_value_t result = Ant_Value_False;
 
   ant_value_t cur = data->target;
   for (int depth = 0; depth < MAX_PROTO_CHAIN_DEPTH && is_object_type(cur) && !is_proxy(js_as_obj(cur)); depth++) {
     ant_value_t desc = js_get_own_property_descriptor(js, cur, key);
-    if (is_err(desc)) { result = desc; goto done; }
+    if (is_err(desc)) return desc;
     if (is_object_type(desc)) {
       ant_value_t error = proxy_receiver_desc_error(js, cur, receiver, key, desc);
-      if (vtype(error) != kTypeUndefined) { result = error; goto done; }
+      if (vtype(error) != kTypeUndefined) return error;
       break;
     }
     cur = js_get_proto(js, cur);
   }
 
-  if (!is_object_type(receiver)) { result = Ant_Error_CreatePropertyOnPrimitive(js, receiver, key); goto done; }
-  if (is_proxy(js_as_obj(receiver))) goto done;
+  if (!is_object_type(receiver)) return Ant_Error_CreatePropertyOnPrimitive(js, receiver, key);
+  if (is_proxy(js_as_obj(receiver))) return Ant_Value_False;
 
   ant_value_t own = js_get_own_property_descriptor(js, receiver, key);
-  if (is_err(own)) { result = own; goto done; }
+  if (is_err(own)) return own;
   if (is_object_type(own)) {
     ant_value_t error = proxy_receiver_desc_error(js, receiver, receiver, key, own);
-    if (vtype(error) != kTypeUndefined) result = error;
-    goto done;
+    return vtype(error) != kTypeUndefined ? error : Ant_Value_False;
   }
 
   ant_value_t refused = check_object_extensibility(js, receiver, key_bytes, key_len);
-  if (is_err(refused)) result = refused;
-
-done:
-  GC_ROOT_RESTORE(js, root_mark);
-  return result;
+  return is_err(refused) ? refused : Ant_Value_False;
 }
 
 static inline bool proxy_target_refuses_add(ant_value_t target) {

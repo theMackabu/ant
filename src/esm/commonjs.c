@@ -1,5 +1,6 @@
 #include <string.h>
 #include <stdlib.h>
+#include <stddefer.h>
 
 #include "cfunc.h"
 #include "internal.h"
@@ -83,17 +84,18 @@ ant_value_t esm_require_cache_lookup(ant_t *js, const char *key, size_t len) {
 
 ant_value_t esm_require_cache_store(ant_t *js, const char *key, ant_value_t module) {
   GC_ROOT_SAVE(mark, js);
+  defer GC_ROOT_RESTORE(js, mark);
   GC_ROOT_PIN(js, module);
   
   ant_value_t cache = esm_require_cache(js);
   GC_ROOT_PIN(js, cache);
   
   ant_value_t result = cache;
-  if (is_err(cache)) goto done;
+  if (is_err(cache)) return result;
   
   if (!is_object_type(cache)) {
     result = js_mkerr_typed(js, JS_ERR_TYPE, "Cannot write to require cache");
-    goto done;
+    return result;
   }
 
   ant_value_t object = js_as_obj(cache);
@@ -115,14 +117,12 @@ ant_value_t esm_require_cache_store(ant_t *js, const char *key, ant_value_t modu
     
     if (!writable) {
       result = js_mkerr_typed(js, JS_ERR_TYPE, "Cannot write require cache entry '%s'", key);
-      goto done;
+      return result;
     }
   }
   
   result = js_setprop(js, cache, js_mkstr(js, key, strlen(key)), module);
   if (Ant_Exception_Pending(js)) result = Ant_Exception_Current(js);
-done:
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 

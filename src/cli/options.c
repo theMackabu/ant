@@ -330,7 +330,7 @@ static void print_help(ant_cli_args_t *args) {
   crprintf(msg.ant_help_flags);
 
   print_flags_help(stdout, args->table);
-  #define CLI_GLOBAL_FLAG(id, shortopts, longopts, datatype, glossary) print_flag(stdout, (flag_help_t){ shortopts, longopts, datatype, glossary });
+  #define CLI_GLOBAL_FLAG(id, shortopts, longopts, datatype, glossary) print_flag(stdout, (flag_help_t){ .s = shortopts, .l = longopts, .d = datatype, .g = glossary });
   #include "cli/global_flags.h"
   crprintf_set_color(colored);
 }

@@ -1,5 +1,6 @@
 #include <stdlib.h>
 #include <stddef.h>
+#include <stddefer.h>
 #include <stdint.h>
 #include <string.h>
 #include <math.h>
@@ -1038,10 +1039,12 @@ static json_plan_t *json_plan_build(ant_t *js, ant_value_t val, ant_object_t *pt
   json_slot_key_t inline_keys[24];
   json_slot_key_t *keys = NULL;
   size_t key_count = 0;
+  
   if (!json_collect_own_keys(js, val, &keys, &key_count, inline_keys, 24)) return NULL;
+  defer { if (keys != inline_keys) free(keys); }
 
   json_plan_t *plan = calloc(1, sizeof(*plan) + key_count * sizeof(json_plan_key_t));
-  if (!plan) goto done;
+  if (!plan) return NULL;
 
   plan->shape = ptr->shape;
   ant_shape_retain(plan->shape);
@@ -1056,10 +1059,10 @@ static json_plan_t *json_plan_build(ant_t *js, ant_value_t val, ant_object_t *pt
     if (!meta || meta->has_getter || meta->has_setter) plan->usable = false;
     quoted_cap += (size_t)intern_length(keys[i].key) * 6 + 3;
   }
-  if (!plan->usable) goto done;
+  if (!plan->usable) return plan;
 
   plan->quoted = malloc(quoted_cap ? quoted_cap : 1);
-  if (!plan->quoted) { plan->usable = false; goto done; }
+  if (!plan->quoted) { plan->usable = false; return plan; }
 
   size_t pos = 0;
   for (size_t i = 0; i < key_count; i++) {
@@ -1072,8 +1075,6 @@ static json_plan_t *json_plan_build(ant_t *js, ant_value_t val, ant_object_t *pt
     pos += quoted_len;
   }
 
-done:
-  if (keys != inline_keys) free(keys);
   return plan;
 }
 
@@ -1760,26 +1761,25 @@ ant_value_t js_json_stringify(ant_params_t) {
     gc_temp_root_scope_end(&ctx.temp_roots);
     return json_stringify_oom(js);
   }
-  
-  if (!json_ctx_pin_value(&ctx, value)) {
-    result = ctx.error;
-    goto cleanup;
+
+  defer {
+    json_plans_free(&ctx);
+    if (out.buf != out.inline_buf) free(out.buf);
+    if (ctx.stack != ctx.stack_inline) free(ctx.stack);
+    gc_temp_root_scope_end(&ctx.temp_roots);
   }
   
-  if (nargs >= 2 && !json_set_replacer(js, &ctx, args[1], &result)) goto cleanup;
+  if (!json_ctx_pin_value(&ctx, value)) return ctx.error;
+  if (nargs >= 2 && !json_set_replacer(js, &ctx, args[1], &result)) return result;
   
   if (!json_set_indent(js, &ctx, args, nargs)) {
     ant_value_t error = ctx.error;
-    result = is_err(error) ? error : js_throw(js, error);
-    goto cleanup;
+    return is_err(error) ? error : js_throw(js, error);
   }
 
   if (is_callable(ctx.replacer_func)) {
     ant_value_t root_holder = json_create_root_holder(js, value, &ctx);
-    if (is_err(root_holder) || ctx.has_error) {
-      result = is_err(root_holder) ? root_holder : ctx.error;
-      goto cleanup;
-    }
+    if (is_err(root_holder) || ctx.has_error) return is_err(root_holder) ? root_holder : ctx.error;
     json_set_holder(&ctx, root_holder);
   }
 
@@ -1787,33 +1787,14 @@ ant_value_t js_json_stringify(ant_params_t) {
   
   if (ctx.has_error) {
     ant_value_t error = ctx.error;
-    result = is_err(error) ? error : js_throw(js, error);
-    goto cleanup;
+    return is_err(error) ? error : js_throw(js, error);
   }
 
-  if (ctx.has_cycle) {
-    result = json_cycle_error(js, &ctx);
-    goto cleanup;
-  }
-  
-  if (out.oom) {
-    result = json_stringify_oom(js);
-    goto cleanup;
-  }
+  if (ctx.has_cycle) return json_cycle_error(js, &ctx);
+  if (out.oom) return json_stringify_oom(js);
+  if (root == JSON_W_SKIP) return Ant_Value_Undefined;
 
-  if (root == JSON_W_SKIP) {
-    result = Ant_Value_Undefined;
-    goto cleanup;
-  }
-
-  result = js_mkstr(js, out.buf, out.len);
-
-cleanup:
-  json_plans_free(&ctx);
-  if (out.buf != out.inline_buf) free(out.buf);
-  if (ctx.stack != ctx.stack_inline) free(ctx.stack);
-  gc_temp_root_scope_end(&ctx.temp_roots);
-  return result;
+  return js_mkstr(js, out.buf, out.len);
 }
 
 ant_value_t json_stringify_value(ant_t *js, ant_value_t value) {

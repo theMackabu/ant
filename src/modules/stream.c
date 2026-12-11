@@ -2,6 +2,7 @@
 
 #include <math.h>
 #include <stdarg.h>
+#include <stddefer.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -3778,16 +3779,19 @@ static ant_value_t stream_readable_from_options(ant_t *js, ant_value_t opts) {
 
 static ant_value_t stream_readable_from_source(ant_t *js, ant_value_t source, ant_value_t options) {
   stream_from_mode_t mode = STREAM_FROM_VALUE;
+  
   ant_value_t iterator = Ant_Value_Undefined;
   ant_value_t reader = Ant_Value_Undefined;
   ant_value_t readable = Ant_Value_Undefined;
   ant_value_t state = Ant_Value_Undefined;
-  ant_value_t result = Ant_Value_Undefined;
   ant_value_t next_fn = Ant_Value_Undefined;
+  
   js_iter_advance_fn advance = NULL;
   stream_op_t *op = NULL;
 
   GC_ROOT_SAVE(root_mark, js);
+  defer GC_ROOT_RESTORE(js, root_mark);
+  
   GC_ROOT_PIN(js, source);
   GC_ROOT_PIN(js, options);
   GC_ROOT_PIN(js, iterator);
@@ -3801,43 +3805,42 @@ static ant_value_t stream_readable_from_source(ant_t *js, ant_value_t source, an
   if (!is_value) {
     bool iterable = is_object_type(source) && !rs_is_stream(source);
     ant_value_t async_fn = iterable ? js_get_sym(js, source, js->sym.asyncIterator_sym) : Ant_Value_Undefined;
-    if (is_err(async_fn)) { result = async_fn; goto done; }
+    if (is_err(async_fn)) return async_fn;
 
     ant_value_t sync_fn = !is_callable(async_fn) && iterable
       ? js_get_sym(js, source, js->sym.iterator_sym)
       : Ant_Value_Undefined;
-    if (is_err(sync_fn)) { result = sync_fn; goto done; }
+    if (is_err(sync_fn)) return sync_fn;
 
     ant_value_t reader_fn = !is_callable(async_fn) && !is_callable(sync_fn) && is_object_type(source)
       ? js_get(js, source, "getReader")
       : Ant_Value_Undefined;
-    if (is_err(reader_fn)) { result = reader_fn; goto done; }
+    if (is_err(reader_fn)) return reader_fn;
 
     if (is_callable(async_fn) || is_callable(sync_fn)) {
       mode = is_callable(async_fn) ? STREAM_FROM_ASYNC : STREAM_FROM_SYNC;
       iterator = stream_call(js, is_callable(async_fn) ? async_fn : sync_fn, source, NULL, 0);
-      if (is_err(iterator)) { result = iterator; goto done; }
+      if (is_err(iterator)) return iterator;
       if (mode == STREAM_FROM_SYNC && is_object_type(iterator)) {
         next_fn = js_get(js, iterator, "next");
-        if (is_err(next_fn)) { result = next_fn; goto done; }
+        if (is_err(next_fn)) return next_fn;
         advance = js_iter_find_advance(js, iterator, next_fn);
       }
     } else if (is_callable(reader_fn)) {
       mode = STREAM_FROM_READER;
       reader = stream_call(js, reader_fn, source, NULL, 0);
-      if (is_err(reader)) { result = reader; goto done; }
+      if (is_err(reader)) return reader;
       iterator = reader;
     } else {
-      result = Ant_Error_CreateInvalidArgType(js, "iterable", "an instance of Iterable", source);
-      goto done;
+      return Ant_Error_CreateInvalidArgType(js, "iterable", "an instance of Iterable", source);
     }
   }
 
   readable = stream_construct(js, js->builtins.readable_proto, options, stream_init_readable, Ant_Value_Undefined);
-  if (is_err(readable)) { result = readable; goto done; }
+  if (is_err(readable)) return readable;
 
   op = stream_op_new(js, from, &state);
-  if (!op) { result = Ant_Error_CreateOutOfMemory(js); goto done; }
+  if (!op) return Ant_Error_CreateOutOfMemory(js);
 
   stream_op_extra(op, from)->mode = mode == STREAM_FROM_SYNC && vtype(source) == kTypeArray &&
     js_iter_is_array_values(iterator, next_fn, source) &&
@@ -3854,11 +3857,7 @@ static ant_value_t stream_readable_from_source(ant_t *js, ant_value_t source, an
 
   stream_readable_from_attach(js, readable, state);
   js_set(js, readable, "_destroy", js_heavy_mkfun(js, stream_readable_from_destroy, state));
-  result = readable;
-
-done:
-  GC_ROOT_RESTORE(js, root_mark);
-  return result;
+  return readable;
 }
 
 static ant_value_t js_readable_from(ant_params_t) {

@@ -1,6 +1,7 @@
 #include <compat.h> // IWYU pragma: keep
 
 #include <stdbool.h>
+#include <stddefer.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -248,19 +249,17 @@ static bool websocket_inflate_message(
 
   buf = malloc(cap);
   if (!buf) return false;
+  defer free(buf);
 
-  if (!websocket_inflate_chunk(strm, data, len, max_len, &buf, &cap, &done)) goto fail;
-  if (!done && !websocket_inflate_chunk(strm, ws_deflate_flush_tail, sizeof(ws_deflate_flush_tail), max_len, &buf, &cap, &done)) goto fail;
+  if (!websocket_inflate_chunk(strm, data, len, max_len, &buf, &cap, &done)) return false;
+  if (!done && !websocket_inflate_chunk(strm, ws_deflate_flush_tail, sizeof(ws_deflate_flush_tail), max_len, &buf, &cap, &done)) return false;
 
-  if (max_len > 0 && strm->total_out > max_len) goto fail;
+  if (max_len > 0 && strm->total_out > max_len) return false;
   *out_len = strm->total_out;
   *out = buf;
+  buf = NULL;
   
   return true;
-
-fail:
-  free(buf);
-  return false;
 }
 
 static void websocket_emit_simple(ant_t *js, websocket_state_t *ws, int idx) {

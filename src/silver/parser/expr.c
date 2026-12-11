@@ -166,7 +166,7 @@ bool sv_parse_stack_overflow(sv_parser_t *p) {
 
 bool sv_parse_chain_overflow(sv_parser_t *p) {
   p->chain_links += SV_PARSE_CHAIN_BLOCK;
-  uintptr_t here = (uintptr_t)__builtin_frame_address(0);
+  uintptr_t here = ant_stack_address();
   uintptr_t floor = (uintptr_t)p->js->cstk.floor;
   if (!floor) return false;
   if (here > floor && (uint64_t)p->chain_links * SV_PARSE_CHAIN_LINK_BYTES <= here - floor) return false;

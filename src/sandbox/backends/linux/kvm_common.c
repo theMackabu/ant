@@ -1,4 +1,5 @@
 #include "kvm_internal.h" // IWYU pragma: keep
+#include <stddefer.h>
 #if defined(__linux__)
 
 static constexpr uint64_t ANT_KVM_DEADLINE_MIN_WAIT_NS = 1000000ull;
@@ -292,32 +293,30 @@ int ant_kvm_ioctl(int fd, unsigned long req, void *arg, const char *op) {
 int ant_kvm_find_symbol(const char *path, const char *name, uint64_t *value_out) {
   int fd = open(path, O_RDONLY);
   if (fd < 0) return -errno;
+  
+  defer close(fd);
   ant_elf64_ehdr_t eh;
+  
   int rc = ant_read_all(fd, &eh, sizeof(eh), 0);
-  if (rc != 0) goto done;
-  if (eh.shoff == 0 || eh.shentsize < sizeof(ant_elf64_shdr_t)) {
-    rc = -ENOENT;
-    goto done;
-  }
+  if (rc != 0) return rc;
+  
+  if (eh.shoff == 0 || eh.shentsize < sizeof(ant_elf64_shdr_t)) return -ENOENT;
   for (uint16_t i = 0; i < eh.shnum; i++) {
     ant_elf64_shdr_t sh;
     rc = ant_read_all(fd, &sh, sizeof(sh), (off_t)(eh.shoff + (uint64_t)i * eh.shentsize));
-    if (rc != 0) goto done;
+    if (rc != 0) return rc;
     if (sh.type != 2u || sh.entsize < sizeof(ant_elf64_sym_t) || sh.link >= eh.shnum) continue;
 
     ant_elf64_shdr_t strtab;
     rc = ant_read_all(fd, &strtab, sizeof(strtab), (off_t)(eh.shoff + (uint64_t)sh.link * eh.shentsize));
-    if (rc != 0) goto done;
+    if (rc != 0) return rc;
     if (strtab.size == 0 || strtab.size > 16ull * 1024ull * 1024ull) continue;
     char *strings = malloc((size_t)strtab.size);
-    if (!strings) {
-      rc = -ENOMEM;
-      goto done;
-    }
+    if (!strings) return -ENOMEM;
     rc = ant_read_all(fd, strings, (size_t)strtab.size, (off_t)strtab.offset);
     if (rc != 0) {
       free(strings);
-      goto done;
+      return rc;
     }
     uint64_t count = sh.size / sh.entsize;
     for (uint64_t j = 0; j < count; j++) {
@@ -325,23 +324,18 @@ int ant_kvm_find_symbol(const char *path, const char *name, uint64_t *value_out)
       rc = ant_read_all(fd, &sym, sizeof(sym), (off_t)(sh.offset + j * sh.entsize));
       if (rc != 0) {
         free(strings);
-        goto done;
+        return rc;
       }
       if (sym.name >= strtab.size) continue;
       if (strcmp(strings + sym.name, name) == 0) {
         *value_out = sym.value;
         free(strings);
-        rc = 0;
-        goto done;
+        return 0;
       }
     }
     free(strings);
   }
-  rc = -ENOENT;
-
-done:
-  close(fd);
-  return rc;
+  return -ENOENT;
 }
 
 #endif

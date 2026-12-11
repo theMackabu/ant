@@ -1,6 +1,7 @@
 #include <compat.h> // IWYU pragma: keep
 
 #include <stdbool.h>
+#include <stddefer.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -351,26 +352,25 @@ static ant_value_t parse_formdata_multipart(
 
   if (!data || size == 0) return multipart_invalid(js);
   boundary = ct_get_param_dup(body_type, "boundary");
-  if (!boundary || boundary[0] == '\0') goto invalid;
+  defer free(boundary);
+  if (!boundary || boundary[0] == '\0') return multipart_invalid(js);
 
   fd = formdata_create_empty(js);
-  if (is_err(fd)) goto done;
+  if (is_err(fd)) return fd;
 
   delim_len = strlen(boundary) + 2;
   delim = malloc(delim_len + 1);
-  if (!delim) {
-    fd = Ant_Error_CreateOutOfMemory(js);
-    goto done;
-  }
+  if (!delim) return Ant_Error_CreateOutOfMemory(js);
+  defer free(delim);
   snprintf(delim, delim_len + 1, "--%s", boundary);
 
-  if ((size_t)(end - p) < delim_len || memcmp(p, delim, delim_len) != 0) goto invalid;
+  if ((size_t)(end - p) < delim_len || memcmp(p, delim, delim_len) != 0) return multipart_invalid(js);
   p += delim_len;
 
 next_part:
-  if (p > end) goto done;
-  if ((size_t)(end - p) >= 2 && memcmp(p, "--", 2) == 0) goto done;
-  if ((size_t)(end - p) < 2 || memcmp(p, "\r\n", 2) != 0) goto invalid;
+  if (p > end) return fd;
+  if ((size_t)(end - p) >= 2 && memcmp(p, "--", 2) == 0) return fd;
+  if ((size_t)(end - p) < 2 || memcmp(p, "\r\n", 2) != 0) return multipart_invalid(js);
   p += 2;
 
   {
@@ -384,46 +384,35 @@ next_part:
     multipart_part_info_t info = {0};
     const uint8_t *part_end = NULL;
 
-    if (!hdr_end) goto invalid;
-
+    if (!hdr_end) return multipart_invalid(js);
     headers = strndup((const char *)p, (size_t)(hdr_end - p));
-    if (!headers) {
-      fd = Ant_Error_CreateOutOfMemory(js);
-      goto done;
-    }
+    
+    if (!headers) return Ant_Error_CreateOutOfMemory(js);
     p = hdr_end + 4;
 
     if (!multipart_parse_headers(js, headers, &info, &hdr_err)) {
       free(headers);
       multipart_part_info_clear(&info);
-      if (is_err(hdr_err)) { fd = hdr_err; goto done; }
-      goto invalid;
+      if (is_err(hdr_err)) return hdr_err;
+      return multipart_invalid(js);
     }
     free(headers);
 
     part_end = multipart_find_part_end(p, end, delim, delim_len);
     if (!part_end) {
       multipart_part_info_clear(&info);
-      goto invalid;
+      return multipart_invalid(js);
     }
 
     r = multipart_append_part(js, fd, &info, p, (size_t)(part_end - p));
     multipart_part_info_clear(&info);
-    if (is_err(r)) { fd = r; goto done; }
+    if (is_err(r)) return r;
 
     p = part_end + 2 + delim_len;
-    if ((size_t)(end - p) >= 2 && memcmp(p, "--", 2) == 0) goto done;
+    if ((size_t)(end - p) >= 2 && memcmp(p, "--", 2) == 0) return fd;
   }
 
   goto next_part;
-
-invalid:
-  fd = multipart_invalid(js);
-
-done:
-  free(boundary);
-  free(delim);
-  return fd;
 }
 
 ant_value_t formdata_parse_body(

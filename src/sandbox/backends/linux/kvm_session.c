@@ -1,10 +1,11 @@
 #include "kvm_internal.h" // IWYU pragma: keep
+#include <stddefer.h>
 #if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
 
 static int ant_kvm_run_guest(ant_hvf_vm_t *vm, unsigned int timeout_ms, bool timeout_until_request_sent) {
   int rc = 0;
-  pthread_t deadline_thread;
-  
+  pthread_t deadline_thread = {};
+
   bool deadline_thread_started = false;
   ant_kvm_deadline_t deadline = {
     .vm = vm,
@@ -39,12 +40,25 @@ static int ant_kvm_run_guest(ant_hvf_vm_t *vm, unsigned int timeout_ms, bool tim
     atomic_store_explicit(&vm->vcpu_thread_valid, false, memory_order_release);
     return rc;
   }
+  defer {
+    ant_kvm_deadline_finish(&deadline, deadline_thread, deadline_thread_started);
+    struct timespec cpu_finished;
+
+    if (clock_gettime(vm->vcpu_clock_id, &cpu_finished) == 0) {
+      uint64_t end_ns = (uint64_t)cpu_finished.tv_sec * 1000000000ull + (uint64_t)cpu_finished.tv_nsec;
+      uint64_t base = atomic_load_explicit(&vm->cpu_run_base_ns, memory_order_acquire);
+      uint64_t start = atomic_load_explicit(&vm->cpu_run_start_ns, memory_order_acquire);
+      atomic_store_explicit(&vm->cpu_time_ns, base + (end_ns >= start ? end_ns - start : 0), memory_order_release);
+    }
+
+    atomic_store_explicit(&vm->cpu_run_active, false, memory_order_release);
+    atomic_store_explicit(&vm->vcpu_thread_valid, false, memory_order_release);
+  }
   if ((have_deadline || vm->cpu_time_ms > 0) &&
       pthread_create(&deadline_thread, NULL, ant_kvm_deadline_thread, &deadline) == 0) {
     deadline_thread_started = true;
   } else if (vm->cpu_time_ms > 0) {
-    rc = -EAGAIN;
-    goto done;
+    return -EAGAIN;
   }
 
   for (;;) {
@@ -122,20 +136,17 @@ static int ant_kvm_run_guest(ant_hvf_vm_t *vm, unsigned int timeout_ms, bool tim
         break;
       case KVM_EXIT_HLT:
       case KVM_EXIT_SHUTDOWN:
-        rc = 0;
-        goto done;
+        return 0;
       case KVM_EXIT_FAIL_ENTRY:
         fprintf(
           stderr,
           "sandbox vm: KVM fail entry hardware_entry_failure_reason=0x%llx\n",
           (unsigned long long)vm->run->fail_entry.hardware_entry_failure_reason
         );
-        rc = -EIO;
-        goto done;
+        return -EIO;
       case KVM_EXIT_INTERNAL_ERROR:
         fprintf(stderr, "sandbox vm: KVM internal error suberror=%u\n", vm->run->internal.suberror);
-        rc = -EIO;
-        goto done;
+        return -EIO;
       default: {
         bool stop = false;
         rc = ant_kvm_arch_handle_exit(vm, &stop);
@@ -144,7 +155,7 @@ static int ant_kvm_run_guest(ant_hvf_vm_t *vm, unsigned int timeout_ms, bool tim
           rc = -EIO;
           stop = true;
         }
-        if (stop) goto done;
+        if (stop) return rc;
         break;
       }
     }
@@ -156,20 +167,6 @@ static int ant_kvm_run_guest(ant_hvf_vm_t *vm, unsigned int timeout_ms, bool tim
     }
   }
 
-done:
-  ant_kvm_deadline_finish(&deadline, deadline_thread, deadline_thread_started);
-  struct timespec cpu_finished;
-  
-  if (clock_gettime(vm->vcpu_clock_id, &cpu_finished) == 0) {
-    uint64_t end_ns = (uint64_t)cpu_finished.tv_sec * 1000000000ull + (uint64_t)cpu_finished.tv_nsec;
-    uint64_t base = atomic_load_explicit(&vm->cpu_run_base_ns, memory_order_acquire);
-    uint64_t start = atomic_load_explicit(&vm->cpu_run_start_ns, memory_order_acquire);
-    atomic_store_explicit(&vm->cpu_time_ns, base + (end_ns >= start ? end_ns - start : 0), memory_order_release);
-  }
-  
-  atomic_store_explicit(&vm->cpu_run_active, false, memory_order_release);
-  atomic_store_explicit(&vm->vcpu_thread_valid, false, memory_order_release);
-  
   return rc;
 }
 

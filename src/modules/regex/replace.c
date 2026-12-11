@@ -1,3 +1,4 @@
+#include <stddefer.h>
 #include "regex_internal.h"
 
 static __attribute__((noinline)) const char *find_bytes_long(
@@ -261,6 +262,7 @@ static ant_value_t regexp_replace_fast_function_on(
   utf16_pos_t pos;
   utf16_pos_init(&pos, scan.str_ptr, scan.str_len);
   regexp_ovector_list_t matches = {0};
+  defer free(matches.items);
   uint32_t stride = 0;
   ant_value_t error = Ant_Value_Undefined;
   for (;;) {
@@ -277,28 +279,29 @@ static ant_value_t regexp_replace_fast_function_on(
   }
   regexp_fast_scan_end(js, &scan);
 
-  if (is_err(error) || scan.count == 0) {
-    free(matches.items);
-    return is_err(error) ? error : str;
-  }
+  if (is_err(error) || scan.count == 0) return is_err(error) ? error : str;
 
   compiled_regex_cache_entry_t *compiled = fast->compiled;
   bool has_groups = compiled->namecount != 0 && compiled->group_names;
   uint32_t ovcount = stride / 2;
+  
   int argc = (int)ovcount + 2 + (has_groups ? 1 : 0);
   ant_value_t call_args_inline[REGEXP_INLINE_CAPTURES + 3];
+  
   ant_value_t *call_args = argc <= REGEXP_INLINE_CAPTURES + 3
     ? call_args_inline
     : malloc(sizeof(*call_args) * (size_t)argc);
-  if (!call_args) {
-    free(matches.items);
-    return js_mkerr(js, "oom");
-  }
+  
+  if (!call_args) return js_mkerr(js, "oom");
   compiled->active_refs++;
 
   regexp_out_t out = {0};
   PCRE2_SIZE next_src_pos = 0;
-  ant_value_t result = Ant_Value_Undefined;
+  defer {
+    if (out.buf) regexp_out_end(js, &out);
+    if (call_args != call_args_inline) free(call_args);
+    compiled_regex_cache_release(compiled);
+  }
 
   for (size_t m = 0; m < scan.count; m++) {
     const PCRE2_SIZE *ovector = matches.items + m * stride;
@@ -310,7 +313,7 @@ static ant_value_t regexp_replace_fast_function_on(
       ant_value_t capture = Ant_Value_Undefined;
       if (start != PCRE2_UNSET) {
         capture = js_mkstr_byte_range(js, str_ptr, start, ovector[2 * i + 1] - start);
-        if (is_err(capture)) { result = capture; goto done; }
+        if (is_err(capture)) return capture;
       }
       call_args[ca++] = capture;
     }
@@ -318,23 +321,20 @@ static ant_value_t regexp_replace_fast_function_on(
     call_args[ca++] = str;
     if (has_groups) {
       ant_value_t groups = regexp_build_groups_object(js, compiled, str_ptr, ovector, ovcount);
-      if (is_err(groups)) { result = groups; goto done; }
+      if (is_err(groups)) return groups;
       call_args[ca++] = groups;
     }
 
     ant_value_t replacement = sv_vm_call(js->vm, js, replace_fn, Ant_Value_Undefined, call_args, ca, NULL, Ant_Value_Undefined);
-    if (is_err(replacement)) { result = replacement; goto done; }
+    if (is_err(replacement)) return replacement;
     ant_value_t rep_str = js_template_to_string(js, replacement);
-    if (is_err(rep_str)) { result = rep_str; goto done; }
+    if (is_err(rep_str)) return rep_str;
 
     str_off = regexp_vstr(js, subject, &str_len);
     str_ptr = (const char *)(uintptr_t)str_off;
     ant_offset_t rep_len, rep_off = vstr(js, rep_str, &rep_len);
     if (!out.buf) {
-      if (!regexp_out_begin(js, &out, (size_t)str_len + (size_t)rep_len + 256)) {
-        result = js_mkerr(js, "oom");
-        goto done;
-      }
+      if (!regexp_out_begin(js, &out, (size_t)str_len + (size_t)rep_len + 256)) return js_mkerr(js, "oom");
       out.ascii = regexp_bytes_known_ascii(str_ptr);
       out.pairs = subject != str;
     }
@@ -342,21 +342,12 @@ static ant_value_t regexp_replace_fast_function_on(
     if (
       !str_buf_append(&out.buf, &out.len, &out.cap, str_ptr + next_src_pos, ovector[0] - next_src_pos) ||
       !str_buf_append(&out.buf, &out.len, &out.cap, (const char *)(uintptr_t)rep_off, (size_t)rep_len)
-    ) { result = js_mkerr(js, "oom"); goto done; }
+    ) return js_mkerr(js, "oom");
     next_src_pos = ovector[1];
   }
 
-  {
-    ant_offset_t str_len, str_off = regexp_vstr(js, subject, &str_len);
-    result = regexp_out_finish(js, &out, (const char *)(uintptr_t)str_off + next_src_pos, (size_t)str_len - next_src_pos);
-  }
-
-done:
-  if (out.buf) regexp_out_end(js, &out);
-  if (call_args != call_args_inline) free(call_args);
-  free(matches.items);
-  compiled_regex_cache_release(compiled);
-  return result;
+  ant_offset_t str_len, str_off = regexp_vstr(js, subject, &str_len);
+  return regexp_out_finish(js, &out, (const char *)(uintptr_t)str_off + next_src_pos, (size_t)str_len - next_src_pos);
 }
 
 ant_value_t regexp_replace_fast_function(

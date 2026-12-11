@@ -1,3 +1,4 @@
+#include <stddefer.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -1041,6 +1042,7 @@ static ant_value_t object_define_properties_from_data(ant_t *js, ant_value_t obj
   define_desc_raw_t *raws = count <= 32 ? stack_raws : calloc(count, sizeof(*raws));
   
   if (!raws) return js_mkerr(js, "oom");
+  defer { if (raws != stack_raws) free(raws); }
   if (raws == stack_raws) memset(stack_raws, 0, count * sizeof(*raws));
 
   ant_value_t result = Ant_Value_Undefined;
@@ -1049,22 +1051,23 @@ static ant_value_t object_define_properties_from_data(ant_t *js, ant_value_t obj
   for (uint32_t i = 0; i < count; i++) {
     if (!(ant_shape_get_attrs(ptr->shape, i) & ANT_PROP_ATTR_ENUMERABLE)) continue;
     ant_value_t desc = ant_object_prop_get_unchecked(ptr, i);
-    if (vtype(desc) == kTypeBuiltin) goto done;
+    
+    if (vtype(desc) == kTypeBuiltin) return result;
     target_is_descriptor |= desc == js_as_obj(obj);
     
     if (!is_object_type(desc)) {
       *handled = true;
       result = descriptor_value_error(js, "Property description must be an object: ", desc);
-      goto done;
+      return result;
     }
     
-    if (!define_desc_read_plain(js, desc, &raws[i])) goto done;
-    
+    if (!define_desc_read_plain(js, desc, &raws[i])) return result;
     ant_value_t err = define_desc_check(js, desc, &raws[i]);
+    
     if (is_err(err)) {
       *handled = true;
       result = err;
-      goto done;
+      return result;
     }
   }
 
@@ -1077,8 +1080,6 @@ static ant_value_t object_define_properties_from_data(ant_t *js, ant_value_t obj
   if (!is_err(result)) result = object_define_properties_from_slots(js, obj, ptr, count, raws, true);
   GC_ROOT_RESTORE(js, root_mark);
 
-done:
-  if (raws != stack_raws) free(raws);
   return result;
 }
 

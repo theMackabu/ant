@@ -1,5 +1,5 @@
 { lib
-, llvmPackages_21
+, llvmPackages_23
 , stdenv
 , ccache
 , meson
@@ -29,8 +29,8 @@
 let
   antBaseStdenv =
     if stdenv.hostPlatform.isLinux then
-      overrideCC llvmPackages_21.stdenv (
-        llvmPackages_21.stdenv.cc.override { bintools = llvmPackages_21.bintools; }
+      overrideCC llvmPackages_23.stdenv (
+        llvmPackages_23.stdenv.cc.override { bintools = llvmPackages_23.bintools; }
       )
     else stdenv;
 
@@ -134,7 +134,7 @@ antStdenv.mkDerivation (finalAttrs: {
     rustPlatform.cargoSetupHook
   ] ++ lib.optionals stdenv.hostPlatform.isDarwin [
     darwin.sigtool
-    llvmPackages_21.llvm
+    llvmPackages_23.llvm
   ];
 
   buildInputs = lib.optionals stdenv.hostPlatform.isDarwin [ libiconv ];
@@ -153,7 +153,7 @@ antStdenv.mkDerivation (finalAttrs: {
     "-Dbuild_git_hash=${gitRev}"
     "-Db_lto_mode=default"
   ] ++ lib.optionals stdenv.hostPlatform.isDarwin [
-    "-Dllvm_nm=${lib.getExe' llvmPackages_21.llvm "llvm-nm"}"
+    "-Dllvm_nm=${lib.getExe' llvmPackages_23.llvm "llvm-nm"}"
   ] ++ lib.optionals enableNativeTuning [
     "-Dnative_tuning=enabled"
   ] ++ pgoFlags;

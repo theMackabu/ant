@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <stdarg.h>
 #include <stdbool.h>
+#include <stddefer.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -185,15 +186,13 @@ static int sandbox_manifest_select(
     sandbox_asset_error(err, err_len, "manifest response was not valid JSON");
     return -EINVAL;
   }
+  defer yyjson_doc_free(doc);
 
   int rc = 0;
   yyjson_val *root = yyjson_doc_get_root(doc);
   char ant_target[64];
   int written = snprintf(ant_target, sizeof(ant_target), "linux-%s-musl", ant_sandbox_cache_arch());
-  if (written < 0 || (size_t)written >= sizeof(ant_target)) {
-    yyjson_doc_free(doc);
-    return -ENAMETOOLONG;
-  }
+  if (written < 0 || (size_t)written >= sizeof(ant_target)) return -ENAMETOOLONG;
 
   yyjson_val *ant = sandbox_manifest_find(root, "ant", "target", ant_target);
   yyjson_val *sandbox = sandbox_manifest_find(root, "sandbox", "arch", ant_sandbox_cache_arch());
@@ -201,18 +200,15 @@ static int sandbox_manifest_select(
 
   if (!ant) {
     sandbox_asset_error(err, err_len, "manifest is missing Ant target %s", ant_target);
-    rc = -ENOENT;
-    goto done;
+    return -ENOENT;
   }
   if (!sandbox) {
     sandbox_asset_error(err, err_len, "manifest is missing sandbox image for %s", ant_sandbox_cache_arch());
-    rc = -ENOENT;
-    goto done;
+    return -ENOENT;
   }
   if (!kernel) {
     sandbox_asset_error(err, err_len, "manifest is missing sandbox kernel for %s", ant_sandbox_cache_arch());
-    rc = -ENOENT;
-    goto done;
+    return -ENOENT;
   }
 
   yyjson_val *ant_source = yyjson_obj_get(ant, "source");
@@ -227,8 +223,7 @@ static int sandbox_manifest_select(
       "manifest Ant revision mismatch: current=%s manifest=%s",
       ANT_GIT_LONGHASH, ant_revision ? ant_revision : "(missing)"
     );
-    rc = -EINVAL;
-    goto done;
+    return -EINVAL;
   }
 
   uint64_t ant_run = ant_manifest_uint(ant_source, "run_id");
@@ -242,8 +237,7 @@ static int sandbox_manifest_select(
       (unsigned long long)sandbox_run,
       (unsigned long long)kernel_run
     );
-    rc = -EINVAL;
-    goto done;
+    return -EINVAL;
   }
 
   const char *sandbox_revision = ant_manifest_string(sandbox, "revision");
@@ -251,36 +245,32 @@ static int sandbox_manifest_select(
 
   if (!bypass_manifest && (!sandbox_revision || strcmp(sandbox_revision, ant_revision) != 0)) {
     sandbox_asset_error(err, err_len, "manifest sandbox commit mismatch");
-    rc = -EINVAL;
-    goto done;
+    return -EINVAL;
   }
 
   if (!bypass_manifest && (!kernel_revision || strcmp(kernel_revision, ant_revision) != 0)) {
     sandbox_asset_error(err, err_len, "manifest kernel commit mismatch");
-    rc = -EINVAL;
-    goto done;
+    return -EINVAL;
   }
 
   rc = sandbox_manifest_copy_string(selection->sandbox_url, sizeof(selection->sandbox_url), sandbox, "download_url", "sandbox", err, err_len);
-  if (rc != 0) goto done;
+  if (rc != 0) return rc;
   
   rc = sandbox_manifest_copy_string(selection->kernel_url, sizeof(selection->kernel_url), kernel, "download_url", "kernel", err, err_len);
-  if (rc != 0) goto done;
+  if (rc != 0) return rc;
   
   rc = sandbox_manifest_copy_optional_string(selection->sandbox_gzip_url, sizeof(selection->sandbox_gzip_url), sandbox, "gzip_url");
-  if (rc != 0) goto done;
+  if (rc != 0) return rc;
   
   rc = sandbox_manifest_copy_optional_string(selection->kernel_gzip_url, sizeof(selection->kernel_gzip_url), kernel, "gzip_url");
-  if (rc != 0) goto done;
+  if (rc != 0) return rc;
 
   selection->sandbox_size = sandbox_manifest_artifact_size(sandbox);
   selection->kernel_size = sandbox_manifest_artifact_size(kernel);
   selection->sandbox_gzip_size = sandbox_manifest_gzip_size(sandbox);
   selection->kernel_gzip_size = sandbox_manifest_gzip_size(kernel);
 
-done:
-  yyjson_doc_free(doc);
-  return rc;
+  return 0;
 }
 
 static int sandbox_assets_download_missing_direct(

@@ -1,6 +1,7 @@
 #include <compat.h> // IWYU pragma: keep
 
 #include <stdbool.h>
+#include <stddefer.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -518,8 +519,9 @@ static void tls_socket_on_read(uv_stream_t *stream, ssize_t nread, const uv_buf_
   tlsuv_stream_t *tls_stream = (tlsuv_stream_t *)stream;
   ant_tls_socket_t *socket = tls_stream ? (ant_tls_socket_t *)tls_stream->data : NULL;
   
+  defer free(buf ? buf->base : NULL);
   ant_t *js = socket ? socket->js : NULL;
-  if (!socket || !js) goto done;
+  if (!socket || !js) return;
 
   if (nread > 0) {
     socket->bytes_read += (uint64_t)nread;
@@ -544,9 +546,6 @@ static void tls_socket_on_read(uv_stream_t *stream, ssize_t nread, const uv_buf_
     eventemitter_emit_args(js, socket->obj, "error", &err, 1);
     tls_socket_close(socket);
   }
-
-done:
-  free(buf ? buf->base : NULL);
 }
 
 static void tls_socket_resume_read(ant_tls_socket_t *socket) {

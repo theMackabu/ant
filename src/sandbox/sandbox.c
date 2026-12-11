@@ -12,6 +12,7 @@
 #include "utils.h"
 
 #include <limits.h>
+#include <stddefer.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -386,25 +387,27 @@ uint8_t *ant_sandbox_build_result_payload(ant_t *js, ant_value_t value, size_t *
       break;
   }
 
-  char cbuf_stack[512]; js_cstr_t cstr = js_to_cstr(
-    js, value, cbuf_stack, sizeof(cbuf_stack)
-  );
+  char cbuf_stack[512]; js_cstr_t cstr = js_to_cstr(js, value, cbuf_stack, sizeof(cbuf_stack));
+  defer { if (cstr.needs_free) free((void *)cstr.ptr); }
+  
   const char *display = cstr.ptr ? cstr.ptr : "";
   size_t display_len = strcmp(display, "undefined") == 0 ? 0 : strlen(display);
 
   size_t payload_len = 1;
   if (type == ANT_SANDBOX_VALUE_BOOL) {
-    if (!sandbox_frame_add_size(&payload_len, 1)) goto fail;
+    if (!sandbox_frame_add_size(&payload_len, 1)) return NULL;
   } else if (type == ANT_SANDBOX_VALUE_NUMBER) {
-    if (!sandbox_frame_add_size(&payload_len, 8)) goto fail;
+    if (!sandbox_frame_add_size(&payload_len, 8)) return NULL;
   } else if (type == ANT_SANDBOX_VALUE_STRING) {
-    if (!sandbox_payload_string_size(&payload_len, value_str, value_len)) goto fail;
+    if (!sandbox_payload_string_size(&payload_len, value_str, value_len)) return NULL;
   }
-  if (!sandbox_payload_string_size(&payload_len, display, display_len)) goto fail;
+  
+  if (!sandbox_payload_string_size(&payload_len, display, display_len)) return NULL;
 
   uint8_t *payload = try_oom(payload_len);
   uint8_t *p = payload;
   *p++ = (uint8_t)type;
+  
   if (type == ANT_SANDBOX_VALUE_BOOL) {
     *p++ = bool_value;
   } else if (type == ANT_SANDBOX_VALUE_NUMBER) {
@@ -414,23 +417,17 @@ uint8_t *ant_sandbox_build_result_payload(ant_t *js, ant_value_t value, size_t *
   }
   p = sandbox_write_bytes_string(p, display, display_len);
   *len_out = payload_len;
-  if (cstr.needs_free) free((void *)cstr.ptr);
   return payload;
-
-fail:
-  if (cstr.needs_free) free((void *)cstr.ptr);
-  return NULL;
 }
 
 uint8_t *ant_sandbox_build_error_payload(
-  ant_t *js,
-  ant_value_t value,
-  ant_value_t fallback_stack,
-  size_t *len_out
+  ant_t *js, ant_value_t value, ant_value_t fallback_stack, size_t *len_out
 ) {
   if (!js || !len_out) return NULL;
 
   GC_ROOT_SAVE(root_mark, js);
+  defer GC_ROOT_RESTORE(js, root_mark);
+  
   GC_ROOT_PIN(js, value);
   GC_ROOT_PIN(js, fallback_stack);
 
@@ -455,6 +452,7 @@ uint8_t *ant_sandbox_build_error_payload(
 
   char cbuf_stack[512];
   js_cstr_t cstr = {0};
+  defer { if (cstr.needs_free) free((void *)cstr.ptr); }
   const char *display;
 
   if (is_err(value))
@@ -470,10 +468,10 @@ uint8_t *ant_sandbox_build_error_payload(
   size_t display_len = strlen(display);
 
   size_t payload_len = 0;
-  if (!sandbox_payload_string_size(&payload_len, name, name_len)) goto fail;
-  if (!sandbox_payload_string_size(&payload_len, message, message_len)) goto fail;
-  if (!sandbox_payload_string_size(&payload_len, stack, stack_len)) goto fail;
-  if (!sandbox_payload_string_size(&payload_len, display, display_len)) goto fail;
+  if (!sandbox_payload_string_size(&payload_len, name, name_len)) return NULL;
+  if (!sandbox_payload_string_size(&payload_len, message, message_len)) return NULL;
+  if (!sandbox_payload_string_size(&payload_len, stack, stack_len)) return NULL;
+  if (!sandbox_payload_string_size(&payload_len, display, display_len)) return NULL;
 
   uint8_t *payload = try_oom(payload_len);
   uint8_t *p = payload;
@@ -483,14 +481,7 @@ uint8_t *ant_sandbox_build_error_payload(
   p = sandbox_write_bytes_string(p, display, display_len);
   *len_out = payload_len;
 
-  if (cstr.needs_free) free((void *)cstr.ptr);
-  GC_ROOT_RESTORE(js, root_mark);
   return payload;
-
-fail:
-  if (cstr.needs_free) free((void *)cstr.ptr);
-  GC_ROOT_RESTORE(js, root_mark);
-  return NULL;
 }
 
 bool ant_sandbox_decode_result_value(

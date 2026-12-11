@@ -1,3 +1,4 @@
+#include <stddefer.h>
 #include "jit_internal.h"
 #include "../silver/ops/globals.h"
 #include "silver/feedback.h"
@@ -204,15 +205,16 @@ static uint64_t *jit_await_liveness(const sv_func_t *func, const sv_jit_await_ma
   uint8_t *leader = calloc((size_t)len + 1, 1);
   int *block_of = malloc((size_t)(len + 1) * sizeof(int));
   uint64_t *result = calloc((size_t)map->site_count * (size_t)words, sizeof(uint64_t));
-  if (!leader || !block_of || !result) goto fail;
+  defer { free(leader); free(block_of); free(result); }
+  if (!leader || !block_of || !result) return NULL;
 
   leader[0] = 1;
   for (int off = 0; off < len;) {
     sv_op_t op = (sv_op_t)func->code[off];
     int sz = sv_op_size[op];
-    if (sz == 0 || off + sz > len) goto fail;
+    if (sz == 0 || off + sz > len) return NULL;
     int64_t target = jit_live_branch_target(func, off, op, sz);
-    if (target > len) goto fail;
+    if (target > len) return NULL;
     if (target >= 0) leader[target] = 1;
     if (target >= 0 || (sv_op_flags[op] & SV_OPF_TERMINAL)) leader[off + sz] = 1;
     off += sz;
@@ -236,6 +238,7 @@ static uint64_t *jit_await_liveness(const sv_func_t *func, const sv_jit_await_ma
   for (int off = 0; off < len; off += sv_op_size[func->code[off]])
     if (func->code[off] == OP_TRY_PUSH || func->code[off] == OP_TRY_PUSH_FINALLY) region_cap++;
   struct { int try_off, pop_off, catch_block; } *regions = region_cap ? malloc((size_t)region_cap * sizeof(*regions)) : NULL;
+  defer { free(start); free(succ); free(gen); free(kill); free(in); free(out); free(tmp); free(regions); }
   bool ok = start && succ && gen && kill && in && out && tmp && (!region_cap || regions);
 
   for (int off = 0, b = 0; ok && off < len; off++) if (leader[off]) start[b++] = off;
@@ -310,15 +313,11 @@ static uint64_t *jit_await_liveness(const sv_func_t *func, const sv_jit_await_ma
     for (int k = n - 1; k >= 0; k--) jit_live_apply(func, offs[k], live, words);
   }
 
-  free(start); free(succ); free(gen); free(kill); free(in); free(out); free(tmp); free(regions);
-  free(leader); free(block_of);
-  if (ok) return result;
-  free(result);
-  return NULL;
-
-fail:
-  free(leader); free(block_of); free(result);
-  return NULL;
+  if (!ok) return NULL;
+  uint64_t *live_sets = result;
+  result = NULL;
+  
+  return live_sets;
 }
 
 sv_jit_await_map_t *jit_await_map_build(const sv_func_t *func, const int *depth) {

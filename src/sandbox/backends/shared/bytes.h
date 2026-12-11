@@ -3,11 +3,11 @@
 #include "shared/backend.h" // IWYU pragma: keep
 
 static inline uint32_t ant_bswap32(uint32_t x) {
-  return ((x & 0x000000ffu) << 24) | ((x & 0x0000ff00u) << 8) | ((x & 0x00ff0000u) >> 8) | ((x & 0xff000000u) >> 24);
+  return __builtin_bswap32(x);
 }
 
 static inline uint64_t ant_bswap64(uint64_t x) {
-  return ((uint64_t)ant_bswap32((uint32_t)x) << 32) | ant_bswap32((uint32_t)(x >> 32));
+  return __builtin_bswap64(x);
 }
 
 static inline size_t ant_align4(size_t n) {

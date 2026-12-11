@@ -9,16 +9,9 @@ message('  linker_map: ' + (get_option('linker_map') ? 'true' : 'false'))
 cc = meson.get_compiler('c')
 cpp = meson.get_compiler('cpp')
 
-compiler_minimums = {'clang': '19', 'gcc': '14'}
-if cc.get_id() == 'clang' and cc.get_define('__apple_build_version__') != ''
-  compiler_minimums += {'clang': '17'}
+if not cc.has_argument('-fdefer-ts')
+  error('Ant needs a C compiler with -fdefer-ts (LLVM clang 22 or newer), found @0@ @1@'.format(cc.get_id(), cc.version()))
 endif
-foreach compiler : [cc, cpp]
-  compiler_minimum = compiler_minimums.get(compiler.get_id(), '')
-  if compiler_minimum != '' and compiler.version().version_compare('<' + compiler_minimum)
-    error('Ant needs @0@ @1@ or newer, found @2@'.format(compiler.get_id(), compiler_minimum, compiler.version()))
-  endif
-endforeach
 
 if get_option('buildtype') != 'release'
   warning('Building in non-release mode. For best performance, use --buildtype=release')
@@ -34,6 +27,7 @@ add_project_arguments(
   '-Wno-sign-conversion',
   '-Wno-unused-parameter',
   '-Wno-deprecated-declarations',
+  '-fdefer-ts',
   language: 'c'
 )
 

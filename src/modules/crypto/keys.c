@@ -1,6 +1,7 @@
 #include <compat.h> // IWYU pragma: keep
 
 #include <math.h>
+#include <stddefer.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -361,13 +362,17 @@ static ant_value_t make_key_object(ant_t *js, crypto_key_t *key, uint32_t bits) 
     key->key[key->key_len - 1] &= (uint8_t)(0xffu << (8 - bits % 8));
 
   GC_ROOT_SAVE(root_mark, js);
+  defer GC_ROOT_RESTORE(js, root_mark);
+  
+  defer key_free(key);
   ant_value_t algorithm = Ant_Value_Undefined, usages = Ant_Value_Undefined, obj = Ant_Value_Undefined;
+  
   GC_ROOT_PIN(js, algorithm);
   GC_ROOT_PIN(js, usages);
   GC_ROOT_PIN(js, obj);
 
   algorithm = make_algorithm(js, key->kind, key->md, bits);
-  if (is_err(algorithm)) { obj = algorithm; goto cleanup; }
+  if (is_err(algorithm)) return algorithm;
 
   ant_value_t usage_values[CRYPTO_KEY_USAGE_COUNT];
   uint32_t usage_count = 0;
@@ -375,23 +380,20 @@ static ant_value_t make_key_object(ant_t *js, crypto_key_t *key, uint32_t bits) 
     if (key->usages & (1u << i)) usage_values[usage_count++] = js->mutable_roots.crypto_usage_strings[i];
 
   usages = js_mkarr_dense_literal(js, usage_values, usage_count);
-  if (is_err(usages)) { obj = usages; goto cleanup; }
+  if (is_err(usages)) return usages;
 
   obj = new_record(js, RECORD_KEY);
-  if (is_err(obj)) goto cleanup;
+  if (is_err(obj)) return obj;
 
   record_set(js, obj, KEY_SLOT_EXTRACTABLE, Ant_Value_FromBool(key->extractable));
   record_set(js, obj, KEY_SLOT_ALGORITHM, algorithm);
   record_set(js, obj, KEY_SLOT_USAGES, usages);
 
-  if (Ant_Exception_Pending(js)) { obj = Ant_Exception_Current(js); goto cleanup; }
+  if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
   js_set_native(obj, key, CRYPTO_KEY_NATIVE_TAG);
   js_set_finalizer(obj, key_finalize);
   key = NULL;
 
-cleanup:
-  key_free(key);
-  GC_ROOT_RESTORE(js, root_mark);
   return obj;
 }
 

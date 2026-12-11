@@ -1,5 +1,6 @@
 #include "vfs_bundle.h"
 
+#include <stddefer.h>
 #include <stdlib.h>
 #include <string.h>
 #include <assert.h>
@@ -127,20 +128,25 @@ static int fwrite_padded(FILE *f, const void *data, size_t len, size_t padded_le
 }
 
 int ant_bundle_write(FILE *f, const ant_bundle_build_t *build) {
-  int rc = -1;
   ant_bundle_mod_rec_t *mods = NULL;
   ant_bundle_edge_rec_t *edges = NULL;
   strtab_builder_t st = {0};
 
   if (!build->module_count || build->entry_idx >= build->module_count) return -1;
 
+  defer {
+    free(mods);
+    free(edges);
+    free(st.buf);
+  }
+
   mods = calloc(build->module_count, sizeof(*mods));
   edges = build->edge_count ? calloc(build->edge_count, sizeof(*edges)) : NULL;
-  if (!mods || (build->edge_count && !edges)) goto done;
+  if (!mods || (build->edge_count && !edges)) return -1;
 
   for (uint32_t i = 0; i < build->module_count; i++) {
     int64_t off = strtab_add(&st, build->modules[i].key);
-    if (off < 0) goto done;
+    if (off < 0) return -1;
     mods[i].key_stroff = (uint32_t)off;
     mods[i].format = build->modules[i].format;
     mods[i].kind = build->modules[i].kind;
@@ -149,9 +155,9 @@ int ant_bundle_write(FILE *f, const ant_bundle_build_t *build) {
 
   for (uint32_t i = 0; i < build->edge_count; i++) {
     const ant_bundle_build_edge_t *e = &build->edges[i];
-    if (e->parent_idx >= build->module_count || e->child_idx >= build->module_count) goto done;
+    if (e->parent_idx >= build->module_count || e->child_idx >= build->module_count) return -1;
     int64_t off = strtab_add(&st, e->spec);
-    if (off < 0) goto done;
+    if (off < 0) return -1;
     edges[i].parent_idx = e->parent_idx;
     edges[i].spec_stroff = (uint32_t)off;
     edges[i].child_idx = e->child_idx;
@@ -182,19 +188,19 @@ int ant_bundle_write(FILE *f, const ant_bundle_build_t *build) {
   uint64_t payload_size = data_cursor;
 
   int64_t end = bundle_size(f);
-  if (end < 0) goto done;
+  if (end < 0) return -1;
 
   uint64_t payload_offset = align8((uint64_t)end);
-  if (fwrite_padded(f, NULL, 0, (size_t)(payload_offset - (uint64_t)end)) != 0) goto done;
+  if (fwrite_padded(f, NULL, 0, (size_t)(payload_offset - (uint64_t)end)) != 0) return -1;
 
-  if (fwrite(&hdr, 1, sizeof(hdr), f) != sizeof(hdr)) goto done;
-  if (build->module_count && fwrite(mods, sizeof(*mods), build->module_count, f) != build->module_count) goto done;
-  if (build->edge_count && fwrite(edges, sizeof(*edges), build->edge_count, f) != build->edge_count) goto done;
-  if (fwrite_padded(f, st.buf, st.len, (size_t)(hdr.data_off - hdr.strtab_off)) != 0) goto done;
+  if (fwrite(&hdr, 1, sizeof(hdr), f) != sizeof(hdr)) return -1;
+  if (build->module_count && fwrite(mods, sizeof(*mods), build->module_count, f) != build->module_count) return -1;
+  if (build->edge_count && fwrite(edges, sizeof(*edges), build->edge_count, f) != build->edge_count) return -1;
+  if (fwrite_padded(f, st.buf, st.len, (size_t)(hdr.data_off - hdr.strtab_off)) != 0) return -1;
 
   for (uint32_t i = 0; i < build->module_count; i++) {
     uint64_t next = i + 1 < build->module_count ? mods[i + 1].data_off : payload_size;
-    if (fwrite_padded(f, build->modules[i].data, (size_t)mods[i].data_len, (size_t)(next - mods[i].data_off)) != 0) goto done;
+    if (fwrite_padded(f, build->modules[i].data, (size_t)mods[i].data_len, (size_t)(next - mods[i].data_off)) != 0) return -1;
   }
 
   ant_bundle_footer_t footer = {0};
@@ -202,15 +208,9 @@ int ant_bundle_write(FILE *f, const ant_bundle_build_t *build) {
   footer.format_version = ANT_BUNDLE_FORMAT_VERSION;
   footer.payload_offset = payload_offset;
   footer.payload_size = payload_size;
-  if (fwrite(&footer, 1, sizeof(footer), f) != sizeof(footer)) goto done;
+  if (fwrite(&footer, 1, sizeof(footer), f) != sizeof(footer)) return -1;
 
-  rc = 0;
-
-done:
-  free(mods);
-  free(edges);
-  free(st.buf);
-  return rc;
+  return 0;
 }
 
 static bool strtab_ref_ok(const ant_bundle_t *b, uint64_t off) {

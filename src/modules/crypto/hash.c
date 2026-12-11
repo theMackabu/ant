@@ -1,5 +1,6 @@
 #include <compat.h> // IWYU pragma: keep
 
+#include <stddefer.h>
 #include <stdlib.h>
 #include <openssl/hmac.h>
 
@@ -68,7 +69,8 @@ static inline __attribute__((always_inline)) ant_value_t digest_update(ant_t *js
   if (!ctx) return js_mkerr(js, "Invalid %s state", info->class.tag);
   if (nargs < 1) return js_mkerr(js, "%s.update requires data", info->class.tag);
 
-  autofree crypto_input_t data = {0};
+  crypto_input_t data = {0};
+  defer free(data.owned);
   ant_value_t err = crypto_input_read(js, args[0], nargs > 1 ? args[1] : Ant_Value_Undefined, &data);
   if (is_err(err)) return err;
 
@@ -168,7 +170,9 @@ ant_value_t crypto_create_hmac(ant_params_t) {
   const EVP_MD *md = crypto_digest_by_name(name, name_len);
   if (!md) return js_mkerr_typed(js, JS_ERR_TYPE, "Unsupported HMAC algorithm");
 
-  autofree crypto_input_t key = {0};
+  crypto_input_t key = {0};
+  defer free(key.owned);
+  
   ant_value_t err = crypto_input_read(js, args[1], Ant_Value_Undefined, &key);
   if (is_err(err)) return err;
 
@@ -188,7 +192,9 @@ ant_value_t crypto_hash(ant_params_t) {
   ant_value_t err = hash_algorithm(js, args[0], &md);
   if (is_err(err)) return err;
 
-  autofree crypto_input_t data = {0};
+  crypto_input_t data = {0};
+  defer free(data.owned);
+  
   err = crypto_input_read(js, args[1], Ant_Value_Undefined, &data);
   if (is_err(err)) return err;
 

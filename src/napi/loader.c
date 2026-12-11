@@ -19,6 +19,8 @@
 #define NAPI_RTLD_GLOBAL RTLD_GLOBAL
 #endif
 
+#include <stddefer.h>
+
 #define NAPI_DEFAULT_DLOPEN_FLAGS NAPI_RTLD_LAZY
 
 #include "sync.h"
@@ -165,6 +167,14 @@ ant_value_t napi_load_native_module(ant_t *js, const char *module_path, ant_valu
     return result;
   }
 
+  defer {
+    if (!pending && is_err(result)) {
+      js_delete_prop(js, esm_require_cache(js), module_path, strlen(module_path));
+      esm_cjs_update_children(js, js->modules.cjs.parent, module_obj, true);
+    }
+    GC_ROOT_RESTORE(js, mark);
+  }
+
   ant_value_t process_obj = js_get(js, js_glob(js), "process");
   ant_value_t dlopen_fn = is_object_type(process_obj) ? js_get(js, process_obj, "dlopen") : Ant_Value_Undefined;
 
@@ -173,25 +183,25 @@ ant_value_t napi_load_native_module(ant_t *js, const char *module_path, ant_valu
     ant_value_t dl_res = sv_vm_call(js->vm, js, dlopen_fn, process_obj, argv, 2, NULL, Ant_Value_Undefined);
     if (is_err(dl_res) || Ant_Exception_Pending(js)) {
       result = is_err(dl_res) ? dl_res : Ant_Exception_Current(js);
-      goto cleanup;
+      return result;
     }
   } else {
     ant_value_t load_res = napi_dlopen_common(js, module_obj, module_path, NAPI_DEFAULT_DLOPEN_FLAGS);
     if (is_err(load_res)) {
       result = load_res;
-      goto cleanup;
+      return result;
     }
   }
 
   js_set(js, module_obj, "loaded", Ant_Value_True);
   ant_value_t exports_val = js_get(js, module_obj, "exports");
   result = exports_val;
-  if (!is_object_type(ns)) goto cleanup;
+  if (!is_object_type(ns)) return result;
 
   setprop_cstr(js, ns, "default", 7, exports_val);
   js_set_slot_wb(js, ns, SLOT_DEFAULT, exports_val);
 
-  if (!is_object_type(exports_val)) goto cleanup;
+  if (!is_object_type(exports_val)) return result;
   ant_iter_t iter = js_prop_iter_begin(js, exports_val);
   const char *key = NULL;
   size_t key_len = 0;
@@ -203,12 +213,6 @@ ant_value_t napi_load_native_module(ant_t *js, const char *module_path, ant_valu
   }
   js_prop_iter_end(&iter);
 
-cleanup:
-  if (!pending && is_err(result)) {
-    js_delete_prop(js, esm_require_cache(js), module_path, strlen(module_path));
-    esm_cjs_update_children(js, js->modules.cjs.parent, module_obj, true);
-  }
-  GC_ROOT_RESTORE(js, mark);
   return result;
 }
 

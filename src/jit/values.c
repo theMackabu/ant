@@ -1,3 +1,4 @@
+#include <stddefer.h>
 #include "jit_internal.h"
 #include "../silver/ops/literals.h"
 #include "silver/feedback.h"
@@ -408,13 +409,19 @@ void jit_induction_locals(sv_func_t *func, uint8_t *kinds, int n_locals, int par
   uint8_t *target = calloc((size_t)func->code_len + 1, 1);
   int *copy_dst = NULL, *copy_src = NULL;
   int copies = 0, copy_cap = 0;
-  if (!state || !target) goto none;
+  defer {
+    free(copy_dst);
+    free(copy_src);
+    free(target);
+    free(state);
+  }
+  if (!state || !target) return;
 
   uint8_t *end = func->code + func->code_len;
   for (uint8_t *ip = func->code; ip < end;) {
     sv_op_t op = (sv_op_t)*ip;
     int size = sv_op_size[op];
-    if (!size || ip + size > end) goto none;
+    if (!size || ip + size > end) return;
     uint32_t flags = sv_op_flags[op];
     int64_t to = -1;
     if (flags & SV_OPF_JIT_BRANCH32) to = (ip - func->code) + size + sv_get_i32(ip + 1);
@@ -427,7 +434,7 @@ void jit_induction_locals(sv_func_t *func, uint8_t *kinds, int n_locals, int par
   for (uint8_t *ip = func->code; ip < end;) {
     sv_op_t op = (sv_op_t)*ip;
     int size = sv_op_size[op];
-    if (!size || ip + size > end || op == OP_PUT_LOCAL_CHK) goto none;
+    if (!size || ip + size > end || op == OP_PUT_LOCAL_CHK) return;
     uint8_t *previous = back[0];
 
     int index = -1;
@@ -457,7 +464,7 @@ void jit_induction_locals(sv_func_t *func, uint8_t *kinds, int n_locals, int par
           if (dst) copy_dst = dst;
           int *src = realloc(copy_src, (size_t)copy_cap * sizeof(int));
           if (src) copy_src = src;
-          if (!dst || !src) goto none;
+          if (!dst || !src) return;
         }
         copy_dst[copies] = index;
         copy_src[copies++] = source;
@@ -505,12 +512,6 @@ void jit_induction_locals(sv_func_t *func, uint8_t *kinds, int n_locals, int par
   }
   for (int i = 0; i < n_locals; i++)
     kinds[i] = state[i] == NONNEG ? JIT_INDUCTION_NONNEG : state[i] == SIGNED ? JIT_INDUCTION_SIGNED : 0;
-
-none:
-  free(copy_dst);
-  free(copy_src);
-  free(target);
-  free(state);
 }
 
 uint8_t jit_induction_params(sv_func_t *func, int param_count) {
@@ -518,19 +519,20 @@ uint8_t jit_induction_params(sv_func_t *func, int param_count) {
   uint8_t *target = calloc((size_t)func->code_len + 1, 1);
   
   if (!target) return 0;
+  defer free(target);
   uint8_t *end = func->code + func->code_len;
   uint8_t ok = 0, bad = 0;
   
   for (uint8_t *ip = func->code; ip < end;) {
     sv_op_t op = (sv_op_t)*ip;
     int size = sv_op_size[op];
-    if (!size || ip + size > end) goto none;
+    if (!size || ip + size > end) return 0;
     uint32_t flags = sv_op_flags[op];
     int64_t to = -1;
     if (flags & SV_OPF_JIT_BRANCH32) to = (ip - func->code) + size + sv_get_i32(ip + 1);
     else if (flags & SV_OPF_JIT_BRANCH8) to = (ip - func->code) + size + sv_get_i8(ip + 1);
     if (to >= 0 && to <= func->code_len) target[to] = 1;
-    if (op == OP_SPECIAL_OBJ && sv_get_u8(ip + 1) == SV_SPECIAL_ARGUMENTS) goto none;
+    if (op == OP_SPECIAL_OBJ && sv_get_u8(ip + 1) == SV_SPECIAL_ARGUMENTS) return 0;
     ip += size;
   }
 
@@ -555,12 +557,7 @@ uint8_t jit_induction_params(sv_func_t *func, int param_count) {
     back[0] = ip;
   }
   
-  free(target);
   return ok & (uint8_t)~(bad | func->jit_param_counters_off);
-
-none:
-  free(target);
-  return 0;
 }
 
 bool jit_emit_integer_arithmetic(

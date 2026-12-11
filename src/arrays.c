@@ -1,5 +1,6 @@
 #include <limits.h>
 #include <compat.h> // IWYU pragma: keep
+#include <stddefer.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -1292,6 +1293,7 @@ object_fill_t arr_fill_object_values(ant_t *js, ant_object_t *ptr, ant_value_t *
   
   own_index_list_t indices;
   own_index_list_init(&indices);
+  defer own_index_list_free(&indices);
   
   bool index_keys = ant_shape_may_have_index_keys(shape);
   ant_value_t *data = dst->u.array.data;
@@ -1303,7 +1305,7 @@ object_fill_t arr_fill_object_values(ant_t *js, ant_object_t *ptr, ant_value_t *
     if (!prop || prop->type != ANT_SHAPE_KEY_STRING || !(prop->attrs & ANT_PROP_ATTR_ENUMERABLE)) continue;
     
     if (prop->has_getter || prop->has_setter) {
-      if (index_keys) goto fail;
+      if (index_keys) return OBJECT_FILL_NONE;
       result = OBJECT_FILL_RESUME;
       *resume = i;
       break;
@@ -1313,7 +1315,7 @@ object_fill_t arr_fill_object_values(ant_t *js, ant_object_t *ptr, ant_value_t *
     const char *key = prop->key.interned;
     
     if (!index_keys || !own_key_is_array_index(key, intern_length(key), &index)) data[n++] = ant_object_prop_get_unchecked(ptr, i);
-    else if (!own_index_list_push(&indices, i, index)) goto fail;
+    else if (!own_index_list_push(&indices, i, index)) return OBJECT_FILL_NONE;
   }
   
   if (indices.count) {
@@ -1323,15 +1325,11 @@ object_fill_t arr_fill_object_values(ant_t *js, ant_object_t *ptr, ant_value_t *
     n += indices.count;
   }
   
-  own_index_list_free(&indices);
   dst->u.array.len = n;
   dst->flags.may_have_dense_elements = n > 0;
   *out = arr;
-  return result;
   
-fail:
-  own_index_list_free(&indices);
-  return OBJECT_FILL_NONE;
+  return result;
 }
 
 void js_arr_reserve(ant_t *js, ant_value_t arr, uint32_t n) {

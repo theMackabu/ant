@@ -270,7 +270,7 @@ jobs:
 
       - name: Combine and publish
         env:
-          VERSION_TAG: alpine3.23
+          VERSION_TAG: alpine3.25
         run: |
           sources=()
           for arch in amd64 arm64; do

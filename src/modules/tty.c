@@ -1,6 +1,7 @@
 #include <compat.h> // IWYU pragma: keep
 
 #include <stdbool.h>
+#include <stddefer.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -165,26 +166,24 @@ static void tty_read_stream_finalize(ant_t *js, ant_value_t stream_obj, void *da
 static void tty_read_stream_on_read(uv_stream_t *stream, ssize_t nread, const uv_buf_t *buf) {
   tty_read_stream_state_t *state = (tty_read_stream_state_t *)stream->data;
 
-  if (!state || !state->js) goto cleanup;
+  defer { if (buf->base) free(buf->base); }
+  if (!state || !state->js) return;
 
   if (nread > 0) {
     tty_read_stream_push_chunk(state, buf->base, (size_t)nread);
-    goto cleanup;
+    return;
   }
 
   if (nread == UV_EOF) {
     tty_read_stream_stop(state);
     (void)stream_readable_push(state->js, state->stream_obj, Ant_Value_Null, Ant_Value_Undefined);
-    goto cleanup;
+    return;
   }
 
   if (nread < 0) {
     tty_read_stream_stop(state);
     tty_read_stream_emit_error(state, "read", (int)nread);
   }
-
-cleanup:
-  if (buf->base) free(buf->base);
 }
 
 static ant_value_t tty_readstream__read(ant_params_t) {

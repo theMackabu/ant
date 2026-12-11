@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <stddefer.h>
 
 #include "ant.h"
 #include "modules/proxy.h"
@@ -332,6 +333,8 @@ static void arr_for_each_entry(ant_t *js, ant_value_t obj, arr_entry_fn fn, void
   ant_offset_t doff = get_dense_buf(obj);
 
   arr_sparse_entry_t *sparse = NULL;
+  defer free(sparse);
+  
   size_t sparse_len = 0, sparse_cap = 0;
   uint32_t shape_count = ptr && ptr->shape ? ant_shape_count(ptr->shape) : 0;
   
@@ -375,9 +378,9 @@ static void arr_for_each_entry(ant_t *js, ant_value_t obj, arr_entry_fn fn, void
     }
     
     if (!is_empty_slot(value)) {
-      if (holes && !fn(js, ctx, pos - holes, holes, Ant_Value_Undefined, NULL)) goto done;
+      if (holes && !fn(js, ctx, pos - holes, holes, Ant_Value_Undefined, NULL)) return;
       holes = 0;
-      if (!fn(js, ctx, pos, 0, value, accessor)) goto done;
+      if (!fn(js, ctx, pos, 0, value, accessor)) return;
       pos++;
       continue;
     }
@@ -389,9 +392,6 @@ static void arr_for_each_entry(ant_t *js, ant_value_t obj, arr_entry_fn fn, void
   }
   
   if (holes) fn(js, ctx, length - holes, holes, Ant_Value_Undefined, NULL);
-
-done:
-  free(sparse);
 }
 
 typedef struct {
