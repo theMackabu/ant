@@ -192,6 +192,7 @@ export function targets() {
     'test_class_field_function_names.cjs',
     'test_cron_continuation_error.cjs',
     'test_crypto_digest_string_encodings.cjs',
+    'test_crypto_instances.cjs',
     'test_class_inferred_name_scope.cjs',
     'test_curried_call_fusion.cjs',
     'test_dataview_accessors.cjs',
