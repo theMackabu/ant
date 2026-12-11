@@ -217,6 +217,8 @@ jobs:
         run: |
           docker run --rm --platform "linux/$ARCH" "$IMAGE@$DIGEST" sh -eu -c "
             clang --version
+            echo 'int main(void) { return 0; }' | clang -x c - -o /tmp/clang-test
+            /tmp/clang-test
             ld.lld --version
             llvm-ar --version
             meson --version

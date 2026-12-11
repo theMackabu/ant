@@ -3,8 +3,8 @@
 FROM alpine:3.25
 
 RUN apk add --no-cache                                  \
-  bash binutils ca-certificates curl git jq tar xz zstd \
+  bash build-base ca-certificates curl git tar xz zstd  \
   clang cmake lld llvm meson ninja pkgconf              \
   libunwind-dev libunwind-static linux-headers musl-dev \
-  nodejs npm                                            \
+  jq nodejs npm                                         \
   tzdata util-linux-dev util-linux-static
