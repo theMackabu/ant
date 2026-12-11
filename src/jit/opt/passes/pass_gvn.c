@@ -7,12 +7,75 @@ static bool pass_is_numbered(const ir_op_t *op) {
     && op->code != IR_OP_CONSTANT && op->code != IR_OP_PHI && !ir_op_is_control(op);
 }
 
+static bool pass_compare_is_commutative(ir_comparison_t comparison) {
+  switch (comparison) {
+    case IR_CMP_STRICTLY_EQUALS:
+    case IR_CMP_STRICTLY_INEQUALS:
+    case IR_CMP_LOOSELY_EQUALS:
+    case IR_CMP_LOOSELY_INEQUALS: return true;
+    default: return false;
+  }
+}
+
+static bool pass_flip_compare(ir_comparison_t *comparison) {
+  switch (*comparison) {
+    case IR_CMP_GREATER_THAN: *comparison = IR_CMP_LESS_THAN; return true;
+    case IR_CMP_GREATER_THAN_EQUALS: *comparison = IR_CMP_LESS_THAN_EQUALS; return true;
+    case IR_CMP_ABOVE: *comparison = IR_CMP_BELOW; return true;
+    case IR_CMP_ABOVE_OR_EQUAL: *comparison = IR_CMP_BELOW_OR_EQUAL; return true;
+    default: return false;
+  }
+}
+
+static bool pass_gvn_canonicalize(ir_op_t *op, ir_node_id_t *inputs) {
+  bool flipped = false;
+  switch (op->code) {
+    case IR_OP_TAGGED_EQUALS:
+    case IR_OP_STRICT_EQUALS:
+    case IR_OP_LOOSE_IDENTITY_EQUALS:
+    case IR_OP_STRINGS_EQUAL:
+    case IR_OP_INT32_MIN:
+    case IR_OP_INT32_MAX: break;
+    case IR_OP_INT32_WRAPPING_BINARY:
+      switch (op->binary) {
+        case IR_BINARY_ADD:
+        case IR_BINARY_MUL:
+        case IR_BINARY_BITWISE_AND:
+        case IR_BINARY_BITWISE_OR:
+        case IR_BINARY_BITWISE_XOR: break;
+        default: return false;
+      }
+      break;
+    case IR_OP_INT32_COMPARE:
+    case IR_OP_FLOAT64_COMPARE:
+      if (!pass_compare_is_commutative(op->comparison)) {
+        if (!pass_flip_compare(&op->comparison)) return false;
+        flipped = true;
+      }
+      break;
+    default: return false;
+  }
+  if (flipped || inputs[0] > inputs[1]) {
+    ir_node_id_t low = inputs[1];
+    inputs[1] = inputs[0];
+    inputs[0] = low;
+  }
+  return true;
+}
+
+typedef struct {
+  ir_node_id_t node;
+  ir_op_t canonical;
+} pass_gvn_candidate_t;
+
+typedef OPT_VEC(pass_gvn_candidate_t) pass_gvn_candidates_t;
+
 typedef struct {
   ir_opcode_t code;
   const ir_node_id_t *inputs;
   uint32_t input_count;
   uint32_t next;
-  ir_node_vec_t nodes;
+  pass_gvn_candidates_t candidates;
 } pass_gvn_key_t;
 
 typedef OPT_VEC(pass_gvn_key_t) pass_gvn_keys_t;
@@ -72,7 +135,7 @@ void pass_gvn(ir_graph_t *graph) {
   while (steps.len) {
     pass_gvn_step_t step = steps.items[--steps.len];
     if (step.leave) {
-      for (uint32_t i = 0; i < step.key_count; i++) keys.items[step.keys[i]].nodes.len--;
+      for (uint32_t i = 0; i < step.key_count; i++) keys.items[step.keys[i]].candidates.len--;
       continue;
     }
     ir_block_id_t block = step.block;
@@ -85,17 +148,20 @@ void pass_gvn(ir_graph_t *graph) {
       if (!pass_is_numbered(&node->op)) continue;
       inputs.len = 0;
       for (uint32_t i = 0; i < node->inputs.len; i++) opt_vec_push(&scratch, &inputs, pass_resolve(&replacements, node->inputs.items[i]));
-      uint32_t key = pass_gvn_key(&scratch, &heads, &keys, node->op.code, inputs.items, inputs.len);
-      ir_node_vec_t *candidates = &keys.items[key].nodes;
+      ir_op_t canonical = node->op;
+      if (inputs.len == 2) pass_gvn_canonicalize(&canonical, inputs.items);
+      uint32_t key = pass_gvn_key(&scratch, &heads, &keys, canonical.code, inputs.items, inputs.len);
+      pass_gvn_candidates_t *candidates = &keys.items[key].candidates;
       ir_node_id_t existing = IR_NONE;
       for (uint32_t i = candidates->len; i-- > 0 && existing == IR_NONE;)
-        if (ir_op_equal(&ir_node(graph, candidates->items[i])->op, &node->op)) existing = candidates->items[i];
+        if (ir_op_equal(&candidates->items[i].canonical, &canonical)) existing = candidates->items[i].node;
       if (existing != IR_NONE) {
         if (node->repr != OPT_REPR_NONE) pass_replace(&replacements, node_id, existing);
         opt_bitset_insert(&removed, node_id);
         continue;
       }
-      opt_vec_push(&scratch, candidates, node_id);
+      pass_gvn_candidate_t candidate = {.node = node_id, .canonical = canonical};
+      opt_vec_push(&scratch, candidates, candidate);
       opt_vec_push(&scratch, &added, key);
     }
     pass_gvn_step_t leave = {
