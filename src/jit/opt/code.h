@@ -32,6 +32,7 @@ typedef enum : uint8_t {
 
 typedef enum : uint8_t {
   OPT_DEPENDENCY_PROTOTYPE_WATCH,
+  OPT_DEPENDENCY_ARRAY_SITE,
 } opt_dependency_kind_t;
 
 typedef struct {

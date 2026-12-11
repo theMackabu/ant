@@ -165,22 +165,9 @@ void sv_gf_mega_clear(ant_t *js) {
   }
 }
 
-static void sv_ic_identities_reset_arena(ant_fixed_arena_t *oa) {
-  for (uint32_t chunk = 0; chunk < oa->chunk_count; chunk++) {
-    uint8_t *base = oa->chunks[chunk].base;
-    size_t used = fixed_arena_chunk_used(oa, chunk);
-    
-    for (size_t off = 0; off < used; off += oa->elem_size) {
-      ant_object_t *obj = (ant_object_t *)(base + off);
-      if (obj->mark_epoch != ANT_GC_DEAD) obj->ic_identity = 0;
-    }
-  }
-}
-
 __attribute__((noinline, cold)) void sv_ic_identities_reset(ant_t *js) {
-  sv_ic_identities_reset_arena(&js->obj_arena);
-  sv_ic_identities_reset_arena(&js->obj_wide_arena);
-  sv_ic_identities_reset_arena(&js->obj_large_arena);
+  ant_object_heap_iterator_t it = {0};
+  for (ant_object_t *obj; (obj = Ant_ObjectHeap_Next(js, &it));) obj->ic_identity = 0;
 }
 
 #define SV_POLY_LINK(list, block) do { \
@@ -717,7 +704,7 @@ void sv_activation_seal(ant_t *js, sv_activation_t *act) {
     if (vtype(args_obj) == kTypeUndefined) continue;
     ant_object_t *args_ptr = js_obj_ptr(args_obj);
     
-    if (!ant_object_arena_contains(js, args_ptr) || gc_object_is_dead(js, args_ptr)) continue;
+    if (!ant_object_arena_contains(js, args_ptr)) continue;
     js_arguments_detach(js, args_obj);
   }
 }

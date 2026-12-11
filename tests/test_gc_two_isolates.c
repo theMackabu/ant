@@ -1,12 +1,4 @@
 // meson test -C build gc-two-isolates
-//
-// Each isolate keeps its own collection state (js->gc): policy, the 8-bit
-// object mark epoch and the mark stack. With one process-wide mark epoch,
-// collections in one isolate advanced the epoch another isolate's objects
-// were marked with; after 253 of them (the epoch cycles through 254 values)
-// an object marked by the other isolate's last collection looked already
-// marked to its next one, was not scanned, and what only it referenced was
-// freed.
 #include "internal.h"
 #include "gc.h"
 #include <assert.h>
@@ -24,7 +16,7 @@ static void check_child(ant_t *js, double tag) {
   assert(vtype(keep) == kTypeObject);
   ant_value_t child = js_get(js, keep, "child");
   assert(vtype(child) == kTypeObject);
-  assert(js_obj_ptr(child)->mark_epoch != ANT_GC_DEAD);
+  assert(gc_obj_is_marked(js, js_obj_ptr(child)));
   ant_value_t value = js_get(js, child, "tag");
   assert(vtype(value) == kTypeNumber && Ant_Value_AsNumberUnchecked(value) == tag);
 }

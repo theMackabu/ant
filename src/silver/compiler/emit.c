@@ -92,6 +92,7 @@ void emit_op(sv_compiler_t *c, sv_op_t op) {
     case OP_TRY_PUSH:
     case OP_TRY_PUSH_FINALLY: c->has_try = true; break;
     case OP_THIS: c->reads_this = true; break;
+    case OP_ARRAY: push_u32(c, &c->array_sites, &c->array_site_count, &c->array_site_cap, (uint32_t)c->code_len); break;
     case OP_OBJECT: push_u32(c, &c->object_sites, &c->object_site_count, &c->object_site_cap, (uint32_t)c->code_len); break;
     case OP_AWAIT_RETURN: c->has_await = true; break;
     case OP_AWAIT:
@@ -118,6 +119,12 @@ void emit_op(sv_compiler_t *c, sv_op_t op) {
     default: break;
   }
   emit(c, (uint8_t)op);
+}
+
+void emit_array(sv_compiler_t *c, uint16_t count) {
+  emit_op(c, OP_ARRAY);
+  emit_u16(c, count);
+  emit_u32(c, ANT_ARRAY_SITE_NONE);
 }
 
 void emit_put_const(sv_compiler_t *c, int idx) {

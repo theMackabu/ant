@@ -329,6 +329,8 @@ typedef struct {
     struct {
       uint32_t count;
       uint32_t reserve;
+      uint32_t site;
+      bool linked;
     } allocate_array;
     struct {
       uint32_t shape_cache;

@@ -12,6 +12,7 @@
 #include "list.h"
 #include "props.h"
 #include "gc/bigints.h"
+#include "gc/object_arenas.h"
 #include "esm/exports.h"
 #include "net/listen_policy.h"
 
@@ -62,8 +63,10 @@ ant_value_t js_builtin_eval(ant_t *js) {
 }
 
 static inline void isolate_arenas_destroy(ant_t *js) {
-  #define ISOLATE_ARENA(field, elem_size, epoch_offset, divisor) fixed_arena_destroy(&js->field);
+  uint32_t *scales = js->obj_arena.object_scales;
+  #define ISOLATE_ARENA(field, elem_size, epoch_offset, divisor, mapped) fixed_arena_destroy(&js->field);
   #include "gc/isolate_arenas.h"
+  free(scales);
 }
 
 static inline size_t isolate_object_arena_size(const ant_isolate_options_t *options) {
@@ -76,13 +79,26 @@ static inline size_t isolate_object_arena_size(const ant_isolate_options_t *opti
 static inline bool isolate_arenas_init(ant_t *js, const ant_isolate_options_t *options) {
   size_t objects = isolate_object_arena_size(options);
 
-  #define ISOLATE_ARENA(field, elem_size, epoch_offset, divisor)                       \
-    if (!fixed_arena_init(&js->field, elem_size, epoch_offset, objects / (divisor))) { \
-      isolate_arenas_destroy(js);                                                      \
-      return false;                                                                    \
+  #define ISOLATE_ARENA(field, elem_size, epoch_offset, divisor, mapped)                       \
+    if (!fixed_arena_init(&js->field, elem_size, epoch_offset, objects / (divisor), mapped)) { \
+      isolate_arenas_destroy(js);                                                              \
+      return false;                                                                            \
     }
   #include "gc/isolate_arenas.h"
 
+  uint32_t *scales = calloc(js->obj_arena.table_slots, sizeof(*scales));
+  if (!scales) {
+    isolate_arenas_destroy(js);
+    return false;
+  }
+  for (unsigned i = 0; i < ANT_OBJECT_ARENA_COUNT; i++) {
+    ant_fixed_arena_t *a = ant_object_arena_at(js, i);
+    a->object_scales = scales;
+    for (uint32_t c = 0; c < a->chunk_count; c++) {
+      ant_object_chunk_t *chunk = (ant_object_chunk_t *)a->chunks[c].base;
+      scales[((uintptr_t)chunk - a->table_base) >> ANT_ARENA_CHUNK_SHIFT] = chunk->reciprocal;
+    }
+  }
   return true;
 }
 
@@ -261,34 +277,11 @@ void Ant_Destroy(ant_t *js) {
     free(entry);
   }
 
-  gc_lazy_sweep_finish(js);
-  free(js->gc.lazy.prompt);
-  free(js->gc.lazy.chunk_live);
-  
-  js->gc.lazy.prompt = NULL;
-  js->gc.lazy.prompt_cap = 0;
-  
-  while (js->objects || js->objects_old || js->permanent_objects) {
-    ant_object_t *lists[] = { 
-      js->objects, 
-      js->objects_old, 
-      js->permanent_objects 
-    };
-    
-    js->objects = NULL;
-    js->objects_old = NULL;
-    js->permanent_objects = NULL;
-    
-    for (int i = 0; i < 3; i++) for (ant_object_t *obj = lists[i]; obj;) {
-      ant_object_t *next = obj->next;
-      gc_object_free(js, obj);
-      obj = next;
-    }
-  }
-  
+  Ant_ObjectHeap_Destroy(js);
   cleanup_regex_module(js);
   Ant_Host_Free(js);
   gc_array_storage_cache_destroy(js);
+  Ant_ArraySites_Destroy(js);
   
   coroutine_pool_destroy(js);
   gc_closures_destroy(js);

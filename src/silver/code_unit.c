@@ -3,6 +3,7 @@
 #include "silver/jit.h"
 #include "silver/feedback.h"
 #include "silver/eval_env.h"
+#include "silver/literal_sites.h"
 
 #include "cage.h"
 #include "hash.h"
@@ -323,6 +324,7 @@ static void func_free_sidecar(ant_t *js, sv_func_t *func) {
 }
 
 static void func_release(ant_t *js, sv_func_t *func) {
+  Silver_ArraySites_Release(js, func);
   for (uint32_t i = 0; i < func->literal_site_count; i++) {
     sv_literal_site_t *site = &func->literal_sites[i];
     if (site->block) gc_shared_elements_release(js, site->block);

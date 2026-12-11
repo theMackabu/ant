@@ -6,6 +6,7 @@
 #include "interrupt.h"
 
 #include "gc/objects.h"
+#include "gc/object_arenas.h"
 #include "gc/verify.h"
 #include "gc/bigints.h"
 #include "gc/strings.h"
@@ -29,14 +30,14 @@ void gc_state_init(ant_t *js) {
 }
 
 static size_t gc_young_alloc_bytes(ant_t *js) {
-  size_t live = js->obj_arena.live_count;
-  size_t young = live > js->old_live_count ? live - js->old_live_count : 0;
-  
+  size_t live = ant_object_live_bytes(js);
+  size_t young = live > js->old_object_bytes ? live - js->old_object_bytes : 0;
+
   size_t arrays = 
     js->alloc_bytes.arrays > js->gc.arrays_at_collect ? 
     js->alloc_bytes.arrays - js->gc.arrays_at_collect : 0;
     
-  return young * js->obj_arena.elem_size + arrays;
+  return young + arrays;
 }
 
 static size_t gc_scaled_threshold(size_t base_live, uint32_t growth_x256, size_t floor) {
@@ -68,12 +69,15 @@ size_t gc_live_major_threshold(ant_t *js) {
   // small, and the youngest old objects were live moments ago, so a major
   // right after a promotion reclaims nothing and only inflates the growth
   // factor. The floor is therefore in units of promotions, not a constant.
+  bool nursery_churn = js->gc.minor_surv_ewma <= GC_NURSERY_CHURN_SURVIVAL;
+  size_t promotion = nursery_churn ? GC_CHURN_PROMOTION_CELLS : GC_NURSERY_THRESHOLD;
+  if (promotion > js->gc.nursery_threshold) promotion = js->gc.nursery_threshold;
+
   size_t threshold = gc_scaled_threshold(
     js->gc.last_live, js->gc.major_live_growth_x256,
-    js->gc.last_live + GC_MAJOR_MIN_PROMOTIONS * js->gc.nursery_threshold
+    js->gc.last_live + GC_MAJOR_MIN_PROMOTIONS * promotion
   );
 
-  bool nursery_churn = js->gc.minor_surv_ewma <= 64;   // <= 25% young survival
   bool nursery_sticky = js->gc.minor_surv_ewma >= 160; // >= 62.5% young survival
   bool major_pays = js->gc.major_recl_ewma >= 51;      // >= 20% old-gen reclaim
   bool major_wasteful = js->gc.major_recl_ewma <= 13;  // <= 5% old-gen reclaim
@@ -96,17 +100,12 @@ static size_t gc_offheap_live(ant_t *js) {
   return js->gc.overflow_live + ant_shape_total_bytes(js) + js->buffers.bytes;
 }
 
-void gc_offheap_settled(ant_t *js) {
-  size_t live = gc_offheap_live(js);
-  if (live < js->gc.offheap_last_live) js->gc.offheap_last_live = live;
-}
-
 static size_t gc_offheap_major_threshold(ant_t *js) {
   size_t last = js->gc.offheap_last_live;
   return last + (last > GC_OFFHEAP_MAJOR_FLOOR ? last : GC_OFFHEAP_MAJOR_FLOOR);
 }
 
-static void gc_adapt_nursery(ant_t *js, size_t young_before, size_t survivors) {
+static void gc_adapt_nursery(ant_t *js, size_t young_before, size_t cell_bytes, size_t survivors) {
   if (young_before == 0) return;
   
   uint32_t rate = (uint32_t)((survivors * 256) / young_before);
@@ -116,9 +115,19 @@ static void gc_adapt_nursery(ant_t *js, size_t young_before, size_t survivors) {
     young_before >= GC_NURSERY_THRESHOLD / 4 && 
     rate >= GC_SKIP_MINOR_SURVIVAL && js->gc.minor_surv_ewma >= GC_SKIP_MINOR_SURVIVAL;
   
-  if (js->gc.minor_surv_ewma < 64 && js->gc.nursery_threshold > GC_NURSERY_THRESHOLD / 2)
-    js->gc.nursery_threshold -= js->gc.nursery_threshold / 4;
-  else if (js->gc.nursery_threshold < GC_NURSERY_THRESHOLD)
+  if (js->gc.minor_surv_ewma < GC_NURSERY_SHRINK_SURVIVAL) {
+    if (js->gc.nursery_threshold > GC_NURSERY_THRESHOLD / 2)
+      js->gc.nursery_threshold -= js->gc.nursery_threshold / 4;
+    else js->gc.nursery_threshold = GC_NURSERY_THRESHOLD;
+    return;
+  }
+  size_t extra = js->old_live_count / 2;
+  if (extra > GC_NURSERY_THRESHOLD / 2) extra = GC_NURSERY_THRESHOLD / 2;
+  size_t budget = (GC_NURSERY_THRESHOLD + (js->gc.skip_minors ? 0 : extra)) * ANT_OBJECT_SIZE;
+  size_t average = cell_bytes / young_before;
+  if (average < ANT_OBJECT_SIZE) average = ANT_OBJECT_SIZE;
+  js->gc.nursery_threshold = budget / average;
+  if (js->gc.minor_surv_ewma < GC_NURSERY_CAP_SURVIVAL && js->gc.nursery_threshold > GC_NURSERY_THRESHOLD)
     js->gc.nursery_threshold = GC_NURSERY_THRESHOLD;
 }
 
@@ -127,10 +136,7 @@ static size_t gc_array_growth(size_t base) {
 }
 
 static size_t gc_heap_bytes(ant_t *js, size_t pool_bytes) {
-  return 
-    js->obj_arena.live_count * 
-    js->obj_arena.elem_size + 
-    js->alloc_bytes.arrays + pool_bytes;
+  return ant_object_live_bytes(js) + js->alloc_bytes.arrays + pool_bytes;
 }
 
 size_t gc_code_major_threshold(ant_t *js) {
@@ -302,8 +308,12 @@ static void gc_clear_remembered_builders(ant_t *js) {
   js->rope_gc.remembered_builder_len = 0;
 }
 
+static inline bool gc_collect_allowed(const ant_t *js) {
+  return !sv_debug_unlikely(SV_DEBUG_GC_DISABLE) && !js->gc_objects_running && !js->destroying;
+}
+
 void gc_run(ant_t *js) {
-  if (sv_debug_unlikely(SV_DEBUG_GC_DISABLE)) return;
+  if (!gc_collect_allowed(js)) return;
   js->gc_running = true;
   
   uint64_t start_ns = gc_now_ns();
@@ -344,15 +354,12 @@ void gc_run(ant_t *js) {
   gc_trace_lap(&trace, &trace.trim_ns);
 
   js->gc.last_live = js->obj_arena.live_count;
-  js->old_live_count = js->obj_arena.live_count;
   js->minor_gc_count = 0;
   js->gc.skip_probe = true;
 
   js->gc.pool_last_live = gc_pool_live_bytes(js);
   js->gc.pool_alloc = 0;
   js->gc.offheap_alloc = 0;
-  
-  ant_shape_index_layout_trim(&js->index_layout_shape);
   
   js->gc.offheap_last_live = gc_offheap_live(js);
   js->gc.code_alloc = 0;
@@ -388,12 +395,11 @@ void gc_run(ant_t *js) {
 
 void gc_run_complete(ant_t *js) {
   gc_run(js);
-  gc_lazy_sweep_finish(js);
   gc_scrub_dead_stack();
 }
 
 void gc_run_minor(ant_t *js) {
-  if (sv_debug_unlikely(SV_DEBUG_GC_DISABLE)) return;
+  if (!gc_collect_allowed(js)) return;
   js->gc_running = true;
   uint64_t start_ns = gc_now_ns();
 
@@ -407,6 +413,8 @@ void gc_run_minor(ant_t *js) {
     return;
   }
 
+  size_t live_bytes = ant_object_live_bytes(js);
+  size_t cell_bytes = live_bytes > js->old_object_bytes ? live_bytes - js->old_object_bytes : 0;
   size_t old_before   = js->old_live_count;
   size_t live_before  = js->obj_arena.live_count;
   size_t young_before = live_before > old_before ? live_before - old_before : 0;
@@ -420,16 +428,14 @@ void gc_run_minor(ant_t *js) {
   gc_ropes_sweep(js, true);
   ant_ic_obj_epoch_bump(js);
 
-  js->old_live_count = js->obj_arena.live_count;
   js->minor_gc_count++;
 
-  size_t survivors = js->obj_arena.live_count > old_before
-    ? js->obj_arena.live_count - old_before : 0;
+  size_t survivors = js->old_live_count > old_before ? js->old_live_count - old_before : 0;
 
   js->gc.closure_at_minor = js->gc.closure_alloc;
   js->gc.offheap_alloc = 0;
   
-  gc_adapt_nursery(js, young_before, survivors);
+  gc_adapt_nursery(js, young_before, cell_bytes, survivors);
   js->gc.skip_probe = false;
   
   js->gc.arrays_at_collect = js->alloc_bytes.arrays;
@@ -579,7 +585,7 @@ void gc_refresh_alloc_limit(ant_t *js) {
   js->gc.pool_limit = gc_pool_major_threshold(js);
   
   size_t collected = 
-    js->old_live_count * js->obj_arena.elem_size + 
+    js->old_object_bytes +
     js->gc.arrays_at_collect + js->gc.pool_last_live;
   
   js->gc.array_limit = js->gc.arrays_at_collect + gc_array_growth(collected);
@@ -607,16 +613,24 @@ bool gc_alloc_due(ant_t *js) {
   return js->obj_arena.live_count >= js->gc.alloc_limit;
 }
 
-__attribute__((noinline)) bool gc_reclaim_arena(ant_t *js, const ant_fixed_arena_t *arena) {
+__attribute__((noinline)) bool gc_reclaim(ant_t *js) {
   if (sv_debug_unlikely(SV_DEBUG_GC_DISABLE) || js->gc_running) return false;
   gc_run_complete(js);
+  return true;
+}
+
+bool gc_arena_has_room(const ant_fixed_arena_t *arena, size_t live) {
   size_t capacity = arena->limit / arena->elem_size;
-  return arena->live_count + capacity / GC_RECLAIM_MIN_FREE_DIVISOR < capacity;
+  return live + capacity / GC_RECLAIM_MIN_FREE_DIVISOR < capacity;
+}
+
+bool gc_reclaim_arena(ant_t *js, const ant_fixed_arena_t *arena) {
+  return gc_reclaim(js) && gc_arena_has_room(arena, arena->live_count);
 }
 
 void gc_alloc_check(ant_t *js) {
   GC_VERIFY_STRESS(js);
-  if (gc_alloc_due(js)) gc_decide(js);
+  if (gc_alloc_due(js) && gc_collect_allowed(js)) gc_decide(js);
 }
 
 bool gc_safepoint(ant_t *js) {
@@ -647,7 +661,6 @@ static bool gc_idle_major_due(ant_t *js) {
 
 bool gc_idle_wanted(ant_t *js) {
   if (sv_debug_unlikely(SV_DEBUG_GC_DISABLE) || js->gc_running) return false;
-  if (js->gc.lazy.pending) return true;
   if (gc_alloc_marker(js) < js->gc.idle_retry_at) return false;
   return gc_idle_major_due(js) || gc_young_count(js) >= js->gc.nursery_threshold / 4;
 }
@@ -660,11 +673,6 @@ static bool gc_idle_fits(uint64_t cost_ns, bool known, int64_t budget_ms) {
 void gc_idle(ant_t *js, int64_t budget_ms) {
   if (!gc_idle_wanted(js)) return;
   
-  if (js->gc.lazy.pending) {
-    gc_lazy_sweep_idle(js, budget_ms);
-    return;
-  }
-
   js->gc.tick = 0;
   if (gc_idle_major_due(js) && gc_idle_fits(js->gc.major_cost_ns, js->gc.major_cost_ns != 0, budget_ms)) {
     js->minor_gc_count = 0;

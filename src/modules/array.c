@@ -22,16 +22,19 @@
 #include "modules/iterator.h"
 
 ant_value_t builtin_Array(ant_params_t) {
-  ant_value_t arr = Ant_Array_Create(js);
-  if (is_err(arr)) return arr;
-  
-  if (nargs == 1 && vtype(args[0]) == kTypeNumber) {
+  bool sized = nargs == 1 && vtype(args[0]) == kTypeNumber;
+  if (sized) {
     ant_value_t err = validate_array_length(js, args[0]);
     if (is_err(err)) return err;
-    ant_offset_t new_len = (ant_offset_t)Ant_Value_AsNumberUnchecked(args[0]);
-    ant_offset_t doff = get_dense_buf(arr);
-    if (doff && new_len <= MAX_DENSE_PREALLOC_LEN) 
-      if (new_len > dense_capacity(doff)) doff = dense_grow(js, arr, new_len);
+  }
+
+  ant_offset_t new_len = sized ? (ant_offset_t)Ant_Value_AsNumberUnchecked(args[0]) : 0;
+  bool presized = new_len && new_len <= MAX_DENSE_PREALLOC_LEN;
+  uint32_t reserve = presized ? gc_array_storage_fit((uint32_t)new_len) : sized ? 0 : (uint32_t)nargs;
+  ant_value_t arr = alloc_array_with_proto_capacity(js, js->sym.array_proto, reserve, 0, presized);
+  if (is_err(arr)) return arr;
+
+  if (sized) {
     if (new_len > 0) array_mark_may_have_holes(arr);
     array_len_set(js, arr, new_len);
   } else if (nargs > 0) for (int i = 0; i < nargs; i++) 

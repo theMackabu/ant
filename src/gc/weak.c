@@ -125,13 +125,15 @@ void gc_weak_clear_kept_alive(ant_t *js) {
   js->weak_gc.kept_alive_overflow = false;
 }
 
-static void gc_weak_mark_all_weakrefs(ant_t *js, ant_object_t *objects, gc_weak_mark_fn mark) {
-for (ant_object_t *obj = objects; obj; obj = obj->next) {
-  weakref_state_t *state = js_get_native(js_obj_from_ptr(obj),  WEAKREF_NATIVE_TAG);
-  if (!state) continue;
-  mark(js, js_obj_from_ptr(obj));
-  mark(js, state->target);
-}}
+static void gc_weak_mark_all_weakrefs(ant_t *js, gc_weak_mark_fn mark) {
+  ant_object_heap_iterator_t it = {0};
+  for (ant_object_t *obj; (obj = Ant_ObjectHeap_Next(js, &it));) {
+    weakref_state_t *state = js_get_native(js_obj_from_ptr(obj), WEAKREF_NATIVE_TAG);
+    if (!state) continue;
+    mark(js, js_obj_from_ptr(obj));
+    mark(js, state->target);
+  }
+}
 
 void gc_weak_mark_kept_alive(ant_t *js, gc_weak_mark_fn mark) {
   if (!js || !mark) return;
@@ -141,9 +143,7 @@ void gc_weak_mark_kept_alive(ant_t *js, gc_weak_mark_fn mark) {
   js->weak_gc.kept_alive_traced = js->weak_gc.kept_alive_len;
 
   if (__builtin_expect(js->weak_gc.kept_alive_overflow, 0)) {
-    gc_weak_mark_all_weakrefs(js, js->objects, mark);
-    gc_weak_mark_all_weakrefs(js, js->objects_old, mark);
-    gc_weak_mark_all_weakrefs(js, js->permanent_objects, mark);
+    gc_weak_mark_all_weakrefs(js, mark);
   }
 }
 
@@ -473,7 +473,7 @@ static void gc_weak_process_minor_edges(ant_t *js) {
   for (size_t i = 0; i < js->weak_gc.minor_edge_len; i++) {
     typeof(*js->weak_gc.minor_edges) *edge = &js->weak_gc.minor_edges[i];
     if (!js->weak_gc.key_alive || !edge->owner ||
-        edge->owner->mark_epoch == ANT_GC_DEAD) continue;
+        gc_object_is_dead(js, edge->owner)) continue;
     if (edge->kind == kTypeWeakMap) {
       if (js->weak_gc.key_alive(js, edge->key))
         js->weak_gc.mark(js, edge->value);
@@ -488,7 +488,7 @@ static void gc_weak_prune_minor_edges(ant_t *js) {
   for (size_t i = 0; i < js->weak_gc.minor_edge_len; i++) {
     typeof(*js->weak_gc.minor_edges) *edge = &js->weak_gc.minor_edges[i];
     ant_object_t *obj = edge->owner;
-    if (!obj || obj->mark_epoch == ANT_GC_DEAD ||
+    if (!obj || gc_object_is_dead(js, obj) ||
         js->weak_gc.key_alive(js, edge->key)) continue;
     ant_value_t collection = js_obj_from_ptr(obj);
     if (edge->kind == kTypeWeakMap) {
@@ -512,7 +512,7 @@ static void gc_weak_prune_minor_edges(ant_t *js) {
     typeof(*js->weak_gc.minor_edges) *edge = &js->weak_gc.minor_edges[i];
     ant_object_t *obj = edge->owner;
     if (edge->kind != kTypeWeakMap || !obj ||
-        obj->mark_epoch == ANT_GC_DEAD) continue;
+        gc_object_is_dead(js, obj)) continue;
     weakmap_table_t *table = js_get_native(
       js_obj_from_ptr(obj), WEAKMAP_NATIVE_TAG
     );
@@ -521,28 +521,18 @@ static void gc_weak_prune_minor_edges(ant_t *js) {
   }
 }
 
-static void gc_weak_mark_all_in_list(
-  ant_t *js, ant_object_t *objects, gc_weak_collection_live_fn live
-) {
-  for (ant_object_t *obj = objects; obj; obj = obj->next)
+static void gc_weak_mark_all_collections(ant_t *js, gc_weak_collection_live_fn live) {
+  ant_object_heap_iterator_t it = {0};
+  for (ant_object_t *obj; (obj = Ant_ObjectHeap_Next(js, &it));)
     if (live(js, obj) && gc_weak_is_collection(obj)) gc_weak_mark_all_in_collection(js, obj);
 }
 
-static void gc_weak_rebuild_registry_from_list(
-  ant_t *js, ant_object_t *objects, gc_weak_collection_live_fn live
-) {
-  for (ant_object_t *obj = objects; obj; obj = obj->next)
-    if (live(js, obj) && gc_weak_is_collection(obj)) gc_weak_register(js, obj);
-}
-
-static void gc_weak_rebuild_registry(
-  ant_t *js, gc_weak_collection_live_fn live
-) {
+static void gc_weak_rebuild_registry(ant_t *js, gc_weak_collection_live_fn live) {
   js->weak_gc.collection_len = 0;
   js->weak_gc.registry_overflow = false;
-  gc_weak_rebuild_registry_from_list(js, js->objects, live);
-  gc_weak_rebuild_registry_from_list(js, js->objects_old, live);
-  gc_weak_rebuild_registry_from_list(js, js->permanent_objects, live);
+  ant_object_heap_iterator_t it = {0};
+  for (ant_object_t *obj; (obj = Ant_ObjectHeap_Next(js, &it));)
+    if (live(js, obj) && gc_weak_is_collection(obj)) gc_weak_register(js, obj);
 }
 
 void gc_weak_process(
@@ -555,9 +545,7 @@ void gc_weak_process(
 
   if (js->weak_gc.registry_overflow ||
       (minor && js->weak_gc.minor_edge_overflow)) {
-    gc_weak_mark_all_in_list(js, js->objects, collection_live);
-    gc_weak_mark_all_in_list(js, js->objects_old, collection_live);
-    gc_weak_mark_all_in_list(js, js->permanent_objects, collection_live);
+    gc_weak_mark_all_collections(js, collection_live);
     drain(js);
     gc_weak_rebuild_registry(js, collection_live);
     js->weak_gc.minor_edge_len = 0;
@@ -570,8 +558,7 @@ void gc_weak_process(
   js->weak_gc.pending_oom = false;
   for (size_t i = first; i < js->weak_gc.collection_len; i++) {
     ant_object_t *obj = js->weak_gc.collections[i];
-    if (collection_live(js, obj) && obj->type_tag == kTypeWeakMap &&
-        (!minor || obj->flags.generation == 0))
+    if (collection_live(js, obj) && obj->type_tag == kTypeWeakMap)
       gc_weak_process_map(js, obj);
   }
   if (minor) gc_weak_process_minor_edges(js);
@@ -595,7 +582,7 @@ void gc_weak_process(
     js->weak_gc.pending_active = false;
     for (size_t i = first; i < js->weak_gc.collection_len; i++) {
       ant_object_t *obj = js->weak_gc.collections[i];
-      if (collection_live(js, obj) && (!minor || obj->flags.generation == 0))
+      if (collection_live(js, obj))
         gc_weak_prune_collection(js, obj);
     }
     if (minor) gc_weak_prune_minor_edges(js);

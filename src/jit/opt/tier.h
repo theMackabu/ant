@@ -135,6 +135,9 @@ typedef struct opt_code {
   uint32_t patch_count;
   ant_proto_watch_t **watches;
   uint32_t watch_count;
+  ant_array_sites_t *array_sites;
+  uint32_t *array_site_ids;
+  uint32_t array_site_count;
   bool dropped;
   bool invalidated;
   bool closure_pinned;
@@ -294,9 +297,10 @@ typedef struct {
 uint64_t opt_rt_revalidate_add(sv_vm_t *vm, const opt_rt_add_epoch_t *site);
 ant_value_t opt_rt_materialize_object(sv_vm_t *vm, ant_shape_t *shape);
 void opt_rt_materialize_property(sv_vm_t *vm, ant_value_t object, uint32_t index, ant_value_t value);
-ant_value_t opt_rt_allocate_array(sv_vm_t *vm, uint64_t count, uint64_t reserve);
+ant_value_t opt_rt_allocate_array(sv_vm_t *vm, uint64_t count, uint64_t reserve, uint64_t site);
 ant_value_t opt_rt_object(sv_vm_t *vm, ant_value_t unused, ant_value_t unused2, ant_value_t *args, int64_t argc, const opt_rt_site_t *site);
-ant_value_t opt_rt_array(sv_vm_t *vm, ant_value_t unused, ant_value_t unused2, ant_value_t *args, int64_t argc, int64_t kind);
+ant_value_t opt_rt_array(sv_vm_t *vm, ant_value_t unused, ant_value_t unused2, ant_value_t *args, int64_t argc, uint64_t site);
+ant_value_t opt_rt_new_array(sv_vm_t *vm, ant_value_t unused, ant_value_t unused2, ant_value_t *args, int64_t argc, int64_t unused3);
 ant_value_t opt_rt_array_literal(sv_vm_t *vm, ant_value_t unused, ant_value_t unused2, ant_value_t *args, int64_t argc, const opt_rt_site_t *site);
 ant_value_t opt_rt_get_super(sv_vm_t *vm, ant_value_t receiver, ant_value_t home, ant_value_t *args, int64_t argc, const opt_rt_site_t *site);
 ant_value_t opt_rt_put_super(sv_vm_t *vm, ant_value_t receiver, ant_value_t home, ant_value_t *args, int64_t argc, const opt_rt_site_t *site);

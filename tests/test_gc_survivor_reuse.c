@@ -5,15 +5,6 @@
 #include <assert.h>
 #include <stdio.h>
 
-static bool alive(ant_t *js, ant_value_t value) {
-  return js_obj_ptr(value)->mark_epoch != ANT_GC_DEAD;
-}
-
-static uint8_t next_epoch(uint8_t epoch) {
-  epoch++;
-  return epoch == 0 || epoch == ANT_GC_DEAD ? 1 : epoch;
-}
-
 static void minors_between_majors(ant_t *js, unsigned gap) {
   GC_ROOT_SAVE(roots, js);
   ant_value_t root = Ant_Object_CreateBare(js);
@@ -36,24 +27,23 @@ static void minors_between_majors(ant_t *js, unsigned gap) {
     ant_value_t parent = js_arr_get(js, parents, i);
     ant_value_t child = js_get(js, parent, "child");
     assert(gc_obj_is_marked(js, js_obj_ptr(parent)));
-    assert(is_object_type(child) && alive(js, child) && gc_obj_is_marked(js, js_obj_ptr(child)));
+    assert(is_object_type(child) && gc_obj_is_marked(js, js_obj_ptr(child)));
   }
   GC_ROOT_RESTORE(js, roots);
 }
 
-static void stale_permanent_mark(ant_t *js) {
+static void pinned_graph(ant_t *js) {
   GC_ROOT_SAVE(roots, js);
   ant_value_t holder = Ant_Object_CreateBare(js);
   GC_ROOT_PIN(js, holder);
   ant_value_t permanent = Ant_Object_CreateBare(js);
   js_set(js, holder, "permanent", permanent);
   gc_run(js);
-  uint8_t stale = js->gc.obj_epoch;
 
   js_set(js, holder, "permanent", Ant_Value_Undefined);
   gc_pin_existing_objects(js);
 
-  for (unsigned n = 0; next_epoch(js->gc.obj_epoch) != stale; n++) {
+  for (unsigned n = 0; n < 32; n++) {
     if (n % 10 == 9) gc_run(js);
     else gc_run_minor(js);
   }
@@ -62,34 +52,49 @@ static void stale_permanent_mark(ant_t *js) {
   js_set(js, permanent, "child", child);
   js_set(js, holder, "permanent", permanent);
   gc_run(js);
-  assert(js->gc.obj_epoch == stale);
-  assert(alive(js, child) && gc_obj_is_marked(js, js_obj_ptr(child)));
+  assert(gc_obj_is_marked(js, js_obj_ptr(child)));
   GC_ROOT_RESTORE(js, roots);
 }
 
-static void stale_pinned_root_mark(ant_t *js) {
+static void pinned_root(ant_t *js) {
   GC_ROOT_SAVE(roots, js);
   ant_value_t pinned = Ant_Object_CreateBare(js);
   assert(gc_pin_permanent(js, pinned));
   gc_run(js);
   gc_run(js);
 
-  ant_object_t *obj = js_obj_ptr(pinned);
-  uint8_t stale = obj->mark_epoch;
-  bool wrapped = false;
-  for (uint8_t prev = js->gc.obj_epoch; !wrapped || next_epoch(js->gc.obj_epoch) != stale; prev = js->gc.obj_epoch) {
-    gc_run_minor(js);
-    if (js->gc.obj_epoch < prev) {
-      wrapped = true;
-      assert(obj->mark_epoch != stale);
-    }
-  }
+  for (unsigned i = 0; i < 32; i++) gc_run_minor(js);
 
   ant_value_t child = Ant_Object_CreateBare(js);
   js_set(js, pinned, "child", child);
   gc_run(js);
-  assert(js->gc.obj_epoch == stale);
-  assert(alive(js, child) && gc_obj_is_marked(js, js_obj_ptr(child)));
+  assert(gc_obj_is_marked(js, js_obj_ptr(child)));
+  GC_ROOT_RESTORE(js, roots);
+}
+
+static void reuse_around_survivors(ant_t *js, uint8_t slots) {
+  GC_ROOT_SAVE(roots, js);
+  ant_value_t kept[9];
+  for (unsigned i = 0; i < 9 * 64; i++) {
+    ant_value_t value = js_obj_from_ptr(obj_alloc(js, kTypeObject, slots));
+    if (i % 64 != 31) continue;
+    unsigned index = i / 64;
+    kept[index] = value;
+    GC_ROOT_PIN(js, kept[index]);
+    js_set(js, value, "id", Ant_Value_FromNumber(index));
+  }
+  for (unsigned round = 0; round < 4; round++) {
+    if (round & 1) gc_run(js);
+    else gc_run_minor(js);
+    for (unsigned i = 0; i < 2048; i++) {
+      ant_value_t value = js_obj_from_ptr(obj_alloc(js, kTypeObject, slots));
+      js_set(js, value, "id", Ant_Value_FromNumber(999));
+    }
+    for (unsigned i = 0; i < 9; i++) {
+      ant_value_t id = js_get(js, kept[i], "id");
+      assert(vtype(id) == kTypeNumber && Ant_Value_AsNumberUnchecked(id) == i);
+    }
+  }
   GC_ROOT_RESTORE(js, roots);
 }
 
@@ -98,11 +103,16 @@ int main(void) {
   assert(js);
   js_setstackbase(js, NULL);
 
-  for (unsigned gap = 248; gap <= 262; gap++) minors_between_majors(js, gap);
+  minors_between_majors(js, 1);
+  minors_between_majors(js, 64);
 
-  stale_permanent_mark(js);
-  stale_pinned_root_mark(js);
+  reuse_around_survivors(js, ANT_INOBJ_BASE_SLOTS);
+  reuse_around_survivors(js, ANT_INOBJ_WIDE_SLOTS);
+  reuse_around_survivors(js, ANT_INOBJ_MEDIUM_SLOTS);
+  reuse_around_survivors(js, ANT_INOBJ_LARGE_SLOTS);
+  pinned_graph(js);
+  pinned_root(js);
 
   Ant_Destroy(js);
-  puts("PASS mark epochs never collide with live objects across 8-bit wraps");
+  puts("PASS ordinary and pinned object graphs survive repeated minor and major collections");
 }

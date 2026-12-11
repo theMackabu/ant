@@ -470,7 +470,7 @@ ant_value_t jit_helper_put_global(
 
 ant_value_t jit_helper_array(
   sv_vm_t *vm, ant_t *js,
-  ant_value_t *elements, int count
+  ant_value_t *elements, int count, uint64_t site
 );
 
 ant_value_t jit_helper_literal(sv_vm_t *vm, ant_t *js, sv_func_t *func, uint64_t index);

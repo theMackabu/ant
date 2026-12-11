@@ -30,7 +30,7 @@ static ant_value_t target(
   (void)args; (void)argc; (void)closure;
   gc_run(g_js);
   ant_object_t *obj = (ant_object_t *)(uintptr_t)(g_masked ^ MASK);
-  g_survived = obj->mark_epoch != ANT_GC_DEAD;
+  g_survived = gc_obj_is_marked(g_js, obj);
   return 0;
 }
 

@@ -351,7 +351,6 @@ static ant_value_t sc_clone_plain(ant_t *js, ant_value_t val, ant_object_t *src,
   ant_shape_t *shape = src->shape;
   uint32_t count = ant_shape_count(shape);
 
-  ant_shape_retain(shape);
   ant_object_t *dst = obj_alloc_shaped(js, kTypeObject, shape);
   if (!dst || !js_obj_ensure_prop_capacity(js, dst, count)) return Ant_Error_CreateOutOfMemory(js);
 

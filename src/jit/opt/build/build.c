@@ -1995,7 +1995,7 @@ static void opt_field_case_add(opt_field_case_t *cases, uint32_t *count, const o
 
 static ant_object_t *opt_live_object(ant_t *js, ant_value_t value) {
   ant_object_t *object = js_obj_ptr(js_as_obj(value));
-  return object && ant_object_arena_contains(js, object) && !gc_object_is_dead(js, object) ? object : NULL;
+  return object && ant_object_arena_contains(js, object) ? object : NULL;
 }
 
 static ant_object_t *opt_prototype_object(ant_t *js, ant_value_t value) {
@@ -4433,7 +4433,7 @@ static bool opt_try_collection_lookup(opt_builder_t *b, const ir_node_id_t *inpu
 
 static bool opt_fresh_array_elements(const opt_builder_t *b, ir_node_id_t array, ir_node_id_t *elements, uint32_t *count) {
   const ir_node_t *node = ir_node(b->graph, array);
-  bool empty = node->op.code == IR_OP_CALL_NATIVE && node->op.call.helper == (uintptr_t)opt_rt_array && !node->op.call.argc;
+  bool empty = node->op.code == IR_OP_CALL_NATIVE && node->op.call.helper == (uintptr_t)opt_rt_new_array;
   if (!empty && (node->op.code != IR_OP_ALLOCATE_ARRAY || node->op.count > OPT_MAX_CALL_ARGS)) return false;
   *count = empty ? 0 : node->op.count;
   uint32_t found = 0;
@@ -4531,7 +4531,7 @@ static opt_flow_t opt_build_call_with(opt_builder_t *b, sv_op_t op, ir_node_id_t
 
   if (construct && !argc && callee == second && opt_expect_array_ctor(b, callee)) {
     ir_node_id_t empty[2] = {opt_constant(b, IR_VALUE_UNDEFINED), opt_constant(b, IR_VALUE_UNDEFINED)};
-    return opt_finish_call(b, operands, opt_runtime_call(b, (uintptr_t)opt_rt_array, 0, empty, 2, true, false), tail);
+    return opt_finish_call(b, operands, opt_runtime_call(b, (uintptr_t)opt_rt_new_array, 0, empty, 2, true, false), tail);
   }
 
   opt_flow_t reflected;
@@ -4674,7 +4674,13 @@ static constexpr uint32_t OPT_MAX_INLINE_ARRAY = 32;
 static_assert(OPT_MAX_INLINE_ARRAY >= OPT_MAX_CALL_ARGS, "inline array literals take every call-sized literal");
 static_assert(OPT_MAX_INLINE_ARRAY == SV_LITERAL_INLINE_MAX, "small flat literals stay on OP_ARRAY because opt inlines them");
 
-static ir_node_id_t opt_emit_array(opt_builder_t *b, const ir_node_id_t *elements, uint32_t count, uint32_t reserve) {
+typedef struct {
+  uint32_t site;
+  uint32_t reserve;
+  bool linked;
+} opt_array_site_t;
+
+static ir_node_id_t opt_emit_array(opt_builder_t *b, const ir_node_id_t *elements, uint32_t count, opt_array_site_t at) {
   bool inline_elements = count <= OPT_MAX_INLINE_ARRAY && gc_array_storage_fit_class(count) >= 0;
   for (uint32_t i = 0; i < count && inline_elements; i++) {
     uint64_t bits;
@@ -4685,10 +4691,12 @@ static ir_node_id_t opt_emit_array(opt_builder_t *b, const ir_node_id_t *element
   ir_node_id_t inputs[2 + OPT_MAX_INLINE_ARRAY];
   inputs[0] = inputs[1] = opt_constant(b, IR_VALUE_UNDEFINED);
   for (uint32_t i = 0; i < count; i++) inputs[2 + i] = opt_tagged(b, elements[i]);
-  if (!inline_elements) return opt_runtime_call(b, (uintptr_t)opt_rt_array, 0, inputs, 2 + count, true, false);
+  if (!inline_elements) return opt_runtime_call(b, (uintptr_t)opt_rt_array, at.site, inputs, 2 + count, true, false);
   ir_op_t op = ir_op(IR_OP_ALLOCATE_ARRAY);
   op.allocate_array.count = count;
-  op.allocate_array.reserve = reserve;
+  op.allocate_array.reserve = at.reserve;
+  op.allocate_array.site = at.site;
+  op.allocate_array.linked = at.linked;
   ir_node_id_t array = opt_emit(b, op, NULL, 0, OPT_REPR_TAGGED);
   for (uint32_t i = 0; i < count; i++) {
     ir_op_t init = ir_op(IR_OP_INITIALIZE_ELEMENT);
@@ -4698,11 +4706,25 @@ static ir_node_id_t opt_emit_array(opt_builder_t *b, const ir_node_id_t *element
   return array;
 }
 
-static opt_flow_t opt_build_plain_array(opt_builder_t *b, uint32_t count) {
+static void opt_array_site_guard(opt_builder_t *b, uint32_t site) {
+  if (site >= b->js->array_sites.count || !Ant_ArraySite_Tracked(b->js->array_sites.entries[site].hint)) return;
+  opt_emit_checked(b, ir_op(IR_OP_ASSUME_VALID), NULL, 0, OPT_REPR_NONE);
+}
+
+static opt_array_site_t opt_array_site(opt_builder_t *b, uint32_t site, uint32_t count) {
+  if (site >= b->js->array_sites.count) return (opt_array_site_t){.site = ANT_ARRAY_SITE_NONE};
+  Ant_ArraySite_Reserve(b->js, site, count);
+  uint8_t hint = b->js->array_sites.entries[site].hint;
+  bool linked = Ant_ArraySite_Tracked(hint);
+  if (linked) ir_depend_on(b->graph, (opt_dependency_t){.kind = OPT_DEPENDENCY_ARRAY_SITE, .a = (uint64_t)hint << 32 | site});
+  return (opt_array_site_t){.site = site, .reserve = ANT_ARRAY_SITE_CAPACITY[hint], .linked = linked};
+}
+
+static opt_flow_t opt_build_plain_array(opt_builder_t *b, uint32_t count, opt_array_site_t at) {
   if (count > OPT_MAX_INLINE_ARRAY) return OPT_FLOW_GENERIC;
   ir_node_id_t elements[OPT_MAX_INLINE_ARRAY];
   for (uint32_t i = 0; i < count; i++) elements[i] = opt_peek(b, count - 1 - i);
-  ir_node_id_t array = opt_emit_array(b, elements, count, 0);
+  ir_node_id_t array = opt_emit_array(b, elements, count, at);
   if (array == IR_NONE) return OPT_FLOW_GENERIC;
   opt_drop(b, count);
   opt_push(b, array);
@@ -4726,7 +4748,7 @@ static opt_flow_t opt_build_rest(opt_builder_t *b, const uint8_t *ip) {
   if (call) {
     uint32_t count = call->argc > start ? call->argc - start : 0, reserve = MAX_DENSE_INITIAL_CAP;
     while (reserve < count) reserve *= 2;
-    array = opt_emit_array(b, call->args + (count ? start : 0), count, reserve);
+    array = opt_emit_array(b, call->args + (count ? start : 0), count, (opt_array_site_t){.site = ANT_ARRAY_SITE_NONE, .reserve = reserve});
     if (array == IR_NONE) return OPT_FLOW_GENERIC;
   } else {
     ir_node_id_t inputs[2] = {opt_constant(b, ir_value_number((double)start)), opt_constant(b, IR_VALUE_UNDEFINED)};
@@ -4797,7 +4819,8 @@ static ir_node_id_t opt_literal_emit(opt_builder_t *b, ant_value_t boilerplate) 
     for (uint32_t i = 0; i < count; i++) values[i] = opt_literal_value(b, ptr->u.array.data[i]);
     
     ir_op_t op = ir_op(IR_OP_ALLOCATE_ARRAY);
-    op.count = count;
+    op.allocate_array.count = count;
+    op.allocate_array.site = ANT_ARRAY_SITE_NONE;
     ir_node_id_t array = opt_emit(b, op, NULL, 0, OPT_REPR_TAGGED);
     
     for (uint32_t i = 0; i < count; i++) {
@@ -6053,9 +6076,10 @@ static opt_flow_t opt_build_literal_call(opt_builder_t *b, uint32_t end, const i
 static opt_flow_t opt_build_instruction(opt_builder_t *b);
 
 static opt_flow_t opt_build_array(opt_builder_t *b, const uint8_t *ip) {
-  uint32_t count = sv_get_u16(ip + 1), total;
+  uint32_t count = sv_get_u16(ip + 1), total, site = sv_get_u32(ip + 3);
+  opt_array_site_guard(b, site);
   uint32_t end = count <= OPT_MAX_INLINE_ARRAY && count <= b->frame.sp ? opt_spread_literal_end(b, count, &total) : 0;
-  if (!end) return opt_build_plain_array(b, count);
+  if (!end) return opt_build_plain_array(b, count, opt_array_site(b, site, count));
   opt_eager_frame_state(b);
   opt_frame_t before = opt_frame_clone(b, &b->frame);
   ir_node_id_t elements[OPT_MAX_INLINE_ARRAY];
@@ -6088,12 +6112,12 @@ static opt_flow_t opt_build_array(opt_builder_t *b, const uint8_t *ip) {
     if (flow == OPT_FLOW_CONTINUE) b->skip_to = end + 1;
     if (flow != OPT_FLOW_GENERIC) return flow;
   }
-  ir_node_id_t array = flow == OPT_FLOW_CONTINUE ? opt_emit_array(b, elements, filled, 0) : IR_NONE;
+  ir_node_id_t array = flow == OPT_FLOW_CONTINUE ? opt_emit_array(b, elements, filled, opt_array_site(b, site, filled)) : IR_NONE;
   if (flow == OPT_FLOW_FAILED || flow == OPT_FLOW_ENDED) return flow;
   if (array == IR_NONE) {
     b->frame = before;
     b->skip_to = 0;
-    return opt_build_plain_array(b, count);
+    return opt_build_plain_array(b, count, opt_array_site(b, site, count));
   }
   opt_push(b, array);
   b->skip_to = end;
@@ -6608,7 +6632,7 @@ static void opt_iteration_collection(opt_builder_t *b, sv_op_t op, uint8_t kind,
     step.index = OPT_COLLECTION_STEP_MAP_ENTRY_VALUE;
     pair[1] = opt_emit(b, step, &cursor, 1, OPT_REPR_TAGGED);
   }
-  ir_node_id_t array = opt_emit_array(b, pair, 2, 0);
+  ir_node_id_t array = opt_emit_array(b, pair, 2, (opt_array_site_t){.site = ANT_ARRAY_SITE_NONE});
   if (array == IR_NONE) {
     opt_fail(b, "collection-entry-pair");
     return;

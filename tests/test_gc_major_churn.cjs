@@ -69,19 +69,14 @@ if (process.argv[2] === 'child') {
       maxBuffer: 64 * 1024 * 1024,
     });
     assert.strictEqual(result.status, 0, `${debug} ${args.join(' ')}: ${result.stdout}${result.stderr.slice(-4000)}`);
-    const sweeps = [...result.stderr.matchAll(/^gc: major .* lazy=(\d+)\+(\d+) /gm)].map(match => Number(match[1]) + Number(match[2]));
-    return { stdout: result.stdout, sweeps };
+    assert.ok((result.stderr.match(/^gc: major /gm) || []).length >= 3);
+    return result.stdout;
   };
 
-  const eager = run('gc:trace,lazy-off');
-  assert.match(eager.stdout, /^-?\d+ finalized\n$/);
-  assert.ok(eager.sweeps.length >= 3, `expected several major collections, saw ${eager.sweeps.length}`);
-  assert.ok(eager.sweeps.every(cells => cells === 0), 'lazy-off still swept on demand');
-
-  for (const [debug, args] of [['gc:trace', []], ['gc:trace,lazy-always', []], ['gc:trace', ['--gc-threads', '0']], ['gc:trace opt:off', []], ['gc:trace', ['--jitless']]]) {
-    const lazy = run(debug, args);
-    assert.strictEqual(lazy.stdout, eager.stdout, `${debug} ${args.join(' ')}`);
-    assert.ok(lazy.sweeps.some(cells => cells > 100000), `${debug} ${args.join(' ')}: the lazy sweep never ran`);
+  const expected = run('gc:trace');
+  assert.match(expected, /^-?\d+ finalized\n$/);
+  for (const [debug, args] of [['gc:trace', ['--gc-threads', '0']], ['gc:trace opt:off', []], ['gc:trace', ['--jitless']]]) {
+    assert.strictEqual(run(debug, args), expected);
   }
 
   console.log('ok');

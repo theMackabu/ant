@@ -4,6 +4,7 @@
 #include <errors.h>
 
 #include "arena.h"
+#include "array_sites.h"
 #include "shapes.h"
 #include "pool.h"
 #include "object.h"
@@ -135,9 +136,6 @@ struct ant_isolate_t {
   
   struct uv_loop_s *loop;
   gc_vm_seg_t *vm_segs;
-
-  ant_object_t *objects;
-  ant_object_t *permanent_objects;
   
   ant_worker_t *worker;
   ant_worker_t *workers;
@@ -199,6 +197,7 @@ struct ant_isolate_t {
 
   ant_fixed_arena_t obj_arena;
   ant_fixed_arena_t obj_wide_arena;
+  ant_fixed_arena_t obj_medium_arena;
   ant_fixed_arena_t obj_large_arena;
   ant_fixed_arena_t closure_arena;
   ant_fixed_arena_t upvalue_arena;
@@ -435,6 +434,7 @@ struct ant_isolate_t {
   } alloc_bytes;
   
   gc_array_storage_cache_t array_storage;
+  ant_array_sites_t array_sites;
   
   struct {
     size_t last_live;
@@ -470,7 +470,6 @@ struct ant_isolate_t {
     uint64_t major_cost_ns;
   
     uint64_t epoch;
-    uint8_t obj_epoch;
     
     bool minor;
     bool skip_minors;
@@ -478,36 +477,6 @@ struct ant_isolate_t {
     bool realm_reach;
     bool parallel_mark;
     uint64_t parallel_cpu_ns;
-
-    gc_major_tally_t marked;
-    size_t shared_array_bytes;
-
-    struct {
-      bool pending;
-      bool sweeping;
-      uint8_t epoch;
-      uint32_t chunk;
-      uint32_t end_chunk;
-      size_t off;
-      size_t end_off;
-      size_t expected;
-      size_t freed;
-      size_t array_debt;
-      size_t overflow_debt;
-      size_t stat_demand;
-      size_t stat_forced;
-      size_t last_demand;
-      size_t last_forced;
-      uint64_t stat_demand_ns;
-      uint64_t stat_forced_ns;
-      uint64_t last_demand_ns;
-      uint64_t last_forced_ns;
-      uint8_t *prompt;
-      uint32_t prompt_cap;
-      uint32_t *chunk_live;
-      uint32_t chunk_live_len;
-      uint32_t chunk_live_cap;
-    } lazy;
     
     ant_object_t **mark_stack;
     size_t mark_sp;
@@ -537,7 +506,6 @@ struct ant_isolate_t {
     size_t bigint_block_len, bigint_block_cap;
   } gc;
 
-  ant_object_t *objects_old;
   ant_object_t *pending_promises_old;
   
   ant_object_t *pending_promises_young;
@@ -549,6 +517,7 @@ struct ant_isolate_t {
   uint32_t act_free_count;
 
   size_t old_live_count;
+  size_t old_object_bytes;
   size_t minor_gc_count;
 
   ant_object_t **remember_set;

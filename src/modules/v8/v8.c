@@ -15,7 +15,7 @@ static ant_value_t v8_get_heap_statistics(ant_params_t) {
   uv_resident_set_memory(&rss);
 
   size_t arena_committed  = ant_object_committed(js);
-  size_t arena_reserved   = js->obj_arena.limit + js->obj_wide_arena.limit + js->obj_large_arena.limit;
+  size_t arena_reserved   = js->obj_arena.limit + js->obj_wide_arena.limit + js->obj_medium_arena.limit + js->obj_large_arena.limit;
   size_t arena_live_bytes = ant_object_live_bytes(js);
 
   size_t closure_committed = js->closure_arena.committed;
@@ -65,7 +65,7 @@ static ant_value_t v8_get_heap_space_statistics(ant_params_t) {
   js_set(js, nursery, "physical_space_size",   Ant_Value_FromNumber((double)arena_committed / 2));
 
   ant_value_t oldspace = Ant_Object_Create(js);
-  size_t old_live = js->old_live_count * js->obj_arena.elem_size;
+  size_t old_live = js->old_object_bytes;
   double old_size = (double)(arena_committed / 2 > old_live ? arena_committed / 2 - old_live : 0);
   
   js_set(js, oldspace, "space_name",           js_mkstr(js, "old_space", 9));

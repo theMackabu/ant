@@ -224,14 +224,15 @@ void jit_emit_literals(jit_compile_t *c) {
       }
       MIR_reg_t dst = vstack_push(&c->vs);
       MIR_append_insn(c->ctx, c->jit_func,
-                      MIR_new_call_insn(c->ctx, 7,
+                      MIR_new_call_insn(c->ctx, 8,
                                         MIR_new_ref_op(c->ctx, c->array_proto),
                                         MIR_new_ref_op(c->ctx, c->imp_array),
                                         MIR_new_reg_op(c->ctx, dst),
                                         MIR_new_reg_op(c->ctx, c->r_vm),
                                         MIR_new_reg_op(c->ctx, c->r_js),
                                         MIR_new_reg_op(c->ctx, c->r_args_buf),
-                                        MIR_new_int_op(c->ctx, (int64_t)n)));
+                                        MIR_new_int_op(c->ctx, (int64_t)n),
+                                        MIR_new_uint_op(c->ctx, sv_get_u32(c->ip + 3))));
       break;
     }
 
