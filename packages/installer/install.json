@@ -37,7 +37,5 @@
     }
   ],
   "linuxMuslFile": "/etc/alpine-release",
-  "linuxMuslSuffix": "-musl",
-  "publishedCopies": ["docs/private/landing/public/install"],
-  "deployDirs": ["docs/private/landing"]
+  "linuxMuslSuffix": "-musl"
 }

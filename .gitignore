@@ -26,7 +26,6 @@
 
 /packages/sandbox/out
 /packages/sandbox/.cache
-/packages/installer/dist
 
 /src/rust/target
 /javascript-zoo

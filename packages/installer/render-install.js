@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptDir, '../..');
@@ -15,8 +15,13 @@ const templatePaths = [
   'templates/main.template.sh'
 ].map(relativePath => path.join(scriptDir, relativePath));
 
-const outputPath = path.join(scriptDir, 'dist', 'install');
-const deploy = !process.argv.includes('--no-deploy');
+const outputArg = process.argv[2];
+if (!outputArg) {
+  console.error('usage: render-install.js <output-path>');
+  process.exit(1);
+}
+
+const outputPath = path.resolve(outputArg);
 const config = JSON.parse(readFileSync(configPath, 'utf8'));
 
 const template =
@@ -149,22 +154,7 @@ function renderInstallScript() {
 
 const output = renderInstallScript();
 mkdirSync(path.dirname(outputPath), { recursive: true });
+
 writeFileSync(outputPath, output, { mode: 0o755 });
 chmodSync(outputPath, 0o755);
 execFileSync('bash', ['-n', outputPath], { stdio: 'inherit' });
-
-for (const relativeCopy of config.publishedCopies ?? []) {
-  const copyPath = path.join(repoRoot, relativeCopy);
-  mkdirSync(path.dirname(copyPath), { recursive: true });
-  copyFileSync(outputPath, copyPath);
-  chmodSync(copyPath, 0o755);
-  execFileSync('bash', ['-n', copyPath], { stdio: 'inherit' });
-}
-
-if (deploy)
-  for (const relativeDir of config.deployDirs ?? []) {
-    execFileSync('ant', ['deploy'], {
-      cwd: path.join(repoRoot, relativeDir),
-      stdio: 'inherit'
-    });
-  }
