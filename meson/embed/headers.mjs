@@ -6,6 +6,7 @@ import { capture, fail, isFile, realpath, writeFile } from './util.mjs';
 
 const INCLUDE_RE = /^(\s*#\s*include\s*)([<"])([^>"]+)[>"]/gm;
 const PRAGMA_ONCE_RE = /^\s*#\s*pragma\s+once\b.*$/m;
+const SDK_SETTINGS = 'SDKSettings.json';
 const SCAN_FLAG_PREFIXES = ['-I', '-D', '-std='];
 
 const EXTERN_C_OPEN = render('extern-c-open.h.in').replace(/\n$/, '');
@@ -30,7 +31,7 @@ function headerClosure(buildRoot, section, headers) {
 
   const deps = new Set();
   for (const token of result.stdout.replaceAll('\\\n', ' ').split(/\s+/)) {
-    if (!token || token.endsWith(':')) continue;
+    if (!token || token.endsWith(':') || path.basename(token) === SDK_SETTINGS) continue;
     const resolved = realpath(path.resolve(buildRoot, token));
     if (isFile(resolved)) deps.add(resolved);
   }

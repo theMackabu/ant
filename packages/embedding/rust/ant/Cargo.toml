@@ -1,10 +1,17 @@
 [package]
-name = "ant"
+name = "rusty_ant"
 description = "Embed the Ant JavaScript runtime"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../README.md"
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+canary = ["rusty_ant_sys/canary"]
 
 [dependencies]
-ant-sys = { path = "../ant-sys" }
+rusty_ant_sys.workspace = true

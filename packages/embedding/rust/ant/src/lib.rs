@@ -5,7 +5,7 @@ mod isolate;
 mod module;
 mod value;
 
-pub use ant_sys as sys;
+pub use rusty_ant_sys as sys;
 
 pub use error::{Error, ErrorKind, Result};
 pub use function::Call;

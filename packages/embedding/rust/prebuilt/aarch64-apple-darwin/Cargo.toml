@@ -1,0 +1,11 @@
+[package]
+name = "rusty_ant_aarch64_apple_darwin"
+description = "Prebuilt Ant JavaScript runtime library for aarch64-apple-darwin, used by rusty_ant_sys"
+links = "ant_prebuilt_aarch64_apple_darwin"
+build = "build.rs"
+include = ["Cargo.toml", "build.rs", "src/lib.rs", "lib/libant.a", "lib/libant.json"]
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true

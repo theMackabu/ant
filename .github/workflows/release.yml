@@ -32,7 +32,7 @@ jobs:
             -q '"\(.workflowName) on \(.headBranch) @ \(.headSha[0:9]): \(.conclusion)\n\(.url)"'
 
       - name: Download build
-        run: gh run download "$RUN_ID" -p 'ant-*' -p version-ant-linux-x64 -D artifacts
+        run: gh run download "$RUN_ID" -p 'ant-*' -p 'libant-*' -p version-ant-linux-x64 -D artifacts
 
       - name: Collect assets
         run: |
@@ -47,6 +47,9 @@ jobs:
                 *.img) cp "$file" dist/ ;;
               esac
             done
+          done
+          for file in artifacts/libant-*/*.tar.gz; do
+            [[ -f $file ]] && cp "$file" dist/
           done
           ls -l dist
 

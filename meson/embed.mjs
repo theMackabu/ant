@@ -2,6 +2,7 @@ import { parseArgs } from 'node:util';
 import { binding } from './embed/bindings.mjs';
 import { bundle } from './embed/bundle.mjs';
 import { example } from './embed/example.mjs';
+import { prelink } from './embed/prelink.mjs';
 import { fail } from './embed/util.mjs';
 
 const COMMANDS = {
@@ -9,6 +10,7 @@ const COMMANDS = {
     run: bundle,
     required: ['build-root', 'source-root', 'exe', 'lib', 'nm', 'archiver', 'archiver-style', 'version', 'out'],
   },
+  prelink: { run: prelink, required: ['dist', 'build-root', 'exe', 'nm', 'archiver', 'archiver-style', 'out', 'cxx'] },
   example: { run: example, required: ['dist', 'source', 'out', 'cc', 'cxx'] },
   binding: { run: binding, required: ['lang', 'dist', 'package', 'work', 'tool'] },
 };

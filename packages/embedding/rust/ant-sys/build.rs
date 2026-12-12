@@ -1,171 +1,49 @@
-use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-enum Json {
-    Null,
-    Bool,
-    Number,
-    String(String),
-    Array(Vec<Json>),
-    Object(BTreeMap<String, Json>),
+use serde_json::Value;
+
+fn text<'a>(value: &'a Value, key: &str) -> &'a str {
+    value.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
-struct Parser<'a> {
-    bytes: &'a [u8],
-    at: usize,
+fn list<'a>(value: &'a Value, key: &str) -> Vec<&'a str> {
+    value.get(key).and_then(Value::as_array).map(|items| items.iter().filter_map(Value::as_str).collect()).unwrap_or_default()
 }
 
-impl Parser<'_> {
-    fn skip(&mut self) {
-        while self.at < self.bytes.len() && self.bytes[self.at].is_ascii_whitespace() {
-            self.at += 1;
-        }
-    }
+const REPOSITORY: &str = "https://github.com/theMackabu/ant.git";
 
-    fn expect(&mut self, byte: u8) -> Option<()> {
-        self.skip();
-        if self.bytes.get(self.at) != Some(&byte) {
-            return None;
-        }
-        self.at += 1;
-        Some(())
-    }
+fn env_path(name: &str) -> Option<PathBuf> {
+    println!("cargo:rerun-if-env-changed={name}");
+    env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from)
+}
 
-    fn literal(&mut self, text: &str, value: Json) -> Option<Json> {
-        if !self.bytes[self.at..].starts_with(text.as_bytes()) {
-            return None;
-        }
-        self.at += text.len();
-        Some(value)
-    }
-
-    fn string(&mut self) -> Option<String> {
-        self.expect(b'"')?;
-        let mut out = Vec::new();
-        loop {
-            let byte = *self.bytes.get(self.at)?;
-            self.at += 1;
-            match byte {
-                b'"' => return String::from_utf8(out).ok(),
-                b'\\' => {
-                    let escaped = *self.bytes.get(self.at)?;
-                    self.at += 1;
-                    match escaped {
-                        b'n' => out.push(b'\n'),
-                        b't' => out.push(b'\t'),
-                        b'r' => out.push(b'\r'),
-                        b'b' => out.push(8),
-                        b'f' => out.push(12),
-                        b'u' => {
-                            let hex = std::str::from_utf8(self.bytes.get(self.at..self.at + 4)?).ok()?;
-                            let unit = u32::from_str_radix(hex, 16).ok()?;
-                            let mut buffer = [0u8; 4];
-                            out.extend_from_slice(char::from_u32(unit)?.encode_utf8(&mut buffer).as_bytes());
-                            self.at += 4;
-                        }
-                        other => out.push(other),
-                    }
-                }
-                other => out.push(other),
-            }
-        }
-    }
-
-    fn value(&mut self) -> Option<Json> {
-        self.skip();
-        match *self.bytes.get(self.at)? {
-            b'"' => self.string().map(Json::String),
-            b'n' => self.literal("null", Json::Null),
-            b't' => self.literal("true", Json::Bool),
-            b'f' => self.literal("false", Json::Bool),
-            b'[' => {
-                self.at += 1;
-                let mut items = Vec::new();
-                self.skip();
-                if self.bytes.get(self.at) == Some(&b']') {
-                    self.at += 1;
-                    return Some(Json::Array(items));
-                }
-                loop {
-                    items.push(self.value()?);
-                    self.skip();
-                    match *self.bytes.get(self.at)? {
-                        b',' => self.at += 1,
-                        b']' => {
-                            self.at += 1;
-                            return Some(Json::Array(items));
-                        }
-                        _ => return None,
-                    }
-                }
-            }
-            b'{' => {
-                self.at += 1;
-                let mut fields = BTreeMap::new();
-                self.skip();
-                if self.bytes.get(self.at) == Some(&b'}') {
-                    self.at += 1;
-                    return Some(Json::Object(fields));
-                }
-                loop {
-                    let key = self.string()?;
-                    self.expect(b':')?;
-                    fields.insert(key, self.value()?);
-                    self.skip();
-                    match *self.bytes.get(self.at)? {
-                        b',' => self.at += 1,
-                        b'}' => {
-                            self.at += 1;
-                            return Some(Json::Object(fields));
-                        }
-                        _ => return None,
-                    }
-                }
-            }
-            _ => {
-                let start = self.at;
-                while self.at < self.bytes.len() && matches!(self.bytes[self.at], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9') {
-                    self.at += 1;
-                }
-                (self.at > start).then_some(Json::Number)
-            }
-        }
+fn run(command: &mut Command, purpose: &str) {
+    let program = command.get_program().to_string_lossy().into_owned();
+    let status = command
+        .status()
+        .unwrap_or_else(|error| panic!("could not run `{program}` to {purpose}: {error}; building Ant from source needs git, meson, ninja, cmake, pkg-config, Node.js 22 and LLVM Clang 22 or newer"));
+    if !status.success() {
+        panic!("`{program}` failed to {purpose} ({status}); see the output above");
     }
 }
 
-impl Json {
-    fn get(&self, key: &str) -> Option<&Json> {
-        match self {
-            Json::Object(fields) => fields.get(key),
-            _ => None,
+fn meson() -> Command {
+    let mut command = Command::new("meson");
+    for (name, _) in env::vars_os() {
+        let name = name.to_string_lossy().into_owned();
+        let injected = name.starts_with("CARGO") || name.starts_with("RUST") || name.starts_with("DEP_");
+        if injected || matches!(name.as_str(), "TARGET" | "HOST" | "OUT_DIR" | "PROFILE" | "OPT_LEVEL" | "DEBUG" | "NUM_JOBS" | "MAKEFLAGS") {
+            command.env_remove(name);
         }
     }
-
-    fn text(&self, key: &str) -> &str {
-        match self.get(key) {
-            Some(Json::String(text)) => text,
-            _ => "",
-        }
-    }
-
-    fn list(&self, key: &str) -> Vec<&str> {
-        match self.get(key) {
-            Some(Json::Array(items)) => items
-                .iter()
-                .filter_map(|item| match item {
-                    Json::String(text) => Some(text.as_str()),
-                    _ => None,
-                })
-                .collect(),
-            _ => Vec::new(),
-        }
-    }
+    command
 }
 
 fn pkg_config_prefix() -> Option<PathBuf> {
+    println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
     let output = Command::new("pkg-config").args(["--variable=prefix", "libant"]).output().ok()?;
     if !output.status.success() {
         return None;
@@ -175,17 +53,97 @@ fn pkg_config_prefix() -> Option<PathBuf> {
     (!prefix.is_empty()).then(|| PathBuf::from(prefix))
 }
 
-fn locate() -> PathBuf {
-    if let Some(dir) = env::var_os("ANT_EMBED_DIR").filter(|dir| !dir.is_empty()) {
-        return PathBuf::from(dir);
+fn release_tag(version: &str) -> Option<String> {
+    let (core, hash) = version.split_once('+')?;
+    let mut parts = core.split('.');
+    let (major, minor, patch) = (parts.next()?, parts.next()?, parts.next()?);
+    Some(format!("v{major}.{minor}.{hash}.{patch}"))
+}
+
+fn source_ref() -> String {
+    if env::var_os("CARGO_FEATURE_CANARY").is_some() {
+        return "master".to_string();
     }
-    pkg_config_prefix().unwrap_or_else(|| {
+    let version = env::var("CARGO_PKG_VERSION").unwrap_or_default();
+    release_tag(&version).unwrap_or_else(|| {
         panic!(
-            "libant was not found: set ANT_EMBED_DIR to the directory produced by \
-             `meson compile -C build-embed embed` (for example <ant>/build-embed/libant), \
-             or make libant.pc visible to pkg-config"
+            "version {version} does not name an Ant release: enable the `canary` feature to build \
+             the master branch, set ANT_SOURCE_DIR to an Ant checkout, or set ANT_EMBED_DIR to a \
+             built libant directory"
         )
     })
+}
+
+fn fetch(out: &Path) -> PathBuf {
+    let reference = source_ref();
+    let source = out.join(format!("ant-{reference}"));
+    if source.join("meson.build").is_file() {
+        return source;
+    }
+
+    let repository = env::var("ANT_SOURCE_REPO").ok().filter(|url| !url.is_empty()).unwrap_or_else(|| REPOSITORY.to_string());
+    let staging = out.join("ant-fetch");
+    let _ = fs::remove_dir_all(&staging);
+    run(
+        Command::new("git").args(["clone", "--depth", "1", "--branch", &reference, &repository]).arg(&staging),
+        &format!("fetch Ant {reference}"),
+    );
+    fs::rename(&staging, &source).unwrap_or_else(|error| panic!("{}: {error}", source.display()));
+    source
+}
+
+fn build(source: &Path, out: &Path, reuse: bool) -> PathBuf {
+    let build = out.join("ant-build");
+    let dist = build.join("libant");
+    if reuse && dist.join("lib").join("libant.json").is_file() {
+        return dist;
+    }
+
+    if !build.join("build.ninja").is_file() {
+        let mut setup = meson();
+        setup.arg("setup").arg(&build).arg(source).args(["--buildtype=release", "-Db_lto=false"]);
+        for (name, compiler) in [("CC", "clang"), ("CXX", "clang++")] {
+            if env::var_os(name).is_none() {
+                setup.env(name, compiler);
+            }
+        }
+        run(&mut setup, "configure Ant");
+    }
+
+    run(meson().arg("compile").arg("-C").arg(&build).arg("embed_dist"), "build libant");
+    dist
+}
+
+fn locate() -> PathBuf {
+    if let Some(dir) = env_path("ANT_EMBED_DIR") {
+        return dir;
+    }
+
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    if let Some(source) = env_path("ANT_SOURCE_DIR") {
+        let source = source.canonicalize().unwrap_or_else(|error| panic!("{}: {error}", source.display()));
+        for watched in ["src", "include", "meson", "meson.build"] {
+            println!("cargo:rerun-if-changed={}", source.join(watched).display());
+        }
+        return build(&source, &out, false);
+    }
+
+    let canary = env::var_os("CARGO_FEATURE_CANARY").is_some();
+    if !canary {
+        let target = env::var("TARGET").unwrap_or_default().replace('-', "_").to_uppercase();
+        if let Some(prebuilt) = env_path(&format!("DEP_ANT_PREBUILT_{target}_ROOT")) {
+            return prebuilt;
+        }
+    }
+
+    if let Some(prefix) = pkg_config_prefix() {
+        return prefix;
+    }
+
+    println!("cargo:rerun-if-env-changed=ANT_SOURCE_REPO");
+    println!("cargo:rerun-if-env-changed=CC");
+    println!("cargo:rerun-if-env-changed=CXX");
+    build(&fetch(&out), &out, true)
 }
 
 fn archive_stem(archive: &Path) -> String {
@@ -194,18 +152,18 @@ fn archive_stem(archive: &Path) -> String {
 }
 
 fn main() {
-    println!("cargo:rerun-if-env-changed=ANT_EMBED_DIR");
-    println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
+    println!("cargo:rerun-if-env-changed=DOCS_RS");
+    if env::var_os("DOCS_RS").is_some() {
+        return;
+    }
 
     let dist = locate();
     let dist = dist.canonicalize().unwrap_or_else(|error| panic!("{}: {error}", dist.display()));
     let manifest_path = dist.join("lib").join("libant.json");
-    let text = fs::read_to_string(&manifest_path).unwrap_or_else(|error| panic!("{}: {error}", manifest_path.display()));
-    let manifest = Parser { bytes: text.as_bytes(), at: 0 }
-        .value()
-        .unwrap_or_else(|| panic!("{} is not valid JSON", manifest_path.display()));
+    let source = fs::read_to_string(&manifest_path).unwrap_or_else(|error| panic!("{}: {error}", manifest_path.display()));
+    let manifest: Value = serde_json::from_str(&source).unwrap_or_else(|error| panic!("{}: {error}", manifest_path.display()));
 
-    let archive = dist.join(manifest.text("archive"));
+    let archive = dist.join(text(&manifest, "archive"));
     if !archive.is_file() {
         panic!("{} is missing", archive.display());
     }
@@ -216,27 +174,26 @@ fn main() {
     println!("cargo:rustc-link-search=native={}", archive.parent().unwrap().display());
     println!("cargo:rustc-link-lib=static={}", archive_stem(&archive));
 
-    let empty = Json::Null;
-    let link = manifest.get("link").unwrap_or(&empty);
-    for dir in link.list("search") {
+    let link = manifest.get("link").unwrap_or(&Value::Null);
+    for dir in list(link, "search") {
         println!("cargo:rustc-link-search=native={dir}");
     }
-    for lib in link.list("libs") {
+    for lib in list(link, "libs") {
         println!("cargo:rustc-link-lib={lib}");
     }
-    for framework in link.list("frameworks") {
+    for framework in list(link, "frameworks") {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
-    for arg in link.list("args") {
+    for arg in list(link, "args") {
         println!("cargo:rustc-link-arg={arg}");
     }
 
-    let runtime = manifest.text("cxx_runtime");
+    let runtime = text(&manifest, "cxx_runtime");
     if !runtime.is_empty() {
         println!("cargo:rustc-link-lib={runtime}");
     }
 
     println!("cargo:root={}", dist.display());
-    println!("cargo:include={}", dist.join(manifest.text("include")).display());
-    println!("cargo:version={}", manifest.text("version"));
+    println!("cargo:include={}", dist.join(text(&manifest, "include")).display());
+    println!("cargo:version={}", text(&manifest, "version"));
 }

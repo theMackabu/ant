@@ -4,7 +4,7 @@ import { definedSymbols } from './archive.mjs';
 import { render } from './template.mjs';
 import { fail, run } from './util.mjs';
 
-const ABI_SYMBOL_RE = /^_?Ant_Embed_/;
+export const ABI_SYMBOL_RE = /^_?Ant_Embed_/;
 const SHARED_DIR = 'shared';
 
 const PLATFORMS = {

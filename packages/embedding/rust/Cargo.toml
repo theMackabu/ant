@@ -1,9 +1,20 @@
 [workspace]
 resolver = "2"
-members = ["ant-sys", "ant"]
+members = ["ant-sys", "ant", "prebuilt/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.0.0"
 edition = "2021"
 license = "MIT"
-publish = false
+repository = "https://github.com/theMackabu/ant"
+homepage = "https://antjs.org"
+readme = "README.md"
+keywords = ["javascript", "runtime", "embedding", "ant"]
+categories = ["api-bindings"]
+
+[workspace.dependencies]
+rusty_ant_sys = { path = "ant-sys", version = "=0.0.0" }
+rusty_ant_aarch64_apple_darwin = { path = "prebuilt/aarch64-apple-darwin", version = "=0.0.0" }
+rusty_ant_x86_64_apple_darwin = { path = "prebuilt/x86_64-apple-darwin", version = "=0.0.0" }
+rusty_ant_aarch64_unknown_linux_gnu = { path = "prebuilt/aarch64-unknown-linux-gnu", version = "=0.0.0" }
+rusty_ant_x86_64_unknown_linux_gnu = { path = "prebuilt/x86_64-unknown-linux-gnu", version = "=0.0.0" }

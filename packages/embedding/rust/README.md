@@ -2,42 +2,94 @@
 
 Two crates for embedding the Ant JavaScript runtime in a Rust program:
 
-- `ant-sys`: raw `extern "C"` declarations for the embedding ABI in
-  `<ant/embed.h>`, plus the build script that links `libant`.
-- `ant`: a safe API on top of it.
+- `rusty_ant_sys`: raw `extern "C"` declarations for the embedding ABI in
+  `<ant/embed.h>`, plus the build script that builds and links `libant`.
+- `rusty_ant`: a safe API on top of it.
+
+```bash
+cargo add rusty_ant
+cargo build
+```
 
 ## Building
 
-The crates link a prebuilt `libant`. Build it once from the Ant repository:
+On these targets `cargo build` links a prebuilt `libant` and needs nothing but
+a C++ runtime to link against:
+
+| Target                      | Crate                                 |
+| --------------------------- | ------------------------------------- |
+| `aarch64-apple-darwin`      | `rusty_ant_aarch64_apple_darwin`      |
+| `x86_64-apple-darwin`       | `rusty_ant_x86_64_apple_darwin`       |
+| `aarch64-unknown-linux-gnu` | `rusty_ant_aarch64_unknown_linux_gnu` |
+| `x86_64-unknown-linux-gnu`  | `rusty_ant_x86_64_unknown_linux_gnu`  |
+
+Each of those crates carries the release build of Ant for one target, linked
+with LTO into a single object that exports only the embedding ABI.
+`rusty_ant_sys` depends on the one that matches the target, so Cargo downloads
+a single library and the build script never touches the network.
+
+### Building from source
+
+On any other target, and whenever the `canary` feature is on, the build script
+compiles Ant itself. A published version carries the commit of its Ant
+release, for example `17.2.0+e0ad9358` for the tag `v17.2.e0ad9358.0`; the
+script fetches that tag and builds it with Meson into Cargo's output
+directory. `canary` fetches the `master` branch instead:
+
+```toml
+[dependencies]
+rusty_ant = { version = "17", features = ["canary"] }
+```
+
+The first build takes several minutes and later builds reuse the result; the
+branch is fetched once per output directory, so `cargo clean` fetches it again.
+
+A source build needs what an Ant build needs: Git, Meson and Ninja, CMake,
+pkg-config, Node.js 22 or newer, and LLVM Clang 22 or newer. `CC` and `CXX`
+choose the compiler and default to `clang` and `clang++`. On macOS, point them
+at Homebrew's LLVM, because Apple Clang cannot build Ant:
+
+```bash
+export CC=$(brew --prefix llvm)/bin/clang
+export CXX=$(brew --prefix llvm)/bin/clang++
+```
+
+### Choosing the library
+
+The build script takes `libant` from the first of these that applies:
+
+1. `ANT_EMBED_DIR`: an already built `libant` directory. Nothing is built.
+2. `ANT_SOURCE_DIR`: an Ant checkout, built from source.
+3. The prebuilt crate for the target, unless `canary` is on.
+4. A `libant.pc` that `pkg-config` finds.
+5. A source build of the release tag, or of `master` with `canary`.
+   `ANT_SOURCE_REPO` replaces the Git URL it fetches from.
+
+The link settings (system libraries, C++ runtime) come from
+`lib/libant.json` in the `libant` directory, so nothing is hard-coded per
+platform.
+
+### Inside the Ant repository
+
+The crates have the placeholder version `0.0.0` and the prebuilt crates under
+`prebuilt/` are empty. Build `libant` with Meson and point Cargo at it:
 
 ```bash
 meson setup build-embed -Db_lto=false
 meson compile -C build-embed embed
+export ANT_EMBED_DIR=$PWD/build-embed/libant
+cargo test --manifest-path packages/embedding/rust/Cargo.toml
 ```
 
-Then point Cargo at the result:
-
-```bash
-export ANT_EMBED_DIR=/path/to/ant/build-embed/libant
-cargo run --example embed
-cargo test
-```
-
-If `ANT_EMBED_DIR` is unset, the build script asks `pkg-config` for `libant`.
-The link settings (system libraries, C++ runtime) come from
-`lib/libant.json` in that directory, so nothing is hard-coded per platform.
-
-Depend on the safe crate by path:
-
-```toml
-[dependencies]
-ant = { path = "/path/to/ant/packages/embedding/rust/ant" }
-```
+`meson compile -C build embed_prebuilt` produces `build/libant-prebuilt`, the
+directory a prebuilt crate ships: from an LTO tree it links every archive into
+one native object. The "Publish Crate" workflow takes those directories from a
+release, stamps the version and publishes all six crates.
 
 ## Usage
 
 ```rust
-use ant::{Error, Isolate, Result};
+use rusty_ant::{Error, Isolate, Result};
 
 fn main() -> Result<()> {
     let js = Isolate::new()?;
@@ -73,7 +125,7 @@ it combines with `bare`.
 
 ```rust
 use std::{thread, time::Duration};
-use ant::Isolate;
+use rusty_ant::Isolate;
 
 let js = Isolate::interruptible()?;
 let handle = js.interrupt_handle();
@@ -113,7 +165,7 @@ arrays, strings and array buffer contents. `0`, the default, means no limit, and
 the option does not need `interruptible`.
 
 ```rust
-use ant::{Isolate, Options};
+use rusty_ant::{Isolate, Options};
 
 let js = Isolate::with_options(Options { heap_limit: 64 << 20, ..Options::default() })?;
 
@@ -169,7 +221,7 @@ js.clear_uncaught_handler();
 - **One thread per isolate.** `Isolate` and everything borrowed from it are
   `!Send`. Different isolates can run on different threads at the same time.
   `InterruptHandle` is the one exception.
-- **Errors carry the thrown value.** A failed call returns `ant::Error`; its
+- **Errors carry the thrown value.** A failed call returns `rusty_ant::Error`; its
   `Display` is the JavaScript `ToString` of what was thrown and
   `error.value(&js)` gives the value back. Returning `Err` from a host function
   throws: an error that came from JavaScript is rethrown as the same value, and

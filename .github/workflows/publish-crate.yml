@@ -1,0 +1,92 @@
+name: Publish Crate
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Published release tag to publish rusty_ant for, for example v17.2.e0ad9358.0'
+        required: true
+        type: string
+      dry_run:
+        description: 'Build and package without uploading to crates.io'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish rusty_ant
+    runs-on: ubuntu-26.04
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/embedding/rust
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: Stamp version
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v([0-9]+)\.([0-9]+)\.([0-9a-f]+)\.([0-9]+)$ ]]; then
+            echo "::error::$TAG is not a release tag of the form v<major>.<minor>.<hash>.<patch>"
+            exit 1
+          fi
+          core="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[4]}"
+          version="$core+${BASH_REMATCH[3]}"
+          sed -i -e "s/^version = \"0\.0\.0\"$/version = \"$version\"/" \
+                 -e "s/version = \"=0\.0\.0\"/version = \"=$core\"/" Cargo.toml
+          grep -q "^version = \"$version\"$" Cargo.toml
+          ! grep -q '0\.0\.0' Cargo.toml
+
+      - name: Fetch prebuilt libraries
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" -p 'libant-*.tar.gz' -D "$RUNNER_TEMP/libant"
+          for crate in prebuilt/*/; do
+            target=$(basename "$crate")
+            archive="$RUNNER_TEMP/libant/libant-$target.tar.gz"
+            if [[ ! -f "$archive" ]]; then
+              echo "::error::release $TAG has no libant-$target.tar.gz"
+              exit 1
+            fi
+            tar -xzf "$archive" -C "$crate"
+            test -f "$crate/lib/libant.a"
+            test -f "$crate/lib/libant.json"
+          done
+
+      - name: Test against the prebuilt library
+        run: |
+          set -euo pipefail
+          cargo run --package rusty_ant --example embed
+          cargo test
+
+      - name: Publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          packages=()
+          for crate in prebuilt/*/; do
+            packages+=("rusty_ant_$(basename "$crate" | tr - _)")
+          done
+          packages+=(rusty_ant_sys rusty_ant)
+
+          for package in "${packages[@]}"; do
+            if [[ "$DRY_RUN" == "true" ]]; then
+              cargo package --package "$package" --allow-dirty --no-verify
+            else
+              cargo publish --package "$package" --allow-dirty --no-verify
+            fi
+          done
+          ls -l target/package/*.crate

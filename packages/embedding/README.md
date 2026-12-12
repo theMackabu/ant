@@ -6,7 +6,7 @@ prebuilt archive.
 
 | Directory | Language        | Entry point                                    | Links   |
 | --------- | --------------- | ---------------------------------------------- | ------- |
-| `rust/`   | Rust            | `ant-sys` and `ant` crates                     | static  |
+| `rust/`   | Rust            | `rusty_ant_sys` and `rusty_ant` crates         | static  |
 | `zig/`    | Zig 0.17        | `ant` module via `build.zig`                   | static  |
 | `cxx/`    | C++20           | header-only `ant.hpp`, CMake target `ant::cxx` | static  |
 | `go/`     | Go 1.24+        | cgo package `ant`                              | static  |

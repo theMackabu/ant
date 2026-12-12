@@ -119,6 +119,7 @@ jobs:
           echo "os_type=$(echo $CONFIG | jq -r '.os_type')" >> $GITHUB_OUTPUT
           echo "arch=$(echo $CONFIG | jq -r '.arch')" >> $GITHUB_OUTPUT
           echo "binary_name=$(echo $CONFIG | jq -r '.binary_name')" >> $GITHUB_OUTPUT
+          echo "rust_target=$(echo $CONFIG | jq -r '.rust_target // empty')" >> $GITHUB_OUTPUT
           echo "static_link=$(echo $CONFIG | jq -r '.static_link')" >> $GITHUB_OUTPUT
           echo "cmake_generator=$(echo $CONFIG | jq -r '.cmake_generator // empty')" >> $GITHUB_OUTPUT
           echo "extra_meson_args=$(echo $CONFIG | jq -r '.extra_meson_args // empty')" >> $GITHUB_OUTPUT
@@ -215,6 +216,25 @@ jobs:
         with:
           platform: ${{ inputs.platform }}
           binary_name: ${{ steps.config.outputs.binary_name }}
+
+      # === PREBUILT EMBEDDING LIBRARY ===
+      - name: Build prebuilt embedding library
+        id: prebuilt
+        if: steps.config.outputs.rust_target != ''
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          meson compile -C build embed_prebuilt
+          tar -czf "libant-${{ steps.config.outputs.rust_target }}.tar.gz" -C build/libant-prebuilt lib
+
+      - name: Upload prebuilt embedding library
+        if: steps.prebuilt.outcome == 'success'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: libant-${{ steps.config.outputs.rust_target }}
+          if-no-files-found: error
+          path: libant-${{ steps.config.outputs.rust_target }}.tar.gz
 
       # === UPLOAD ARTIFACTS ===
       - name: Attest build provenance

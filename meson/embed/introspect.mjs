@@ -4,6 +4,7 @@ import { fail, isFile, realpath, unique } from './util.mjs';
 
 const ARCHIVE_SUFFIXES = ['.a', '.lib'];
 const SHARED_LIBRARY_RE = /\.(so(?:\.\d+)*|dylib)$/;
+const CODEGEN_FLAG_RE = /^(-flto(=.*|-jobs=.*)?|-fuse-ld=.*|-Wl,-lto_library,.*|-m(macosx|macos)-version-min=.*|--target=.*|--sysroot=.*|-O.*)$/;
 const SYSTEM_FLAG_RE = /^(-l|-L|-fsanitize=)|^(-pthread|-no-pie)$/;
 
 export function loadTarget(buildRoot, file) {
@@ -41,6 +42,10 @@ export function linkInputs(buildRoot, target) {
   }
 
   return { archives: unique(archives), systemLibs: unique(system) };
+}
+
+export function linkerFlags(target) {
+  return unique(target.target_sources.find(s => 'linker' in s).parameters.filter(p => CODEGEN_FLAG_RE.test(p)));
 }
 
 export function linkFields(systemLibs) {

@@ -402,6 +402,31 @@ if embed_archiver.found() and embed_nm.found()
     build_by_default: false,
   )
 
+  if cpp.get_argument_syntax() != 'msvc'
+    embed_prebuilt_args = []
+    foreach arg : cpp.cmd_array()
+      embed_prebuilt_args += ['--cxx', arg]
+    endforeach
+    if embed_objcopy.found()
+      embed_prebuilt_args += ['--objcopy', embed_objcopy.full_path()]
+    endif
+
+    custom_target('embed_prebuilt',
+      output: 'libant-prebuilt',
+      command: [
+        node, files('meson/embed.mjs'), 'prelink',
+        '--build-root', meson.project_build_root(),
+        '--dist', embed_dist,
+        '--exe', ant_exe,
+        '--nm', embed_nm,
+        '--archiver', embed_archiver,
+        '--archiver-style', embed_archiver_style,
+        '--out', '@OUTPUT@',
+      ] + embed_prebuilt_args,
+      build_by_default: false,
+    )
+  endif
+
   embed_example_args = []
   foreach arg : cc.cmd_array()
     embed_example_args += ['--cc', arg]

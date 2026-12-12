@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::thread;
 use std::time::Duration;
 
-use ant::{Error, ErrorKind, InterruptHandle, Isolate, ModuleLoader, Options, Persistent, PromiseState, Result, Type, Value};
+use rusty_ant::{Error, ErrorKind, InterruptHandle, Isolate, ModuleLoader, Options, Persistent, PromiseState, Result, Type, Value};
 
 fn interrupt_later(handle: InterruptHandle) -> thread::JoinHandle<bool> {
     thread::spawn(move || {

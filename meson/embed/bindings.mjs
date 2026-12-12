@@ -6,7 +6,7 @@ const BINDINGS = {
   rust(args, env, check) {
     const manifest = path.join(args.package, 'Cargo.toml');
     const base = [args.tool, 'build', '--manifest-path', manifest, '--target-dir', args.work];
-    run([...base, '--package', 'ant', '--example', 'embed'], { env });
+    run([...base, '--package', 'rusty_ant', '--example', 'embed'], { env });
     if (check) run([args.tool, 'test', '--manifest-path', manifest, '--target-dir', args.work], { env });
     return path.join(args.work, 'debug', 'examples', 'embed');
   },
