@@ -15,6 +15,7 @@ workflow. Start with the smallest document that answers the task at hand.
 - Contribution guide: [../../CONTRIBUTING.md](../../CONTRIBUTING.md)
 - Test selection guide: [testing.md](testing.md)
 - JIT and GC invariants: [runtime-invariants.md](runtime-invariants.md)
+- Heap limit behaviour and caveats: [heap-limit.md](heap-limit.md)
 
 ## How To Use This Knowledge Base
 
