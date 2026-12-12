@@ -650,6 +650,7 @@ test "an interrupt from another thread stops a running script" {
 
     try expectInterrupted(js, "while (true) {}");
     try expectString("Script execution interrupted", try js.exception().?.get("message"));
+    try expect(!js.exception().?.isHeapLimit());
     try expectNumber(2, try js.eval("1 + 1"));
 
     try expectInterrupted(js, "for (;;) { try { for (;;) {} } catch {} finally { globalThis.ranFinally = true } }");
@@ -720,6 +721,28 @@ test "a bare isolate can be interruptible" {
     try expectString("undefined", try js.eval("typeof process"));
     try expectInterrupted(js, "for (;;) {}");
     try expectNumber(42, try js.eval("6 * 7"));
+}
+
+test "a heap limit stops a script that outgrows it" {
+    const js = try ant.Isolate.init(.{ .heap_limit = 64 << 20, .allocator = testing.allocator });
+    defer js.deinit();
+
+    try expectError(error.JsException, js.eval("(() => { const keep = []; for (;;) keep.push(new Array(1024).fill(0)) })()"));
+    try expect(js.exception().?.isInterrupt());
+    try expect(js.exception().?.isHeapLimit());
+    try expectString("ERR_HEAP_LIMIT_EXCEEDED", try js.exception().?.get("code"));
+    try expectNumber(2, try js.eval("1 + 1"));
+
+    try expectError(
+        error.JsException,
+        js.eval("(() => { const keep = []; try { for (;;) keep.push([keep.length]) } catch { globalThis.caught = true } })()"),
+    );
+    try expect(js.exception().?.isHeapLimit());
+    try expect((try js.eval("globalThis.caught")).isUndefined());
+    try expectNumber(2, try js.eval("1 + 1"));
+
+    try expectError(error.JsException, js.eval("throw new Error('plain')"));
+    try expect(!js.exception().?.isHeapLimit());
 }
 
 test "an interrupt handle is inert after its isolate is destroyed" {

@@ -751,6 +751,47 @@ static void TestUncaught(void) {
   Ant_Embed_Destroy(js);
 }
 
+static bool EvalHitsHeapLimit(ant_t *js, const char *source) {
+  ant_value_t out = Ant_Embed_Undefined();
+  if (Ant_Embed_Eval(js, source, strlen(source), &out)) return false;
+  return Ant_Embed_IsInterrupt(out) && StringIs(js, Get(js, out, "code"), "ERR_HEAP_LIMIT_EXCEEDED");
+}
+
+static void TestHeapLimitIn(ant_t *js, bool buffers) {
+  assert(Ant_Embed_AsNumber(Eval(js, "let n = 0; for (let i = 0; i < 2000000; i++) n += [i, { i }].length; n")) == 4000000);
+
+  assert(EvalHitsHeapLimit(js, "(() => { const keep = []; for (;;) keep.push(new Array(1024).fill(0)) })()"));
+  assert(Ant_Embed_AsNumber(Eval(js, "1 + 1")) == 2);
+
+  assert(EvalHitsHeapLimit(js, "(() => { const keep = []; for (;;) keep.push({ a: keep.length, b: {} }) })()"));
+  assert(EvalHitsHeapLimit(js, "(() => { const keep = []; for (;;) keep.push('x'.repeat(65536) + keep.length) })()"));
+  if (buffers) assert(EvalHitsHeapLimit(js, "(() => { const keep = []; for (;;) keep.push(new Uint8Array(1 << 20)) })()"));
+
+  assert(EvalHitsHeapLimit(js,
+    "(() => { const keep = []; try { for (;;) keep.push([keep.length]) } catch { globalThis.caught = true } })()"));
+  assert(Ant_Embed_TypeOf(Eval(js, "globalThis.caught")) == ANT_EMBED_TYPE_UNDEFINED);
+
+  ant_value_t out = Ant_Embed_Undefined();
+  Ant_Embed_Interrupt(js);
+  assert(!Ant_Embed_Eval(js, "for (;;) {}", 11, &out) && Ant_Embed_IsInterrupt(out));
+  assert(StringIs(js, Get(js, out, "code"), "ERR_SCRIPT_EXECUTION_INTERRUPTED"));
+  assert(Ant_Embed_AsNumber(Eval(js, "2 + 3")) == 5);
+}
+
+static void TestHeapLimit(void) {
+  ant_embed_options_t options = { .heap_limit = (size_t)64 << 20 };
+  ant_t *js = Ant_Embed_Create(&options);
+  assert(js);
+  TestHeapLimitIn(js, true);
+  Ant_Embed_Destroy(js);
+
+  options.flags = ANT_EMBED_BARE;
+  js = Ant_Embed_Create(&options);
+  assert(js);
+  TestHeapLimitIn(js, false);
+  Ant_Embed_Destroy(js);
+}
+
 static ant_t *created_on_signal_stack = (ant_t *)1;
 
 static void CreateOnSignalStack(int signal_number) {
@@ -804,6 +845,7 @@ int main(void) {
 #ifndef _WIN32
   TestInterrupt();
   TestUncaught();
+  TestHeapLimit();
   TestForeignStack();
 #endif
 

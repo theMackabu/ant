@@ -13,6 +13,7 @@ pub const Options = struct {
     args: []const []const u8 = &.{},
     stack_base: ?*anyopaque = null,
     stack_limit: usize = 0,
+    heap_limit: usize = 0,
     allocator: std.mem.Allocator = std.heap.c_allocator,
 };
 
@@ -72,6 +73,7 @@ pub const Isolate = struct {
             .argv = if (options.args.len == 0) null else argv.ptr,
             .stack_base = options.stack_base,
             .stack_limit = options.stack_limit,
+            .heap_limit = options.heap_limit,
         };
 
         const ptr = c.Ant_Embed_Create(&raw_options) orelse return error.IsolateCreateFailed;
@@ -550,6 +552,15 @@ pub const Value = struct {
 
     pub fn isInterrupt(self: Value) bool {
         return c.Ant_Embed_IsInterrupt(self.raw);
+    }
+
+    pub fn isHeapLimit(self: Value) bool {
+        if (!self.isInterrupt()) return false;
+        const key = "code";
+        var out = c.Ant_Embed_Undefined();
+        if (!c.Ant_Embed_Get(self.js.ptr, self.raw, key.ptr, key.len, &out)) return false;
+        const code = self.js.wrap(out).slice() orelse return false;
+        return std.mem.eql(u8, code, "ERR_HEAP_LIMIT_EXCEEDED");
     }
 
     pub fn strictEquals(self: Value, other: Value) bool {

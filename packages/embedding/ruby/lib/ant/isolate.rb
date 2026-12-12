@@ -17,7 +17,7 @@ module Ant
       end
     end
 
-    def initialize(bare: false, interruptible: false, args: [])
+    def initialize(bare: false, interruptible: false, heap_limit: nil, args: [])
       @thread = Thread.current
       @fiber = Fiber.current
       @released = Thread::Queue.new
@@ -40,7 +40,7 @@ module Ant
       @finalize_closure = Native.closure(Native::FINALIZE_SIGNATURE) { |id| invoke_finalize(id) }
       @uncaught_closure = Native.closure(Native::UNCAUGHT_SIGNATURE) { |_js, promise, reason, _data| invoke_uncaught(promise, reason) }
 
-      @raw = create(bare, args)
+      @raw = create(bare, heap_limit, args)
       @undefined = Value.new(self, Native::UNDEFINED)
       @null = Value.new(self, Native::NULL)
       @true = Value.new(self, Native::FromBoolean.call(true))
@@ -277,7 +277,10 @@ module Ant
     end
 
     def failed(value)
-      (Native::IsInterrupt.call(value.raw) ? Interrupted : JSError).new(value: value)
+      return JSError.new(value: value) unless Native::IsInterrupt.call(value.raw)
+
+      heap = Native::Get.call(@raw, value.raw, "code", 4, @scratch) && take.as_string == "ERR_HEAP_LIMIT_EXCEEDED"
+      (heap ? HeapLimitExceeded : Interrupted).new(value: value)
     end
 
     def describe(value)
@@ -311,7 +314,7 @@ module Ant
 
     private
 
-    def create(bare, args)
+    def create(bare, heap_limit, args)
       strings = args.map { |arg| Native.utf8(arg) }
       raise ArgumentError, "isolate arguments must not contain NUL bytes" if strings.any? { |arg| arg.include?("\0") }
 
@@ -326,7 +329,7 @@ module Ant
       @arguments = [cells, argv]
 
       flags = (bare ? Native::BARE : 0) | (@interruptible ? Native::INTERRUPTIBLE : 0)
-      options = [flags, cells.length, argv.to_i, 0, 0].pack(Native::OPTIONS_PACK)
+      options = [flags, cells.length, argv.to_i, 0, 0, heap_limit || 0].pack(Native::OPTIONS_PACK)
       created = Native::Create.call(options)
       return created unless created.null?
 

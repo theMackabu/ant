@@ -32,6 +32,7 @@ pub struct Error {
     message: String,
     thrown: Option<Persistent>,
     interrupt: bool,
+    heap_limit: bool,
 }
 
 impl Error {
@@ -48,7 +49,7 @@ impl Error {
     }
 
     pub fn with_kind(kind: ErrorKind, message: impl Into<String>) -> Error {
-        Error { kind, message: message.into(), thrown: None, interrupt: false }
+        Error { kind, message: message.into(), thrown: None, interrupt: false, heap_limit: false }
     }
 
     pub fn throw(value: &Value<'_>) -> Error {
@@ -57,6 +58,7 @@ impl Error {
             message: describe(value),
             thrown: Some(value.persist()),
             interrupt: value.is_interrupt(),
+            heap_limit: value.is_heap_limit(),
         }
     }
 
@@ -74,6 +76,10 @@ impl Error {
 
     pub fn is_interrupt(&self) -> bool {
         self.interrupt
+    }
+
+    pub fn is_heap_limit(&self) -> bool {
+        self.heap_limit
     }
 
     pub fn value<'js>(&self, js: &'js Isolate) -> Option<Value<'js>> {
@@ -116,6 +122,7 @@ impl fmt::Debug for Error {
             .field("message", &self.message)
             .field("thrown", &self.thrown.is_some())
             .field("interrupt", &self.interrupt)
+            .field("heap_limit", &self.heap_limit)
             .finish()
     }
 }

@@ -578,6 +578,7 @@ fn interrupt_stops_a_running_script() -> Result<()> {
 
     let error = interrupted(&js, "while (true) {}");
     assert!(error.is_interrupt());
+    assert!(!error.is_heap_limit());
     assert!(error.is_thrown());
     assert!(error.message().contains("Script execution interrupted"), "{error}");
     assert!(error.value(&js).unwrap().is_interrupt());
@@ -660,6 +661,29 @@ fn bare_isolates_can_be_interruptible() -> Result<()> {
     assert_eq!(js.eval("typeof process")?.as_string().as_deref(), Some("undefined"));
     assert!(interrupted(&js, "for (;;) {}").is_interrupt());
     assert_eq!(js.eval("6 * 7")?.as_number(), Some(42.0));
+    Ok(())
+}
+
+#[test]
+fn heap_limit_stops_a_script_that_outgrows_it() -> Result<()> {
+    let js = Isolate::with_options(Options { heap_limit: 64 << 20, ..Options::default() })?;
+
+    let error = js.eval("(() => { const keep = []; for (;;) keep.push(new Array(1024).fill(0)) })()").unwrap_err();
+    assert!(error.is_interrupt());
+    assert!(error.is_heap_limit());
+    let thrown = error.value(&js).unwrap();
+    assert!(thrown.is_heap_limit());
+    assert_eq!(thrown.get("code")?.as_string().as_deref(), Some("ERR_HEAP_LIMIT_EXCEEDED"));
+    assert_eq!(js.eval("1 + 1")?.as_number(), Some(2.0));
+
+    let caught =
+        "(() => { const keep = []; try { for (;;) keep.push([keep.length]) } catch { globalThis.caught = true } })()";
+    assert!(js.eval(caught).unwrap_err().is_heap_limit());
+    assert!(js.eval("globalThis.caught")?.is_undefined());
+    assert_eq!(js.eval("1 + 1")?.as_number(), Some(2.0));
+
+    assert!(!js.eval("throw new Error('plain')").unwrap_err().is_heap_limit());
+    assert!(!Error::new("host").is_heap_limit());
     Ok(())
 }
 

@@ -56,6 +56,7 @@ enum class PromiseState {
 struct Options {
   bool bare = false;
   bool interruptible = false;
+  std::size_t heap_limit = 0;
   std::vector<std::string> argv;
 };
 
@@ -236,6 +237,7 @@ public:
   bool is_promise() const noexcept { return Ant_Embed_IsPromise(raw_); }
   bool is_error() const noexcept { return Ant_Embed_IsError(raw_); }
   bool is_interrupt() const noexcept { return Ant_Embed_IsInterrupt(raw_); }
+  bool is_heap_limit() const;
   bool is_external() const noexcept { return Ant_Embed_ExternalData(raw_, &detail::external_abi_tag) != nullptr; }
 
   bool to_boolean() const {
@@ -340,6 +342,7 @@ public:
   const Value &value() const noexcept { return value_; }
   std::string_view message() const noexcept { return what(); }
   bool is_interrupt() const noexcept { return value_.is_interrupt(); }
+  bool is_heap_limit() const { return value_.is_heap_limit(); }
 
 private:
   static std::shared_ptr<const std::string> describe(const Value &value) noexcept {
@@ -485,6 +488,7 @@ public:
     if (options.interruptible) native.flags |= ANT_EMBED_INTERRUPTIBLE;
     native.argc = static_cast<int>(argv_.size());
     native.argv = argv_pointers_.data();
+    native.heap_limit = options.heap_limit;
 
     ctx_ = new detail::Context();
     ctx_->isolate = this;
@@ -699,6 +703,14 @@ inline Value::Value(Isolate &isolate, ant_value_t raw) noexcept : Value(isolate.
 inline Value Value::wrap(bool ok, ant_value_t out) const {
   if (ok) return Value(ctx_, out);
   throw Exception(Value(ctx_, out));
+}
+
+inline bool Value::is_heap_limit() const {
+  if (!ctx_ || !is_interrupt()) return false;
+  std::string_view key = "code";
+  ant_value_t out = Ant_Embed_Undefined();
+  if (!Ant_Embed_Get(js(), raw_, key.data(), key.size(), &out)) return false;
+  return Value(ctx_, out).string_view() == "ERR_HEAP_LIMIT_EXCEEDED";
 }
 
 inline double Value::to_number() const {

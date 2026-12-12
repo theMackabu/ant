@@ -11,6 +11,7 @@ pub const Options = extern struct {
     argv: ?[*]?[*:0]u8 = null,
     stack_base: ?*anyopaque = null,
     stack_limit: usize = 0,
+    heap_limit: usize = 0,
 };
 
 pub const Type = enum(c_uint) {

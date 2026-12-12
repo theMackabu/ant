@@ -7,12 +7,14 @@ public final class JsException extends RuntimeException {
 
   private final ErrorKind kind;
   private final boolean interrupt;
+  private final boolean heapLimit;
   private final transient Value value;
 
-  JsException(String message, Value value, boolean interrupt) {
+  JsException(String message, Value value, boolean interrupt, boolean heapLimit) {
     super(message);
     this.kind = ErrorKind.ERROR;
     this.interrupt = interrupt;
+    this.heapLimit = heapLimit;
     this.value = value;
   }
 
@@ -24,6 +26,7 @@ public final class JsException extends RuntimeException {
     super(message);
     this.kind = Objects.requireNonNull(kind, "kind");
     this.interrupt = false;
+    this.heapLimit = false;
     this.value = null;
   }
 
@@ -58,6 +61,10 @@ public final class JsException extends RuntimeException {
 
   public boolean isInterrupt() {
     return interrupt;
+  }
+
+  public boolean isHeapLimitExceeded() {
+    return heapLimit;
   }
 
   public Value value() {

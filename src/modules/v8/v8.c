@@ -30,7 +30,7 @@ static ant_value_t v8_get_heap_statistics(ant_params_t) {
 
   size_t used_heap  = arena_live_bytes + closure_live + pool_total + extra_alloc;
   size_t total_heap = arena_committed + closure_committed + pool_total + extra_alloc;
-  size_t heap_limit = arena_reserved + closure_reserved;
+  size_t heap_limit = js->gc.heap_limit ? js->gc.heap_limit : arena_reserved + closure_reserved;
 
   ant_value_t obj = Ant_Object_Create(js);
   js_set(js, obj, "total_heap_size",             Ant_Value_FromNumber((double)total_heap));

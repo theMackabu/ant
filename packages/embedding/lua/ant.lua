@@ -15,6 +15,7 @@ if not pcall(ffi.typeof, "ant_embed_call_t") then
       char **argv;
       void *stack_base;
       size_t stack_limit;
+      size_t heap_limit;
     } ant_embed_options_t;
 
     typedef enum ant_embed_type {
@@ -231,6 +232,10 @@ function Error:is_interrupt()
   return self.interrupt == true
 end
 
+function Error:is_heap_limit()
+  return self.heap_limit == true
+end
+
 local function new_error(message, kind, value)
   return setmetatable({ message = message, kind = kind, value = value }, Error)
 end
@@ -314,7 +319,12 @@ end
 
 local function throw(S, thrown)
   local problem = new_error(describe(S, thrown._raw), nil, thrown)
-  if C.Ant_Embed_IsInterrupt(thrown._raw) then problem.interrupt = true end
+  if C.Ant_Embed_IsInterrupt(thrown._raw) then
+    problem.interrupt = true
+    if C.Ant_Embed_Get(S._ptr, thrown._raw, "code", 4, S._out) and string_of(S, S._out[0]) == "ERR_HEAP_LIMIT_EXCEEDED" then
+      problem.heap_limit = true
+    end
+  end
   error(problem, 0)
 end
 
@@ -1288,6 +1298,7 @@ local function create(options)
   local interruptible = options.interruptible and true or false
   raw_options.flags = (options.bare and BARE or 0) + (interruptible and INTERRUPTIBLE or 0)
   if options.stack_limit then raw_options.stack_limit = options.stack_limit end
+  if options.heap_limit then raw_options.heap_limit = options.heap_limit end
 
   if options.args and #options.args > 0 then
     local count = #options.args

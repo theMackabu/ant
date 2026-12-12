@@ -25,12 +25,14 @@ public struct AntError: Error, CustomStringConvertible, LocalizedError, @uncheck
   public let message: String
   public let value: Value?
   public let isInterrupt: Bool
+  public let isHeapLimitExceeded: Bool
 
   public init(_ message: String, kind: Kind = .error) {
     self.kind = kind
     self.message = message
     self.value = nil
     self.isInterrupt = false
+    self.isHeapLimitExceeded = false
   }
 
   public init(throwing value: Value) {
@@ -43,6 +45,7 @@ public struct AntError: Error, CustomStringConvertible, LocalizedError, @uncheck
     self.message = value.core.describe(js, value.raw)
     self.value = value
     self.isInterrupt = Ant_Embed_IsInterrupt(value.raw)
+    self.isHeapLimitExceeded = value.core.isHeapLimit(js, value.raw)
   }
 
   public static func typeError(_ message: String) -> AntError {

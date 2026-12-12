@@ -19,6 +19,7 @@ typedef struct ant_embed_options {
   char **argv;
   void *stack_base;
   size_t stack_limit;
+  size_t heap_limit;
 } ant_embed_options_t;
 
 typedef enum ant_embed_type {

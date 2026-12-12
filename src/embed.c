@@ -72,6 +72,7 @@ static char *Name_Copy(const char *name, size_t len) {
 static void Interrupt_Settle(ant_t *js) {
   if (!js->terminating || (js->embed && js->embed->host_depth)) return;
   js->terminating = false;
+  js->gc.heap_limit_hit = false;
   atomic_store_explicit(&js->interrupt_pending, 0, memory_order_relaxed);
 }
 
@@ -250,18 +251,20 @@ ant_t *Ant_Embed_Create(const ant_embed_options_t *options) {
   if (!js) return NULL;
 
   js->uncaught_nonfatal = true;
-  if (options->flags & ANT_EMBED_INTERRUPTIBLE) js->interrupts_armed = true;
+  if (options->flags & ANT_EMBED_INTERRUPTIBLE || options->heap_limit) js->interrupts_armed = true;
 
   if (options->flags & ANT_EMBED_BARE) {
-    if (ant_bootstrap_bare(js)) return js;
-    Ant_Destroy(js);
-    return NULL;
+    if (!ant_bootstrap_bare(js)) {
+      Ant_Destroy(js);
+      return NULL;
+    }
+  } else {
+    bool has_argv = options->argc > 0 && options->argv;
+    ant_runtime_init(js, has_argv ? options->argc : 1, has_argv ? options->argv : default_argv, NULL);
+    ant_bootstrap_modules(js);
   }
 
-  bool has_argv = options->argc > 0 && options->argv;
-  ant_runtime_init(js, has_argv ? options->argc : 1, has_argv ? options->argv : default_argv, NULL);
-  ant_bootstrap_modules(js);
-
+  if (options->heap_limit) gc_set_heap_limit(js, options->heap_limit);
   return js;
 }
 

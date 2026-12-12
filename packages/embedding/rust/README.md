@@ -106,6 +106,29 @@ assert_eq!(js.eval("1 + 1")?.as_number(), Some(2.0));
   waiting until that function returns.
 - On an isolate created without the option, `interrupt()` has no effect.
 
+## Heap limit
+
+`Options { heap_limit: bytes, .. }` caps the isolate's live heap: objects,
+arrays, strings and array buffer contents. `0`, the default, means no limit, and
+the option does not need `interruptible`.
+
+```rust
+use ant::{Isolate, Options};
+
+let js = Isolate::with_options(Options { heap_limit: 64 << 20, ..Options::default() })?;
+
+let error = js.eval("const keep = []; for (;;) keep.push(new Array(1024).fill(0))").unwrap_err();
+assert!(error.is_heap_limit());
+
+assert_eq!(js.eval("1 + 1")?.as_number(), Some(2.0));
+```
+
+- A script that is still over the limit after a full collection unwinds like an
+  interrupt: `try`/`catch` cannot swallow it and the outermost call returns an
+  `Error` whose `is_interrupt()` and `is_heap_limit()` are both true
+  (`Value::is_heap_limit` does the same for a value). The thrown error's `code`
+  is `ERR_HEAP_LIMIT_EXCEEDED`; after that the isolate is usable again.
+
 ## Uncaught errors
 
 An isolate never exits the process on an uncaught error. By default the error

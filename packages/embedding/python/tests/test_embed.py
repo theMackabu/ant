@@ -1140,6 +1140,30 @@ class InterruptTests(unittest.TestCase):
             self.assertEqual(js.eval("1 + 1").to_python(), 2)
 
 
+class HeapLimitTests(unittest.TestCase):
+    GROW = "(() => { const keep = []; for (;;) keep.push(new Array(1024).fill(0)) })()"
+
+    def test_a_heap_limit_stops_a_growing_script(self) -> None:
+        with ant.Isolate(heap_limit=64 << 20) as js:
+            self.assertFalse(js.is_interruptible)
+            with self.assertRaises(ant.HeapLimitExceeded) as caught:
+                js.eval(self.GROW)
+            self.assertIsInstance(caught.exception, ant.Interrupted)
+            self.assertEqual(caught.exception.value["code"].to_python(), "ERR_HEAP_LIMIT_EXCEEDED")
+            self.assertEqual(js.eval("1 + 1").to_python(), 2)
+
+            with self.assertRaises(ant.HeapLimitExceeded):
+                js.eval(f"globalThis.caught = 0; try {{ {self.GROW} }} catch {{ caught++ }}")
+            self.assertEqual(js.eval("caught").to_python(), 0)
+            self.assertEqual(js.eval("1 + 1").to_python(), 2)
+
+    def test_an_interrupt_is_not_a_heap_limit_stop(self) -> None:
+        with ant.Isolate(interruptible=True, heap_limit=64 << 20) as js:
+            with self.assertRaises(ant.Interrupted) as caught:
+                js.eval("for (;;) {}", timeout=0.03)
+            self.assertNotIsInstance(caught.exception, ant.HeapLimitExceeded)
+
+
 class ThreadTests(unittest.TestCase):
     def test_values_do_not_cross_isolates(self) -> None:
         with ant.Isolate() as first, ant.Isolate() as second:

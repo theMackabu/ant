@@ -43,6 +43,7 @@ class Options(Structure):
         ("argv", POINTER(c_char_p)),
         ("stack_base", c_void_p),
         ("stack_limit", c_size_t),
+        ("heap_limit", c_size_t),
     ]
 
 

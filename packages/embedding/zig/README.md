@@ -183,6 +183,27 @@ if (result) |_| {} else |_| {
   waiting until that function returns.
 - On an isolate created without the option, `interrupt()` has no effect.
 
+### Heap limit
+
+`.heap_limit` caps the isolate's live heap in bytes: objects, arrays, strings
+and array buffer contents. `0`, the default, means no limit, and the option does
+not need `.interruptible`.
+
+```zig
+const js = try ant.Isolate.init(.{ .heap_limit = 64 << 20 });
+defer js.deinit();
+
+if (js.eval("const keep = []; for (;;) keep.push(new Array(1024).fill(0))")) |_| {} else |_| {
+    if (js.exception().?.isHeapLimit()) std.debug.print("out of memory\n", .{});
+}
+```
+
+- A script that is still over the limit after a full collection unwinds like an
+  interrupt: `try`/`catch` cannot swallow it, the outermost call returns
+  `error.JsException`, and `js.exception().?` answers true to both
+  `isInterrupt()` and `isHeapLimit()`. The thrown error's `code` is
+  `ERR_HEAP_LIMIT_EXCEEDED`; after that the isolate is usable again.
+
 ## Rules
 
 **`Value` is stack-only.** The collector scans the native stack conservatively,

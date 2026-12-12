@@ -138,6 +138,30 @@ isolate.eval("1 + 1");
   returns.
 - On an isolate created without the option, `interrupt()` has no effect.
 
+## Heap limit
+
+`Options::heap_limit` caps the isolate's live heap in bytes: objects, arrays, strings and array buffer
+contents. `0`, the default, means no limit, and the option does not need `interruptible`.
+
+```cpp
+ant::Options options;
+options.heap_limit = std::size_t{64} << 20;
+ant::Isolate isolate(options);
+
+try {
+  isolate.eval("const keep = []; for (;;) keep.push(new Array(1024).fill(0))");
+} catch (const ant::Exception &error) {
+  if (!error.is_heap_limit()) throw;
+}
+
+isolate.eval("1 + 1");
+```
+
+- A script that is still over the limit after a full collection unwinds like an interrupt: `try`/`catch`
+  cannot swallow it and the outermost call throws an `ant::Exception` whose `is_interrupt()` and
+  `is_heap_limit()` are both true (`Value::is_heap_limit()` does the same for a value). The thrown error's
+  `code` is `ERR_HEAP_LIMIT_EXCEEDED`; after that the isolate is usable again.
+
 ## Rules
 
 - **One thread.** An isolate, and every `ant::Value` and `ant::Exception` that came from it, must be used and

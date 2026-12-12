@@ -16,6 +16,7 @@ use crate::value::{IntoValue, Value};
 pub struct Options {
     pub bare: bool,
     pub interruptible: bool,
+    pub heap_limit: usize,
     pub args: Vec<String>,
 }
 
@@ -109,6 +110,7 @@ impl Isolate {
                 argv: argv.as_mut_ptr(),
                 stack_base: ptr::null_mut(),
                 stack_limit: 0,
+                heap_limit: options.heap_limit,
             })
         };
 

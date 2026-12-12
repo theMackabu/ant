@@ -1065,6 +1065,32 @@ test("bare isolates can be interruptible", function()
   end
 end)
 
+local GROW = "(() => { const keep = []; for (;;) keep.push(new Array(1024).fill(0)) })()"
+
+test("a heap limit stops a growing script", with_isolate(function(js)
+  check(not js:is_interruptible(), "isolate is not interruptible")
+
+  local problem = raises(function() js:eval(GROW) end, "ERR_HEAP_LIMIT_EXCEEDED", "growth")
+  check(problem:is_interrupt(), "a heap limit stop is an interrupt")
+  check(problem:is_heap_limit(), "a heap limit stop is a heap limit stop")
+  eq(problem.value:get("code"):string(), "ERR_HEAP_LIMIT_EXCEEDED")
+  eq(js:eval("1 + 1"):number(), 2)
+
+  local again = raises(function() js:eval("globalThis.caught = 0; try { " .. GROW .. " } catch { caught++ }") end, nil, "caught growth")
+  check(again:is_heap_limit(), "try/catch cannot swallow a heap limit stop")
+  eq(js:eval("caught"):number(), 0)
+  eq(js:eval("1 + 1"):number(), 2)
+
+  local plain = raises(function() js:eval("throw new Error('plain')") end, "plain")
+  check(not plain:is_heap_limit(), "an ordinary error is not a heap limit stop")
+end, { heap_limit = 64 * 1024 * 1024 }))
+
+test("an interrupt is not a heap limit stop", with_isolate(function(js)
+  js:interrupt()
+  local problem = interrupted(function() js:eval(SPIN) end)
+  check(not problem:is_heap_limit(), "an interrupt is not a heap limit stop")
+end, { interruptible = true, heap_limit = 64 * 1024 * 1024 }))
+
 local passed, failed = 0, 0
 local filter = arg and arg[1]
 

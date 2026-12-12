@@ -265,6 +265,23 @@ skips the per-access flags load. The shape also holds the object's exotic ops
 [exotic shapes](../../tests/test_opt_exotic_shapes.cjs) regression covers the
 common cases but cannot catch a missed site, so review new ones.
 
+## Heap Limit
+
+`gc_set_heap_limit` caps the bytes an isolate may keep live: object cells,
+array storage, the string, rope, symbol and bigint pools, and array buffer
+contents. Code, closures, shapes and host allocations are not counted. The
+limit is checked in `gc_decide` and on pool allocation from an estimate; when
+the estimate reaches the limit a full major collection runs and the exact
+figure decides. `gc_refresh_alloc_limit` clamps the allocation triggers so the
+check runs before the remaining room is used up.
+
+An isolate over its limit stops in one of two ways. With interrupts armed
+(embed isolates created with `heap_limit`) it raises a termination error with
+code `ERR_HEAP_LIMIT_EXCEEDED` that script cannot catch, and stays usable once
+the stack has unwound. Otherwise (`--max-old-space-size <MiB>` on the CLI) the
+process prints a fatal error and exits with status 134, because compiled code
+without interrupt checks cannot be unwound.
+
 ## Parallel Marking
 
 Major collections with at least 65536 live objects drain the mark stack on

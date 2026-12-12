@@ -269,6 +269,28 @@ if errors.Is(err, ant.ErrInterrupted) {
 - `RunMicrotasks` and `RunLoop` return no error; an interrupted job is stopped
   and they return.
 
+### Limiting the heap
+
+`ant.HeapLimit(bytes)` stops an isolate whose live heap (objects, arrays,
+strings and array buffer contents) still exceeds that many bytes after a full
+collection. Zero, the default, means no limit. It does not need
+`ant.Interruptible()`.
+
+```go
+js, err := ant.NewIsolate(ant.HeapLimit(64 << 20))
+...
+_, err = js.Eval(untrusted)
+if errors.Is(err, ant.ErrHeapLimitExceeded) {
+	fmt.Println("out of memory")
+}
+```
+
+The script unwinds exactly as it does for an interrupt, so `try`/`catch` cannot
+swallow it and the isolate is usable again afterwards. The error matches
+`ant.ErrInterrupted` as well as `ant.ErrHeapLimitExceeded`, its
+`HeapLimitExceeded()` is true, and the thrown value's `code` is
+`ERR_HEAP_LIMIT_EXCEEDED`.
+
 `EvalContext` does all of that for one script and a `context.Context`:
 
 ```go

@@ -22,4 +22,6 @@ module Ant
   end
 
   class Interrupted < JSError; end
+
+  class HeapLimitExceeded < Interrupted; end
 end

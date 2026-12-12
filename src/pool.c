@@ -356,6 +356,7 @@ void *js_type_alloc(ant_t *js, ant_alloc_kind_t kind, size_t size, size_t align)
   size_t pool_threshold = gc_pool_major_threshold(js);
   
   if (__builtin_expect(js->gc.pool_alloc >= pool_threshold, 0)) gc_run(js);
+  if (__builtin_expect(js->gc.heap_limit != 0, 0)) gc_heap_limit_poll(js);
   if (__builtin_expect(kind == ANT_ALLOC_STRING, 1)) return string_pool_alloc(js, size, align);
 
   ant_pool_t *pool = pool_for_kind(js, kind);

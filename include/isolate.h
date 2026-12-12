@@ -455,6 +455,7 @@ struct ant_isolate_t {
     size_t array_limit;
     size_t array_major_limit;
     size_t idle_retry_at;
+    size_t heap_limit;
 
     size_t tick;
     size_t nursery_threshold;
@@ -477,6 +478,7 @@ struct ant_isolate_t {
     bool skip_probe;
     bool realm_reach;
     bool parallel_mark;
+    bool heap_limit_hit;
     uint64_t parallel_cpu_ns;
 
     gc_major_tally_t marked;

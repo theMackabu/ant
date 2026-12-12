@@ -25,6 +25,7 @@ type config struct {
 	bare          bool
 	interruptible bool
 	args          []string
+	heapLimit     uint64
 }
 
 func Bare() Option {
@@ -37,6 +38,10 @@ func Interruptible() Option {
 
 func Args(args ...string) Option {
 	return func(c *config) { c.args = append([]string(nil), args...) }
+}
+
+func HeapLimit(bytes uint64) Option {
+	return func(c *config) { c.heapLimit = bytes }
 }
 
 type releaseQueue struct {
@@ -143,6 +148,7 @@ func NewIsolate(options ...Option) (*Isolate, error) {
 	if cfg.interruptible {
 		raw.flags |= C.ANT_EMBED_INTERRUPTIBLE
 	}
+	raw.heap_limit = C.size_t(cfg.heapLimit)
 
 	if js.argc > 0 {
 		js.argv = (**C.char)(C.calloc(C.size_t(js.argc+1), C.size_t(unsafe.Sizeof((*C.char)(nil)))))

@@ -1085,6 +1085,36 @@ internal static class Tests
         }
     }
 
+    public static void HeapLimit()
+    {
+        using (Isolate js = new(new IsolateOptions { HeapLimit = 64L << 20 }))
+        {
+            JsException error = Check.Throws<JsException>(
+                () => js.Eval("(() => { const keep = []; for (;;) keep.push(new Array(1024).fill(0)) })()"));
+            Check.True(error.IsInterrupt);
+            Check.True(error.IsHeapLimitExceeded);
+            Check.Equal("ERR_HEAP_LIMIT_EXCEEDED", error.Value!.Get("code").AsString());
+            Check.Equal(2.0, js.Eval("1 + 1").AsNumber());
+
+            JsException caught = Check.Throws<JsException>(() => js.Eval(
+                "(() => { const keep = []; try { for (;;) keep.push([keep.length]) } catch { globalThis.caught = true } })()"));
+            Check.True(caught.IsHeapLimitExceeded);
+            Check.True(js.Eval("globalThis.caught").IsUndefined);
+            Check.Equal(2.0, js.Eval("1 + 1").AsNumber());
+        }
+
+        using (Isolate js = Interruptible())
+        {
+            js.Interrupt();
+            JsException error = Check.Throws<JsException>(() => js.Eval("for (;;) {}"));
+            Check.True(error.IsInterrupt);
+            Check.False(error.IsHeapLimitExceeded);
+            Check.False(JsException.TypeError("host").IsHeapLimitExceeded);
+        }
+
+        Check.Throws<ArgumentException>(() => new Isolate(new IsolateOptions { HeapLimit = -1 }));
+    }
+
     public static void EvalWithATimeout()
     {
         using Isolate js = Interruptible();

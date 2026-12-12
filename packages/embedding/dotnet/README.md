@@ -115,7 +115,7 @@ catch (JsException error)
 Console.WriteLine(js.Eval("1 + 1"));
 ```
 
-- `Interruptible` combines with `Bare` and `Arguments`. Interruptible isolates run slightly slower code
+- `Interruptible` combines with `Bare`, `Arguments` and `HeapLimit`. Interruptible isolates run slightly slower code
   because loops and calls poll a flag, so it is opt-in. On any other isolate `Interrupt()` does nothing,
   and the two `Eval` overloads below throw `InvalidOperationException`.
 - `Eval(source, timeout)` stops the script when the time is up, and `Eval(source, cancellationToken)`
@@ -135,6 +135,29 @@ Console.WriteLine(js.Eval("1 + 1"));
 - Only JavaScript is interrupted. A script blocked inside a host function is not stopped until that
   function returns.
 
+## Limiting the heap
+
+`IsolateOptions.HeapLimit` stops an isolate whose live heap (objects, arrays, strings and array buffer
+contents) still exceeds that many bytes after a full collection. Zero, the default, means no limit, and it
+does not need `Interruptible`.
+
+```csharp
+using Isolate js = new(new IsolateOptions { HeapLimit = 64L << 20 });
+
+try
+{
+    js.Eval(untrusted);
+}
+catch (JsException error) when (error.IsHeapLimitExceeded)
+{
+    Console.WriteLine("out of memory");
+}
+```
+
+The script unwinds exactly as it does for an interrupt: `try`/`catch` in the script cannot swallow it, the
+`JsException` has `IsInterrupt` and `IsHeapLimitExceeded` both true, its `Value` has the `code`
+`ERR_HEAP_LIMIT_EXCEEDED`, and the isolate is usable again afterwards.
+
 ## Values and garbage collection
 
 Ant cannot see into the managed heap, so every `Value` that refers to a heap object owns a root in its
@@ -152,7 +175,8 @@ isolate for as long as it lives. Numbers, booleans, `undefined` and `null` need 
 
 A failed call throws `JsException`. `Value` is the thrown JavaScript value, whatever it was, and
 `Message` is its string form (`"RangeError: too far"`, or `"42"` for `throw 42`). `IsInterrupt` is true
-when the script was stopped by `Isolate.Interrupt()`, a timeout or a cancellation token.
+when the script was stopped by `Isolate.Interrupt()`, a timeout, a cancellation token or the heap limit;
+`IsHeapLimitExceeded` is true for the last of those.
 
 Inside a host function or a module loader:
 

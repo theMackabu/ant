@@ -41,6 +41,8 @@ public sealed class IsolateOptions
     public bool Interruptible { get; init; }
 
     public IReadOnlyList<string> Arguments { get; init; } = [];
+
+    public long HeapLimit { get; init; }
 }
 
 public interface IModuleLoader

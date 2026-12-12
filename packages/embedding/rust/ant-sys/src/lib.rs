@@ -48,6 +48,7 @@ pub struct ant_embed_options_t {
     pub argv: *mut *mut c_char,
     pub stack_base: *mut c_void,
     pub stack_limit: usize,
+    pub heap_limit: usize,
 }
 
 #[repr(C)]

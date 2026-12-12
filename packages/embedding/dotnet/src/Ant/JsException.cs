@@ -15,12 +15,14 @@ public sealed class JsException : Exception
     {
         Value = value;
         IsInterrupt = value.Isolate.IsInterrupt(value);
+        IsHeapLimitExceeded = IsInterrupt && value.Isolate.IsHeapLimit(value);
     }
 
     internal JsException(Value value, string message, bool interrupt) : base(message)
     {
         Value = value;
         IsInterrupt = interrupt;
+        IsHeapLimitExceeded = interrupt && value.Isolate.IsHeapLimit(value);
     }
 
     public ErrorKind Kind { get; }
@@ -28,6 +30,8 @@ public sealed class JsException : Exception
     public Value? Value { get; }
 
     public bool IsInterrupt { get; }
+
+    public bool IsHeapLimitExceeded { get; }
 
     public static JsException TypeError(string message) => new(ErrorKind.Type, message);
 

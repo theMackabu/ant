@@ -41,6 +41,8 @@ bool gc_safepoint(ant_t *js);
 void gc_refresh_alloc_limit(ant_t *js);
 void gc_array_grew(ant_t *js);
 void gc_array_limits_init(ant_t *js);
+void gc_set_heap_limit(ant_t *js, size_t bytes);
+void gc_heap_limit_poll(ant_t *js);
 void gc_alloc_check(ant_t *js);
 void gc_pressure(ant_t *js);
 bool gc_alloc_due(ant_t *js);

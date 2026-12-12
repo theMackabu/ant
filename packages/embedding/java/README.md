@@ -104,9 +104,9 @@ try (Isolate js = Isolate.create(new Isolate.Options().interruptible())) {
 }
 ```
 
-- `Isolate.Options` combines `interruptible()`, `bare()` and `args(...)`. Interruptible isolates run slightly
-  slower code because loops and calls poll a flag, so it is opt-in. On any other isolate `interrupt()` does
-  nothing and `eval(source, timeout)` throws `IllegalStateException`.
+- `Isolate.Options` combines `interruptible()`, `bare()`, `args(...)` and `heapLimit(bytes)`. Interruptible
+  isolates run slightly slower code because loops and calls poll a flag, so it is opt-in. On any other isolate
+  `interrupt()` does nothing and `eval(source, timeout)` throws `IllegalStateException`.
 - `eval(source, timeout)` runs the script under a watchdog. All timeouts share one daemon timer thread.
 - `interrupt()` is the one `Isolate` method that works from any thread, virtual threads included, and it does
   nothing once the isolate is closed. The running JavaScript unwinds at its next loop iteration or call;
@@ -120,6 +120,26 @@ try (Isolate js = Isolate.create(new Isolate.Options().interruptible())) {
   fires too late.
 - Only JavaScript is interrupted. A script blocked inside a host function is not stopped until that function
   returns.
+
+## Limiting the heap
+
+`Isolate.Options.heapLimit(bytes)` stops an isolate whose live heap (objects, arrays, strings and array buffer
+contents) still exceeds that many bytes after a full collection. Zero, the default, means no limit, and it does
+not need `interruptible()`.
+
+```java
+try (Isolate js = Isolate.create(new Isolate.Options().heapLimit(64L << 20))) {
+  try {
+    js.eval(untrusted);
+  } catch (JsException error) {
+    System.out.println(error.isHeapLimitExceeded());
+  }
+}
+```
+
+The script unwinds exactly as it does for an interrupt: `try`/`catch` in the script cannot swallow it, the
+`JsException` has `isInterrupt()` and `isHeapLimitExceeded()` both true, its value's `code` is
+`ERR_HEAP_LIMIT_EXCEEDED`, and the isolate is usable again afterwards.
 
 ## Rules
 
@@ -164,13 +184,13 @@ try (Isolate js = Isolate.create(new Isolate.Options().interruptible())) {
 | Type           | Members |
 | -------------- | ------- |
 | `Isolate`      | `create(args...)`, `create(Options)`, `bare()`, `version()`, `close()`, `eval(source)`, `eval(source, timeout)`, `evalModule(name, source)`, `importModule`, `registerModule`, `setModuleLoader`, `setUncaughtHandler`, `global`, `undefined`, `nullValue`, `bool`, `number`, `string`, `object`, `array`, `promise`, `error(kind, message)`, `value(Object)`, `function(name, arity, fn)`, `external(Object)`, `await`, `runLoop`, `poll`, `runMicrotasks`, `collectGarbage`, `interrupt`, `clearInterrupt`, `thread`, `isBare`, `isInterruptible`, `isClosed`, `handleCount`, `bindingCount` |
-| `Isolate.Options` | `bare()`, `interruptible()`, `args(...)` |
+| `Isolate.Options` | `bare()`, `interruptible()`, `args(...)`, `heapLimit(bytes)` |
 | `Value`        | `type`, `isUndefined` ... `isFunction`, `isArray`, `isPromise`, `isError`, `truthy`, `asBoolean`, `asNumber`, `asString`, `toNumber`, `coerceString`, `inspect`, `strictEquals`, `get`/`set`/`has`/`delete` by `String` or `Value` key, `get`/`set` by index, `keys`, `length`, `push`, `toList`, `call(thisValue, args...)`, `callMethod(name, args...)`, `construct(args...)`, `resolve`, `reject`, `promiseState`, `promiseResult`, `external()`, `external(Class)`, `close`, `isClosed`, `isolate` |
 | `CallInfo`     | `isolate`, `thisValue`, `newTarget`, `isConstruct`, `length`, `arg(index)`, `args` |
 | `HostFunction` | `Value call(CallInfo info) throws Exception` |
 | `ModuleLoader` | `resolve(isolate, specifier, referrer)`, `load(isolate, key)` |
 | `UncaughtHandler` | `void handle(isolate, promise, reason) throws Exception` |
-| `JsException`  | `value`, `isThrown`, `isInterrupt`, `kind`, `of(Value)`, `typeError`, `rangeError`, `referenceError`, `syntaxError` |
+| `JsException`  | `value`, `isThrown`, `isInterrupt`, `isHeapLimitExceeded`, `kind`, `of(Value)`, `typeError`, `rangeError`, `referenceError`, `syntaxError` |
 | enums          | `JsType`, `ErrorKind`, `PromiseState` |
 
 `handleCount()` and `bindingCount()` report the live value handles and the live host functions plus externals;

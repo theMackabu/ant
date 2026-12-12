@@ -11,6 +11,7 @@ internal unsafe struct NativeOptions
     public byte** Argv;
     public void* StackBase;
     public nuint StackLimit;
+    public nuint HeapLimit;
 }
 
 [StructLayout(LayoutKind.Sequential)]

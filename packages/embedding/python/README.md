@@ -63,8 +63,8 @@ loop, and a sandboxed isolate with a host module loader.
 
 ## The API in brief
 
-`ant.Isolate(bare=False, interruptible=False, args=())` creates an isolate; use it as a context
-manager or call `close()`.
+`ant.Isolate(bare=False, interruptible=False, heap_limit=None, args=())` creates an isolate; use it
+as a context manager or call `close()`.
 
 | Call | Result |
 | --- | --- |
@@ -169,6 +169,26 @@ with ant.Isolate(interruptible=True) as js:
 - A `Timer` or any other thread can interrupt because `ctypes` releases the
   GIL for every call into the engine. A signal handler cannot: Python runs it
   on the main thread only after the call returns.
+
+## Limiting the heap
+
+`heap_limit=bytes` stops an isolate whose live heap (objects, arrays, strings
+and array buffer contents) is still larger than that after a full collection.
+It does not need `interruptible=True`.
+
+```python
+with ant.Isolate(heap_limit=64 << 20) as js:
+    try:
+        js.eval("const keep = []; for (;;) keep.push(new Array(1024).fill(0))")
+    except ant.HeapLimitExceeded:
+        print("too big")
+    js.eval("1 + 1")
+```
+
+The script unwinds like an interrupt: `try`/`catch` does not catch it and
+`finally` blocks do not run. The outermost call into the isolate raises
+`ant.HeapLimitExceeded`, a subclass of `ant.Interrupted` whose `value["code"]` is
+`"ERR_HEAP_LIMIT_EXCEEDED"`, and the isolate is usable again afterwards.
 
 ## Rules of the API
 

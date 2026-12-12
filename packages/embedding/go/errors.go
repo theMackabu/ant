@@ -10,7 +10,10 @@ import (
 	"fmt"
 )
 
-var ErrInterrupted = errors.New("ant: script execution interrupted")
+var (
+	ErrInterrupted       = errors.New("ant: script execution interrupted")
+	ErrHeapLimitExceeded = errors.New("ant: heap limit exceeded")
+)
 
 type ErrorKind int
 
@@ -42,6 +45,7 @@ type Error struct {
 	Value   Value
 
 	interrupted bool
+	heapLimit   bool
 }
 
 func (e *Error) Error() string {
@@ -56,8 +60,12 @@ func (e *Error) Interrupted() bool {
 	return e.interrupted
 }
 
+func (e *Error) HeapLimitExceeded() bool {
+	return e.heapLimit
+}
+
 func (e *Error) Is(target error) bool {
-	return target == ErrInterrupted && e.interrupted
+	return target == ErrInterrupted && e.interrupted || target == ErrHeapLimitExceeded && e.heapLimit
 }
 
 func Errorf(kind ErrorKind, format string, args ...any) *Error {
@@ -77,7 +85,15 @@ func (js *Isolate) thrown(value Value) *Error {
 			message = described
 		}
 	}
-	return &Error{Message: message, Value: value, interrupted: bool(C.Ant_Embed_IsInterrupt(value.raw))}
+	failure := &Error{Message: message, Value: value, interrupted: bool(C.Ant_Embed_IsInterrupt(value.raw))}
+	if failure.interrupted {
+		data, size := text("code")
+		if C.Ant_Embed_Get(js.ptr, value.raw, data, size, &out) {
+			code, _ := js.stringData(out)
+			failure.heapLimit = code == "ERR_HEAP_LIMIT_EXCEEDED"
+		}
+	}
+	return failure
 }
 
 func (js *Isolate) errorRaw(kind ErrorKind, message string) C.ant_value_t {

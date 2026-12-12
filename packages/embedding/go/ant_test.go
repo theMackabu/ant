@@ -1237,6 +1237,37 @@ func TestInterruptAfterClose(t *testing.T) {
 	}
 }
 
+func TestHeapLimit(t *testing.T) {
+	run(t, func(js *Isolate) {
+		_, err := js.Eval("(() => { const keep = []; for (;;) keep.push(new Array(1024).fill(0)) })()")
+		failure := wantInterrupted(t, err)
+		if !failure.HeapLimitExceeded() || !errors.Is(err, ErrHeapLimitExceeded) {
+			t.Fatalf("%v must read as a heap limit stop", err)
+		}
+		wantString(t, must(failure.Value.Get("code"))(t), "ERR_HEAP_LIMIT_EXCEEDED")
+		wantNumber(t, eval(t, js, "1 + 1"), 2)
+
+		_, err = js.Eval("(() => { const keep = []; try { for (;;) keep.push([keep.length]) } catch { globalThis.caught = true } })()")
+		if failure := wantInterrupted(t, err); !failure.HeapLimitExceeded() {
+			t.Fatalf("%v must read as a heap limit stop", err)
+		}
+		if got := eval(t, js, "globalThis.caught"); !got.IsUndefined() {
+			t.Fatalf("the script caught the heap limit stop: %v", got)
+		}
+		wantNumber(t, eval(t, js, "1 + 1"), 2)
+	}, HeapLimit(64<<20))
+}
+
+func TestInterruptIsNotAHeapLimitStop(t *testing.T) {
+	run(t, func(js *Isolate) {
+		js.Interrupt()
+		_, err := js.Eval("for (;;) {}")
+		if failure := wantInterrupted(t, err); failure.HeapLimitExceeded() || errors.Is(err, ErrHeapLimitExceeded) {
+			t.Fatal("a plain interrupt must not read as a heap limit stop")
+		}
+	}, Interruptible())
+}
+
 func TestEvalContext(t *testing.T) {
 	run(t, func(js *Isolate) {
 		wantNumber(t, must(js.EvalContext(context.Background(), "20 + 22"))(t), 42)

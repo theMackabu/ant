@@ -122,6 +122,16 @@ impl<'js> Value<'js> {
         unsafe { sys::Ant_Embed_IsInterrupt(self.raw) }
     }
 
+    pub fn is_heap_limit(&self) -> bool {
+        if !self.is_interrupt() {
+            return false;
+        }
+        let key = "code";
+        let mut out = 0;
+        let ok = unsafe { sys::Ant_Embed_Get(self.js.raw(), self.raw, key.as_ptr().cast(), key.len(), &mut out) };
+        ok && Value::from_raw(self.js, out).as_string().as_deref() == Some("ERR_HEAP_LIMIT_EXCEEDED")
+    }
+
     pub fn truthy(&self) -> bool {
         unsafe { sys::Ant_Embed_ToBoolean(self.js.raw(), self.raw) }
     }

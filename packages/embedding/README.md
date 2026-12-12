@@ -60,6 +60,11 @@ C++, Go, Swift) next to the C one when its toolchain is installed.
   no promise and the thrown value for an error outside a promise. Handlers
   registered in JavaScript run first; with neither, the error is printed to
   standard error and the isolate carries on.
+- An isolate created with a heap limit stops when its live heap exceeds that
+  many bytes. The running script unwinds like an interrupt, the outermost call
+  fails with an error whose `code` is `ERR_HEAP_LIMIT_EXCEEDED`, and the
+  isolate stays usable. The limit counts objects, arrays, strings and array
+  buffer contents, not code or memory the host allocates.
 - A bare isolate has no module loader of its own; the host decides what every
   import resolves to.
 

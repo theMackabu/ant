@@ -6,11 +6,13 @@ public final class Isolate {
     public var bare: Bool
     public var interruptible: Bool
     public var arguments: [String]
+    public var heapLimit: Int
 
-    public init(bare: Bool = false, interruptible: Bool = false, arguments: [String] = []) {
+    public init(bare: Bool = false, interruptible: Bool = false, arguments: [String] = [], heapLimit: Int = 0) {
       self.bare = bare
       self.interruptible = interruptible
       self.arguments = arguments
+      self.heapLimit = heapLimit
     }
   }
 
@@ -18,7 +20,9 @@ public final class Isolate {
   private let owner: Bool
 
   public init(options: Options = Options()) throws {
-    core = try Core(bare: options.bare, interruptible: options.interruptible, arguments: options.arguments)
+    core = try Core(
+      bare: options.bare, interruptible: options.interruptible, arguments: options.arguments,
+      heapLimit: options.heapLimit)
     owner = true
   }
 

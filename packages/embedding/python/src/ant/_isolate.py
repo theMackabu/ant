@@ -13,7 +13,7 @@ from types import TracebackType
 from typing import Any, Callable, Deque, Dict, Iterable, Iterator, List, Mapping, Optional, Protocol, Sequence, Set, Tuple, Type as Class
 
 from . import _lib
-from ._types import UNDEFINED, Call, ErrorKind, Interrupted, JSError, Type, Undefined
+from ._types import UNDEFINED, Call, ErrorKind, HeapLimitExceeded, Interrupted, JSError, Type, Undefined
 from ._value import Value
 
 _EXTERNAL_TAG = c_char()
@@ -82,7 +82,14 @@ def _uncaught_callback(owner: "weakref.ref[Isolate]") -> Any:
 
 
 class Isolate:
-    def __init__(self, *, bare: bool = False, interruptible: bool = False, args: Sequence[str] = ()) -> None:
+    def __init__(
+        self,
+        *,
+        bare: bool = False,
+        interruptible: bool = False,
+        heap_limit: Optional[int] = None,
+        args: Sequence[str] = (),
+    ) -> None:
         self._ptr: Optional[int] = None
         self._lib = _lib.library()
         self._thread = threading.get_ident()
@@ -118,6 +125,7 @@ class Isolate:
             argv=self._argv,
             stack_base=None,
             stack_limit=0,
+            heap_limit=heap_limit or 0,
         )
         pointer = self._lib.Ant_Embed_Create(byref(options))
         if not pointer:
@@ -269,6 +277,10 @@ class Isolate:
         if ok:
             return value
         if self._lib.Ant_Embed_IsInterrupt(out.value):
+            code = c_uint64()
+            if self._lib.Ant_Embed_Get(self._ptr, out.value, b"code", 4, byref(code)):
+                if self._read_string(code.value) == "ERR_HEAP_LIMIT_EXCEEDED":
+                    raise HeapLimitExceeded(value)
             raise Interrupted(value)
         raise JSError(value)
 

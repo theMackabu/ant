@@ -137,7 +137,8 @@ A failed call raises `Ant::JSError`. Its message is the JavaScript `ToString`
 of what was thrown and `error.value` is the thrown value itself.
 
 A script stopped by `js.interrupt` or a timeout raises `Ant::Interrupted`, a
-subclass of `Ant::JSError`.
+subclass of `Ant::JSError`. A script stopped by the isolate's `heap_limit:`
+raises `Ant::HeapLimitExceeded`, a subclass of `Ant::Interrupted`.
 
 Misuse of the binding raises `Ant::Error` (`Ant::JSError` is a subclass):
 `Ant::WrongThreadError` for the thread and fiber rule, `Ant::ClosedError` for a
@@ -240,6 +241,29 @@ end
   keeps going until that function returns, and `js.wait` or `js.run_loop`
   sitting idle in the event loop is not woken: an interrupt ends the callback
   that is running, not the wait. For that reason `wait` takes no timeout.
+
+## Limiting the heap
+
+`heap_limit: bytes` stops an isolate whose live heap (objects, arrays, strings
+and array buffer contents) is still larger than that after a full collection.
+It does not need `interruptible: true`.
+
+```ruby
+Ant::Isolate.open(heap_limit: 64 << 20) do |js|
+  begin
+    js.eval("const keep = []; for (;;) keep.push(new Array(1024).fill(0))")
+  rescue Ant::HeapLimitExceeded
+    puts "too big"
+  end
+  js.eval("1 + 1")
+end
+```
+
+The script unwinds like an interrupt: `try`/`catch` does not catch it and
+`finally` blocks do not run. The outermost call into the isolate raises
+`Ant::HeapLimitExceeded`, a subclass of `Ant::Interrupted` whose
+`error.value["code"]` is `"ERR_HEAP_LIMIT_EXCEEDED"`, and the isolate is usable
+again afterwards.
 
 ## Modules
 

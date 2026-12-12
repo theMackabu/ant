@@ -27,6 +27,7 @@ using Ant.Tests;
     ("pending_interrupts", Tests.PendingInterrupts),
     ("interrupt_needs_an_interruptible_isolate", Tests.InterruptNeedsAnInterruptibleIsolate),
     ("interrupt_after_dispose_does_nothing", Tests.InterruptAfterDisposeDoesNothing),
+    ("heap_limit", Tests.HeapLimit),
     ("eval_with_a_timeout", Tests.EvalWithATimeout),
     ("eval_with_a_cancellation_token", Tests.EvalWithACancellationToken),
     ("host_functions_cannot_swallow_an_interrupt", Tests.HostFunctionsCannotSwallowAnInterrupt),

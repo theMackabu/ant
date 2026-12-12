@@ -34,6 +34,9 @@ public sealed unsafe class Isolate : IDisposable
                 throw new ArgumentException("Isolate arguments must be strings without NUL characters.", nameof(options));
         }
 
+        if (options.HeapLimit < 0)
+            throw new ArgumentException("An isolate heap limit must not be negative.", nameof(options));
+
         try
         {
             if (arguments.Count > 0)
@@ -51,6 +54,7 @@ public sealed unsafe class Isolate : IDisposable
                 Flags = (options.Bare ? Native.Bare : 0) | (options.Interruptible ? Native.Interruptible : 0),
                 Argc = _argc,
                 Argv = _argv,
+                HeapLimit = checked((nuint)options.HeapLimit),
             };
 
             _raw = Native.Ant_Embed_Create(&native);
@@ -396,6 +400,17 @@ public sealed unsafe class Isolate : IDisposable
         bool interrupt = Native.Ant_Embed_IsInterrupt(Raw(value)) != 0;
         GC.KeepAlive(value);
         return interrupt;
+    }
+
+    internal bool IsHeapLimit(Value value)
+    {
+        nint js = Enter();
+        ulong code = 0;
+        byte ok;
+
+        fixed (byte* key = "code"u8) ok = Native.Ant_Embed_Get(js, Raw(value), key, 4, &code);
+        GC.KeepAlive(value);
+        return ok != 0 && ReadString(js, code) == "ERR_HEAP_LIMIT_EXCEEDED";
     }
 
     internal string Describe(Value value)

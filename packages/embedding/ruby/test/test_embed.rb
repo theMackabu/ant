@@ -891,6 +891,28 @@ class TestEmbed < Minitest::Test
     end
   end
 
+  GROW = "(() => { const keep = []; for (;;) keep.push(new Array(1024).fill(0)) })()"
+
+  def test_a_heap_limit_stops_a_growing_script
+    isolate(heap_limit: 64 << 20) do |js|
+      refute_predicate js, :interruptible?
+      error = assert_raises(Ant::HeapLimitExceeded) { js.eval(GROW) }
+      assert_kind_of Ant::Interrupted, error
+      assert_equal "ERR_HEAP_LIMIT_EXCEEDED", error.value["code"].to_ruby
+      assert_equal 2, js.eval("1 + 1").to_ruby
+
+      assert_raises(Ant::HeapLimitExceeded) { js.eval("globalThis.caught = 0; try { #{GROW} } catch { caught++ }") }
+      assert_equal 0, js.eval("caught").to_ruby
+      assert_equal 2, js.eval("1 + 1").to_ruby
+    end
+  end
+
+  def test_an_interrupt_is_not_a_heap_limit_stop
+    isolate(interruptible: true, heap_limit: 64 << 20) do |js|
+      refute_kind_of Ant::HeapLimitExceeded, assert_raises(Ant::Interrupted) { js.eval(SPIN, timeout: 0.03) }
+    end
+  end
+
   def test_isolates_run_on_their_own_threads
     workers = Array.new(4) do |worker|
       Thread.new do

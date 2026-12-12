@@ -79,6 +79,10 @@ class Interrupted(JSError):
     pass
 
 
+class HeapLimitExceeded(Interrupted):
+    pass
+
+
 class Call:
     __slots__ = ("isolate", "this", "new_target", "args")
 

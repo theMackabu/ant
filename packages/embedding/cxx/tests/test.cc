@@ -945,6 +945,33 @@ void test_pending_interrupt() {
   CHECK(sealed.eval("6 * 7").as_number() == 42);
 }
 
+bool hits_heap_limit(ant::Isolate &isolate, std::string_view source) {
+  try {
+    isolate.eval(source);
+  } catch (const ant::Exception &error) {
+    return error.is_interrupt() && error.is_heap_limit() && error.value().is_heap_limit() &&
+           error.value().get("code").as_string() == "ERR_HEAP_LIMIT_EXCEEDED";
+  }
+  return false;
+}
+
+void test_heap_limit() {
+  ant::Options options;
+  options.heap_limit = std::size_t{64} << 20;
+  ant::Isolate isolate(options);
+
+  CHECK(hits_heap_limit(isolate, "(() => { const keep = []; for (;;) keep.push(new Array(1024).fill(0)) })()"));
+  CHECK(isolate.eval("1 + 1").as_number() == 2);
+
+  CHECK(hits_heap_limit(
+    isolate, "(() => { const keep = []; try { for (;;) keep.push([keep.length]) } catch { globalThis.caught = true } })()"));
+  CHECK(isolate.eval("globalThis.caught").is_undefined());
+  CHECK(isolate.eval("1 + 1").as_number() == 2);
+
+  CHECK(!hits_heap_limit(isolate, "throw new Error('plain')"));
+  CHECK(!isolate.eval("new Error('plain')").is_heap_limit());
+}
+
 void test_interrupt_handle_lifetime() {
   ant::InterruptHandle empty;
   CHECK(!empty.alive());
@@ -1007,6 +1034,7 @@ int main() {
     {"interrupt", test_interrupt},
     {"pending interrupt", test_pending_interrupt},
     {"interrupt handle lifetime", test_interrupt_handle_lifetime},
+    {"heap limit", test_heap_limit},
   };
 
   for (const auto &test : tests) {

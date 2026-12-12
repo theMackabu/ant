@@ -64,7 +64,7 @@ final class Core {
   private let hasPending = Atomic<Bool>(false)
   private let pending = Mutex<[ant_embed_handle_t]>([])
 
-  init(bare: Bool, interruptible: Bool, arguments: [String]) throws {
+  init(bare: Bool, interruptible: Bool, arguments: [String], heapLimit: Int) throws {
     thread = pthread_self()
     self.interruptible = interruptible
 
@@ -82,6 +82,7 @@ final class Core {
     options.flags = (bare ? UInt32(ANT_EMBED_BARE) : 0) | (interruptible ? UInt32(ANT_EMBED_INTERRUPTIBLE) : 0)
     options.argc = Int32(argc)
     options.argv = argv
+    options.heap_limit = heapLimit
 
     guard let created = Ant_Embed_Create(&options) else {
       freeArguments()
@@ -196,6 +197,12 @@ final class Core {
       return text
     }
     return "uncaught exception"
+  }
+
+  func isHeapLimit(_ js: OpaquePointer, _ raw: ant_value_t) -> Bool {
+    var code: ant_value_t = 0
+    guard Ant_Embed_IsInterrupt(raw), Ant_Embed_Get(js, raw, "code", 4, &code) else { return false }
+    return Ant_Embed_TypeOf(code) == ANT_EMBED_TYPE_STRING && string(js, code) == "ERR_HEAP_LIMIT_EXCEEDED"
   }
 
   func string(_ js: OpaquePointer, _ raw: ant_value_t) -> String? {
