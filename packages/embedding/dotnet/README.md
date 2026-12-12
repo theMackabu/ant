@@ -164,12 +164,30 @@ Inside a host function or a module loader:
 
 No managed exception crosses into native code.
 
+## Uncaught errors
+
+An error nothing in JavaScript handles does not end the process. With no handler it is printed to stderr
+and the isolate carries on. `SetUncaughtHandler` installs an `Action<Value?, Value>` that receives each
+one instead, and `SetUncaughtHandler(null)` removes it:
+
+```csharp
+js.SetUncaughtHandler((promise, reason) => Console.Error.WriteLine($"uncaught: {reason}"));
+```
+
+- For an unhandled promise rejection the first argument is the rejected promise and the second its
+  rejection value. For an exception thrown from a callback such as a timer, the first is `null` and the
+  second is what was thrown.
+- The handler runs on the isolate's thread, inside `RunLoop`, `RunMicrotasks`, `Poll` or `Wait`, and may
+  call back into the isolate.
+- `process.on('unhandledRejection')` and `onunhandledrejection` handlers in JavaScript take precedence.
+- An exception thrown by the handler is written to stderr and does not cross into native code.
+
 ## API
 
 | Area        | Members |
 | ----------- | ------- |
 | Isolate     | `new Isolate()`, `new Isolate(IsolateOptions)`, `Isolate.CreateBare()`, `Isolate.Version`, `Dispose`, `IsDisposed`, `IsInterruptible` |
-| Running     | `Eval(source)`, `Eval(source, timeout)`, `Eval(source, cancellationToken)`, `Interrupt`, `ClearInterrupt`, `EvalModule(name, source)`, `Import`, `Global`, `RegisterModule`, `SetModuleLoader` |
+| Running     | `Eval(source)`, `Eval(source, timeout)`, `Eval(source, cancellationToken)`, `Interrupt`, `ClearInterrupt`, `EvalModule(name, source)`, `Import`, `Global`, `RegisterModule`, `SetModuleLoader`, `SetUncaughtHandler` |
 | Creating    | `Undefined`, `Null`, `Boolean`, `Number`, `String`, `Object`, `Array`, `Promise`, `Error(kind, message)`, `Function(name, arity, callback)`, `External(object)` |
 | Event loop  | `Wait`, `RunLoop`, `Poll`, `RunMicrotasks`, `CollectGarbage`, `PendingReleaseCount` |
 | Inspecting  | `Type`, `IsUndefined` ... `IsFunction`, `IsArray`, `IsPromise`, `IsError`, `Truthy`, `StrictEquals` |

@@ -72,6 +72,15 @@ def _load_callback(owner: "weakref.ref[Isolate]") -> Any:
     return _lib.LoadFn(invoke)
 
 
+def _uncaught_callback(owner: "weakref.ref[Isolate]") -> Any:
+    def invoke(_js: Any, promise: int, reason: int, _data: Any) -> None:
+        isolate = owner()
+        if isolate is not None:
+            isolate._uncaught(promise, reason)
+
+    return _lib.UncaughtFn(invoke)
+
+
 class Isolate:
     def __init__(self, *, bare: bool = False, interruptible: bool = False, args: Sequence[str] = ()) -> None:
         self._ptr: Optional[int] = None
@@ -87,6 +96,7 @@ class Isolate:
         self._depth = 0
         self._calls: List[Call] = []
         self._loader: Optional[ModuleLoader] = None
+        self._uncaught_handler: Optional[Callable[[Optional[Value], Value], Any]] = None
         self._interrupt: Optional[BaseException] = None
         self._iterator: Optional[Value] = None
 
@@ -100,6 +110,7 @@ class Isolate:
         self._on_finalize = _finalize_callback(owner)
         self._on_resolve = _resolve_callback(owner)
         self._on_load = _load_callback(owner)
+        self._on_uncaught = _uncaught_callback(owner)
 
         options = _lib.Options(
             flags=(_lib.BARE if bare else 0) | (_lib.INTERRUPTIBLE if interruptible else 0),
@@ -213,6 +224,7 @@ class Isolate:
         self._pending.clear()
         self._calls.clear()
         self._loader = None
+        self._uncaught_handler = None
         self._interrupt = None
         released, self._bindings = self._bindings, {}
         dead, self._dead = self._dead, []
@@ -401,6 +413,19 @@ class Isolate:
         finally:
             self._depth -= 1
 
+    def _uncaught(self, promise: int, reason: int) -> None:
+        self._depth += 1
+        try:
+            handler = self._uncaught_handler
+            if handler is not None:
+                rejected = None if self._lib.Ant_Embed_TypeOf(promise) == Type.UNDEFINED else self._wrap(promise)
+                handler(rejected, self._wrap(reason))
+        except BaseException as error:
+            if self._interrupt is None or not isinstance(error, Exception):
+                self._interrupt = error
+        finally:
+            self._depth -= 1
+
     @property
     def globals(self) -> Value:
         self._enter()
@@ -579,6 +604,14 @@ class Isolate:
             self._lib.Ant_Embed_SetModuleLoader(self._ptr, _lib.ResolveFn(0), _lib.LoadFn(0), None)
         else:
             self._lib.Ant_Embed_SetModuleLoader(self._ptr, self._on_resolve, self._on_load, None)
+
+    def set_uncaught_handler(self, handler: Optional[Callable[[Optional[Value], Value], Any]]) -> None:
+        self._enter()
+        self._uncaught_handler = handler
+        if handler is None:
+            self._lib.Ant_Embed_SetUncaughtHandler(self._ptr, _lib.UncaughtFn(0), None)
+        else:
+            self._lib.Ant_Embed_SetUncaughtHandler(self._ptr, self._on_uncaught, None)
 
     def wait(self, value: Any) -> Value:
         self._enter()

@@ -32,6 +32,7 @@ module Ant
     RESOLVE_SIGNATURE = [[ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS], BOOL].freeze
     LOAD_SIGNATURE = [[ADDRESS, ADDRESS, ADDRESS, ADDRESS], BOOL].freeze
     FINALIZE_SIGNATURE = [[ADDRESS], VOID].freeze
+    UNCAUGHT_SIGNATURE = [[ADDRESS, VALUE, VALUE, ADDRESS], VOID].freeze
 
     SIGNATURES = {
       Version: [[], POINTER],
@@ -85,6 +86,7 @@ module Ant
       Call: [[POINTER, VALUE, VALUE, POINTER, SIZE, POINTER], BOOL],
       RegisterModule: [[POINTER, POINTER, SIZE, POINTER, SIZE], BOOL],
       SetModuleLoader: [[POINTER, ADDRESS, ADDRESS, ADDRESS], VOID],
+      SetUncaughtHandler: [[POINTER, ADDRESS, ADDRESS], VOID],
       ResolvePromise: [[POINTER, VALUE, VALUE], VOID],
       RejectPromise: [[POINTER, VALUE, VALUE], VOID],
       PromiseState: [[POINTER, VALUE, POINTER], INT],

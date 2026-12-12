@@ -106,6 +106,34 @@ assert_eq!(js.eval("1 + 1")?.as_number(), Some(2.0));
   waiting until that function returns.
 - On an isolate created without the option, `interrupt()` has no effect.
 
+## Uncaught errors
+
+An isolate never exits the process on an uncaught error. By default the error
+is printed to stderr and the isolate keeps running; `set_uncaught_handler`
+routes it to the host instead.
+
+```rust
+js.set_uncaught_handler(|js, promise, reason| {
+    let kind = if promise.is_some() { "unhandled rejection" } else { "uncaught exception" };
+    eprintln!("{kind}: {reason}");
+});
+
+js.eval("Promise.reject(new Error('oopsie'))")?;
+js.run_loop();
+
+js.clear_uncaught_handler();
+```
+
+- The handler runs on the isolate's thread while the loop or microtasks run
+  (`run_loop`, `run_microtasks`, `poll`, `wait`), and may call back into the
+  isolate.
+- `promise` is `Some` for an unhandled promise rejection and `None` for an
+  exception thrown from a callback such as a timer; `reason` is the rejection
+  or thrown value.
+- JavaScript handlers (`process.on('unhandledRejection')`,
+  `onunhandledrejection`) take precedence when present.
+- A panic in the handler is caught and discarded.
+
 ## Rules of the API
 
 - **Values are rooted.** A `Value<'js>` holds a handle in the isolate for as

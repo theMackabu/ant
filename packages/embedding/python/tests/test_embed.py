@@ -939,6 +939,59 @@ class BareTests(unittest.TestCase):
         self.assertIsNone(sandbox_ref())
 
 
+class UncaughtTests(unittest.TestCase):
+    def check(self, js: ant.Isolate, timers: bool) -> None:
+        seen: List[Any] = []
+        js.set_uncaught_handler(lambda promise, reason: seen.append((promise, reason)))
+
+        js.eval("Promise.reject(new Error('oopsie')); 0")
+        js.run_loop()
+        self.assertEqual(len(seen), 1)
+        promise, reason = seen[0]
+        self.assertIsNotNone(promise)
+        self.assertTrue(promise.is_promise())
+        self.assertTrue(reason.is_error())
+        self.assertEqual(reason["message"].as_string(), "oopsie")
+
+        js.eval("Promise.reject(new Error('caught')).catch(() => {}); 0")
+        js.run_loop()
+        self.assertEqual(len(seen), 1)
+
+        if timers:
+            js.eval("setTimeout(() => { throw new Error('later') }, 0); 0")
+            js.run_loop()
+            self.assertEqual(len(seen), 2)
+            self.assertIsNone(seen[1][0])
+            self.assertEqual(seen[1][1]["message"].as_string(), "later")
+
+        js.set_uncaught_handler(lambda promise, reason: seen.append(js.eval("6 * 7").to_python()))
+        js.eval("Promise.reject(new Error('reentrant')); 0")
+        js.run_loop()
+        self.assertEqual(seen.pop(), 42)
+
+        def failing(promise: Optional[ant.Value], reason: ant.Value) -> None:
+            raise LookupError(reason["message"].as_string())
+
+        js.set_uncaught_handler(failing)
+        js.eval("Promise.reject(new Error('raised')); 0")
+        with self.assertRaisesRegex(LookupError, "raised"):
+            js.run_loop()
+
+        count = len(seen)
+        js.set_uncaught_handler(None)
+        js.eval("Promise.reject(new Error('expected on stderr')); 0")
+        js.run_loop()
+        self.assertEqual(len(seen), count)
+        self.assertEqual(js.eval("4 + 4").to_python(), 8)
+        seen.clear()
+
+    def test_uncaught_errors_reach_the_handler(self) -> None:
+        with ant.Isolate(bare=True) as js:
+            self.check(js, False)
+        with ant.Isolate() as js:
+            self.check(js, True)
+
+
 class InterruptTests(unittest.TestCase):
     SPIN = "for (;;) {}"
     COUNT = "let n = 0; for (let i = 0; i < 1000000; i++) n += 1; n"

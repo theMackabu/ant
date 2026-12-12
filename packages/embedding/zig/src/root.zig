@@ -40,6 +40,7 @@ pub const Isolate = struct {
     allocator: std.mem.Allocator,
     pending: ?Pending = null,
     loader_data: ?*anyopaque = null,
+    uncaught_data: ?*anyopaque = null,
     argv: []?[*:0]u8 = &.{},
     interrupt_target: *InterruptHandle.Target,
 
@@ -155,6 +156,25 @@ pub const Isolate = struct {
 
         self.loader_data = loader;
         c.Ant_Embed_SetModuleLoader(self.ptr, Bridge.resolve, Bridge.load, self);
+    }
+
+    pub fn setUncaughtHandler(self: *Isolate, comptime Handler: type, handler: *Handler) void {
+        const Bridge = struct {
+            fn uncaught(_: *c.Isolate, rejected: u64, reason: u64, data: ?*anyopaque) callconv(.c) void {
+                const js: *Isolate = @ptrCast(@alignCast(data.?));
+                const state: *Handler = @ptrCast(@alignCast(js.uncaught_data orelse return));
+                const from = js.wrap(rejected);
+                Handler.uncaught(state, js, if (from.isUndefined()) null else from, js.wrap(reason));
+            }
+        };
+
+        self.uncaught_data = handler;
+        c.Ant_Embed_SetUncaughtHandler(self.ptr, Bridge.uncaught, self);
+    }
+
+    pub fn clearUncaughtHandler(self: *Isolate) void {
+        c.Ant_Embed_SetUncaughtHandler(self.ptr, null, null);
+        self.uncaught_data = null;
     }
 
     pub fn global(self: *Isolate) Value {

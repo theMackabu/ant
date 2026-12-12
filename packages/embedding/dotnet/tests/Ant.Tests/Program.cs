@@ -16,6 +16,7 @@ using Ant.Tests;
     ("promises_and_event_loop", Tests.PromisesAndEventLoop),
     ("modules", Tests.Modules),
     ("bare_isolate_with_loader", Tests.BareIsolateWithLoader),
+    ("uncaught_handler", Tests.UncaughtHandler),
     ("externals", Tests.Externals),
     ("values_do_not_cross_isolates", Tests.ValuesDoNotCrossIsolates),
     ("wrong_thread_use_throws", Tests.WrongThreadUseThrows),

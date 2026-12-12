@@ -78,6 +78,7 @@ manager or call `close()`.
 | `js.object(mapping)`, `js.array(items)`, `js.promise()`, `js.error(message, kind)` | new JavaScript values |
 | `js.function(callable, name=None, arity=None)` | a host function |
 | `js.external(obj)` | an opaque JavaScript object carrying any Python object |
+| `js.set_uncaught_handler(handler)` | calls `handler(promise, reason)` for uncaught errors; `None` clears it |
 | `js.wait(value)` | blocks until a promise settles, running the event loop |
 | `js.run_loop()`, `js.poll()`, `js.run_microtasks()` | event loop control |
 | `js.collect_garbage()` | a full collection |
@@ -211,6 +212,14 @@ with ant.Isolate(interruptible=True) as js:
   resolves to: `resolve` returns a string key, an exports object, or `None`
   for not found; `load` returns module source as a string, or an exports
   object (a `dict` or a `Value`).
+- **Uncaught errors do not exit the process.** An unhandled promise rejection
+  reaches the `set_uncaught_handler` callable as `(promise, reason)`, and an
+  exception thrown from a callback such as a timer as `(None, reason)`, while
+  the event loop runs. JavaScript handlers such as
+  `process.on('unhandledRejection')` come first. Without a handler the error
+  is printed to stderr and the isolate carries on. An exception raised by the
+  handler is raised again in Python when the outermost call into the isolate
+  returns.
 - **Strings are UTF-8 at the boundary.** A lone surrogate in a Python string
   is replaced with U+FFFD on the way in. One in a JavaScript string comes out
   as a lone surrogate in the Python `str`.

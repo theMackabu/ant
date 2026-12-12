@@ -77,6 +77,7 @@ final class Native {
   private static final MethodHandle CALL = link("Call", Z, P, J, J, P, J, P);
   private static final MethodHandle REGISTER_MODULE = link("RegisterModule", Z, P, P, J, P, J);
   private static final MethodHandle SET_MODULE_LOADER = link("SetModuleLoader", null, P, P, P, P);
+  private static final MethodHandle SET_UNCAUGHT_HANDLER = link("SetUncaughtHandler", null, P, P, P);
   private static final MethodHandle RESOLVE_PROMISE = link("ResolvePromise", null, P, J, J);
   private static final MethodHandle REJECT_PROMISE = link("RejectPromise", null, P, J, J);
   private static final MethodHandle PROMISE_STATE = link("PromiseState", I, P, J, P);
@@ -560,6 +561,14 @@ final class Native {
   static void setModuleLoader(MemorySegment js, MemorySegment resolve, MemorySegment load, MemorySegment data) {
     try {
       SET_MODULE_LOADER.invokeExact(js, resolve, load, data);
+    } catch (Throwable error) {
+      throw failure(error);
+    }
+  }
+
+  static void setUncaughtHandler(MemorySegment js, MemorySegment handler, MemorySegment data) {
+    try {
+      SET_UNCAUGHT_HANDLER.invokeExact(js, handler, data);
     } catch (Throwable error) {
       throw failure(error);
     }

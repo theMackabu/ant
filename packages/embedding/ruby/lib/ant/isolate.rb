@@ -28,6 +28,7 @@ module Ant
       @depth = 0
       @pending = nil
       @loader = nil
+      @uncaught = nil
       @global = nil
       @closing = false
       @interruptible = interruptible ? true : false
@@ -37,6 +38,7 @@ module Ant
       @resolve_closure = Native.closure(Native::RESOLVE_SIGNATURE) { |_js, specifier, referrer, _data, result| invoke_resolve(specifier, referrer, result) }
       @load_closure = Native.closure(Native::LOAD_SIGNATURE) { |_js, key, _data, result| invoke_load(key, result) }
       @finalize_closure = Native.closure(Native::FINALIZE_SIGNATURE) { |id| invoke_finalize(id) }
+      @uncaught_closure = Native.closure(Native::UNCAUGHT_SIGNATURE) { |_js, promise, reason, _data| invoke_uncaught(promise, reason) }
 
       @raw = create(bare, args)
       @undefined = Value.new(self, Native::UNDEFINED)
@@ -75,6 +77,7 @@ module Ant
       @raw = nil
       @released.close
       @loader = nil
+      @uncaught = nil
       @global = nil
       @arguments = nil
       check_pending
@@ -204,6 +207,22 @@ module Ant
         Native::SetModuleLoader.call(handle, 0, 0, 0)
       else
         Native::SetModuleLoader.call(handle, @resolve_closure.to_i, @load_closure.to_i, 0)
+      end
+    end
+
+    def uncaught_handler
+      @uncaught
+    end
+
+    def uncaught_handler=(handler)
+      handle = enter
+      raise ArgumentError, "an uncaught handler responds to call(promise, reason)" unless handler.nil? || handler.respond_to?(:call)
+
+      @uncaught = handler
+      if handler.nil?
+        Native::SetUncaughtHandler.call(handle, 0, 0)
+      else
+        Native::SetUncaughtHandler.call(handle, @uncaught_closure.to_i, 0)
       end
     end
 
@@ -514,6 +533,18 @@ module Ant
         raise Error, "Cannot load '#{name}'" if loaded.nil?
 
         convert(loaded, nil)
+      end
+    end
+
+    def invoke_uncaught(promise, reason)
+      @depth += 1
+      begin
+        @uncaught&.call(promise == Native::UNDEFINED ? nil : wrap(promise), wrap(reason))
+      rescue Exception => error
+        @pending ||= error
+      ensure
+        @depth -= 1
+        return nil
       end
     end
 

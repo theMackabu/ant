@@ -10,6 +10,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -472,6 +473,7 @@ class Isolate {
 public:
   using ResolveFn = std::function<Value(std::string_view specifier, std::string_view referrer)>;
   using LoadFn = std::function<Value(std::string_view key)>;
+  using UncaughtFn = std::function<void(std::optional<Value> promise, Value reason)>;
 
   explicit Isolate(const Options &options = {})
     : interrupt_(std::make_shared<detail::InterruptTarget>()), argv_(options.argv) {
@@ -547,6 +549,13 @@ public:
       load_ ? &Isolate::load_module : nullptr, this
     );
   }
+
+  void set_uncaught_handler(UncaughtFn handler) {
+    uncaught_ = std::move(handler);
+    Ant_Embed_SetUncaughtHandler(ctx_->js, uncaught_ ? &Isolate::report_uncaught : nullptr, this);
+  }
+
+  void clear_uncaught_handler() { set_uncaught_handler(nullptr); }
 
   Value global() { return Value(ctx_, Ant_Embed_Global(ctx_->js)); }
   Value undefined() { return Value(ctx_, Ant_Embed_Undefined()); }
@@ -662,12 +671,27 @@ private:
     return detail::guard(js, result, [&]() -> Value { return self->load_(key ? key : ""); });
   }
 
+  static void report_uncaught(ant_t *, ant_value_t promise, ant_value_t reason, void *data) noexcept {
+    auto *self = static_cast<Isolate *>(data);
+
+    try {
+      UncaughtFn handler = self->uncaught_;
+      if (!handler) return;
+
+      std::optional<Value> rejected;
+      if (Ant_Embed_TypeOf(promise) != ANT_EMBED_TYPE_UNDEFINED) rejected.emplace(Value(self->ctx_, promise));
+      handler(std::move(rejected), Value(self->ctx_, reason));
+    } catch (...) {
+    }
+  }
+
   detail::Context *ctx_ = nullptr;
   std::shared_ptr<detail::InterruptTarget> interrupt_;
   std::vector<std::string> argv_;
   std::vector<char *> argv_pointers_;
   ResolveFn resolve_;
   LoadFn load_;
+  UncaughtFn uncaught_;
 };
 
 inline Value::Value(Isolate &isolate, ant_value_t raw) noexcept : Value(isolate.ctx_, raw) {}

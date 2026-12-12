@@ -90,6 +90,14 @@ int main() {
   `set_module_loader(resolve, load)` then decides what an import can reach. `resolve` returns a string key,
   an exports object, or an undefined value (`return {};`) for "not found"; `load` returns a source string or
   an exports object.
+- An isolate never exits the process on an uncaught error: by default it is printed to stderr and the isolate
+  keeps running. `set_uncaught_handler([](std::optional<ant::Value> promise, ant::Value reason) { ... })`
+  routes it to the host instead. `promise` holds the rejected promise for an unhandled rejection and is
+  `std::nullopt` for an exception thrown from a callback such as a timer; `reason` is the rejection or thrown
+  value. The handler runs on the isolate's thread while the loop or microtasks run and may call back into the
+  isolate; an exception it throws is caught and discarded. JavaScript handlers
+  (`process.on('unhandledRejection')`, `onunhandledrejection`) take precedence when present.
+  `clear_uncaught_handler()` removes it.
 
 ## Stopping a script
 

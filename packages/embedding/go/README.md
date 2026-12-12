@@ -209,6 +209,28 @@ decides what every import resolves to:
 
 Each static or dynamic import calls `Resolve` once, and `Load` once per key.
 
+### Uncaught errors
+
+An error nothing in JavaScript handles does not end the process. With no
+handler it is printed to stderr and the isolate carries on.
+`SetUncaughtHandler` installs an `ant.UncaughtHandler` that receives each one
+instead, and `SetUncaughtHandler(nil)` removes it:
+
+```go
+js.SetUncaughtHandler(func(js *ant.Isolate, promise, reason ant.Value) {
+	log.Printf("uncaught: %v", reason)
+})
+```
+
+- For an unhandled promise rejection `promise` is the rejected promise and
+  `reason` its rejection value. For an exception thrown from a callback such
+  as a timer, `promise` is the zero `Value` and `reason` is what was thrown.
+- The handler runs on the isolate's goroutine, inside `RunLoop`,
+  `RunMicrotasks`, `Poll` or `Wait`, and may call back into the isolate.
+- `process.on('unhandledRejection')` and `onunhandledrejection` handlers in
+  JavaScript take precedence over it.
+- A panic in the handler is recovered and printed to stderr.
+
 ### Stopping a script
 
 An isolate created with `ant.Interruptible()` can have its running JavaScript

@@ -60,6 +60,19 @@ internal static unsafe class Host
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    internal static void Uncaught(nint js, ulong promise, ulong reason, nint data)
+    {
+        try
+        {
+            Isolate isolate = (Isolate)GCHandle.FromIntPtr(data).Target!;
+            isolate.ReportUncaught(promise, reason);
+        }
+        catch
+        {
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static void Free(nint data)
     {
         try

@@ -6,6 +6,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -677,6 +678,51 @@ void test_bare_loader() {
   CHECK(isolate.eval("1 + 1").as_number() == 2);
 }
 
+void test_uncaught() {
+  ant::Isolate isolate;
+
+  int calls = 0;
+  bool promised = false;
+  std::string message;
+
+  isolate.set_uncaught_handler([&](std::optional<ant::Value> promise, ant::Value reason) {
+    calls++;
+    promised = promise && promise->is_promise();
+    message = reason["message"].string_view();
+    CHECK(isolate.eval("20 + 1").as_number() == 21);
+  });
+
+  isolate.eval("Promise.reject(new Error('oopsie')); 0");
+  isolate.run_loop();
+  CHECK(calls == 1);
+  CHECK(promised);
+  CHECK(message == "oopsie");
+
+  isolate.eval("Promise.reject(new Error('caught')).catch(() => {}); 0");
+  isolate.run_loop();
+  CHECK(calls == 1);
+
+  isolate.eval("setTimeout(() => { throw new Error('later') }, 0); 0");
+  isolate.run_loop();
+  CHECK(calls == 2);
+  CHECK(!promised);
+  CHECK(message == "later");
+
+  isolate.set_uncaught_handler([&](std::optional<ant::Value>, ant::Value) -> void {
+    calls++;
+    throw std::runtime_error("handler failed");
+  });
+  isolate.eval("Promise.reject(new Error('throws')); 0");
+  isolate.run_loop();
+  CHECK(calls == 3);
+
+  isolate.clear_uncaught_handler();
+  isolate.eval("Promise.reject(new Error('expected on stderr')); 0");
+  isolate.run_loop();
+  CHECK(calls == 3);
+  CHECK(isolate.eval("4 + 4").as_number() == 8);
+}
+
 struct Resource {
   Resource(int *destroyed, std::string name) : destroyed_(destroyed), name_(std::move(name)) {}
   ~Resource() { ++*destroyed_; }
@@ -954,6 +1000,7 @@ int main() {
     {"async", test_async},
     {"modules", test_modules},
     {"bare loader", test_bare_loader},
+    {"uncaught", test_uncaught},
     {"externals", test_externals},
     {"outliving values", test_outliving_values},
     {"options", test_options},

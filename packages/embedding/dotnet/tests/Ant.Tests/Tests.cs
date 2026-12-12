@@ -641,6 +641,40 @@ internal static class Tests
         Check.Throws<JsException>(() => js.EvalModule("sandbox/missing.mjs", "import 'node:fs';"));
     }
 
+    public static void UncaughtHandler()
+    {
+        using Isolate js = new();
+        List<Value?> promises = [];
+        List<string?> messages = [];
+
+        js.SetUncaughtHandler((promise, reason) =>
+        {
+            promises.Add(promise);
+            messages.Add(reason["message"].AsString());
+            Check.Equal(21.0, reason.Isolate.Eval("20 + 1").AsNumber());
+        });
+
+        js.Eval("Promise.reject(new Error('oopsie')); 0");
+        js.RunLoop();
+        Check.Sequence(["oopsie"], messages);
+        Check.True(promises[0] is { IsPromise: true });
+
+        js.Eval("Promise.reject(new Error('caught')).catch(() => {}); 0");
+        js.RunLoop();
+        Check.Equal(1, messages.Count);
+
+        js.Eval("setTimeout(() => { throw new Error('later') }, 0); 0");
+        js.RunLoop();
+        Check.Sequence(["oopsie", "later"], messages);
+        Check.True(promises[1] is null);
+
+        js.SetUncaughtHandler(null);
+        js.Eval("Promise.reject(new Error('expected on stderr')); 0");
+        js.RunLoop();
+        Check.Equal(2, messages.Count);
+        Check.Equal(8.0, js.Eval("4 + 4").AsNumber());
+    }
+
     private sealed class Tracked(string label)
     {
         public string Label { get; } = label;

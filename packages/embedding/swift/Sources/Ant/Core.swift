@@ -53,6 +53,7 @@ final class Watchdog: Sendable {
 final class Core {
   private(set) var raw: OpaquePointer?
   var loader: (any ModuleLoader)?
+  var uncaught: ((Value?, Value) -> Void)?
   let interruptible: Bool
   let interrupts = InterruptHandle()
 
@@ -159,9 +160,12 @@ final class Core {
 
     self.raw = nil
     let loader = self.loader
+    let uncaught = self.uncaught
     self.loader = nil
+    self.uncaught = nil
     view = nil
     withExtendedLifetime(loader) {}
+    withExtendedLifetime(uncaught) {}
   }
 
   var isolate: Isolate {

@@ -117,6 +117,27 @@ js.setModuleLoader(Loader, &loader);
 `load` returns a source string or an exports object. A bare isolate has no
 `node:` or host modules, so the loader is the only way to import anything.
 
+### Uncaught errors
+
+```zig
+const Reporter = struct {
+    pub fn uncaught(self: *Reporter, js: *ant.Isolate, promise: ?ant.Value, reason: ant.Value) void { ... }
+};
+
+js.setUncaughtHandler(Reporter, &reporter);
+js.clearUncaughtHandler();
+```
+
+An isolate never exits the process on an uncaught error. By default the error
+is printed to stderr and the isolate keeps running; with a handler set,
+`uncaught` is called instead, on the isolate's thread while the loop or
+microtasks run, and may call back into the isolate. `promise` is the rejected
+promise for an unhandled rejection and `null` for an exception thrown from a
+callback such as a timer; `reason` is the rejection or thrown value. JavaScript
+handlers (`process.on('unhandledRejection')`, `onunhandledrejection`) take
+precedence when present. The handler pointer must stay valid until it is
+replaced, cleared, or the isolate is destroyed.
+
 ### Stopping a script
 
 An isolate created with `.interruptible = true` can be stopped from another

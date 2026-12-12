@@ -843,6 +843,57 @@ func TestBareIsolateWithLoader(t *testing.T) {
 	}, Bare())
 }
 
+func TestUncaughtHandler(t *testing.T) {
+	run(t, func(js *Isolate) {
+		var calls, promises int
+		var messages []string
+		js.SetUncaughtHandler(func(js *Isolate, promise, reason Value) {
+			calls++
+			if !promise.IsZero() && promise.IsPromise() {
+				promises++
+			}
+			message, err := reason.Get("message")
+			if err != nil {
+				t.Errorf("reason has no message: %v", err)
+			}
+			messages = append(messages, message.String())
+			if sum, err := js.Eval("20 + 1"); err != nil || sum.String() != "21" {
+				t.Errorf("eval inside the handler: %v, %v", sum, err)
+			}
+		})
+
+		eval(t, js, "Promise.reject(new Error('oopsie')); 0")
+		js.RunLoop()
+		if calls != 1 || promises != 1 || messages[0] != "oopsie" {
+			t.Fatalf("unhandled rejection: %d calls, %d promises, %q", calls, promises, messages)
+		}
+
+		eval(t, js, "Promise.reject(new Error('caught')).catch(() => {}); 0")
+		js.RunLoop()
+		if calls != 1 {
+			t.Fatalf("a caught rejection reached the handler: %q", messages)
+		}
+
+		eval(t, js, "setTimeout(() => { throw new Error('later') }, 0); 0")
+		js.RunLoop()
+		if calls != 2 || promises != 1 || messages[1] != "later" {
+			t.Fatalf("uncaught exception: %d calls, %d promises, %q", calls, promises, messages)
+		}
+
+		js.SetUncaughtHandler(func(*Isolate, Value, Value) { panic("handler exploded") })
+		eval(t, js, "Promise.reject(new Error('panics')); 0")
+		js.RunLoop()
+
+		js.SetUncaughtHandler(nil)
+		eval(t, js, "Promise.reject(new Error('expected on stderr')); 0")
+		js.RunLoop()
+		if calls != 2 {
+			t.Fatalf("a cleared handler was called: %q", messages)
+		}
+		wantNumber(t, eval(t, js, "4 + 4"), 8)
+	})
+}
+
 type tracked struct{ label string }
 
 func TestExternals(t *testing.T) {

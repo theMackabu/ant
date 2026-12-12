@@ -7,6 +7,7 @@ import "C"
 
 import (
 	"fmt"
+	"os"
 	"runtime"
 	"runtime/cgo"
 	"unsafe"
@@ -104,4 +105,30 @@ func antGoFinalize(data C.uintptr_t) {
 	handle := cgo.Handle(data)
 	handle.Value().(*binding).js.bindings--
 	handle.Delete()
+}
+
+type UncaughtHandler func(js *Isolate, promise, reason Value)
+
+type uncaughtBinding struct {
+	js      *Isolate
+	handler UncaughtHandler
+}
+
+//export antGoUncaught
+func antGoUncaught(data C.uintptr_t, promise, reason C.ant_value_t) {
+	bound := cgo.Handle(data).Value().(*uncaughtBinding)
+	js := bound.js
+	js.depth++
+	defer func() {
+		js.depth--
+		if cause := recover(); cause != nil {
+			fmt.Fprintf(os.Stderr, "ant: uncaught handler panicked: %v\n", cause)
+		}
+	}()
+
+	var rejected Value
+	if C.Ant_Embed_TypeOf(promise) != C.ANT_EMBED_TYPE_UNDEFINED {
+		rejected = js.wrap(promise)
+	}
+	bound.handler(js, rejected, js.wrap(reason))
 }

@@ -562,6 +562,39 @@ public final class EmbedTest {
     }
   }
 
+  private static void uncaughtHandler() {
+    try (Isolate js = Isolate.create()) {
+      List<Value> promises = new ArrayList<>();
+      List<String> messages = new ArrayList<>();
+
+      js.setUncaughtHandler((isolate, promise, reason) -> {
+        promises.add(promise);
+        messages.add(reason.get("message").asString());
+        Check.number(21, isolate.eval("20 + 1").asNumber());
+      });
+
+      js.eval("Promise.reject(new Error('oopsie')); 0");
+      js.runLoop();
+      Check.equal(List.of("oopsie"), messages);
+      Check.that(promises.get(0) != null && promises.get(0).isPromise(), "an unhandled rejection passes its promise");
+
+      js.eval("Promise.reject(new Error('caught')).catch(() => {}); 0");
+      js.runLoop();
+      Check.equal(1, messages.size());
+
+      js.eval("setTimeout(() => { throw new Error('later') }, 0); 0");
+      js.runLoop();
+      Check.equal(List.of("oopsie", "later"), messages);
+      Check.equal(null, promises.get(1));
+
+      js.setUncaughtHandler(null);
+      js.eval("Promise.reject(new Error('expected on stderr')); 0");
+      js.runLoop();
+      Check.equal(2, messages.size());
+      Check.number(8, js.eval("4 + 4").asNumber());
+    }
+  }
+
   private record Tracked(String label) {}
 
   private static void externals() {
@@ -991,6 +1024,7 @@ public final class EmbedTest {
     TESTS.put("promises and event loop", EmbedTest::promisesAndEventLoop);
     TESTS.put("modules", EmbedTest::modules);
     TESTS.put("bare isolate with loader", EmbedTest::bareIsolateWithLoader);
+    TESTS.put("uncaught handler", EmbedTest::uncaughtHandler);
     TESTS.put("externals", EmbedTest::externals);
     TESTS.put("values do not cross isolates", EmbedTest::valuesDoNotCrossIsolates);
     TESTS.put("thread rules", EmbedTest::threadRules);

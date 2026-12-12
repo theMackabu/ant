@@ -127,6 +127,15 @@ do {
   and no loader. Install a `ModuleLoader` to decide what every import resolves
   to: `resolve` returns a string key, an exports object, or `nil` for "not
   found", and `load` returns module source or an exports object for a key.
+- **Uncaught errors.** An error nothing in JavaScript handles does not end the
+  process: it is printed to stderr and the isolate carries on.
+  `setUncaughtHandler { promise, reason in ... }` receives each one instead,
+  on the isolate's thread while the loop or microtasks run. `promise` is the
+  rejected promise for an unhandled rejection and `nil` for an exception
+  thrown from a callback such as a timer; `reason` is the rejection value or
+  the thrown value. JavaScript `unhandledRejection` handlers take precedence.
+  The closure may call back into the isolate, and `setUncaughtHandler(nil)`
+  removes it.
 
 ## Stopping a script
 

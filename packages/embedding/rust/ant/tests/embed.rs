@@ -459,6 +459,49 @@ fn bare_isolate_with_loader() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn uncaught_handler() -> Result<()> {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+
+    {
+        let js = Isolate::new()?;
+        let log = seen.clone();
+        js.set_uncaught_handler(move |js, promise, reason| {
+            let message = reason.get("message").ok().and_then(|message| message.as_string());
+            assert_eq!(js.eval("20 + 1").unwrap().as_number(), Some(21.0));
+            log.borrow_mut().push((promise.is_some_and(|promise| promise.is_promise()), message));
+        });
+
+        js.eval("Promise.reject(new Error('oopsie')); 0")?;
+        js.run_loop();
+        assert_eq!(*seen.borrow(), [(true, Some(String::from("oopsie")))]);
+
+        js.eval("Promise.reject(new Error('caught')).catch(() => {}); 0")?;
+        js.run_loop();
+        assert_eq!(seen.borrow().len(), 1);
+
+        js.eval("setTimeout(() => { throw new Error('later') }, 0); 0")?;
+        js.run_loop();
+        assert_eq!(seen.borrow().len(), 2);
+        assert_eq!(seen.borrow()[1], (false, Some(String::from("later"))));
+
+        js.clear_uncaught_handler();
+        assert_eq!(Rc::strong_count(&seen), 1);
+
+        js.eval("Promise.reject(new Error('expected on stderr')); 0")?;
+        js.run_loop();
+        assert_eq!(seen.borrow().len(), 2);
+        assert_eq!(js.eval("4 + 4")?.as_number(), Some(8.0));
+
+        js.set_uncaught_handler(|_, _, _| panic!("handler panicked"));
+        js.eval("Promise.reject(new Error('panics')); 0")?;
+        js.run_loop();
+        assert_eq!(js.eval("1 + 1")?.as_number(), Some(2.0));
+    }
+
+    Ok(())
+}
+
 struct Tracked {
     label: &'static str,
     dropped: Rc<Cell<u32>>,

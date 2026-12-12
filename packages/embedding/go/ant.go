@@ -103,6 +103,7 @@ type Isolate struct {
 	queue         *releaseQueue
 	stop          *interrupter
 	loader        cgo.Handle
+	uncaught      cgo.Handle
 	argv          **C.char
 	argc          int
 	depth         int
@@ -212,6 +213,10 @@ func (js *Isolate) Close() {
 	if js.loader != 0 {
 		js.loader.Delete()
 		js.loader = 0
+	}
+	if js.uncaught != 0 {
+		js.uncaught.Delete()
+		js.uncaught = 0
 	}
 	js.freeArgs()
 	runtime.UnlockOSThread()
@@ -405,6 +410,21 @@ func (js *Isolate) SetModuleLoader(loader ModuleLoader) {
 		js.loader = cgo.NewHandle(&loaderBinding{js: js, loader: loader})
 	}
 	C.ant_go_set_module_loader(js.ptr, C.uintptr_t(js.loader))
+
+	if previous != 0 {
+		previous.Delete()
+	}
+}
+
+func (js *Isolate) SetUncaughtHandler(handler UncaughtHandler) {
+	js.enter()
+	previous := js.uncaught
+	js.uncaught = 0
+
+	if handler != nil {
+		js.uncaught = cgo.NewHandle(&uncaughtBinding{js: js, handler: handler})
+	}
+	C.ant_go_set_uncaught_handler(js.ptr, C.uintptr_t(js.uncaught))
 
 	if previous != 0 {
 		previous.Delete()

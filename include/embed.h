@@ -56,10 +56,11 @@ typedef struct ant_embed_call {
   void *data;
 } ant_embed_call_t;
 
+typedef void (*ant_embed_finalize_fn)(void *data);
 typedef bool (*ant_embed_function_fn)(ant_t *js, const ant_embed_call_t *call, ant_value_t *result);
 typedef bool (*ant_embed_resolve_fn)(ant_t *js, const char *specifier, const char *referrer, void *data, ant_value_t *result);
 typedef bool (*ant_embed_load_fn)(ant_t *js, const char *key, void *data, ant_value_t *result);
-typedef void (*ant_embed_finalize_fn)(void *data);
+typedef void (*ant_embed_uncaught_fn)(ant_t *js, ant_value_t promise, ant_value_t reason, void *data);
 
 const char *Ant_Embed_Version(void);
 
@@ -73,6 +74,7 @@ void Ant_Embed_CollectGarbage(ant_t *js);
 void Ant_Embed_Interrupt(ant_t *js);
 void Ant_Embed_ClearInterrupt(ant_t *js);
 bool Ant_Embed_IsInterrupt(ant_value_t value);
+void Ant_Embed_SetUncaughtHandler(ant_t *js, ant_embed_uncaught_fn handler, void *data);
 
 ant_value_t Ant_Embed_Undefined(void);
 ant_value_t Ant_Embed_Null(void);

@@ -695,6 +695,62 @@ static void TestInterrupt(void) {
   Ant_Embed_Destroy(js);
 }
 
+typedef struct {
+  int calls;
+  bool promise;
+  char message[32];
+} uncaught_log_t;
+
+static void RecordUncaught(ant_t *js, ant_value_t promise, ant_value_t reason, void *data) {
+  uncaught_log_t *log = data;
+  size_t len = 0;
+  const char *message = Ant_Embed_StringData(js, Get(js, reason, "message"), &len);
+
+  log->calls++;
+  log->promise = Ant_Embed_IsPromise(promise);
+  snprintf(log->message, sizeof(log->message), "%.*s", (int)len, message ? message : "");
+  assert(Ant_Embed_AsNumber(Eval(js, "20 + 1")) == 21);
+}
+
+static void TestUncaughtIn(ant_t *js, bool timers) {
+  uncaught_log_t log = {0};
+  Ant_Embed_SetUncaughtHandler(js, RecordUncaught, &log);
+
+  Eval(js, "Promise.reject(new Error('oopsie')); 0");
+  Ant_Embed_RunLoop(js);
+  assert(log.calls == 1 && log.promise && strcmp(log.message, "oopsie") == 0);
+
+  Eval(js, "Promise.reject(new Error('caught')).catch(() => {}); 0");
+  Ant_Embed_RunLoop(js);
+  assert(log.calls == 1);
+
+  if (timers) {
+    Eval(js, "setTimeout(() => { throw new Error('later') }, 0); 0");
+    Ant_Embed_RunLoop(js);
+    assert(log.calls == 2 && !log.promise && strcmp(log.message, "later") == 0);
+  }
+
+  Ant_Embed_SetUncaughtHandler(js, NULL, NULL);
+  Eval(js, "Promise.reject(new Error('expected on stderr')); 0");
+  Ant_Embed_RunLoop(js);
+
+  assert(log.calls == (timers ? 2 : 1));
+  assert(Ant_Embed_AsNumber(Eval(js, "4 + 4")) == 8);
+}
+
+static void TestUncaught(void) {
+  ant_embed_options_t bare = { .flags = ANT_EMBED_BARE };
+  ant_t *js = Ant_Embed_Create(&bare);
+  assert(js);
+  TestUncaughtIn(js, false);
+  Ant_Embed_Destroy(js);
+
+  js = Ant_Embed_Create(NULL);
+  assert(js);
+  TestUncaughtIn(js, true);
+  Ant_Embed_Destroy(js);
+}
+
 static ant_t *created_on_signal_stack = (ant_t *)1;
 
 static void CreateOnSignalStack(int signal_number) {
@@ -747,6 +803,7 @@ int main(void) {
 
 #ifndef _WIN32
   TestInterrupt();
+  TestUncaught();
   TestForeignStack();
 #endif
 

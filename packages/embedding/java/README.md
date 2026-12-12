@@ -151,17 +151,25 @@ try (Isolate js = Isolate.create(new Isolate.Options().interruptible())) {
 - **Sandboxing.** `Isolate.bare()` creates an isolate with no module loader and no host globals. Install a
   `ModuleLoader` to decide what every import resolves to: `resolve` returns a string key, an exports object, or
   `null` for not found; `load` returns module source or an exports object.
+- **Uncaught errors.** An error nothing in JavaScript handles does not end the process: it is printed to stderr
+  and the isolate carries on. `setUncaughtHandler((isolate, promise, reason) -> ...)` receives each one
+  instead, on the isolate's thread while the loop or microtasks run. `promise` is the rejected promise for an
+  unhandled rejection and `null` for an exception thrown from a callback such as a timer; `reason` is the
+  rejection value or the thrown value. JavaScript `unhandledRejection` handlers take precedence. The handler may
+  call back into the isolate; what it throws goes to the thread's `UncaughtExceptionHandler` and never into
+  native code. `setUncaughtHandler(null)` removes it.
 
 ## API
 
 | Type           | Members |
 | -------------- | ------- |
-| `Isolate`      | `create(args...)`, `create(Options)`, `bare()`, `version()`, `close()`, `eval(source)`, `eval(source, timeout)`, `evalModule(name, source)`, `importModule`, `registerModule`, `setModuleLoader`, `global`, `undefined`, `nullValue`, `bool`, `number`, `string`, `object`, `array`, `promise`, `error(kind, message)`, `value(Object)`, `function(name, arity, fn)`, `external(Object)`, `await`, `runLoop`, `poll`, `runMicrotasks`, `collectGarbage`, `interrupt`, `clearInterrupt`, `thread`, `isBare`, `isInterruptible`, `isClosed`, `handleCount`, `bindingCount` |
+| `Isolate`      | `create(args...)`, `create(Options)`, `bare()`, `version()`, `close()`, `eval(source)`, `eval(source, timeout)`, `evalModule(name, source)`, `importModule`, `registerModule`, `setModuleLoader`, `setUncaughtHandler`, `global`, `undefined`, `nullValue`, `bool`, `number`, `string`, `object`, `array`, `promise`, `error(kind, message)`, `value(Object)`, `function(name, arity, fn)`, `external(Object)`, `await`, `runLoop`, `poll`, `runMicrotasks`, `collectGarbage`, `interrupt`, `clearInterrupt`, `thread`, `isBare`, `isInterruptible`, `isClosed`, `handleCount`, `bindingCount` |
 | `Isolate.Options` | `bare()`, `interruptible()`, `args(...)` |
 | `Value`        | `type`, `isUndefined` ... `isFunction`, `isArray`, `isPromise`, `isError`, `truthy`, `asBoolean`, `asNumber`, `asString`, `toNumber`, `coerceString`, `inspect`, `strictEquals`, `get`/`set`/`has`/`delete` by `String` or `Value` key, `get`/`set` by index, `keys`, `length`, `push`, `toList`, `call(thisValue, args...)`, `callMethod(name, args...)`, `construct(args...)`, `resolve`, `reject`, `promiseState`, `promiseResult`, `external()`, `external(Class)`, `close`, `isClosed`, `isolate` |
 | `CallInfo`     | `isolate`, `thisValue`, `newTarget`, `isConstruct`, `length`, `arg(index)`, `args` |
 | `HostFunction` | `Value call(CallInfo info) throws Exception` |
 | `ModuleLoader` | `resolve(isolate, specifier, referrer)`, `load(isolate, key)` |
+| `UncaughtHandler` | `void handle(isolate, promise, reason) throws Exception` |
 | `JsException`  | `value`, `isThrown`, `isInterrupt`, `kind`, `of(Value)`, `typeError`, `rangeError`, `referenceError`, `syntaxError` |
 | enums          | `JsType`, `ErrorKind`, `PromiseState` |
 

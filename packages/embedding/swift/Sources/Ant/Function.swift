@@ -91,3 +91,15 @@ func functionTrampoline(
     core.check(try box.body(info))
   }
 }
+
+func uncaughtTrampoline(
+  _ js: OpaquePointer?, _ promise: ant_value_t, _ reason: ant_value_t, _ data: UnsafeMutableRawPointer?
+) {
+  guard let js, let data else { return }
+
+  let core = Unmanaged<Core>.fromOpaque(data).takeUnretainedValue()
+  guard let handler = core.uncaught else { return }
+
+  let rejected = Ant_Embed_TypeOf(promise) == ANT_EMBED_TYPE_UNDEFINED ? nil : Value(core: core, js: js, raw: promise)
+  handler(rejected, Value(core: core, js: js, raw: reason))
+}

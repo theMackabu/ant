@@ -55,6 +55,11 @@ C++, Go, Swift) next to the C one when its toolchain is installed.
   running script unwinds past every `try`, the outermost call fails with an
   interrupt error, and the isolate stays usable. This is the one call that is
   safe off the isolate's thread.
+- An uncaught error never exits the host process. A host can register one
+  handler per isolate that receives the rejected promise and its reason, or
+  no promise and the thrown value for an error outside a promise. Handlers
+  registered in JavaScript run first; with neither, the error is printed to
+  standard error and the isolate carries on.
 - A bare isolate has no module loader of its own; the host decides what every
   import resolves to.
 

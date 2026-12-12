@@ -52,6 +52,10 @@ public final class Isolate implements AutoCloseable {
       ValueLayout.JAVA_BOOLEAN, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS
     )
   );
+  private static final MemorySegment UNCAUGHT_STUB = stub(
+    "onUncaught",
+    FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.ADDRESS)
+  );
   private static final MemorySegment FINALIZE_STUB = stub("onFinalize", FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
 
   final Thread owner;
@@ -74,6 +78,7 @@ public final class Isolate implements AutoCloseable {
   private volatile MemorySegment target;
   private MemorySegment js;
   private ModuleLoader loader;
+  private UncaughtHandler uncaughtHandler;
   private int nextBinding = 1;
   private int handles;
   private int depth;
@@ -272,6 +277,15 @@ public final class Isolate implements AutoCloseable {
     }
   }
 
+  private static void onUncaught(MemorySegment js, long promise, long reason, MemorySegment data) {
+    try {
+      Isolate isolate = ISOLATES.get((int) data.address());
+      if (isolate != null) isolate.uncaught(promise, reason);
+    } catch (Throwable error) {
+      return;
+    }
+  }
+
   private static void onFinalize(MemorySegment data) {
     try {
       long encoded = data.address();
@@ -338,6 +352,19 @@ public final class Isolate implements AutoCloseable {
       return true;
     } catch (Throwable error) {
       return fail(error, result);
+    } finally {
+      depth--;
+    }
+  }
+
+  private void uncaught(long promise, long reason) {
+    depth++;
+
+    try {
+      UncaughtHandler current = uncaughtHandler;
+      if (current != null) current.handle(this, promise == UNDEFINED ? null : wrap(promise), wrap(reason));
+    } catch (Throwable error) {
+      owner.getUncaughtExceptionHandler().uncaughtException(owner, error);
     } finally {
       depth--;
     }
@@ -734,6 +761,17 @@ public final class Isolate implements AutoCloseable {
     }
   }
 
+  public void setUncaughtHandler(UncaughtHandler handler) {
+    MemorySegment raw = enter();
+    this.uncaughtHandler = handler;
+
+    if (handler == null) {
+      Native.setUncaughtHandler(raw, MemorySegment.NULL, MemorySegment.NULL);
+    } else {
+      Native.setUncaughtHandler(raw, UNCAUGHT_STUB, MemorySegment.ofAddress(id));
+    }
+  }
+
   public Value await(Object item) {
     MemorySegment raw = enter();
     Value value = value(item);
@@ -791,6 +829,7 @@ public final class Isolate implements AutoCloseable {
 
     js = null;
     loader = null;
+    uncaughtHandler = null;
     handles = 0;
     ISOLATES.remove(id);
     released.clear();

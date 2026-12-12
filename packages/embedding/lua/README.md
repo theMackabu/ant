@@ -81,6 +81,7 @@ collection, the event loop, and a sandboxed isolate with a host module loader.
 
 `js:eval(source)`, `js:eval_module(name, source)`, `js:import(specifier)`,
 `js:register_module(specifier, source)`, `js:set_module_loader(loader)`,
+`js:set_uncaught_handler(fn)`,
 `js:global()`, `js:value(x)`, `js:string(s)`, `js:number(n)`, `js:boolean(b)`,
 `js:null()`, `js:undefined()`, `js:object(t)`, `js:array(t)`, `js:promise()`,
 `js:error(message, kind)`, `js:func([name, [arity,]] fn)`, `js:external(x)`,
@@ -230,6 +231,21 @@ js:set_module_loader({
 `resolve` returns a string key, an exports object, or `nil` for "not found".
 `load` returns a source string or an exports object. A bare isolate has no
 `node:` or host modules, so the loader decides what every import resolves to.
+
+### Uncaught errors
+
+```lua
+js:set_uncaught_handler(function(promise, reason)
+  io.stderr:write("uncaught: ", reason:get("message"):string(), "\n")
+end)
+```
+
+An uncaught error does not exit the process. The handler is called while the
+event loop runs for each unhandled promise rejection, and with a `nil` promise
+for an exception thrown from a callback such as a timer. JavaScript handlers
+such as `process.on('unhandledRejection')` come first. Without a handler the
+error is printed to stderr and the isolate carries on; `nil` clears the
+handler. A Lua error raised by the handler is discarded.
 
 ### Externals
 

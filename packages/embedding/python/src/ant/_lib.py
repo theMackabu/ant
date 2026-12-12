@@ -53,6 +53,7 @@ FunctionFn = CFUNCTYPE(c_bool, c_void_p, POINTER(CallInfo), POINTER(c_uint64))
 ResolveFn = CFUNCTYPE(c_bool, c_void_p, c_char_p, c_char_p, c_void_p, POINTER(c_uint64))
 LoadFn = CFUNCTYPE(c_bool, c_void_p, c_char_p, c_void_p, POINTER(c_uint64))
 FinalizeFn = CFUNCTYPE(None, c_void_p)
+UncaughtFn = CFUNCTYPE(None, c_void_p, c_uint64, c_uint64, c_void_p)
 
 _js = c_void_p
 _value = c_uint64
@@ -111,6 +112,7 @@ _PROTOTYPES: Dict[str, Tuple[Any, Sequence[Any]]] = {
     "Ant_Embed_Call": (c_bool, (_js, _value, _value, POINTER(c_uint64), c_size_t, _out)),
     "Ant_Embed_RegisterModule": (c_bool, (_js, *_text, *_text)),
     "Ant_Embed_SetModuleLoader": (None, (_js, ResolveFn, LoadFn, c_void_p)),
+    "Ant_Embed_SetUncaughtHandler": (None, (_js, UncaughtFn, c_void_p)),
     "Ant_Embed_ResolvePromise": (None, (_js, _value, _value)),
     "Ant_Embed_RejectPromise": (None, (_js, _value, _value)),
     "Ant_Embed_PromiseState": (c_int, (_js, _value, _out)),

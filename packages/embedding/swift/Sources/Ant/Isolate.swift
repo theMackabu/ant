@@ -210,6 +210,18 @@ public final class Isolate {
     withExtendedLifetime(previous) {}
   }
 
+  public func setUncaughtHandler(_ handler: ((_ promise: Value?, _ reason: Value) -> Void)?) {
+    let js = core.enter()
+    let previous = core.uncaught
+    core.uncaught = handler
+    if handler != nil {
+      Ant_Embed_SetUncaughtHandler(js, uncaughtTrampoline, Unmanaged.passUnretained(core).toOpaque())
+    } else {
+      Ant_Embed_SetUncaughtHandler(js, nil, nil)
+    }
+    withExtendedLifetime(previous) {}
+  }
+
   public func wait(_ value: Value) throws -> Value {
     let js = core.enter()
     var out: ant_value_t = 0

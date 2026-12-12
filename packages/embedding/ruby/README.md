@@ -184,6 +184,15 @@ queue.
 lock while JavaScript runs, so other Ruby threads keep going; host functions
 take it back for the duration of the callback.
 
+An uncaught error does not exit the process. `js.uncaught_handler = handler`
+installs anything that responds to `call(promise, reason)`: it is called while
+the event loop runs for each unhandled promise rejection, and with a `nil`
+promise for an exception thrown from a callback such as a timer. JavaScript
+handlers such as `process.on('unhandledRejection')` come first. Without a
+handler the error is printed to stderr and the isolate carries on; assigning
+`nil` clears the handler. An exception raised by the handler is raised again
+when the outermost call into the isolate returns.
+
 ## Stopping a script
 
 An isolate created with `interruptible: true` can have its running JavaScript

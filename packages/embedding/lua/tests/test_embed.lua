@@ -725,6 +725,59 @@ test("bare isolate with a module loader", function()
   sealed:close()
 end)
 
+local function check_uncaught(js, timers)
+  local calls, promise, reason = 0, nil, nil
+  raises(function() js:set_uncaught_handler({}) end, "must be a function")
+  js:set_uncaught_handler(function(rejected, value)
+    calls = calls + 1
+    promise, reason = rejected, value
+  end)
+
+  js:eval("Promise.reject(new Error('oopsie')); 0")
+  js:run_loop()
+  eq(calls, 1)
+  check(promise ~= nil and promise:is_promise(), "a rejection carries its promise")
+  check(reason:is_error())
+  eq(reason:get("message"):string(), "oopsie")
+
+  js:eval("Promise.reject(new Error('caught')).catch(() => {}); 0")
+  js:run_loop()
+  eq(calls, 1, "a handled rejection is not reported")
+
+  if timers then
+    js:eval("setTimeout(() => { throw new Error('later') }, 0); 0")
+    js:run_loop()
+    eq(calls, 2)
+    eq(promise, nil, "an exception carries no promise")
+    eq(reason:get("message"):string(), "later")
+  end
+
+  local answer
+  js:set_uncaught_handler(function()
+    answer = js:eval("6 * 7"):number()
+    error("stays in the handler")
+  end)
+  js:eval("Promise.reject(new Error('reentrant')); 0")
+  js:run_loop()
+  eq(answer, 42)
+
+  local before = calls
+  js:set_uncaught_handler(nil)
+  js:eval("Promise.reject(new Error('expected on stderr')); 0")
+  js:run_loop()
+  eq(calls, before)
+  eq(js:eval("4 + 4"):number(), 8)
+end
+
+test("uncaught errors reach the handler", function()
+  local js = ant.bare()
+  local ok, problem = xpcall(function() check_uncaught(js, false) end, debug.traceback)
+  js:close()
+  if not ok then error(problem, 0) end
+
+  with_isolate(function(full) check_uncaught(full, true) end)()
+end)
+
 test("externals", function()
   local weak = setmetatable({}, { __mode = "k" })
   local js = ant.new()

@@ -198,6 +198,10 @@ internal static unsafe partial class Native
         nint data);
 
     [LibraryImport(Library), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void Ant_Embed_SetUncaughtHandler(
+        nint js, delegate* unmanaged[Cdecl]<nint, ulong, ulong, nint, void> handler, nint data);
+
+    [LibraryImport(Library), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void Ant_Embed_ResolvePromise(nint js, ulong promise, ulong value);
 
     [LibraryImport(Library), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

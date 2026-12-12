@@ -1,6 +1,7 @@
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_void, CStr, CString};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::rc::Rc;
 
@@ -18,9 +19,12 @@ pub struct Options {
     pub args: Vec<String>,
 }
 
+type UncaughtHandler = dyn for<'a> Fn(&'a Isolate, Option<Value<'a>>, Value<'a>);
+
 pub(crate) struct State {
     pub(crate) raw: Cell<*mut sys::ant_t>,
     pub(crate) loader: RefCell<Option<Box<dyn ModuleLoader>>>,
+    uncaught: RefCell<Option<Rc<UncaughtHandler>>>,
     interrupt: InterruptHandle,
     args: Vec<CString>,
     argv: RefCell<Vec<*mut c_char>>,
@@ -35,6 +39,25 @@ pub(crate) static EXTERNAL_TAG: u8 = 0;
 
 unsafe extern "C" fn finalize_external(data: *mut c_void) {
     drop(Box::from_raw(data as *mut Box<dyn Any>));
+}
+
+unsafe extern "C" fn uncaught(
+    _js: *mut sys::ant_t,
+    promise: sys::ant_value_t,
+    reason: sys::ant_value_t,
+    data: *mut c_void,
+) {
+    let state = data as *const State;
+    Rc::increment_strong_count(state);
+    let js = Isolate::view(Rc::from_raw(state));
+
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let Some(handler) = js.state.uncaught.borrow().clone() else {
+            return;
+        };
+        let promise = Value::from_raw(&js, promise);
+        handler(&js, (!promise.is_undefined()).then_some(promise), Value::from_raw(&js, reason));
+    }));
 }
 
 impl Isolate {
@@ -69,6 +92,7 @@ impl Isolate {
         let state = Rc::new(State {
             raw: Cell::new(ptr::null_mut()),
             loader: RefCell::new(None),
+            uncaught: RefCell::new(None),
             interrupt: InterruptHandle::new(),
             args,
             argv: RefCell::new(Vec::new()),
@@ -236,6 +260,22 @@ impl Isolate {
         unsafe { sys::Ant_Embed_SetModuleLoader(self.raw(), Some(module::resolve), Some(module::load), data) };
     }
 
+    pub fn set_uncaught_handler<F>(&self, handler: F)
+    where
+        F: for<'a> Fn(&'a Isolate, Option<Value<'a>>, Value<'a>) + 'static,
+    {
+        let previous = self.state.uncaught.replace(Some(Rc::new(handler)));
+        let data = Rc::as_ptr(&self.state) as *mut c_void;
+        unsafe { sys::Ant_Embed_SetUncaughtHandler(self.raw(), Some(uncaught), data) };
+        drop(previous);
+    }
+
+    pub fn clear_uncaught_handler(&self) {
+        unsafe { sys::Ant_Embed_SetUncaughtHandler(self.raw(), None, ptr::null_mut()) };
+        let previous = self.state.uncaught.take();
+        drop(previous);
+    }
+
     pub fn wait<'js>(&'js self, value: &Value<'js>) -> Result<Value<'js>> {
         let mut out = 0;
         let ok = unsafe { sys::Ant_Embed_Await(self.raw(), self.check(value), &mut out) };
@@ -281,5 +321,6 @@ impl Drop for Isolate {
         unsafe { sys::Ant_Embed_Destroy(self.raw()) };
         self.state.raw.set(ptr::null_mut());
         self.state.loader.borrow_mut().take();
+        self.state.uncaught.borrow_mut().take();
     }
 }

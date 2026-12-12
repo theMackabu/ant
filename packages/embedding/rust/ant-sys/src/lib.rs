@@ -76,6 +76,9 @@ pub type ant_embed_load_fn =
 
 pub type ant_embed_finalize_fn = unsafe extern "C" fn(data: *mut c_void);
 
+pub type ant_embed_uncaught_fn =
+    unsafe extern "C" fn(js: *mut ant_t, promise: ant_value_t, reason: ant_value_t, data: *mut c_void);
+
 extern "C" {
     pub fn Ant_Embed_Version() -> *const c_char;
 
@@ -89,6 +92,7 @@ extern "C" {
     pub fn Ant_Embed_Interrupt(js: *mut ant_t);
     pub fn Ant_Embed_ClearInterrupt(js: *mut ant_t);
     pub fn Ant_Embed_IsInterrupt(value: ant_value_t) -> bool;
+    pub fn Ant_Embed_SetUncaughtHandler(js: *mut ant_t, handler: Option<ant_embed_uncaught_fn>, data: *mut c_void);
 
     pub fn Ant_Embed_Undefined() -> ant_value_t;
     pub fn Ant_Embed_Null() -> ant_value_t;
