@@ -1,5 +1,6 @@
 #include <compat.h> // IWYU pragma: keep
 
+#include <stddefer.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -21,6 +22,8 @@
 #else
 #include <termios.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <errno.h>
 #include <sys/ioctl.h>
 #include <sys/time.h>
 #include <sys/resource.h>
@@ -1487,6 +1490,164 @@ static ant_value_t process_chdir(ant_params_t) {
   return Ant_Value_Undefined;
 }
 
+#ifndef _WIN32
+static void execve_free_list(char **list) {
+  if (!list) return;
+  for (char **p = list; *p; p++) free(*p);
+  free(list);
+}
+
+static ant_value_t execve_invalid_value(ant_t *js, const char *name, const char *expected, ant_value_t received) {
+  char inspected[160], message[384];
+  js_cstr_t text = js_inspect_cstr(js, received, inspected, sizeof(inspected));
+  snprintf(message, sizeof(message), "The argument '%s' must be %s. Received %s", name, expected, text.ptr);
+  if (text.needs_free) free((void *)text.ptr);
+  return js_mkerr_code(js, JS_ERR_TYPE, "ERR_INVALID_ARG_VALUE", message);
+}
+
+static ant_value_t execve_parse_args(ant_t *js, ant_value_t arr, char ***out) {
+  ant_offset_t len = js_arr_len(js, arr);
+  char **argv = calloc((size_t)len + 1, sizeof(char *));
+  if (!argv) return Ant_Error_CreateOutOfMemory(js);
+
+  for (ant_offset_t i = 0; i < len; i++) {
+    ant_value_t arg = js_arr_get(js, arr, i);
+    size_t arg_len = 0;
+    char *str = vtype(arg) == kTypeString ? js_getstr(js, arg, &arg_len) : NULL;
+
+    if (!str || memchr(str, '\0', arg_len)) {
+      char name[32];
+      snprintf(name, sizeof(name), "args[%llu]", (unsigned long long)i);
+      execve_free_list(argv);
+      return execve_invalid_value(js, name, "a string without null bytes", arg);
+    }
+
+    if (!(argv[i] = strndup(str, arg_len))) {
+      execve_free_list(argv);
+      return Ant_Error_CreateOutOfMemory(js);
+    }
+  }
+
+  *out = argv;
+  return Ant_Value_Undefined;
+}
+
+static ant_value_t execve_parse_env(ant_t *js, ant_value_t env_obj, char ***out) {
+  static const char *expected = "an object with string keys and values without null bytes";
+
+  ant_value_t keys = js_own_property_keys(js, env_obj, false, true);
+  if (is_err(keys)) return keys;
+  if (vtype(keys) != kTypeArray) return execve_invalid_value(js, "env", expected, env_obj);
+
+  ant_offset_t len = js_arr_len(js, keys);
+  char **envp = calloc((size_t)len + 1, sizeof(char *));
+  if (!envp) return Ant_Error_CreateOutOfMemory(js);
+
+  for (ant_offset_t i = 0; i < len; i++) {
+    size_t key_len = 0, value_len = 0;
+    ant_value_t key_val = js_arr_get(js, keys, i);
+    char *key = vtype(key_val) == kTypeString ? js_getstr(js, key_val, &key_len) : NULL;
+
+    if (!key || memchr(key, '\0', key_len)) {
+      execve_free_list(envp);
+      return execve_invalid_value(js, "env", expected, env_obj);
+    }
+
+    char *entry = malloc(key_len + 1);
+    if (!entry) {
+      execve_free_list(envp);
+      return Ant_Error_CreateOutOfMemory(js);
+    }
+
+    memcpy(entry, key, key_len);
+    entry[key_len] = '\0';
+    envp[i] = entry;
+
+    ant_value_t value = js_get(js, env_obj, entry);
+    if (is_err(value)) {
+      execve_free_list(envp);
+      return value;
+    }
+
+    char *str = vtype(value) == kTypeString ? js_getstr(js, value, &value_len) : NULL;
+    if (!str || memchr(str, '\0', value_len)) {
+      execve_free_list(envp);
+      return execve_invalid_value(js, "env", expected, env_obj);
+    }
+
+    if (!(entry = realloc(entry, key_len + 1 + value_len + 1))) {
+      execve_free_list(envp);
+      return Ant_Error_CreateOutOfMemory(js);
+    }
+
+    entry[key_len] = '=';
+    memcpy(entry + key_len + 1, str, value_len);
+    entry[key_len + 1 + value_len] = '\0';
+    envp[i] = entry;
+  }
+
+  *out = envp;
+  return Ant_Value_Undefined;
+}
+
+static ant_value_t process_execve(ant_params_t) {
+  if (js->worker) return js_mkerr_code(
+    js, JS_ERR_TYPE, "ERR_WORKER_UNSUPPORTED_OPERATION",
+    "Calling process.execve is not supported in workers"
+  );
+
+  ant_value_t path_val = nargs > 0 ? args[0] : Ant_Value_Undefined;
+  ant_value_t args_val = nargs > 1 ? args[1] : Ant_Value_Undefined;
+  ant_value_t env_val = nargs > 2 ? args[2] : Ant_Value_Undefined;
+
+  if (vtype(path_val) != kTypeString)
+    return Ant_Error_CreateInvalidArgType(js, "execPath", "of type string", path_val);
+
+  ant_value_t nul = Ant_Error_CheckNoNullBytes(js, "execPath", path_val);
+  if (is_err(nul)) return nul;
+
+  if (!is_undefined(args_val) && !js_is_array(args_val))
+    return Ant_Error_CreateInvalidArgType(js, "args", "an instance of Array", args_val);
+
+  if (!is_undefined(env_val) && (!is_special_object(env_val) || js_is_array(env_val) || is_callable(env_val)))
+    return Ant_Error_CreateInvalidArgType(js, "env", "of type object", env_val);
+
+  char **argv = NULL, **envp = NULL;
+  defer { execve_free_list(argv); execve_free_list(envp); }
+
+  ant_value_t parsed = is_undefined(args_val)
+    ? ((argv = calloc(1, sizeof(char *))) ? Ant_Value_Undefined : Ant_Error_CreateOutOfMemory(js))
+    : execve_parse_args(js, args_val, &argv);
+  if (is_err(parsed)) return parsed;
+
+  if (is_undefined(env_val)) {
+    if (!(envp = process_env_snapshot(js))) return Ant_Error_CreateOutOfMemory(js);
+  } else if (is_err(parsed = execve_parse_env(js, env_val, &envp))) return parsed;
+
+  size_t path_len = 0;
+  char *path = strndup(js_getstr(js, path_val, &path_len), path_len);
+  if (!path) return Ant_Error_CreateOutOfMemory(js);
+  defer { free(path); }
+
+  fflush(NULL);
+  for (int fd = 0; fd <= 2; fd++) {
+    int flags = fcntl(fd, F_GETFD);
+    if (flags >= 0 && (flags & FD_CLOEXEC)) fcntl(fd, F_SETFD, flags & ~FD_CLOEXEC);
+  }
+
+  execve(path, argv, envp);
+
+  int err = uv_translate_sys_error(errno);
+  const char *code = uv_err_name(err);
+  ant_value_t props = Ant_Object_CreateBare(js);
+  js_set(js, props, "code", js_mkstr(js, code, strlen(code)));
+  js_set(js, props, "errno", Ant_Value_FromNumber(err));
+  js_set(js, props, "syscall", js_mkstr(js, "execve", 6));
+  js_set(js, props, "path", path_val);
+  return js_mkerr_props(js, JS_ERR_GENERIC, props, "%s: %s, execve '%s'", code, uv_strerror(err), path);
+}
+#endif
+
 static ant_value_t process_umask(ant_params_t) {
 #ifdef _WIN32
   (void)args; (void)nargs;
@@ -2364,6 +2525,9 @@ static void process_set_methods(ant_t *js, ant_value_t obj, bool include_event_m
   js_set(js, obj, "kill", Ant_Function_CreateWithArity(process_kill, 2));
   js_set(js, obj, "abort", Ant_Function_Create(process_abort));
   js_set(js, obj, "umask", Ant_Function_CreateWithArity(process_umask, 1));
+#ifndef _WIN32
+  js_set(js, obj, "execve", Ant_Function_CreateWithArity(process_execve, 1));
+#endif
   js_set(js, obj, "nextTick", Ant_Function_CreateWithArity(process_next_tick, 1));
   js_set(js, obj, "emitWarning", Ant_Function_CreateWithArity(process_emit_warning, 4));
   js_set(js, obj, "getBuiltinModule", Ant_Function_CreateWithArity(process_get_builtin_module, 1));

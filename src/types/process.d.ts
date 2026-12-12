@@ -113,6 +113,7 @@ interface Process {
   abort(): never;
   cwd(): string;
   chdir(directory: string): void;
+  execve?(execPath: string, args?: readonly string[], env?: Record<string, string>): never;
   uptime(): number;
   hrtime: HrTime;
   memoryUsage: MemoryUsageFn;
