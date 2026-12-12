@@ -95,6 +95,7 @@ ant_promise_state_t *js_promise_data(ant_t *js, ant_value_t promise, bool create
   entry->trigger_queued = false;
   entry->is_handled = false;
   entry->unhandled_reported = false;
+  entry->handled_report_pending = false;
   ant_object_make_promise(obj, entry);
   
   return entry;
@@ -181,15 +182,27 @@ void Ant_Promise_Observe(ant_t *js, ant_value_t promise, ant_value_t on_fulfille
   else js_mark_promise_handled(js, result);
 }
 
+static void promise_track_rejection(ant_t *js, ant_value_t promise) {
+  if (js->pending_rejections.len >= js->pending_rejections.cap) {
+    size_t new_cap = js->pending_rejections.cap ? js->pending_rejections.cap * 2 : 16;
+    ant_value_t *ns = realloc(js->pending_rejections.items, new_cap * sizeof(*ns));
+    if (ns) { js->pending_rejections.items = ns; js->pending_rejections.cap = new_cap; }
+  }
+
+  if (js->pending_rejections.len < js->pending_rejections.cap)
+    js->pending_rejections.items[js->pending_rejections.len++] = promise;
+}
+
 void js_mark_promise_handled(ant_t *js, ant_value_t promise) {
   ant_promise_state_t *pd = js_promise_data(js, promise, false);
   if (!pd || pd->is_handled) return;
 
   pd->is_handled = true;
-  if (pd->unhandled_reported) {
-    pd->unhandled_reported = false;
-    process_report_rejection_handled(js, promise, pd->value);
-  }
+  if (!pd->unhandled_reported) return;
+
+  pd->unhandled_reported = false;
+  pd->handled_report_pending = true;
+  promise_track_rejection(js, promise);
 }
 
 static inline ant_value_t js_get_thenable_then(ant_t *js, ant_value_t value) {
@@ -482,7 +495,7 @@ void js_resolve_promise(ant_t *js, ant_value_t p, ant_value_t val) {
   if (!pd || pd->state != 0) return;
   
   if (vtype(val) == kTypePromise && vdata(js_as_obj(val)) == vdata(js_as_obj(p))) {
-    ant_value_t err = js_mkerr(js, "TypeError: Chaining cycle");
+    ant_value_t err = js_mkerr_typed(js, JS_ERR_TYPE, "Chaining cycle detected for promise #<Promise>");
     GC_ROOT_PIN(js, err);
     js_reject_promise(js, p, err);
     return;
@@ -536,14 +549,7 @@ void js_reject_promise(ant_t *js, ant_value_t p, ant_value_t val) {
   pd->value = val;
   gc_write_barrier(js, js_obj_ptr(js_as_obj(p)), val);
   pd->unhandled_reported = false;
-
-  if (js->pending_rejections.len >= js->pending_rejections.cap) {
-    size_t new_cap = js->pending_rejections.cap ? js->pending_rejections.cap * 2 : 16;
-    ant_value_t *ns = realloc(js->pending_rejections.items, new_cap * sizeof(*ns));
-    if (ns) { js->pending_rejections.items = ns; js->pending_rejections.cap = new_cap; }
-  }
-  if (js->pending_rejections.len < js->pending_rejections.cap)
-    js->pending_rejections.items[js->pending_rejections.len++] = p;
+  promise_track_rejection(js, p);
 
   if (promise_has_handlers(pd)) queue_promise_trigger(js, p);
 }
@@ -2011,7 +2017,20 @@ static void report_unhandled_rejection(ant_t *js, ant_value_t promise, ant_value
 
 void js_check_unhandled_rejections(ant_t *js) {
   size_t keep = 0;
-  
+
+  for (size_t i = 0; i < js->pending_rejections.len; i++) {
+    ant_value_t p = js->pending_rejections.items[i];
+    ant_promise_state_t *pd = js_promise_data(js, p, false);
+    if (!pd || !pd->handled_report_pending) continue;
+
+    GC_ROOT_SCOPE(root_mark, js);
+    ant_value_t reason = pd->value;
+    GC_ROOT_PIN(js, p); GC_ROOT_PIN(js, reason);
+
+    pd->handled_report_pending = false;
+    process_report_rejection_handled(js, p, reason);
+  }
+
   for (size_t i = 0; i < js->pending_rejections.len; i++) {
     ant_value_t p = js->pending_rejections.items[i];
     ant_promise_state_t *pd = js_promise_data(js, p, false);

@@ -81,21 +81,24 @@ static __attribute__((noinline)) bool microtask_queue_grow(microtask_queue_t *q)
   if (capacity <= q->capacity) return false;
   if (__builtin_mul_overflow((size_t)capacity, sizeof(microtask_job_t), &bytes)) return false;
 
-  microtask_job_t *jobs = malloc(bytes);
-  if (!jobs) return false;
-
   uint32_t size = microtask_queue_size(q);
   uint32_t unscanned = microtask_queue_unscanned(q);
+  uint32_t start = q->capacity ? q->head & (q->capacity - 1) : 0;
+  microtask_job_t *jobs;
 
-  if (size) {
-    uint32_t start = q->head & (q->capacity - 1);
+  if (start == 0) {
+    jobs = realloc(q->jobs, bytes);
+    if (!jobs) return false;
+  } else {
+    jobs = malloc(bytes);
+    if (!jobs) return false;
+
     uint32_t first = q->capacity - start;
-    if (first > size) first = size;
     memcpy(jobs, q->jobs + start, (size_t)first * sizeof(*jobs));
     memcpy(jobs + first, q->jobs, (size_t)(size - first) * sizeof(*jobs));
+    free(q->jobs);
   }
 
-  free(q->jobs);
   q->jobs = jobs;
   q->capacity = capacity;
   q->head = 0;
