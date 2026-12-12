@@ -307,6 +307,28 @@ test('drains Promise reactions and resolved await continuations', async () => {
   }
 });
 
+test('closures read captured parameters and chained microtasks finish', async () => {
+  const ant = await Ant.create({ timeout: 2_000 });
+  try {
+    assert.deepEqual(await ant.eval(`[
+      (n => (() => n)())(7),
+      (function (n) { return (function () { return n - 1; })(); })(7),
+      ((a, b) => [() => a, () => b].map(f => f()))('x', { y: 1 }),
+      (n => { n++; return (() => n)(); })(7)
+    ]`), [7, 6, ['x', { y: 1 }], 8]);
+
+    await ant.eval(`
+      globalThis.steps = 0;
+      const spin = n => { steps++; if (n) queueMicrotask(() => spin(n - 1)); };
+      for (let i = 0; i < 8; i++) spin(500);
+      0
+    `);
+    assert.equal(await ant.eval('steps'), 8 * 501);
+  } finally {
+    ant.dispose();
+  }
+});
+
 test('provides the standard library and web platform APIs', async () => {
   const ant = await Ant.create();
   try {

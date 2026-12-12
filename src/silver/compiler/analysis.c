@@ -114,6 +114,7 @@ static void value_params_mark(sv_write_scan_t *scan, const char *name, uint32_t 
 }
 
 bool param_captured_by_value(sv_compiler_t *c, int local) {
+  if (sizeof(sv_upvalue_t *) < sizeof(ant_value_t)) return false;
   if (!c->value_params_node || local < 0 || local >= c->param_locals || local >= 64) return false;
   if (!c->value_params_known) {
     const sv_ast_t *fn = c->value_params_node;
