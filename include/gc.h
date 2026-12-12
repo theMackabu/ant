@@ -6,6 +6,8 @@
 
 static constexpr size_t GC_MAJOR_MIN_PROMOTIONS = 4;
 static constexpr size_t GC_MIN_TICK = 1024;
+static constexpr size_t GC_HEAP_LIMIT_SLACK_DIVISOR = 32;
+static constexpr uint8_t GC_HEAP_LIMIT_STRIKES = 4;
 
 static constexpr uint32_t GC_MAJOR_EVERY_N_MINOR   = 8;
 static constexpr uint32_t GC_MAJOR_TIME_SHARE_LOW  = 41;

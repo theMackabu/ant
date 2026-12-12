@@ -479,6 +479,8 @@ struct ant_isolate_t {
     bool realm_reach;
     bool parallel_mark;
     bool heap_limit_hit;
+    
+    uint8_t heap_limit_strikes;
     uint64_t parallel_cpu_ns;
 
     gc_major_tally_t marked;

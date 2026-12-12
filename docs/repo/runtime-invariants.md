@@ -289,7 +289,9 @@ array storage, the string, rope, symbol and bigint pools, and array buffer
 contents. Code, closures, shapes and host allocations are not counted. The
 limit is checked in `gc_decide` and on pool allocation from an estimate; when
 the estimate reaches the limit a full major collection runs and the exact
-figure decides. `gc_refresh_alloc_limit` clamps the allocation triggers so the
+figure decides. `GC_HEAP_LIMIT_STRIKES` such collections in a row that each
+leave less than `1 / GC_HEAP_LIMIT_SLACK_DIVISOR` of the limit free also count
+as exceeding it. `gc_refresh_alloc_limit` clamps the allocation triggers so the
 check runs before the remaining room is used up.
 
 An isolate over its limit stops in one of two ways. With interrupts armed

@@ -44,7 +44,8 @@ Not counted:
 ## What happens at the limit
 
 When the running estimate reaches the limit, a full collection runs. The
-isolate is stopped only if the heap is still over the limit afterwards.
+isolate is stopped if the heap is still over the limit afterwards, or if four
+such collections in a row each leave less than 1/32 of the limit free.
 
 | Isolate            | Result                                                                                   |
 | ------------------ | ---------------------------------------------------------------------------------------- |
@@ -77,14 +78,18 @@ A single large allocation is the exception. In an isolate limited to 128 MiB,
 check. Peak memory can exceed the limit by the size of one allocation for a
 short time.
 
-### 3. A script just under the limit slows down instead of stopping
+### 3. A script that stays just under the limit is stopped too
 
-The isolate stops only when a full collection leaves it over the limit. A
-script that holds, say, 127 MiB live under a 128 MiB limit and keeps creating
-short-lived garbage triggers a full collection for every 1 MiB it allocates.
-Each collection frees the garbage, so the limit is never exceeded, but most of
-the run time goes to collecting. There is no cut-off for repeated collections
-that free very little.
+A script that holds, say, 127 MiB live under a 128 MiB limit and keeps creating
+short-lived garbage would trigger a full collection for every 1 MiB it
+allocates and spend most of its time collecting. To prevent that, a forced
+collection that leaves less than 1/32 of the limit free counts as ineffective,
+and four ineffective collections in a row stop the isolate as if it had
+exceeded the limit. The count resets as soon as the heap drops back below that
+margin.
+
+In practice a heap that stays within about 3% of the limit is treated as over
+it: 124 MiB for a 128 MiB limit. A brief spike into that margin is allowed.
 
 ### 4. Workers and child isolates are not covered by the CLI flag
 
@@ -95,12 +100,13 @@ worker's object arena and does not use this limit.
 
 ## Using it for untrusted scripts
 
-Items 2 and 3 mean the limit bounds steady growth, not every form of memory
-pressure. A host that runs untrusted code should pair it with an interrupt
+Item 2 means the limit bounds steady growth, not peak memory at every
+instant. A host that runs untrusted code should pair it with an interrupt
 timeout, and with an operating-system limit if peak memory must be strict.
 
 ## Tests
 
-- Embedding: `TestHeapLimit` in [tests/test_embed.c](../../tests/test_embed.c),
-  run with `meson test -C build embed`.
+- Embedding: `TestHeapLimit` and `TestHeapLimitThrash` in
+  [tests/test_embed.c](../../tests/test_embed.c), run with
+  `meson test -C build embed`.
 - CLI: [tests/test_max_old_space_size.cjs](../../tests/test_max_old_space_size.cjs).

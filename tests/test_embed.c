@@ -778,6 +778,26 @@ static void TestHeapLimitIn(ant_t *js, bool buffers) {
   assert(Ant_Embed_AsNumber(Eval(js, "2 + 3")) == 5);
 }
 
+static void TestHeapLimitThrash(void) {
+  ant_embed_options_t options = { .flags = ANT_EMBED_BARE, .heap_limit = (size_t)256 << 20 };
+  ant_t *js = Ant_Embed_Create(&options);
+  assert(js);
+
+  assert(EvalHitsHeapLimit(js,
+    "(() => { const keep = []; globalThis.held = 0;"
+    "  for (;;) {"
+    "    keep.push(new Array(131072).fill(0)); globalThis.held = keep.length;"
+    "    if (keep.length < 232) continue;"
+    "    for (let i = 0; i < 500000; i++) globalThis.junk = [i];"
+    "  } })()"));
+
+  double held = Ant_Embed_AsNumber(Eval(js, "held"));
+  assert(held >= 232 && held <= 253);
+  assert(Ant_Embed_AsNumber(Eval(js, "1 + 1")) == 2);
+
+  Ant_Embed_Destroy(js);
+}
+
 static void TestHeapLimit(void) {
   ant_embed_options_t options = { .heap_limit = (size_t)64 << 20 };
   ant_t *js = Ant_Embed_Create(&options);
@@ -846,6 +866,7 @@ int main(void) {
   TestInterrupt();
   TestUncaught();
   TestHeapLimit();
+  TestHeapLimitThrash();
   TestForeignStack();
 #endif
 
