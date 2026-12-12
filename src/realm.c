@@ -170,7 +170,7 @@ static void realm_mark_one(ant_t *js, ant_realm_t *realm, void (*mark)(ant_t *js
 }
 
 static inline bool realm_has_jobs(const ant_realm_t *realm) {
-  return realm->microtasks || realm->microtasks_processing;
+  return microtask_queue_size(&realm->microtasks) != 0;
 }
 
 void ant_realm_mark(ant_t *js, void (*mark)(ant_t *js, ant_value_t value)) {
@@ -208,6 +208,7 @@ static void realm_free(ant_t *js, ant_realm_t *realm) {
     ant_realm_token_release(realm->token);
   }
   
+  free(realm->microtasks.jobs);
   if (realm != js->realm) {
     free(realm->global_lexicals);
     free(realm->global_lexical_index);

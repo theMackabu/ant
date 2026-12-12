@@ -47,10 +47,10 @@ activations; abrupt completion discards the handlers it exits.
 
 Queued await resumes must match the coroutine's current `await_resume_job`,
 as well as `await_registered`. Clearing an await on settlement, cancellation,
-or failed activation capture clears that non-owning job pointer. An older job
-must not settle or detach a replacement await. Queued jobs retain the coroutine
-and remain allocated until dispatch, so their addresses provide distinct
-registration identities without a wrapping counter. See the cancellation and
+or failed activation capture clears that job id. An older job
+must not settle or detach a replacement await. Queued jobs retain the coroutine,
+and each carries a nonzero 64-bit id, never reused, that `await_resume_job`
+records. See the cancellation and
 replacement cases in [test_error_handoffs.c](../../tests/test_error_handoffs.c).
 
 Each await registration has one reference owner: the queued direct job or the
@@ -60,10 +60,27 @@ It validates the job identity before directly clearing the registration.
 Generic settlement transfers the detached await hold into a local reference,
 or acquires one when no hold exists. Cancellation releases the detached hold
 immediately. Inner resume helpers borrow the caller's reference; legacy native
-wrappers acquire their own. A queued job pointer alone is not sufficient for
+wrappers acquire their own. A queued job id alone is not sufficient for
 generic settlement to borrow a reference: nested draining can dispatch that job.
 Direct jobs never install a promise reaction, so clearing their registration
 does not scan promise handlers.
+
+A promise stores reactions only while it is pending. Settlement queues one
+trigger job that runs the stored list in registration order, and nothing appends
+to that list afterwards. A registration on an already-settled promise queues its
+own job at once: `.then()` and Promise adoption use a reaction job, `await` uses
+the direct coroutine jobs for both fulfilment and rejection, and the
+`Promise.all` fast path uses an element job. Each therefore keeps its position
+relative to every other microtask. Do not append to a settled promise's handler
+list or queue a trigger for it; later registrations would run with the earlier
+batch and overtake jobs queued in between.
+
+Each microtask queue is a ring buffer of fixed-size job records stored inline;
+queuing a job allocates nothing unless the buffer has to double. A job's slot may
+be overwritten or moved as soon as the job starts, so `process_job` copies every
+field it needs before it calls out, and nothing may hold a pointer to a queued
+job. The buffer is released after a drain that left it larger than its retained
+capacity. Only callbacks with more than one argument own a separate allocation.
 
 Resume values and their error flags are arguments to the synchronous coroutine
 resume helpers. The caller keeps the value rooted until resume returns: direct

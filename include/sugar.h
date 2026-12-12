@@ -42,10 +42,9 @@ typedef struct coroutine {
   bool yield_raw: 1;
 
   uint64_t gc_epoch;
+  uint64_t await_resume_job;
   uint32_t refcount;
   uint32_t remember_index;
-
-  microtask_entry_t *await_resume_job;
 } coroutine_t;
 
 typedef enum {

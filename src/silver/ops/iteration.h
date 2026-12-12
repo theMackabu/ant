@@ -681,9 +681,7 @@ static inline ant_value_t sv_await_iter_pending(sv_vm_t *vm, ant_value_t awaitab
 static inline bool sv_await_iter_quiet(sv_vm_t *vm, ant_t *js, int entry_fp) {
   return
     js->microtasks_draining && js->vm_exec_depth == 1 && js->jit_active_depth == 0 &&
-    vm->fp == entry_fp && js->microtask_siblings == 0 &&
-    !js->timers.microtasks && !js->timers.next_ticks &&
-    !js->timers.microtasks_processing && !js->timers.next_ticks_processing;
+    vm->fp == entry_fp && js->microtask_siblings == 0 && !has_pending_microtasks(js);
 }
 
 static inline bool sv_await_iter_quiet_sync(sv_vm_t *vm, ant_t *js, int entry_fp) {

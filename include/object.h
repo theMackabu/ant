@@ -68,7 +68,6 @@ typedef struct ant_promise_state {
   bool has_inline_handler: 1;
   bool trigger_queued: 1;
   bool is_handled: 1;
-  bool processing: 1;
   bool unhandled_reported: 1;
   bool gc_pending_rooted: 1;
 } ant_promise_state_t;

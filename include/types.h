@@ -20,11 +20,10 @@ typedef struct ant_string_builder ant_string_builder_t;
 typedef struct ant_promise_state  ant_promise_state_t;
 typedef struct ant_embed_state    ant_embed_state_t;
 
-typedef struct iterator        iterator_t;
-typedef struct coroutine       coroutine_t;
-typedef struct headers_data    headers_data_t;
-typedef struct microtask_entry microtask_entry_t;
-typedef struct gc_card_table   gc_card_table_t;
+typedef struct iterator      iterator_t;
+typedef struct coroutine     coroutine_t;
+typedef struct headers_data  headers_data_t;
+typedef struct gc_card_table gc_card_table_t;
 
 typedef struct ant_object ant_object_t;
 typedef struct ant_shape  ant_shape_t;

@@ -6,14 +6,15 @@
 #include <time.h>
 #include <uv.h>
 
+#include "ptr.h"
 #include "errors.h"
 #include "loop.h"
 #include "cfunc.h"
 #include "builder.h"
-#include "ptr.h"
 #include "internal.h"
-#include "silver/call.h"
+#include "silver/vm.h"
 
+#include "gc.h"
 #include "gc/uv.h"
 #include "gc/roots.h"
 #include "gc/modules.h"
@@ -1042,11 +1043,7 @@ ant_value_t timers_promises_library(ant_t *js) {
 
 void cleanup_timer_module(ant_t *js) {
   ant_timer_state_t *t = &js->timers;
-  
-  Ant_Assert(
-    !t->microtasks_processing && !t->next_ticks_processing && !t->immediates_processing,
-    "cannot destroy an isolate while it runs a job batch"
-  );
+  Ant_Assert(!t->immediates_processing, "cannot destroy an isolate while it runs a job batch");
 
   while (t->timers) timer_close_entry(js, t->timers);
   ant_microtasks_discard(js);

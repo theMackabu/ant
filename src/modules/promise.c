@@ -73,28 +73,6 @@ static inline void promise_handlers_clear(ant_promise_state_t *pd) {
   *ant_promise_handlers_traced(pd->handlers) = 0;
 }
 
-static void promise_handlers_discard_processed_prefix(
-  ant_promise_state_t *pd, uint32_t count
-) {
-  uint32_t total = promise_handler_count(pd);
-  Ant_Assert(count <= total, "invalid Promise handler prefix");
-  
-  if (count == total) {
-    promise_handlers_clear(pd);
-    return;
-  }
-
-  utarray_erase(pd->handlers, 0, count);
-  uint32_t *traced = ant_promise_handlers_traced(pd->handlers);
-  *traced = *traced > count ? *traced - count : 0;
-  
-  if (total - count == 1) {
-    pd->inline_handler = *(promise_handler_t *)utarray_front(pd->handlers);
-    pd->has_inline_handler = true;
-    utarray_clear(pd->handlers);
-  }
-}
-
 ant_promise_state_t *js_promise_data(ant_t *js, ant_value_t promise, bool create) {
   if (vtype(promise) != kTypePromise) return NULL;
   ant_object_t *obj = js_obj_ptr(js_as_obj(promise));
@@ -116,7 +94,6 @@ ant_promise_state_t *js_promise_data(ant_t *js, ant_value_t promise, bool create
   entry->value = Ant_Value_Undefined;
   entry->trigger_queued = false;
   entry->is_handled = false;
-  entry->processing = false;
   entry->unhandled_reported = false;
   ant_object_make_promise(obj, entry);
   
@@ -313,23 +290,21 @@ ant_value_t js_promise_tail_await(ant_t *js, ant_value_t value) {
   }
 
   ant_promise_state_t *pd = js_promise_data(js, value, false);
-  bool direct = 
-    pd->state == 1 && promise_handler_count(pd) == 0 &&
-    !pd->trigger_queued && !pd->processing &&
-    pd->trigger_parent == Ant_Value_Undefined;
+  bool pending = pd->state == 0;
 
   promise_handler_t h = { Ant_Value_Undefined, Ant_Value_Undefined, result, NULL };
-  bool queued = direct
-    ? queue_promise_resolve_job(js, result, pd->value)
-    : promise_handler_append(pd, &h);
-  
-  if (!queued) return js_mkerr(js, "out of memory queuing await");
-  if (!direct) gc_write_barrier(js, js_obj_ptr(js_as_obj(value)), result);
-  js_mark_promise_handled(js, value);
-  
-  if (pd->state == 0) gc_root_pending_promise(js, js_obj_ptr(js_as_obj(value)));
-  else if (!direct) queue_promise_trigger(js, value);
+  bool queued =
+    pending ? promise_handler_append(pd, &h) :
+    pd->state == 1 ? queue_promise_resolve_job(js, result, pd->value) :
+    queue_promise_reaction_job(js, Ant_Value_Undefined, result, pd->value, false);
 
+  if (!queued) return js_mkerr(js, "out of memory queuing await");
+  if (pending) {
+    gc_write_barrier(js, js_obj_ptr(js_as_obj(value)), result);
+    gc_root_pending_promise(js, js_obj_ptr(js_as_obj(value)));
+  }
+
+  js_mark_promise_handled(js, value);
   return result;
 }
 
@@ -348,21 +323,19 @@ js_await_result_t js_promise_await_coroutine(ant_t *js, ant_value_t promise, cor
     return result;
   }
 
-  bool direct_resume = 
-    pd->state == 1 && promise_handler_count(pd) == 0 &&
-    !pd->trigger_queued && !pd->processing && 
-    pd->trigger_parent == Ant_Value_Undefined;
-    
-  promise_handler_t h = { 
-    Ant_Value_Undefined, Ant_Value_Undefined, 
+  bool pending = pd->state == 0;
+  bool rejected = pd->state == 2;
+
+  promise_handler_t h = {
+    Ant_Value_Undefined, Ant_Value_Undefined,
     deferred ? PROMISE_AWAIT_DEFER : Ant_Value_Undefined, coro
   };
-  
-  bool queued = !direct_resume
+
+  bool queued = pending
     ? promise_handler_append(pd, &h) : deferred
-    ? queue_await_defer_job(coro, pd->value)
-    : queue_await_resume_job(coro, pd->value);
-  
+    ? queue_await_defer_settle_job(coro, pd->value, rejected)
+    : queue_await_settle_job(coro, pd->value, rejected);
+
   if (!queued) {
     result.state = JS_AWAIT_ERROR;
     result.value = Ant_Error_CreateOutOfMemory(js);
@@ -371,17 +344,16 @@ js_await_result_t js_promise_await_coroutine(ant_t *js, ant_value_t promise, cor
 
   coro->awaited_promise = promise;
   coro->await_registered = true;
-  if (!direct_resume) coroutine_hold(coro, CORO_HOLD_AWAIT);
+  if (pending) {
+    coroutine_hold(coro, CORO_HOLD_AWAIT);
+    gc_root_pending_promise(js, js_obj_ptr(js_as_obj(promise)));
+  }
 
   js_mark_promise_handled(js, promise);
-  
-  if (pd->state == 0) gc_root_pending_promise(js, js_obj_ptr(js_as_obj(promise)));
-  else if (!direct_resume) queue_promise_trigger(js, promise);
-
   return result;
 }
 
-static void promise_all_settle_element(
+void Ant_Promise_SettleAllElement(
   ant_t *js, ant_value_t tracker, ant_value_t index, ant_value_t value, bool fulfilled
 ) {
   GC_ROOT_SCOPE(root_mark, js);
@@ -401,6 +373,40 @@ static void promise_all_settle_element(
   js_set_slot(tracker, SLOT_MAP, Ant_Value_FromNumber((double)remaining));
   if (remaining == 0) js_resolve_promise(js, result, mkval(kTypeArray, vdata(results)));
   
+}
+
+__attribute__((always_inline)) 
+static inline void promise_run_reaction(
+  ant_t *js, ant_value_t callback, ant_value_t next_promise, ant_value_t value, bool fulfilled
+) {
+  if (!is_callable(callback)) {
+    if (fulfilled) js_resolve_promise(js, next_promise, value);
+    else js_reject_promise(js, next_promise, value);
+    return;
+  }
+
+  ant_value_t res = Ant_Value_Undefined;
+  if (vtype(callback) == kTypeBuiltin) {
+    res = sv_invoke_builtin(js, callback, Ant_Value_Undefined, callback, &value, 1, Ant_Value_Undefined);
+  } else {
+    ant_value_t call_args[] = { value };
+    res = sv_vm_call(js->vm, js, callback, Ant_Value_Undefined, call_args, 1, NULL, Ant_Value_Undefined);
+  }
+
+  if (is_err(res)) {
+    js_reject_promise(js, next_promise, res);
+    return;
+  }
+
+  GC_ROOT_PIN(js, res);
+  js_resolve_promise(js, next_promise, res);
+}
+
+void Ant_Promise_RunReaction(
+  ant_t *js, ant_value_t callback, ant_value_t next_promise, ant_value_t value, bool fulfilled
+) {
+  GC_ROOT_SCOPE(root_mark, js);
+  promise_run_reaction(js, callback, next_promise, value, fulfilled);
 }
 
 void js_process_promise_handlers(ant_t *js, ant_value_t promise) {
@@ -423,8 +429,7 @@ void js_process_promise_handlers(ant_t *js, ant_value_t promise) {
   }
   
   gc_root_pending_promise(js, pobj);
-  pd->processing = true;
-  
+
   for (uint32_t i = 0; i < len; i++) {
     promise_handler_t *h = inline_batch
       ? &inline_handler
@@ -449,7 +454,7 @@ void js_process_promise_handlers(ant_t *js, ant_value_t promise) {
     }
     
     if (handler.nextPromise == PROMISE_ALL_ELEMENT) {
-      promise_all_settle_element(js, handler.onFulfilled, handler.onRejected, val, state == 1);
+      Ant_Promise_SettleAllElement(js, handler.onFulfilled, handler.onRejected, val, state == 1);
       continue;
     }
     
@@ -458,32 +463,13 @@ void js_process_promise_handlers(ant_t *js, ant_value_t promise) {
     GC_ROOT_PIN(js, handler.onRejected);
     GC_ROOT_PIN(js, handler.nextPromise);
 
-    ant_value_t callback = (state == 1) ? handler.onFulfilled : handler.onRejected;
-    if (!is_callable(callback)) {
-      if (state == 1) js_resolve_promise(js, handler.nextPromise, val);
-      else js_reject_promise(js, handler.nextPromise, val);
-      continue;
-    }
-    
-    ant_value_t res = Ant_Value_Undefined;
-    if (vtype(callback) == kTypeBuiltin) {
-      res = sv_invoke_builtin(js, callback, Ant_Value_Undefined, callback, &val, 1, Ant_Value_Undefined);
-    } else {
-      ant_value_t call_args[] = { val };
-      res = sv_vm_call(js->vm, js, callback, Ant_Value_Undefined, call_args, 1, NULL, Ant_Value_Undefined);
-    }
-    
-    if (!is_err(res)) {
-      GC_ROOT_PIN(js, res);
-      js_resolve_promise(js, handler.nextPromise, res);
-      continue;
-    }
-    
-    js_reject_promise(js, handler.nextPromise, res);
+    promise_run_reaction(
+      js, state == 1 ? handler.onFulfilled : handler.onRejected,
+      handler.nextPromise, val, state == 1
+    );
   }
 
-  pd->processing = false;
-  if (!inline_batch) promise_handlers_discard_processed_prefix(pd, len);
+  if (!inline_batch) promise_handlers_clear(pd);
   gc_unroot_pending_promise(js, js_obj_ptr(promise));
 }
 
@@ -625,29 +611,36 @@ void js_process_promise_thenable_job(
     js_get_slot(thenable, SLOT_PROTO) == js->sym.promise_proto
   ) {
     ant_promise_state_t *source = js_promise_data(js, thenable, false);
+    bool pending = source->state == 0;
+    
     promise_handler_t handler = {
-      Ant_Value_Undefined, Ant_Value_Undefined, 
+      Ant_Value_Undefined, Ant_Value_Undefined,
       promise, NULL
     };
 
-    if (!promise_handler_append(source, &handler)) {
+    bool queued = pending
+      ? promise_handler_append(source, &handler)
+      : queue_promise_reaction_job(js, Ant_Value_Undefined, promise, source->value, source->state == 1);
+
+    if (!queued) {
       ant_value_t err = js_mkerr(js, "out of memory adopting Promise");
       GC_ROOT_PIN(js, err);
       js_reject_promise(js, promise, err);
       return;
     }
 
-    gc_write_barrier(js, js_obj_ptr(js_as_obj(thenable)), promise);
-    js_mark_promise_handled(js, thenable);
-    if (source->state == 0)
+    if (pending) {
+      gc_write_barrier(js, js_obj_ptr(js_as_obj(thenable)), promise);
       gc_root_pending_promise(js, js_obj_ptr(js_as_obj(thenable)));
-    else queue_promise_trigger(js, thenable);
+    }
 
+    js_mark_promise_handled(js, thenable);
     return;
   }
 
   ant_value_t resolve_fn = Ant_Value_Undefined;
   ant_value_t reject_fn = Ant_Value_Undefined;
+  
   ant_value_t pair_result = make_promise_resolving_functions(
     js, promise, 
     &resolve_fn, &reject_fn
@@ -969,20 +962,22 @@ static ant_value_t promise_perform_then(
   if (next_pd) next_pd->trigger_parent = call_this;
 
   ant_promise_state_t *pd = js_promise_data(js, call_this, false);
-  if (pd) {
+  if (!pd) return nextP;
+
+  if (pd->state != 0) {
+    bool fulfilled = pd->state == 1;
+    if (!queue_promise_reaction_job(js, fulfilled ? onFulfilled : onRejected, nextP, pd->value, fulfilled)) return Ant_Error_CreateOutOfMemory(js);
+  } else {
     promise_handler_t h = { onFulfilled, onRejected, nextP, NULL };
     if (!promise_handler_append(pd, &h)) return Ant_Error_CreateOutOfMemory(js);
-    
+
     gc_write_barrier(js, js_obj_ptr(js_as_obj(call_this)), nextP);
     gc_write_barrier(js, js_obj_ptr(js_as_obj(call_this)), onFulfilled);
     gc_write_barrier(js, js_obj_ptr(js_as_obj(call_this)), onRejected);
-    
-    js_mark_promise_handled(js, call_this);      
-    if (pd->state == 0) gc_root_pending_promise(js, js_obj_ptr(call_this));
+    gc_root_pending_promise(js, js_obj_ptr(call_this));
   }
 
-  if (pd && pd->state != 0) queue_promise_trigger(js, call_this);
-  
+  js_mark_promise_handled(js, call_this);
   return nextP;
 }
 
@@ -1512,13 +1507,20 @@ static ant_value_t promise_all_fast(ant_t *js, ant_value_t iterable) {
     }
 
     ant_promise_state_t *pd = js_promise_data(js, item, false);
-    promise_handler_t handler = { tracker, Ant_Value_FromNumber((double)i), PROMISE_ALL_ELEMENT, NULL };
-    if (!pd || !promise_handler_append(pd, &handler)) return Ant_Error_CreateOutOfMemory(js);
+    if (!pd) return Ant_Error_CreateOutOfMemory(js);
 
-    gc_write_barrier(js, js_obj_ptr(js_as_obj(item)), tracker);
+    ant_value_t index = Ant_Value_FromNumber((double)i);
+    if (pd->state != 0) {
+      if (!queue_promise_all_element_job(js, tracker, index, pd->value, pd->state == 1)) return Ant_Error_CreateOutOfMemory(js);
+    } else {
+      promise_handler_t handler = { tracker, index, PROMISE_ALL_ELEMENT, NULL };
+      if (!promise_handler_append(pd, &handler)) return Ant_Error_CreateOutOfMemory(js);
+
+      gc_write_barrier(js, js_obj_ptr(js_as_obj(item)), tracker);
+      gc_root_pending_promise(js, js_obj_ptr(js_as_obj(item)));
+    }
+
     js_mark_promise_handled(js, item);
-    if (pd->state == 0) gc_root_pending_promise(js, js_obj_ptr(js_as_obj(item)));
-    else queue_promise_trigger(js, item);
   }
 
   return result;

@@ -161,11 +161,11 @@ static bool coroutine_detach_await_registration(coroutine_t *coro) {
 
   ant_t *js = coro->js;
   ant_value_t promise = coro->awaited_promise;
-  bool direct_resume = coro->await_resume_job != NULL;
+  bool direct_resume = coro->await_resume_job != 0;
   
   coro->await_registered = false;
   coro->awaited_promise = Ant_Value_Undefined;
-  coro->await_resume_job = NULL;
+  coro->await_resume_job = 0;
 
   if (!direct_resume && js && vtype(promise) == kTypePromise)
     Ant_Promise_ClearAwaitCoroutine(js, promise, coro);
@@ -295,7 +295,7 @@ static void resume_coroutine_if_suspended(
 void Ant_Coroutine_ResumeAwaitJob(ant_t *js, coroutine_t *coro, ant_value_t value, bool is_error) {
   coro->await_registered = false;
   coro->awaited_promise = Ant_Value_Undefined;
-  coro->await_resume_job = NULL;
+  coro->await_resume_job = 0;
   resume_coroutine_if_suspended(js, coro, value, is_error);
 }
 
