@@ -9,6 +9,7 @@
 #ifndef _WIN32
 #include <pthread.h>
 #include <signal.h>
+#include <time.h>
 #include <unistd.h>
 #endif
 
@@ -611,6 +612,12 @@ static void TestStackBase(void) {
 }
 
 #ifndef _WIN32
+static uint64_t NowMs(void) {
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
+}
+
 static void *InterruptLater(void *arg) {
   usleep(30000);
   Ant_Embed_Interrupt(arg);
@@ -656,6 +663,13 @@ static void TestInterrupt(void) {
   assert(EvalInterrupted(js, "spin(); globalThis.afterSpin = true"));
   assert(inner);
   assert(Ant_Embed_TypeOf(Eval(js, "globalThis.afterSpin")) == ANT_EMBED_TYPE_UNDEFINED);
+
+  Eval(js, "globalThis.cell = new Int32Array(new SharedArrayBuffer(4))");
+  uint64_t started = NowMs();
+  assert(EvalInterrupted(js, "Atomics.wait(cell, 0, 0, 5000)"));
+  assert(NowMs() - started < 2500);
+  assert(EvalInterrupted(js, "Atomics.wait(cell, 0, 0)"));
+  assert(StringIs(js, Eval(js, "Atomics.wait(cell, 0, 0, 1)"), "timed-out"));
 
   Eval(js, "Promise.resolve().then(() => { for (;;) {} }); 0");
   pthread_t watchdog;

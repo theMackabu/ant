@@ -21,6 +21,7 @@
 #include "esm/loader.h"
 #include "esm/library.h"
 #include "silver/vm.h"
+#include "modules/atomics.h"
 #include "modules/microtasks.h"
 
 static constexpr uint32_t EMBED_FUNCTION_TAG = Ant_NativeTag("EMBF");
@@ -640,7 +641,9 @@ bool Ant_Embed_Poll(ant_t *js) {
 }
 
 void Ant_Embed_Interrupt(ant_t *js) {
-  if (js->interrupts_armed) atomic_store_explicit(&js->interrupt_pending, 1, memory_order_relaxed);
+  if (!js->interrupts_armed) return;
+  atomic_store_explicit(&js->interrupt_pending, 1, memory_order_relaxed);
+  atomics_wake_isolate(js);
 }
 
 void Ant_Embed_ClearInterrupt(ant_t *js) {
