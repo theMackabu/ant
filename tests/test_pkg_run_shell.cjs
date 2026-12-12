@@ -78,6 +78,13 @@ async function main() {
     shim: 'ant-fixture',
     batch: 'cd "batch dir" && ./fixture.bat > result.txt; echo "$?"',
     identify: 'echo $$',
+    literals: 'false && echo skipped || FOO=bar true && echo "two words" && echo',
+    scoped: 'ANT_RUN_CHECK=temporary printenv ANT_RUN_CHECK && printenv ANT_RUN_CHECK',
+    fallback: 'echo once && echo "$npm_package_name" && echo item{1,2}',
+    partial: 'echo unreachable && if',
+    failure: 'false && echo unreachable || exit 19',
+    joined: 'echo left" right"',
+    keyword: 'if true; then echo yes; fi',
     input: 'read -r first; echo "$first"; cat; echo diagnostic >&2',
     pipeline: 'FOO=bar env | grep "^FOO="; echo "$(printf nested)"; exit 17',
     args: 'printf "<%s>\\n"',
@@ -98,6 +105,27 @@ async function main() {
     ].join('; '),
   };
   fs.writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ name: 'sample', version: '1.2.3', scripts }));
+  const literalArgs = ['two words', '&&', '$HOME', '$(echo wrong)', 'a;b'];
+  const literals = run(['literals', '--', ...literalArgs]);
+  assert.strictEqual(literals.status, 0, literals.stderr);
+  assert.strictEqual(literals.stdout, 'two words\n' + literalArgs.join(' ') + '\n');
+  assert.strictEqual(run(['fallback']).stdout, 'once\nsample\nitem1 item2\n');
+  const partial = run(['partial']);
+  assert.strictEqual(partial.status, 2);
+  assert.strictEqual(partial.stdout, '');
+  assert.strictEqual(run(['joined']).stdout, 'left right\n');
+  assert.strictEqual(run(['keyword']).stdout, 'yes\n');
+  assert.strictEqual(run(['failure']).status, 19);
+
+  const traced = { ...options, env: { ...env, ANT_DEBUG: 'dump/compile:trace' } };
+  const direct = spawnSync(process.execPath, ['run', 'literals'], traced);
+  const compiled = spawnSync(process.execPath, ['run', 'fallback'], traced);
+  assert.strictEqual(direct.status, 0, direct.stderr);
+  assert.strictEqual(compiled.status, 0, compiled.stderr);
+  const asyncFunction = /\[compile\] start kind=function .*async=1/;
+  assert.doesNotMatch(direct.stderr, asyncFunction);
+  assert.match(compiled.stderr, asyncFunction);
+
   if (process.platform === 'win32') {
     for (const flags of [[], ['--if-present']]) {
       const result = run([...flags, 'windows']);
@@ -126,6 +154,9 @@ async function main() {
     assert.strictEqual(result.status, 0, result.stderr);
     assert.strictEqual(result.stdout.trim(), String(result.pid));
   }
+  env.ANT_RUN_CHECK = 'original';
+  assert.strictEqual(run(['scoped']).stdout, 'temporary\noriginal\n');
+  delete env.ANT_RUN_CHECK;
   const input = run(['input'], 'first line\nsecond line\n');
   assert.strictEqual(input.status, 0, input.stderr);
   assert.strictEqual(input.stdout, 'first line\nsecond line\n');

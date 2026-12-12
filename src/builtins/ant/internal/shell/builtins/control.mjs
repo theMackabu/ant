@@ -6,23 +6,6 @@ import { resolvePath } from 'ant:internal/shell/redirects';
 import { evalString, runCommandOnly } from 'ant:internal/shell/runtime';
 import { get } from 'ant:internal/shell/variables';
 
-const succeed = () => 0;
-defineSpecial(':', succeed);
-define('true', succeed);
-define('false', () => 1);
-
-defineSpecial('exit', (ctx, argv, io) => {
-  let status = ctx.status;
-  if (argv.length > 1) {
-    const s = argString(argv[1]).trim();
-    if (!/^[-+]?[0-9]+$/.test(s)) {
-      io.error('exit', `${argString(argv[1])}: numeric argument required`);
-      status = 2;
-    } else status = Number(BigInt.asUintN(8, BigInt(s)));
-  }
-  throw new ShellExit(status);
-});
-
 defineSpecial('return', (ctx, argv, io) => {
   let status = ctx.status;
   if (argv.length > 1) {

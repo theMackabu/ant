@@ -2,12 +2,28 @@ import os from 'node:os';
 import { rawByte, toBytes } from 'ant:internal/shell/bytes';
 import { SCALAR, INDEXED, ASSOCIATIVE } from 'ant:internal/shell/context';
 import { ShellError } from 'ant:internal/shell/errors';
+import { errorMessage } from 'ant:internal/shell/io';
 import { decodeParameter } from 'ant:internal/shell/escapes';
 import { compilePattern, escapeGlob, globExpand, hasGlob, matchPattern, unescapeGlob } from 'ant:internal/shell/pattern';
 import {
   AT_INDEX, Literal, STAR_INDEX, Star, assocKeys, dynamicList, get, ifsOf, isset, joinStar, listOf, scalarOf,
   setVar, splitRef
 } from 'ant:internal/shell/variables';
+
+function binaryTarget(value) {
+  return value instanceof Uint8Array || value instanceof ArrayBuffer || ArrayBuffer.isView(value) ||
+    (typeof Blob !== 'undefined' && value instanceof Blob) || (typeof Response !== 'undefined' && value instanceof Response);
+}
+
+export function resolveRedirectTarget(ctx, segments) {
+  if (segments.length === 2 && segments[0] === 4 && binaryTarget(segments[1])) return segments[1];
+  const out = expandFields(ctx, segments, []);
+  if (out.length !== 1) {
+    errorMessage(ctx, `${expandString(ctx, segments) || '""'}: ambiguous redirect`);
+    return null;
+  }
+  return out[0];
+}
 
 function pushText(state, text, quoted, glob) {
   state.cur += text;

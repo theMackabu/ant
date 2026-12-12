@@ -1,6 +1,7 @@
 import { argString, define, defineSpecial } from 'ant:internal/shell/builtins/shared';
 import { shellQuote } from 'ant:internal/shell/expansion';
-import { SIGNALS, findJob, setSignalTrap, signalJob, signalNumber } from 'ant:internal/shell/runtime';
+import { SIGNALS, signalNumber } from 'ant:internal/shell/command';
+import { findJob, setSignalTrap, signalJob } from 'ant:internal/shell/runtime';
 
 define('wait', async (ctx, argv, io) => {
   const jobs = ctx.root.jobs ?? new Map();

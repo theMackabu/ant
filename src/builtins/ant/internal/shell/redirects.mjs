@@ -3,7 +3,6 @@ import ops from 'ant:internal/shell_ops';
 import { EMPTY, Sink, encodeOut, toBytes } from 'ant:internal/shell/bytes';
 import { windows } from 'ant:internal/shell/context';
 import { ShellError } from 'ant:internal/shell/errors';
-import { expandFields, expandString } from 'ant:internal/shell/expansion';
 import { errorMessage, flushEntry } from 'ant:internal/shell/io';
 import { get, setVar } from 'ant:internal/shell/variables';
 
@@ -54,21 +53,6 @@ function isRegularFile(path) {
   } catch {
     return false;
   }
-}
-
-function binaryTarget(value) {
-  return value instanceof Uint8Array || value instanceof ArrayBuffer || ArrayBuffer.isView(value) ||
-    (typeof Blob !== 'undefined' && value instanceof Blob) || (typeof Response !== 'undefined' && value instanceof Response);
-}
-
-export function resolveRedirectTarget(ctx, segments) {
-  if (segments.length === 2 && segments[0] === 4 && binaryTarget(segments[1])) return segments[1];
-  const out = expandFields(ctx, segments, []);
-  if (out.length !== 1) {
-    errorMessage(ctx, `${expandString(ctx, segments) || '""'}: ambiguous redirect`);
-    return null;
-  }
-  return out[0];
 }
 
 export async function readBytes(path) {

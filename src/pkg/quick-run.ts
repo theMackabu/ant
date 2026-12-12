@@ -1,66 +1,25 @@
-import { readConfig } from 'upm/src/config.ts';
-import { treeStanding } from 'upm/src/link.ts';
-import { LOCKFILE } from 'upm/src/lock.ts';
 import { parseManifest } from 'upm/src/package-json.ts';
-import { currentPlatform } from 'upm/src/resolve.ts';
-import { readScripts, runScript, shellLine } from './run.ts';
-import { readState, sameStamp, settingsOf, stampOf } from 'upm/src/state.ts';
-import type { InstallState, Stamp, TarballStamp } from 'upm/src/state.ts';
-import { findRoot, workspacesOf } from 'upm/src/workspaces.ts';
-import type { Root } from 'upm/src/workspaces.ts';
+import { statePath } from 'upm/src/state.ts';
 
 import fs from 'node:fs';
 import path from 'node:path';
 
 import { useAnt } from './paths.ts';
+import { needsInstallTree, PNPM_WORKSPACE } from './project.ts';
 import { useDefaultRegistry } from './registry.ts';
+import { readScripts, runScript, shellLine } from './run.ts';
 import { loadConfig } from './settings.ts';
 import { printBanner } from './ui/banner.ts';
 import { note } from './ui/output.ts';
 
-const PNPM_WORKSPACE = 'pnpm-workspace.yaml';
-
-function sameFiles(dir: string, files: Record<string, TarballStamp | null>): boolean {
-  return Object.entries(files).every(([source, stamp]) => {
-    const at = path.resolve(dir, source.slice('file:'.length));
-    return stamp?.[4] !== undefined && sameStamp(stampOf(at), stamp.slice(0, 4) as Stamp);
-  });
-}
-
-function sameLinks(dir: string, links: InstallState['links'] = {}): boolean {
-  return Object.entries(links).every(([at, stamp]) => {
-    const now = stampOf(path.join(dir, at, 'package.json'));
-    return stamp === null ? now === undefined : sameStamp(now, stamp);
-  });
-}
-
-function declares(manifest: NonNullable<Root['manifest']>): boolean {
-  const groups = [manifest.dependencies, manifest.devDependencies, manifest.optionalDependencies];
-  return groups.some(group => group && Object.keys(group).length > 0);
-}
-
-async function installed(root: Root, shared: boolean): Promise<boolean> {
-  const { dir, manifest } = root;
-  if (!manifest || fs.existsSync(path.join(dir, PNPM_WORKSPACE))) return false;
-
-  const state = await readState(dir);
-  if (!state) return !declares(manifest) && manifest.workspaces === undefined;
-
-  const { stamps, tarballs } = state;
-  if (state.inputs === undefined || !stamps || !tarballs || stamps.pnpm !== undefined) return false;
-  if (!sameStamp(stampOf(path.join(dir, LOCKFILE)), stamps.lock)) return false;
-  if (!sameStamp(stampOf(path.join(dir, 'package.json')), stamps.manifest)) return false;
-
-  const { registry, scopes, fallback, hoist } = readConfig(dir);
-  const hosts = fallback ? [registry, scopes, fallback] : [registry, scopes];
-  const production = state.production === true;
-  if (settingsOf({ production, store: state.store, hoist, hosts, platform: currentPlatform(), shared }) !== stamps.settings) return false;
-
-  const listed = root.listed ?? (await workspacesOf(dir, manifest, true));
-  if (!listed.proven || listed.learned || !state.summary) return false;
-  if (!sameFiles(dir, tarballs) || !sameLinks(dir, state.links) || !treeStanding(dir, state, hoist)) return false;
-  for (const warning of state.summary.warnings) note(warning, 'warn');
-  return true;
+function standalone(dir: string, manifest: ReturnType<typeof parseManifest>): boolean {
+  if (needsInstallTree(manifest) || fs.existsSync(statePath(dir)) || fs.existsSync(path.join(dir, PNPM_WORKSPACE))) return false;
+  for (;;) {
+    const parent = path.dirname(dir);
+    if (parent === dir) return true;
+    if (fs.existsSync(path.join(parent, 'package.json'))) return false;
+    dir = parent;
+  }
 }
 
 export async function quickRun(argv: string[]): Promise<number | undefined> {
@@ -83,8 +42,12 @@ export async function quickRun(argv: string[]): Promise<number | undefined> {
   const config = loadConfig();
   useDefaultRegistry(config);
 
-  const root = await findRoot(dir).catch(() => undefined);
-  if (!root || !(await installed(root, config.sharedLeaves === 'on').catch(() => false))) return undefined;
+  if (!standalone(dir, manifest)) {
+    const { checkScriptTree } = await import('ant:internal/pkg_tree');
+    const warnings = await checkScriptTree(dir, config.sharedLeaves === 'on').catch(() => undefined);
+    if (!warnings) return undefined;
+    for (const warning of warnings) note(warning, 'warn');
+  }
 
   const command = scripts[name]!;
   const scriptArgs = rest[0] === '--' ? rest.slice(1) : rest;

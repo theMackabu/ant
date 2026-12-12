@@ -1,5 +1,6 @@
 import { LOCKFILE } from 'upm/src/lock.ts';
 import { findRoot } from 'upm/src/workspaces.ts';
+import type { RootManifest } from 'upm/src/resolve.ts';
 import type { Lockfile } from 'upm/src/lock.ts';
 
 import fs from 'node:fs';
@@ -18,6 +19,12 @@ export type Manifest = Record<string, unknown> & {
 };
 
 export const GROUPS = ['dependencies', 'devDependencies', 'optionalDependencies'] as const;
+
+export const PNPM_WORKSPACE = 'pnpm-workspace.yaml';
+
+export function needsInstallTree(manifest: RootManifest): boolean {
+  return manifest.workspaces !== undefined || GROUPS.some(key => manifest[key] && Object.keys(manifest[key]).length > 0);
+}
 
 export function readJson<T>(file: string): T | undefined {
   try {

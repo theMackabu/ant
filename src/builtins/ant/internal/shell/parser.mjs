@@ -1,9 +1,5 @@
+import { RESERVED_WORDS } from 'ant:internal/shell/builtins';
 import { decodeAnsiC } from 'ant:internal/shell/escapes';
-
-const RESERVED = new Set([
-  'if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'case', 'esac', 'while', 'until',
-  'for', 'in', 'function', 'select', 'time', 'coproc', '{', '}', '!', '[[', ']]'
-]);
 
 const DECLARATION_BUILTINS = new Set(['declare', 'typeset', 'local', 'export', 'readonly']);
 
@@ -155,7 +151,7 @@ export class Parser {
       word += src[end++];
     }
     this.reservedEnd = end;
-    return RESERVED.has(word) ? word : null;
+    return RESERVED_WORDS.has(word) ? word : null;
   }
 
   takeReserved(word) {

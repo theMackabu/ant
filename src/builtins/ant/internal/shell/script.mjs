@@ -1,8 +1,15 @@
+import { createRequire } from 'node:module';
 import ops from 'ant:internal/shell_ops';
-import { compileSource } from 'ant:internal/shell/compiler';
+import { builtins, RESERVED_WORDS } from 'ant:internal/shell/builtins';
+import {
+  argvStrings, enabledBuiltin, invokeBuiltin, popFrame, pushTemporaryFrame, runExternal,
+  setTemporaryVariable, signalNumber
+} from 'ant:internal/shell/command';
+import { Ctx } from 'ant:internal/shell/context';
 import { ShellExit } from 'ant:internal/shell/errors';
-import { execute, signalNumber } from 'ant:internal/shell/runtime';
 
+const load = createRequire(import.meta.url);
+const simpleBuiltins = new Set([':', 'true', 'false', 'exit', 'echo', 'cd', 'pwd']);
 const signals = ['SIGTERM', 'SIGINT', 'SIGHUP'];
 
 async function waitForPlan(ctx, pending) {
@@ -29,9 +36,86 @@ async function waitForPlan(ctx, pending) {
   }
 }
 
+const literalToken = /[ \t]+|&&|\|\||[A-Za-z0-9_@%+=:,./-]+|'[^'\r\n]*'|"[^"\\$\x60\r\n]*"/y;
+const assignment = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/;
+
+function literalScript(line) {
+  const commands = [];
+  let argv = [];
+  let assignments = [];
+  let op = null;
+  let needSeparator = false;
+  for (let offset = 0; offset < line.length;) {
+    literalToken.lastIndex = offset;
+    const match = literalToken.exec(line);
+    if (!match) return null;
+    const token = match[0];
+    offset += token.length;
+    if (token[0] === ' ' || token[0] === '\t') {
+      needSeparator = false;
+      continue;
+    }
+    if (token === '&&' || token === '||') {
+      if (!argv.length) return null;
+      commands.push({ op, argv, assignments });
+      op = token;
+      argv = [];
+      assignments = [];
+      needSeparator = false;
+      continue;
+    }
+    if (needSeparator) return null;
+    needSeparator = true;
+    const quoted = token[0] === "'" || token[0] === '"';
+    const word = quoted ? token.slice(1, -1) : token;
+    if (!argv.length) {
+      if (!quoted && word.includes('=')) {
+        const pair = assignment.exec(word);
+        if (!pair) return null;
+        assignments.push({ n: pair[1], v: pair[2] });
+        continue;
+      }
+      if (RESERVED_WORDS.has(word) || (builtins[word] && !simpleBuiltins.has(word))) return null;
+    }
+    argv.push(word);
+  }
+  if (!argv.length) return null;
+  commands.push({ op, argv, assignments });
+  return commands;
+}
+
+async function runLiteralScript(commands, options) {
+  const ctx = Ctx.top(options);
+  ctx.root.waitForPlan = waitForPlan;
+  for (const { op, argv, assignments } of commands) {
+    if ((op === '&&' && ctx.status !== 0) || (op === '||' && ctx.status === 0)) continue;
+    const frame = assignments.length ? pushTemporaryFrame(ctx) : null;
+    try {
+      for (const spec of assignments) setTemporaryVariable(ctx, frame, spec);
+      const builtin = enabledBuiltin(ctx, argv[0]);
+      ctx.status = builtin
+        ? await invokeBuiltin(ctx, builtin, argv)
+        : await runExternal(ctx, argvStrings(argv), frame, null);
+    } finally {
+      if (frame) popFrame(ctx, frame);
+    }
+  }
+  return ctx.status;
+}
+
 export async function runPackageScript(line, cwd, env) {
   if (line.includes('\0')) throw new TypeError('Package scripts cannot contain NUL bytes');
-  const shellStart = Date.now();
+  const options = { cwd, env, shellStart: Date.now(), stdio: 'inherit', waitForPlan };
+  const commands = ops.debugEnabled ? null : literalScript(line);
+  if (commands) {
+    try {
+      return await runLiteralScript(commands, options);
+    } catch (error) {
+      if (error instanceof ShellExit) return error.status;
+      throw error;
+    }
+  }
+  const { compileSource } = load('ant:internal/shell/compiler');
   let fn;
   try {
     fn = compileSource(line, env.npm_lifecycle_event);
@@ -40,6 +124,7 @@ export async function runPackageScript(line, cwd, env) {
     console.error(error.message);
     return 2;
   }
-  const result = await execute(fn, [], { cwd, env, shellStart, stdio: 'inherit', waitForPlan });
+  const { execute } = load('ant:internal/shell/runtime');
+  const result = await execute(fn, [], options);
   return result.exitCode;
 }
