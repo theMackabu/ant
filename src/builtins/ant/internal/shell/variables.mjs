@@ -1,8 +1,20 @@
+import { createRequire } from 'node:module';
 import os from 'node:os';
-import { ArithError, ops as arithOps, evalArith, parseArith, parseNumber } from 'ant:internal/shell/arith';
 import { toBytes } from 'ant:internal/shell/bytes';
 import { SCALAR, INDEXED, ASSOCIATIVE } from 'ant:internal/shell/context';
-import { ShellError } from 'ant:internal/shell/errors';
+import { ArithError, ShellError } from 'ant:internal/shell/errors';
+
+const load = createRequire(import.meta.url);
+let arith = null;
+let arithmeticTable = null;
+
+function arithLibrary() {
+  return (arith ??= load('ant:internal/shell/arith'));
+}
+
+export function arithmeticOps() {
+  return (arithmeticTable ??= { ...arithLibrary().ops, ...variableAccess });
+}
 
 export const AT_INDEX = Symbol('@');
 export const STAR_INDEX = Symbol('*');
@@ -273,7 +285,7 @@ export function setVar(ctx, name, idx, value, append = false, target = null) {
   if (variable.readonly) throw new ShellError(`${name}: readonly variable`);
   if (variable.integer) {
     let n = evaluateArithmetic(ctx, value);
-    if (append) n = arithOps.add(evaluateArithmetic(ctx, scalarOf(variable) ?? '0'), n);
+    if (append) n = arithLibrary().ops.add(evaluateArithmetic(ctx, scalarOf(variable) ?? '0'), n);
     value = String(n);
     append = false;
   }
@@ -339,7 +351,7 @@ export function evaluateArithmetic(ctx, text) {
   if (s === '') return 0;
   if (/^-?(?:0|[1-9][0-9]{0,14})$/.test(s)) return Number(s);
   try {
-    return evalArith(arithmetic, ctx, parseCached(s));
+    return arithLibrary().evalArith(arithmeticOps(), ctx, parseCached(s));
   } catch (error) {
     if (error instanceof ArithError) throw new ShellError(`${s}: ${error.message}${error.token ? ` (error token is "${error.token}")` : ''}`);
     throw error;
@@ -351,7 +363,7 @@ const parseCache = new Map();
 function parseCached(text) {
   let ast = parseCache.get(text);
   if (!ast) {
-    ast = parseArith(text);
+    ast = arithLibrary().parseArith(text);
     if (parseCache.size > 1024) parseCache.clear();
     parseCache.set(text, ast);
   }
@@ -364,7 +376,7 @@ function arithVar(ctx, value, name) {
   const s = value.trim();
   if (/^(?:[0-9]+|0[xX][0-9a-fA-F]+|[0-9]+#[0-9A-Za-z@_]+)$/.test(s)) {
     try {
-      return parseNumber(s);
+      return arithLibrary().parseNumber(s);
     } catch (error) {
       if (error instanceof ArithError) throw new ShellError(`${s}: ${error.message} (error token is "${s}")`);
       throw error;
@@ -382,8 +394,7 @@ function arithVar(ctx, value, name) {
   }
 }
 
-export const arithmetic = {
-  ...arithOps,
+const variableAccess = {
   readVariable(ctx, name) {
     const variable = ctx.vars.find(name);
     if (!variable) {
@@ -426,8 +437,8 @@ export const arithmetic = {
     return value;
   },
   incrementKey(ctx, name, key, delta, post) {
-    const old = arithmetic.readKey(ctx, name, key);
-    const value = arithOps.add(old, delta);
+    const old = variableAccess.readKey(ctx, name, key);
+    const value = arithLibrary().ops.add(old, delta);
     setVar(ctx, name, key, String(value));
     return post ? old : value;
   },
@@ -435,15 +446,15 @@ export const arithmetic = {
     throw new ShellError(`${key}: syntax error: operand expected`);
   },
   incrementVariable(ctx, name, delta, post) {
-    const old = arithmetic.readVariable(ctx, name);
-    const value = arithOps.add(old, delta);
+    const old = variableAccess.readVariable(ctx, name);
+    const value = arithLibrary().ops.add(old, delta);
     setVar(ctx, name, undefined, String(value));
     return post ? old : value;
   },
   incrementElement(ctx, name, idx, delta, post) {
-    const old = arithmetic.readElement(ctx, name, idx);
-    const value = arithOps.add(old, delta);
-    arithmetic.writeElement(ctx, name, idx, value);
+    const old = variableAccess.readElement(ctx, name, idx);
+    const value = arithLibrary().ops.add(old, delta);
+    variableAccess.writeElement(ctx, name, idx, value);
     return post ? old : value;
   }
 };

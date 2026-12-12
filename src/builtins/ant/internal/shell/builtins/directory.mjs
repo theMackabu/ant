@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { argString, define } from 'ant:internal/shell/builtins/shared';
 import { windows } from 'ant:internal/shell/context';
-import { resolvePath } from 'ant:internal/shell/redirects';
+import { resolvePath } from 'ant:internal/shell/fds';
 import { get, isset, setVar } from 'ant:internal/shell/variables';
 
 function normalizeLogical(path) {

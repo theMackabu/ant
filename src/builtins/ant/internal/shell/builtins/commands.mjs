@@ -4,7 +4,7 @@ import { RESERVED_WORDS } from 'ant:internal/shell/builtins';
 import { argString, builtins, define, parseFlags } from 'ant:internal/shell/builtins/shared';
 import { shellQuote } from 'ant:internal/shell/expansion';
 import { matchPattern } from 'ant:internal/shell/pattern';
-import { resolvePath } from 'ant:internal/shell/redirects';
+import { resolvePath } from 'ant:internal/shell/fds';
 import { clearWhich, enabledBuiltin, which } from 'ant:internal/shell/command';
 import { runCommandOnly } from 'ant:internal/shell/runtime';
 import { SHOPT_NAMES, get, isset } from 'ant:internal/shell/variables';

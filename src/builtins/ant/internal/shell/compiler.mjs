@@ -1,8 +1,10 @@
+import { createRequire } from 'node:module';
 import ops from 'ant:internal/shell_ops';
 import { braceExpand } from 'ant:internal/shell/braces';
 import { parseTemplate, parseSource } from 'ant:internal/shell/parser';
-import { parseArith, arithToJS } from 'ant:internal/shell/arith';
 import { formatFunction } from 'ant:internal/shell/format';
+
+const load = createRequire(import.meta.url);
 
 const literal = JSON.stringify;
 
@@ -258,8 +260,8 @@ class Compiler {
     const text = staticText(parts);
     if (text !== null) {
       try {
-        const ast = parseArith(text);
-        return { pre: '', js: arithToJS(ast, cv) };
+        const { parseArith, arithToJS } = load('ant:internal/shell/arith');
+        return { pre: '', js: arithToJS(parseArith(text), cv) };
       } catch (error) {
         return { pre: '', js: `runtime.throwArithmeticError(${cv},${literal(text)},${literal(error.message)},${literal(error.token || '')})` };
       }

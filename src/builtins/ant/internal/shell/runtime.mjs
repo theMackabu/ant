@@ -16,13 +16,13 @@ import {
 } from 'ant:internal/shell/expansion';
 import { IO, errorMessage, fillStream, flushEntry, write } from 'ant:internal/shell/io';
 import { ereToRegExp, matchPattern } from 'ant:internal/shell/pattern';
+import { baseFds, Captures, FD_DUP, limitsArg, resolvePath, stageFds, umaskArg } from 'ant:internal/shell/fds';
 import {
-  allocFd, applyRedirects, baseFds, Captures, errnoText, FD_DUP, limitsArg, makePermanent,
-  needsShellRedirs, readBytes, resolvePath, restoreRedirects, runPost, stageFds,
-  stageRedirs, takePost, umaskArg
+  allocFd, applyRedirects, errnoText, makePermanent, needsShellRedirs, readBytes, restoreRedirects,
+  runPost, stageRedirs, takePost
 } from 'ant:internal/shell/redirects';
 import {
-  arithmetic, assignSpec, AssignWord, AT_INDEX, evaluateArithmetic, get, isset, setArray, setVar,
+  arithmeticOps, assignSpec, AssignWord, AT_INDEX, evaluateArithmetic, get, isset, setArray, setVar,
   STAR_INDEX, throwArithmeticError
 } from 'ant:internal/shell/variables';
 
@@ -987,7 +987,10 @@ function handleShellError(ctx, error) {
 }
 
 const runtimeBindings = {
-  AT_INDEX, STAR_INDEX, arithmetic,
+  AT_INDEX, STAR_INDEX,
+  get arithmetic() {
+    return arithmeticOps();
+  },
   expandFields, expandString, expandPattern, expandRegex, appendInterpolation, get, isset,
   parameterLength, trimPattern, replacePattern, changeCase, sliceParameter, transformParameter,
   resolveIndirectName, parameterNames, arrayKeys, assignParameter, throwParameterError, expandTilde,

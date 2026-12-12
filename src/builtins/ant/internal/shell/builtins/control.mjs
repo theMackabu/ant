@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { argString, define, defineSpecial } from 'ant:internal/shell/builtins/shared';
 import { decodeBytes } from 'ant:internal/shell/bytes';
 import { ShellExit, ShellReturn } from 'ant:internal/shell/errors';
-import { resolvePath } from 'ant:internal/shell/redirects';
+import { resolvePath } from 'ant:internal/shell/fds';
 import { evalString, runCommandOnly } from 'ant:internal/shell/runtime';
 import { get } from 'ant:internal/shell/variables';
 

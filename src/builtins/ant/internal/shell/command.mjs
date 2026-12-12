@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import ops from 'ant:internal/shell_ops';
 import { encodeOut } from 'ant:internal/shell/bytes';
@@ -6,9 +7,10 @@ import { lookupBuiltin } from 'ant:internal/shell/builtins';
 import { SCALAR, ShellVariable, windows } from 'ant:internal/shell/context';
 import { ShellError, ShellExit, toShellError } from 'ant:internal/shell/errors';
 import { IO, flushPipes, write } from 'ant:internal/shell/io';
-import { baseFds, Captures, limitsArg, resolvePath, stageRedirs, umaskArg } from 'ant:internal/shell/redirects';
+import { baseFds, Captures, limitsArg, resolvePath, umaskArg } from 'ant:internal/shell/fds';
 import { assignSpec, get, isset } from 'ant:internal/shell/variables';
 
+const load = createRequire(import.meta.url);
 const whichCache = new Map();
 
 function executable(path) {
@@ -138,7 +140,7 @@ export async function runExternal(ctx, argv, frame, redirs) {
   const caps = new Captures(plan);
   baseFds(plan, ctx.fds, caps);
   externalStage(plan, ctx, argv, tempEnvOf(ctx, frame));
-  if (redirs && !stageRedirs(plan, 0, ctx, redirs)) return 1;
+  if (redirs && !load('ant:internal/shell/redirects').stageRedirs(plan, 0, ctx, redirs)) return 1;
   const statuses = await finishPlan(ctx, plan, caps);
   return statuses[0];
 }

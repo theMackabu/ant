@@ -1,9 +1,4 @@
-export class ArithError extends Error {
-  constructor(message, token) {
-    super(message);
-    this.token = token;
-  }
-}
+import { ArithError } from 'ant:internal/shell/errors';
 
 const TWO31 = 2147483648;
 const MAX_SAFE = 9007199254740991n;

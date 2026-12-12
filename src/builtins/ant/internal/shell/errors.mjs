@@ -1,4 +1,9 @@
-import { ArithError } from 'ant:internal/shell/arith';
+export class ArithError extends Error {
+  constructor(message, token) {
+    super(message);
+    this.token = token;
+  }
+}
 
 export class ShellExit {
   constructor(status) {
