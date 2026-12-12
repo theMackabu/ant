@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import ops from 'ant:internal/shell_ops';
 import { EMPTY, Sink, decodeBytes, encodeOut } from 'ant:internal/shell/bytes';
-import { DEFAULT_OPTS, SCALAR, ShellVariable } from 'ant:internal/shell/context';
+import { lookupBuiltin } from 'ant:internal/shell/builtins';
+import { compileSource } from 'ant:internal/shell/compiler';
+import { Ctx, DEFAULT_OPTS, SCALAR, ShellVariable } from 'ant:internal/shell/context';
 import { ShellError, ShellExit, ShellReturn, toShellError } from 'ant:internal/shell/errors';
 import {
   cased, fields, ind, keys, len, names, pat, perr, pushInterp, re, repl, setp, shellQuote, str,
@@ -146,8 +148,6 @@ async function runExternal(ctx, argv, frame, redirs) {
   return statuses[0];
 }
 
-export const registry = { builtins: Object.create(null), compile: null };
-
 function pushFrame(ctx, frame) {
   ctx.vars.frames.push(frame);
 }
@@ -195,7 +195,7 @@ function traceWord(word) {
 
 export function enabledBuiltin(ctx, name) {
   if (ctx.root.disabled !== null && ctx.root.disabled.has(name)) return undefined;
-  return registry.builtins[name];
+  return lookupBuiltin(name);
 }
 
 function checkBuiltinArgs(argv) {
@@ -492,7 +492,7 @@ export async function evalString(ctx, text, name = 'eval') {
   if (!text.trim()) return (ctx.status = 0);
   let fn;
   try {
-    fn = registry.compile(text, name, ctx.opts.extglob);
+    fn = compileSource(text, name, ctx.opts.extglob);
   } catch (error) {
     if (error instanceof SyntaxError) {
       await errorMessage(ctx, String(error.message).replace(/^ant:shell: /, ''));
@@ -1218,3 +1218,33 @@ export const R = {
   run, pipe, D, J, redir, unredir, sub, bg, coproc, select, defun, ck, ret, Ret, setv, positional, assign, AW,
   tframe, tset, tpop, fillStream, findJob, line, verbose, match, cmatch, rematch, t1, t2, now, time, fatal
 };
+
+export async function execute(fn, values, options) {
+  const ctx = Ctx.top(options);
+  ctx.root.shellStart = options.shellStart;
+  let status;
+  try {
+    try {
+      await fn(R, ctx, values);
+      status = ctx.status;
+    } catch (error) {
+      if (error instanceof ShellExit || error instanceof ShellReturn) status = error.status;
+      else {
+        const shellError = toShellError(error);
+        if (!shellError) throw error;
+        await errorMessage(ctx, shellError.message);
+        status = shellError.fatal ? 127 : shellError.status;
+      }
+    }
+    status = await runExitTrap(ctx, status);
+  } finally {
+    if (ctx.root.owned) for (const fd of ctx.root.owned) ops.close(fd);
+    releaseSignalTraps(ctx.root);
+  }
+  return {
+    stdout: ctx.root.out.bytes(),
+    stderr: ctx.root.err.bytes(),
+    exitCode: status,
+    signalCode: status > 128 ? ctx.root.signal : null
+  };
+}

@@ -104,10 +104,13 @@ focused [runtime invariants](docs/repo/runtime-invariants.md) reference.
   on demand. Non-English locales resolve to the default.
 - `src/builtins/` holds the JavaScript bootstrap, bundled shims, and
   Node-compatible modules. `src/builtins/ant/shell.mjs` exposes `ant:shell`.
-  In `src/builtins/ant/internal/shell/`, the compiler lowers shell control flow
-  to async JavaScript. `runtime.mjs` dispatches commands and submits process
-  graphs through `src/modules/shell.c` and `src/modules/process_plan.c`.
-  Command families register in `builtins/`. Shell state lives in `context.mjs`,
+  The first tagged template loads the parser and compiler synchronously so
+  syntax errors surface at the call site. Execution loads `runtime.mjs` in
+  `src/builtins/ant/internal/shell/`, which dispatches commands and submits
+  process graphs through `src/modules/shell.c` and `src/modules/process_plan.c`.
+  `builtins.mjs` indexes command names and loads each family on first use.
+  When adding a builtin, list its names there and register its handler in
+  `builtins/`. Shell state lives in `context.mjs`,
   with variable operations in `variables.mjs`, word expansion in `expansion.mjs`,
   and descriptor handling in `redirects.mjs` and `io.mjs`.
 - `src/http/`, `src/net/`, and `src/streams/` provide protocol, networking, and

@@ -1,6 +1,6 @@
-import { registry } from 'ant:internal/shell/runtime';
+import { builtins } from 'ant:internal/shell/builtins';
 
-export const builtins = registry.builtins;
+export { builtins };
 
 export function define(names, run, { stdin = false, special = false } = {}) {
   const builtin = { run, stdin, special };

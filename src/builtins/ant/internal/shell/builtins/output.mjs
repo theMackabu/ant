@@ -118,7 +118,6 @@ function pad(text, width, left, zero) {
   return ' '.repeat(width - text.length) + text;
 }
 
-const startTime = Date.now();
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
@@ -222,7 +221,7 @@ function printfFormat(ctx, format, args, io) {
         i += t[0].length - 1;
         consumed = true;
         const raw = next();
-        const value = raw === null || raw === '' || raw === '-1' ? Date.now() / 1000 : raw === '-2' ? startTime / 1000 : Number(parseIntArg(raw).value);
+        const value = raw === null || raw === '' || raw === '-1' ? Date.now() / 1000 : raw === '-2' ? ctx.root.shellStart / 1000 : Number(parseIntArg(raw).value);
         let text = strftime(t[4] || '%X', new Date(value * 1000));
         if (t[3] !== undefined) text = text.slice(0, Number(t[3]));
         out += pad(text, t[2] === undefined ? null : Number(t[2]), t[1] === '-', false);

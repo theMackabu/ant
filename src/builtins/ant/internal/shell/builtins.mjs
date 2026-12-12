@@ -1,10 +1,26 @@
-import 'ant:internal/shell/builtins/output';
-import 'ant:internal/shell/builtins/directory';
-import 'ant:internal/shell/builtins/variables';
-import 'ant:internal/shell/builtins/options';
-import 'ant:internal/shell/builtins/test';
-import 'ant:internal/shell/builtins/read';
-import 'ant:internal/shell/builtins/control';
-import 'ant:internal/shell/builtins/jobs';
-import 'ant:internal/shell/builtins/commands';
-import 'ant:internal/shell/builtins/limits';
+import { createRequire } from 'node:module';
+
+const load = createRequire(import.meta.url);
+export const builtins = Object.create(null);
+
+function family(module, names) {
+  for (const name of names.split(' ')) builtins[name] = module;
+}
+
+family('output', 'echo printf');
+family('directory', 'cd pwd dirs pushd popd');
+family('variables', 'declare typeset local export readonly unset let');
+family('options', 'set shift getopts shopt');
+family('test', 'test [');
+family('read', 'read mapfile readarray');
+family('control', ': true false exit return break continue eval source . exec caller logout');
+family('jobs', 'wait jobs disown fg bg suspend kill trap');
+family('commands', 'type command builtin hash alias unalias compgen complete compopt bind enable help history fc');
+family('limits', 'umask times ulimit');
+
+export function lookupBuiltin(name) {
+  const entry = builtins[name];
+  if (typeof entry !== 'string') return entry;
+  load('ant:internal/shell/builtins/' + entry);
+  return builtins[name];
+}
