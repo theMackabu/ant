@@ -11,6 +11,7 @@ CLI_FLAG(LOCATION,            STR,  NULL, "location",          "<href>",     "se
 CLI_FLAG(NO_CLEAR_SCREEN,     LIT,  NULL, "no-clear-screen",   NULL,         "keep output when restarting in watch or hot mode")
 CLI_FLAG(JITLESS,             LIT,  NULL, "jitless",           NULL,         "run everything in the interpreter, without compiling to native code")
 CLI_FLAG(GC_THREADS,          INT,  NULL, "gc-threads",        "<count>",    "helper threads for major GC marking (0 marks on the main thread only)")
+CLI_FLAG(MAX_OLD_SPACE_SIZE,  INT,  NULL, "max-old-space-size", "<MiB>",     "heap limit; the process exits when live heap memory exceeds it")
 CLI_FLAG(PENDING_DEPRECATION, LIT,  NULL, "pending-deprecation", NULL,       "emit warnings for pending deprecations")
 CLI_FLAG(LOCALSTORAGE_FILE,   FILE, NULL, "localstorage-file", "<path>",     "file path for localStorage persistence")
 CLI_FLAG(CRON_TITLE,          STR,  NULL, "cron-title",        "<title>",    NULL)

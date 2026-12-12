@@ -20,6 +20,7 @@
 #include "inspector.h"
 #include "esm/remote.h"
 #include "silver/vm.h"
+#include "gc.h"
 #include "gc/parallel.h"
 #include "messages.h"
 #include "cli/commands.h"
@@ -231,6 +232,7 @@ static int run_runtime(const ant_cli_t *cli, run_plan_t *plan, bool crash_report
   if (cli->jitless) sv_debug_enable(SV_DEBUG_JITLESS);
   if (cli->pending_deprecation) process_set_pending_deprecation(true);
   if (cli->gc_threads >= 0) gc_parallel_set_helpers(cli->gc_threads);
+  if (cli->max_old_space_size > 0) gc_set_heap_limit(js, (size_t)cli->max_old_space_size << 20);
 
   ant_argv_t proc = process_argv(cli, plan);
   if (plan->mode == RUN_PKG) plan->pkg = (pkg_argv_t){ 0, NULL };

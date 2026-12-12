@@ -46,6 +46,7 @@ typedef struct {
   bool jitless;
   bool pending_deprecation;
   int gc_threads;
+  int max_old_space_size;
 
   char **antx_argv;
   char **env_options;

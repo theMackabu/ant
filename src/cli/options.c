@@ -395,6 +395,7 @@ static void export_args(ant_cli_t *cli, ant_cli_args_t *args) {
   cli->jitless = opt_set(args, OPT_JITLESS);
   cli->pending_deprecation = opt_set(args, OPT_PENDING_DEPRECATION);
   cli->gc_threads = opt_set(args, OPT_GC_THREADS) ? ((struct arg_int *)args->table[OPT_GC_THREADS])->ival[0] : -1;
+  cli->max_old_space_size = opt_set(args, OPT_MAX_OLD_SPACE_SIZE) ? ((struct arg_int *)args->table[OPT_MAX_OLD_SPACE_SIZE])->ival[0] : 0;
 }
 
 bool ant_cli_parse(ant_cli_t *cli, int argc, char **argv, const char *env_options, int *exit_code) {
