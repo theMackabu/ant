@@ -2,7 +2,10 @@
 import ops from 'ant:internal/shell_ops';
 import { parseTemplate, parseSource } from 'ant:internal/shell/parser';
 import { compileProgram, braceExpand } from 'ant:internal/shell/compiler';
-import { R, Ctx, registry, ShellExit, ShellReturn, toShellError, runExitTrap, errorMessage, releaseSignalTraps } from 'ant:internal/shell/runtime';
+import { Ctx } from 'ant:internal/shell/context';
+import { ShellExit, ShellReturn, toShellError } from 'ant:internal/shell/errors';
+import { errorMessage } from 'ant:internal/shell/io';
+import { R, registry, runExitTrap, releaseSignalTraps } from 'ant:internal/shell/runtime';
 import 'ant:internal/shell/builtins';
 
 const compileCache = new WeakMap();

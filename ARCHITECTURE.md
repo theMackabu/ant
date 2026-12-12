@@ -103,11 +103,13 @@ focused [runtime invariants](docs/repo/runtime-invariants.md) reference.
   by feature. The Rust provider inflates each group and caches typed records
   on demand. Non-English locales resolve to the default.
 - `src/builtins/` holds the JavaScript bootstrap, bundled shims, and
-  Node-compatible modules. `ant:shell` is `src/builtins/ant/shell.mjs` plus
-  the parser, compiler, runtime, and built-ins in
-  `src/builtins/ant/internal/shell/`; it lowers shell control flow to async
-  JavaScript and submits process graphs through `src/modules/shell.c` and
-  `src/modules/process_plan.c`.
+  Node-compatible modules. `src/builtins/ant/shell.mjs` exposes `ant:shell`.
+  In `src/builtins/ant/internal/shell/`, the compiler lowers shell control flow
+  to async JavaScript. `runtime.mjs` dispatches commands and submits process
+  graphs through `src/modules/shell.c` and `src/modules/process_plan.c`.
+  Command families register in `builtins/`. Shell state lives in `context.mjs`,
+  with variable operations in `variables.mjs`, word expansion in `expansion.mjs`,
+  and descriptor handling in `redirects.mjs` and `io.mjs`.
 - `src/http/`, `src/net/`, and `src/streams/` provide protocol, networking, and
   streaming support.
 - `src/esm/` handles module loading, export wiring, and built-in bundle access.

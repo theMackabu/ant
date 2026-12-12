@@ -1,4 +1,6 @@
 // @ant: compact_on_build
+import { decodeEscapes } from 'ant:internal/shell/escapes';
+
 const RESERVED = new Set([
   'if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'case', 'esac', 'while', 'until',
   'for', 'in', 'function', 'select', 'time', 'coproc', '{', '}', '!', '[[', ']]'
@@ -46,73 +48,6 @@ function isSpecialParam(c) {
 
 function lit(v, q) {
   return { t: 'lit', v, q };
-}
-
-function rawByte(b) {
-  b &= 255;
-  return String.fromCharCode(b < 0x80 ? b : 0xdc00 + b);
-}
-
-function decodeAnsiC(text) {
-  let out = '';
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (c !== '\\' || i + 1 >= text.length) {
-      out += c;
-      continue;
-    }
-    const n = text[++i];
-    switch (n) {
-      case 'a': out += '\x07'; break;
-      case 'b': out += '\b'; break;
-      case 'e': case 'E': out += '\x1b'; break;
-      case 'f': out += '\f'; break;
-      case 'n': out += '\n'; break;
-      case 'r': out += '\r'; break;
-      case 't': out += '\t'; break;
-      case 'v': out += '\v'; break;
-      case '\\': out += '\\'; break;
-      case "'": out += "'"; break;
-      case '"': out += '"'; break;
-      case '?': out += '?'; break;
-      case 'c': {
-        const k = text[i + 1];
-        if (k !== undefined) {
-          i++;
-          out += String.fromCharCode(k.toUpperCase().charCodeAt(0) ^ 64);
-        } else out += '\\c';
-        break;
-      }
-      case 'x': {
-        const m = /^[0-9a-fA-F]{1,2}/.exec(text.slice(i + 1));
-        if (!m) {
-          out += '\\x';
-          break;
-        }
-        out += rawByte(parseInt(m[0], 16));
-        i += m[0].length;
-        break;
-      }
-      case 'u': case 'U': {
-        const m = (n === 'u' ? /^[0-9a-fA-F]{1,4}/ : /^[0-9a-fA-F]{1,8}/).exec(text.slice(i + 1));
-        if (!m) {
-          out += '\\' + n;
-          break;
-        }
-        const cp = parseInt(m[0], 16);
-        out += cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
-        i += m[0].length;
-        break;
-      }
-      default:
-        if (n >= '0' && n <= '7') {
-          const m = /^[0-7]{1,3}/.exec(text.slice(i));
-          out += rawByte(parseInt(m[0], 8));
-          i += m[0].length - 1;
-        } else out += '\\' + n;
-    }
-  }
-  return out;
 }
 
 export class Parser {
@@ -1105,7 +1040,7 @@ export class Parser {
         const n = this.ch(this.pos + 1);
         if (n === "'") {
           flush();
-          parts.push(lit(decodeAnsiC(this.readAnsiC()), true));
+          parts.push(lit(decodeEscapes(this.readAnsiC(), 'ansi').text, true));
           continue;
         }
         if (n === '"') {
