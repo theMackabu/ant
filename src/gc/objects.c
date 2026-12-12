@@ -1153,13 +1153,42 @@ static void gc_scan_activation(ant_t *js, sv_activation_t *act) {
     act->open_upvalues, act->handlers, act->handler_count);
 }
 
+#if UINTPTR_MAX <= UINT32_MAX
+static void gc_scan_high_word(ant_t *js, uintptr_t word) {
+  if (!ant_cage_contains((const void *)word)) return;
+
+  ant_object_t *raw_obj = (ant_object_t *)word;
+  if (ant_object_arena_contains(js, raw_obj)) gc_grey_conservative(js, raw_obj);
+
+  sv_closure_t *raw_closure = (sv_closure_t *)word;
+  if (fixed_arena_contains(&js->closure_arena, raw_closure) && !GC_VERIFY_CLOSURE_QUARANTINED(raw_closure))
+    gc_mark_closure(js, raw_closure);
+
+  sv_upvalue_t *raw_uv = (sv_upvalue_t *)word;
+  if (!fixed_arena_contains(&js->upvalue_arena, raw_uv)) return;
+
+  size_t uv_budget = fixed_arena_extent(&js->upvalue_arena) / js->upvalue_arena.elem_size + 1;
+  do {
+    if (raw_uv->gc_epoch != js->gc.epoch) {
+      raw_uv->gc_epoch = js->gc.epoch;
+      if (raw_uv->location == &raw_uv->closed) gc_mark_value(js, raw_uv->closed);
+    }
+    raw_uv = raw_uv->next;
+  } while (--uv_budget && fixed_arena_contains(&js->upvalue_arena, raw_uv));
+}
+#endif
+
 static void gc_scan_range(ant_t *js, uintptr_t lo, uintptr_t hi) {
   for (uintptr_t addr = lo; addr < hi; addr += sizeof(uint64_t)) {
     if (!gc_stack_word_readable(addr)) continue;
     
     uint64_t w;
     memcpy(&w, (void *)addr, sizeof(w));
-    
+  
+    #if UINTPTR_MAX <= UINT32_MAX
+    gc_scan_high_word(js, (uintptr_t)(w >> 32));
+    #endif
+  
     bool in_cage = ant_cage_contains((const void *)(uintptr_t)w);
     ant_object_t *raw_obj = (ant_object_t *)(uintptr_t)w;
     

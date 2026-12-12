@@ -46,10 +46,10 @@ typedef struct ant_fixed_arena {
 
 #ifdef ANT_WASM_EMBED
 static constexpr unsigned ANT_ARENA_CHUNK_SHIFT = 20;
-static constexpr size_t ANT_ARENA_MAX         = 8ULL * 1024 * 1024;
-static constexpr size_t ANT_CLOSURE_ARENA_MAX = 4ULL * 1024 * 1024;
-static constexpr size_t ANT_UPVALUE_ARENA_MAX = 2ULL * 1024 * 1024;
-static constexpr size_t ANT_PROMISE_ARENA_MAX = 2ULL * 1024 * 1024;
+static constexpr size_t ANT_ARENA_MAX         = 2048ULL * 1024 * 1024;
+static constexpr size_t ANT_CLOSURE_ARENA_MAX = 1024ULL * 1024 * 1024;
+static constexpr size_t ANT_UPVALUE_ARENA_MAX = 1024ULL * 1024 * 1024;
+static constexpr size_t ANT_PROMISE_ARENA_MAX = 1024ULL * 1024 * 1024;
 static constexpr size_t ANT_ARENA_MIN         = 8ULL * 1024 * 1024;
 #else
 static constexpr unsigned ANT_ARENA_CHUNK_SHIFT = 23;
