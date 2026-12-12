@@ -1,5 +1,4 @@
-// @ant: compact_on_build
-import { decodeEscapes } from 'ant:internal/shell/escapes';
+import { decodeAnsiC } from 'ant:internal/shell/escapes';
 
 const RESERVED = new Set([
   'if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'case', 'esac', 'while', 'until',
@@ -1040,7 +1039,7 @@ export class Parser {
         const n = this.ch(this.pos + 1);
         if (n === "'") {
           flush();
-          parts.push(lit(decodeEscapes(this.readAnsiC(), 'ansi').text, true));
+          parts.push(lit(decodeAnsiC(this.readAnsiC()), true));
           continue;
         }
         if (n === '"') {

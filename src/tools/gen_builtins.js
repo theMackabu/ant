@@ -163,13 +163,14 @@ const upmInlineWorkers = {
   }
 };
 
-function wantsCompaction(entryPath) {
+function wantsCompaction(entryPath, specifier) {
+  if (specifier === 'ant:shell' || specifier.startsWith('ant:internal/shell/')) return true;
   const first = readFileSync(entryPath, 'utf8').split('\n', 1)[0];
   return first.includes('@ant: compact_on_build');
 }
 
-async function bundleBuiltin(entryPath, format, workingDir) {
-  const compact = wantsCompaction(entryPath);
+async function bundleBuiltin(entryPath, format, workingDir, specifier) {
+  const compact = wantsCompaction(entryPath, specifier);
   const output = await esbuild.build({
     entryPoints: [entryPath],
     absWorkingDir: workingDir,
@@ -315,7 +316,7 @@ async function main() {
       .map(async entryPath => {
         const specifier = toSpecifier(builtinsRoot, entryPath);
         const format = toFormat(entryPath);
-        const bytes = await bundleBuiltin(entryPath, format, workingDir);
+        const bytes = await bundleBuiltin(entryPath, format, workingDir, specifier);
         const specifiers = [specifier, ...toAliasSpecifiers(specifier)];
         return { entryPath, specifier, specifiers, format, bytes };
       })

@@ -1,4 +1,3 @@
-// @ant: compact_on_build
 import os from 'node:os';
 import { ArithError, ops as arithOps, evalArith, parseArith, parseNumber } from 'ant:internal/shell/arith';
 import { toBytes } from 'ant:internal/shell/bytes';

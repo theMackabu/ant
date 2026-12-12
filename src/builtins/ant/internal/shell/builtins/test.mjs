@@ -1,4 +1,3 @@
-// @ant: compact_on_build
 import { argString, define } from 'ant:internal/shell/builtins/shared';
 import { ShellError } from 'ant:internal/shell/errors';
 import { t1, t2 } from 'ant:internal/shell/runtime';

@@ -47,7 +47,6 @@ try {
   assert.strictEqual(binaryOutput.stdout.toString('hex'), 'ff0041');
   assert.deepStrictEqual(Array.from(binaryOutput.bytes()), [255, 0, 65]);
 
-  // Octal width, Unicode escapes and \\c depend on which shell construct reads them.
   const escapes = '\\101\\0102\\x43\\u0044\\U00000045\\?\\cFdone';
   assert.strictEqual(await $`echo -e ${escapes}`.text(), '\\101BCD\\U00000045\\?');
   assert.strictEqual(await $`printf %b ${escapes}`.text(), 'ABCDE?');
@@ -124,12 +123,22 @@ try {
 
   const missingScript = path.join(tmpDir, 'missing-script');
   for (const name of ['.', 'source']) {
-    const result = await $`set -o posix; ${name} ${missingScript}; echo unreachable`.nothrow();
-    assert.strictEqual(result.exitCode, 1);
-    assert.strictEqual(result.text(), '');
-    assert.match(decode(result.stderr), /missing-script/);
+    const explicit = await $`set -o posix; ${name} ${missingScript}; echo unreachable`.nothrow();
+    const inherited = await $`${name} ${missingScript}; echo unreachable`.env({ POSIXLY_CORRECT: '1' }).nothrow();
+    for (const result of [explicit, inherited]) {
+      assert.strictEqual(result.exitCode, 1);
+      assert.strictEqual(result.text(), '');
+      assert.match(decode(result.stderr), /missing-script/);
+    }
   }
   assert.strictEqual(await $`set -o posix; cd ${missingScript} 2>/dev/null; builtin echo continued`.text(), 'continued\n');
+
+  const isolated = new $.Shell().env({ PATH: tmpDir }).nothrow();
+  assert.strictEqual((await isolated`enable -n echo; echo disabled`).exitCode, 127);
+  assert.strictEqual((await isolated`enable -n echo; command echo disabled`).exitCode, 127);
+  assert.strictEqual((await isolated`enable -n echo; true | echo disabled`).exitCode, 127);
+  assert.strictEqual((await isolated`enable -n echo; builtin echo disabled`).exitCode, 1);
+  assert.strictEqual(await isolated`enable -n echo; enable echo; builtin echo restored`.text(), 'restored\n');
 
   assert.strictEqual(await $`: | cat`.text(), '');
   assert.strictEqual(await $`echo pipeline-builtin | cat`.text(), 'pipeline-builtin\n');
@@ -348,6 +357,11 @@ echo next-line`.nothrow();
   assert.strictEqual(mergedToFile.stderr.length, 0);
   assert.ok(fs.readFileSync(mergedPath, 'utf8').length > 0);
 
+  const mixed = await isolated`type echo missing-command > ${mergedPath} 2>&1; echo restored`;
+  assert.strictEqual(mixed.text(), 'restored\n');
+  assert.strictEqual(mixed.stderr.length, 0);
+  assert.strictEqual(fs.readFileSync(mergedPath, 'utf8'), 'echo is a shell builtin\nant:shell: type: missing-command: not found\n');
+
   const stdoutPath = path.join(tmpDir, 'stdout-only.txt');
   const duplicatedFirst = await $`ls ${path.join(tmpDir, 'missing-b')} 2>&1 > ${stdoutPath}`.nothrow();
   assert.ok(duplicatedFirst.stdout.length > 0);
@@ -410,6 +424,7 @@ echo next-line`.nothrow();
   assert.strictEqual(await cached('second'), 'second');
 
   await expectShellRejection(() => $`printf %s ${'argument\0suffix'}`, /NUL/, TypeError);
+  await expectShellRejection(() => $`printf %s ${'argument\0suffix'} | cat`, /NUL/, TypeError);
   await expectShellRejection(() => $`${'printf\0suffix'} ignored`, /NUL/, TypeError);
 
   let stringOverloadFailure;

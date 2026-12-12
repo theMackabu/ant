@@ -1,4 +1,3 @@
-// @ant: compact_on_build
 import { registry } from 'ant:internal/shell/runtime';
 
 export const builtins = registry.builtins;

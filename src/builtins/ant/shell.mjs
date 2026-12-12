@@ -1,4 +1,3 @@
-// @ant: compact_on_build
 import ops from 'ant:internal/shell_ops';
 import { parseTemplate, parseSource } from 'ant:internal/shell/parser';
 import { compileProgram, braceExpand } from 'ant:internal/shell/compiler';

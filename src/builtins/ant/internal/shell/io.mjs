@@ -1,4 +1,3 @@
-// @ant: compact_on_build
 import ops from 'ant:internal/shell_ops';
 import { encodeOut } from 'ant:internal/shell/bytes';
 import { ShellExit } from 'ant:internal/shell/errors';
@@ -107,41 +106,18 @@ export class IO {
     return this.ctx.fds[fd];
   }
 
-  flushQuick() {
-    let ok = true;
-    let pendingOut = null;
-    let pendingErr = null;
-    if (this.outs !== null) {
-      const r = write(this.ctx, 1, this.outs);
-      this.outs = null;
-      if (r === false) ok = false;
-      else if (r !== true) pendingOut = r;
-    }
-    if (this.errs !== null) {
-      const r = write(this.ctx, 2, this.errs);
-      this.errs = null;
-      if (r !== true && r !== false) pendingErr = r;
-    }
-    if (pendingOut === null && pendingErr === null) return ok;
-    return (async () => {
-      const outOk = pendingOut === null ? ok : await pendingOut;
-      if (pendingErr !== null) await pendingErr;
-      return outOk;
-    })();
+  flush() {
+    const stdout = this.outs;
+    const stderr = this.errs;
+    this.outs = this.errs = null;
+    const ok = stdout === null ? true : write(this.ctx, 1, stdout);
+    if (stderr === null) return ok;
+    if (typeof ok === 'boolean') return this.flushStderr(stderr, ok);
+    return ok.then(success => this.flushStderr(stderr, success));
   }
 
-  async flush() {
-    let ok = true;
-    if (this.outs !== null) {
-      const r = write(this.ctx, 1, this.outs);
-      ok = r === true || (r !== false && (await r));
-      this.outs = null;
-    }
-    if (this.errs !== null) {
-      const r = write(this.ctx, 2, this.errs);
-      if (r !== true && r !== false) await r;
-      this.errs = null;
-    }
-    return ok;
+  flushStderr(text, stdoutOk) {
+    const result = write(this.ctx, 2, text);
+    return typeof result === 'boolean' ? stdoutOk : result.then(() => stdoutOk);
   }
 }

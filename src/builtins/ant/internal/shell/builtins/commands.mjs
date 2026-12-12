@@ -1,4 +1,3 @@
-// @ant: compact_on_build
 import fs from 'node:fs';
 import os from 'node:os';
 import { argString, builtins, define, parseFlags } from 'ant:internal/shell/builtins/shared';
@@ -82,7 +81,7 @@ define('command', async (ctx, argv, io) => {
 define('builtin', async (ctx, argv, io) => {
   if (argv.length < 2) return 0;
   const name = argString(argv[1]);
-  const builtin = builtins[name];
+  const builtin = enabledBuiltin(ctx, name);
   if (!builtin) {
     io.error('builtin', `${name}: not a shell builtin`);
     return 1;

@@ -1,4 +1,3 @@
-// @ant: compact_on_build
 import { ArithError } from 'ant:internal/shell/arith';
 
 export class ShellExit {

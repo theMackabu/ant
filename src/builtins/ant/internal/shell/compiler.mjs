@@ -1,4 +1,3 @@
-// @ant: compact_on_build
 import { parseArith, arithToJS } from 'ant:internal/shell/arith';
 import { formatFunction } from 'ant:internal/shell/format';
 

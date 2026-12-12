@@ -1,4 +1,3 @@
-// @ant: compact_on_build
 import { argString, define, defineSpecial, parseFlags } from 'ant:internal/shell/builtins/shared';
 import { SCALAR, INDEXED, ASSOCIATIVE } from 'ant:internal/shell/context';
 import { ShellError } from 'ant:internal/shell/errors';

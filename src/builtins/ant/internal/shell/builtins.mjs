@@ -1,4 +1,3 @@
-// @ant: compact_on_build
 import 'ant:internal/shell/builtins/output';
 import 'ant:internal/shell/builtins/directory';
 import 'ant:internal/shell/builtins/variables';

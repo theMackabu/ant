@@ -1,4 +1,3 @@
-// @ant: compact_on_build
 import fs from 'node:fs';
 import os from 'node:os';
 import ops from 'ant:internal/shell_ops';
@@ -161,7 +160,6 @@ function popFrame(ctx, frame) {
 
 export function tframe(ctx) {
   const frame = new Map();
-  frame.temp = true;
   pushFrame(ctx, frame);
   return frame;
 }
@@ -196,8 +194,8 @@ function traceWord(word) {
 }
 
 export function enabledBuiltin(ctx, name) {
-  const builtin = registry.builtins[name];
-  return builtin && !(ctx.root.disabled !== null && ctx.root.disabled.has(name)) ? builtin : undefined;
+  if (ctx.root.disabled !== null && ctx.root.disabled.has(name)) return undefined;
+  return registry.builtins[name];
 }
 
 function checkBuiltinArgs(argv) {
@@ -211,52 +209,45 @@ function reportBuiltinError(io, error) {
   return error.status;
 }
 
-function specialBuiltinFailed(ctx, builtin, status, errored) {
-  return status && builtin.special && errored && ctx.opts.posix;
-}
-
 function flushAndThrow(io, error) {
-  const flushed = io.flushQuick();
+  const flushed = io.flush();
   if (typeof flushed === 'boolean') throw error;
   return flushed.then(() => {
     throw error;
   });
 }
 
-function quickStatus(status, flushed) {
-  return !flushed && !status ? 1 : status ?? 0;
-}
-
-// Keep synchronous builtins synchronous when their output is buffered.
-function quickBuiltin(ctx, builtin, argv) {
-  checkBuiltinArgs(argv);
-  const io = new IO(ctx);
-  let status;
-  try {
-    status = builtin.run(ctx, argv, io);
-  } catch (error) {
-    const shellError = toShellError(error);
-    if (!shellError || shellError.fatal) return flushAndThrow(io, error);
-    status = reportBuiltinError(io, shellError);
-  }
-  if (status !== null && typeof status === 'object' && typeof status.then === 'function') {
-    return status.then(
-      async value => quickStatus(value, await io.flush()),
-      async error => {
-        await io.flush();
-        const shellError = toShellError(error);
-        if (!shellError || shellError.fatal) throw error;
-        await errorMessage(ctx, shellError.message);
-        return shellError.status;
-      }
-    );
-  }
-  if (specialBuiltinFailed(ctx, builtin, status, io.errs !== null)) {
+function finishBuiltin(ctx, builtin, io, status = 0) {
+  if (status && builtin.special && io.errs !== null && ctx.opts.posix) {
     return flushAndThrow(io, new ShellExit(status));
   }
-  const flushed = io.flushQuick();
-  if (typeof flushed === 'boolean') return quickStatus(status, flushed);
-  return flushed.then(ok => quickStatus(status, ok));
+  const flushed = io.flush();
+  if (typeof flushed === 'boolean') return flushed ? status : status || 1;
+  return flushed.then(ok => ok ? status : status || 1);
+}
+
+function failBuiltin(ctx, builtin, io, error) {
+  const shellError = toShellError(error);
+  if (!shellError || shellError.fatal) return flushAndThrow(io, error);
+  return finishBuiltin(ctx, builtin, io, reportBuiltinError(io, shellError));
+}
+
+function invokeBuiltin(ctx, builtin, argv) {
+  checkBuiltinArgs(argv);
+  const io = new IO(ctx);
+  let result;
+  try {
+    result = builtin.run(ctx, argv, io);
+  } catch (error) {
+    return failBuiltin(ctx, builtin, io, error);
+  }
+  if (result && typeof result.then === 'function') {
+    return result.then(
+      status => finishBuiltin(ctx, builtin, io, status),
+      error => failBuiltin(ctx, builtin, io, error)
+    );
+  }
+  return finishBuiltin(ctx, builtin, io, result);
 }
 
 export function run(ctx, argv, frame, redirs) {
@@ -267,11 +258,11 @@ export function run(ctx, argv, frame, redirs) {
   if (frame === null && redirs === null && argv.length !== 0 && !ctx.opts.x && !ctx.opts.expand_aliases) {
     const name = argv[0];
     if (typeof name === 'string' && name !== 'exec' && !ctx.funcs.get(name)) {
-      const builtin = ctx.root.disabled === null ? registry.builtins[name] : enabledBuiltin(ctx, name);
+      const builtin = enabledBuiltin(ctx, name);
       if (builtin) {
         if (name.includes('\0')) throw new TypeError('ant:shell: command arguments cannot contain NUL bytes');
         const last = argv[argv.length - 1];
-        const r = quickBuiltin(ctx, builtin, argv);
+        const r = invokeBuiltin(ctx, builtin, argv);
         if (typeof r === 'number') {
           ctx.us = last;
           return (ctx.status = r);
@@ -403,34 +394,20 @@ async function runTrapped(ctx, argv, frame, redirs) {
 
 export async function runCommandOnly(ctx, argv, frame, redirs, allowBuiltins = true) {
   const name = String(argv[0]);
-  const builtin = allowBuiltins ? registry.builtins[name] : null;
+  const builtin = allowBuiltins ? enabledBuiltin(ctx, name) : null;
   if (builtin) return runBuiltin(ctx, builtin, argv, redirs);
   return runExternal(ctx, argvStrings(argv), frame, redirs);
 }
 
-export async function runBuiltin(ctx, builtin, argv, redirs) {
-  let token = null;
-  if (redirs) {
-    token = await redir(ctx, redirs);
-    if (!token) return 1;
-  }
-  const io = new IO(ctx);
-  let status = 0;
+async function runBuiltin(ctx, builtin, argv, redirs) {
+  if (!redirs) return invokeBuiltin(ctx, builtin, argv);
+  const token = await redir(ctx, redirs);
+  if (!token) return 1;
   try {
-    checkBuiltinArgs(argv);
-    status = await builtin.run(ctx, argv, io);
-  } catch (error) {
-    const shellError = toShellError(error);
-    if (!shellError || shellError.fatal) throw error;
-    status = reportBuiltinError(io, shellError);
+    return await invokeBuiltin(ctx, builtin, argv);
   } finally {
-    const errored = io.errs !== null;
-    const ok = await io.flush();
-    if (!ok && status === 0) status = 1;
-    if (token) await unredir(ctx, token);
-    if (specialBuiltinFailed(ctx, builtin, status, errored)) throw new ShellExit(status);
+    await unredir(ctx, token);
   }
-  return status === undefined ? 0 : status;
 }
 
 export async function callFunction(ctx, fn, argv, frame, redirs) {
@@ -1105,12 +1082,14 @@ export async function pipe(ctx, stages, mergeErrors) {
       kinds[i] = 'js';
       continue;
     }
-    const builtin = registry.builtins[name];
-    if (builtin) {
-      kinds[i] = builtin.stdin ? 'js' : 'builtin';
-      continue;
+    const builtin = enabledBuiltin(stageCtx, name);
+    if (!builtin) kinds[i] = 'external';
+    else if (builtin.stdin) kinds[i] = 'js';
+    else {
+      checkBuiltinArgs(stage.argv);
+      stage.builtin = builtin;
+      kinds[i] = 'builtin';
     }
-    kinds[i] = 'external';
   }
 
   const statuses = new Array(count).fill(0);
@@ -1149,7 +1128,7 @@ export async function pipe(ctx, stages, mergeErrors) {
         if (kinds[k] === 'empty') ops.native(plan, '', '', 0);
         else if (kinds[k] === 'builtin') {
           if (stageCtx.opts.x) await trace(stageCtx, stage.argv, null);
-          const r = await evaluateBuiltinStage(stageCtx, registry.builtins[String(stage.argv[0])], stage.argv);
+          const r = await evaluateBuiltinStage(stageCtx, stage.builtin, stage.argv);
           ops.native(plan, encodeOut(r.out), encodeOut(r.err), r.status & 255);
         } else {
           if (stageCtx.opts.x) await trace(stageCtx, stage.argv, null);

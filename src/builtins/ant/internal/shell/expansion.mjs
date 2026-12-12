@@ -1,9 +1,8 @@
-// @ant: compact_on_build
 import os from 'node:os';
 import { rawByte, toBytes } from 'ant:internal/shell/bytes';
 import { SCALAR, INDEXED, ASSOCIATIVE } from 'ant:internal/shell/context';
 import { ShellError } from 'ant:internal/shell/errors';
-import { decodeEscapes } from 'ant:internal/shell/escapes';
+import { decodeParameter } from 'ant:internal/shell/escapes';
 import { compilePattern, escapeGlob, globExpand, hasGlob, matchPattern, unescapeGlob } from 'ant:internal/shell/pattern';
 import {
   AT, Literal, ST, Star, assocKeys, dynamicList, get, ifsOf, isset, joinStar, listOf, scalarOf,
@@ -389,7 +388,7 @@ export function xform(ctx, name, idx, op) {
   const value = get(ctx, name, idx);
   switch (op) {
     case 'Q': return mapValue(value, shellQuote);
-    case 'E': return mapValue(value, text => decodeEscapes(text, 'parameter').text);
+    case 'E': return mapValue(value, decodeParameter);
     case 'P': return mapValue(value, text => promptExpand(ctx, text));
     case 'U': return mapValue(value, s => s.toUpperCase());
     case 'L': return mapValue(value, s => s.toLowerCase());

@@ -1,4 +1,3 @@
-// @ant: compact_on_build
 import fs from 'node:fs';
 import { Sink } from 'ant:internal/shell/bytes';
 
@@ -6,7 +5,6 @@ export const SCALAR = 0;
 export const INDEXED = 1;
 export const ASSOCIATIVE = 2;
 
-// A scalar stores value. Indexed and associative arrays store elements in an Array or Map.
 export class ShellVariable {
   constructor(value) {
     this.value = value;
@@ -19,6 +17,7 @@ export class ShellVariable {
     this.uppercase = false;
     this.nameref = false;
     this.deleted = false;
+    this.sharedDefault = false;
   }
 
   setIndexed(elements = this.value === undefined ? [] : [this.value]) {
@@ -51,7 +50,7 @@ export class ShellVariable {
 
 function sharedVar(value) {
   const variable = new ShellVariable(value);
-  variable.shared = true;
+  variable.sharedDefault = true;
   return variable;
 }
 
@@ -112,7 +111,7 @@ class VariableScope {
     const inherited = this.parent ? this.parent.findRaw(name) : this.findRaw(name);
     if (inherited && inherited.nameref && inherited.value && depth < 16) return this.writable(inherited.value, depth + 1);
     if (inherited) {
-      if (!this.parent && !inherited.shared) return inherited;
+      if (!this.parent && !inherited.sharedDefault) return inherited;
       const copy = inherited.clone();
       frames[0].set(name, copy);
       return copy;

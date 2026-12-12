@@ -1,6 +1,5 @@
-// @ant: compact_on_build
 import { argString, define } from 'ant:internal/shell/builtins/shared';
-import { decodeEscapes } from 'ant:internal/shell/escapes';
+import { decodeEcho, decodeFormat, decodePercentB } from 'ant:internal/shell/escapes';
 import { shellQuote, units } from 'ant:internal/shell/expansion';
 import { setVar } from 'ant:internal/shell/variables';
 
@@ -22,7 +21,7 @@ define('echo', (ctx, argv, io) => {
     text += argString(argv[k]);
   }
   if (escapes) {
-    const r = decodeEscapes(text, 'echo');
+    const r = decodeEcho(text);
     io.out(r.text);
     if (r.stop) return 0;
   } else io.out(text);
@@ -204,7 +203,7 @@ function printfFormat(ctx, format, args, io) {
   let argi = 0;
   let status = 0;
   const next = () => (argi < args.length ? args[argi++] : null);
-  const fmt = decodeEscapes(format, 'printf').text;
+  const fmt = decodeFormat(format);
   for (;;) {
     let consumed = false;
     for (let i = 0; i < fmt.length; i++) {
@@ -314,7 +313,7 @@ function printfFormat(ctx, format, args, io) {
           text = padUnits(ctx, text, width, left);
           break;
         case 'b': {
-          const r = decodeEscapes(arg, '%b');
+          const r = decodePercentB(arg);
           text = precision !== null ? r.text.slice(0, precision) : r.text;
           text = pad(text, width, left, false);
           if (r.stop) return { out: out + text, status, stop: true };
