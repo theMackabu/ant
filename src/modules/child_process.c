@@ -360,6 +360,12 @@ static void child_schedule_spawn_failure(ant_t *js, child_process_t *cp) {
   queue_microtask(js, callback);
 }
 
+static ant_value_t child_spawn_success_cb(ant_params_t) {
+  child_process_t *cp = get_child_process(js_func_data(call_func));
+  if (cp) emit_event(cp, "spawn", NULL, 0);
+  return Ant_Value_Undefined;
+}
+
 static void on_handle_close(uv_handle_t *handle) {
   child_process_t *cp = (child_process_t *)handle->data;
   if (cp) {
@@ -1456,7 +1462,8 @@ static ant_value_t builtin_spawn(ant_params_t) {
   }
 
   if (stdio_spec.count > 3) child_set_stdio_array(js, cp, stdio_spec.count, extra_parent);
-  
+  queue_microtask(js, js_heavy_mkfun(js, child_spawn_success_cb, cp->child_obj));
+
   return cp->child_obj;
 }
 
