@@ -25,6 +25,7 @@ const char *process_signal_name(int signum);
 void process_refresh_sandbox_argv(ant_t *js);
 void process_set_exit_notifier(void (*notify)(int code));
 void process_set_sandbox_terminal(ant_t *js, uint32_t capabilities, uint16_t rows, uint16_t cols);
+void process_report_rejection_handled(ant_t *js, ant_value_t promise, ant_value_t reason);
 
 void process_enable_keypress_events(ant_t *js);
 void emit_process_event(ant_t *js, const char *event_type, ant_args_t);

@@ -11,7 +11,6 @@
 #include "silver/call.h"
 #include "silver/engine.h"
 #include "silver/glue.h"
-#include "modules/globals.h"
 #include "modules/promise.h"
 #include "modules/process.h"
 
@@ -212,7 +211,7 @@ void js_mark_promise_handled(ant_t *js, ant_value_t promise) {
   pd->is_handled = true;
   if (pd->unhandled_reported) {
     pd->unhandled_reported = false;
-    js_fire_rejection_handled(js, promise, pd->value);
+    process_report_rejection_handled(js, promise, pd->value);
   }
 }
 

@@ -1782,22 +1782,8 @@ static ant_value_t Ant_Events_SettleOnce(ant_t *js, ant_value_t state) {
   return promise;
 }
 
-static ant_value_t js_events_once_listener(ant_params_t) {
-  ant_value_t state = js_func_data(call_func);
-  ant_value_t promise = Ant_Events_SettleOnce(js, state);
-  if (vtype(promise) != kTypePromise) return Ant_Value_Undefined;
-
-  ant_value_t values = Ant_Array_Create(js);
-  for (int i = 0; i < nargs; i++) js_arr_push(js, values, args[i]);
-  js_resolve_promise(js, promise, values);
-  
-  return Ant_Value_Undefined;
-}
-
-static void js_events_once_remove_listener_from_target(ant_t *js, ant_value_t state) {
+static void js_events_once_remove(ant_t *js, ant_value_t state, ant_value_t key, ant_value_t listener) {
   ant_value_t target = js_get(js, state, "target");
-  ant_value_t key = js_get(js, state, "eventName");
-  ant_value_t listener = js_get(js, state, "listener");
   if (!is_object_type(target) || !key || !is_callable(listener)) return;
 
   ant_value_t remove_method = js_getprop_fallback(js, target, "removeListener");
@@ -1808,6 +1794,40 @@ static void js_events_once_remove_listener_from_target(ant_t *js, ant_value_t st
   eventemitter_call_listener(js, remove_method, target, call_args, 2);
 }
 
+static void js_events_once_remove_listener_from_target(ant_t *js, ant_value_t state) {
+  js_events_once_remove(js, state, js_get(js, state, "eventName"), js_get(js, state, "listener"));
+}
+
+static void js_events_once_remove_error_listener(ant_t *js, ant_value_t state) {
+  ant_value_t error_listener = js_get(js, state, "errorListener");
+  if (is_callable(error_listener)) js_events_once_remove(js, state, js_mkstr(js, "error", 5), error_listener);
+}
+
+static ant_value_t js_events_once_listener(ant_params_t) {
+  ant_value_t state = js_func_data(call_func);
+  ant_value_t promise = Ant_Events_SettleOnce(js, state);
+  if (vtype(promise) != kTypePromise) return Ant_Value_Undefined;
+
+  js_events_once_remove_error_listener(js, state);
+
+  ant_value_t values = Ant_Array_Create(js);
+  for (int i = 0; i < nargs; i++) js_arr_push(js, values, args[i]);
+  js_resolve_promise(js, promise, values);
+  
+  return Ant_Value_Undefined;
+}
+
+static ant_value_t js_events_once_error_listener(ant_params_t) {
+  ant_value_t state = js_func_data(call_func);
+  ant_value_t promise = Ant_Events_SettleOnce(js, state);
+  if (vtype(promise) != kTypePromise) return Ant_Value_Undefined;
+
+  js_events_once_remove_listener_from_target(js, state);
+  js_reject_promise(js, promise, nargs > 0 ? args[0] : Ant_Value_Undefined);
+
+  return Ant_Value_Undefined;
+}
+
 static ant_value_t js_events_once_abort_listener(ant_params_t) {
   ant_value_t state = js_func_data(call_func);
   ant_value_t promise = Ant_Events_SettleOnce(js, state);
@@ -1815,6 +1835,7 @@ static ant_value_t js_events_once_abort_listener(ant_params_t) {
 
   ant_value_t signal = js_get(js, state, "signal");
   js_events_once_remove_listener_from_target(js, state);
+  js_events_once_remove_error_listener(js, state);
   
   ant_value_t reason = abort_signal_get_reason(signal);
   if (vtype(reason) == kTypeUndefined) reason = js_mkerr(js, "The operation was aborted");
@@ -1823,10 +1844,10 @@ static ant_value_t js_events_once_abort_listener(ant_params_t) {
   return Ant_Value_Undefined;
 }
 
-static bool js_events_once_is_abort_key(ant_t *js, ant_value_t key) {
+static bool js_events_once_key_is(ant_t *js, ant_value_t key, const char *name) {
   size_t key_len = 0;
   const char *key_str = vtype(key) == kTypeString ? js_getstr(js, key, &key_len) : NULL;
-  return key_str && key_len == 5 && memcmp(key_str, "abort", 5) == 0;
+  return key_str && key_len == strlen(name) && memcmp(key_str, name, key_len) == 0;
 }
 
 static void js_events_once_reject_aborted(ant_t *js, ant_value_t promise, ant_value_t signal) {
@@ -1837,10 +1858,10 @@ static void js_events_once_reject_aborted(ant_t *js, ant_value_t promise, ant_va
 
 static ant_value_t js_events_once_attach(
   ant_t *js, ant_value_t target, ant_value_t key, 
-  ant_value_t listener, ant_value_t signal
+  ant_value_t listener, ant_value_t signal, ant_value_t state
 ) {
   if (abort_signal_is_signal(target)) {
-    if (!js_events_once_is_abort_key(js, key)) return js_mkerr_typed(
+    if (!js_events_once_key_is(js, key, "abort")) return js_mkerr_typed(
       js, JS_ERR_TYPE, "AbortSignal only supports the abort event");
     abort_signal_add_listener(js, target, listener);
     return Ant_Value_Undefined;
@@ -1857,7 +1878,13 @@ static ant_value_t js_events_once_attach(
     
   if (is_callable(once_method)) {
     ant_value_t call_args[2] = { key, listener };
-    return eventemitter_call_listener(js, once_method, target, call_args, 2);
+    ant_value_t attached = eventemitter_call_listener(js, once_method, target, call_args, 2);
+    if (is_err(attached) || js_events_once_key_is(js, key, "error")) return attached;
+
+    ant_value_t error_listener = js_heavy_mkfun(js, js_events_once_error_listener, state);
+    js_set(js, state, "errorListener", error_listener);
+    ant_value_t error_args[2] = { js_mkstr(js, "error", 5), error_listener };
+    return eventemitter_call_listener(js, once_method, target, error_args, 2);
   }
 
   if (is_eventtarget_instance(target)) {
@@ -1915,7 +1942,7 @@ static ant_value_t js_events_once(ant_params_t) {
     abort_signal_add_listener(js, signal, abort_listener);
   }
 
-  ant_value_t result = js_events_once_attach(js, target, key, listener, signal);
+  ant_value_t result = js_events_once_attach(js, target, key, listener, signal, state);
   if (is_err(result)) {
     Ant_Events_SettleOnce(js, state);
     js_reject_promise(js, promise, result);

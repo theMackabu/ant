@@ -406,6 +406,17 @@ bool process_report_uncaught_exception(ant_t *js) {
   return true;
 }
 
+void process_report_rejection_handled(ant_t *js, ant_value_t promise, ant_value_t reason) {
+  if (process_has_event_listeners(js, "rejectionHandled")) {
+    ant_value_t event_args[1] = { promise };
+    emit_process_event(js, "rejectionHandled", event_args, 1);
+    process_report_uncaught_exception_if_pending(js);
+    return;
+  }
+
+  js_fire_rejection_handled(js, promise, reason);
+}
+
 bool process_report_unhandled_rejection(ant_t *js, ant_value_t promise, ant_value_t reason) {
   if (process_has_event_listeners(js, "unhandledRejection")) {
     ant_value_t event_args[2] = { reason, promise };
