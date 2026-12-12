@@ -96,19 +96,10 @@ gc_func_mark_profile_t gc_func_mark_profile_get(ant_t *js) {
 }
 
 bool gc_obj_is_marked(ant_t *js, const ant_object_t *obj) {
-  return obj && obj->mark_epoch == js->gc.obj_epoch;
-}
-
-static void gc_obj_epoch_wrapped(ant_t *js) {
-  if (!js) return;
-  for (size_t i = 0; i < js->permanent_root_len; i++)
-    js->permanent_roots[i]->mark_epoch = 0;
-  for (ant_object_t *o = js->objects; o; o = o->next)
-    if (o->mark_epoch != ANT_GC_DEAD) o->mark_epoch = 0;
-  for (ant_object_t *o = js->objects_old; o; o = o->next)
-    if (o->mark_epoch != ANT_GC_DEAD) o->mark_epoch = 0;
-  for (ant_object_t *o = js->permanent_objects; o; o = o->next)
-    if (o->mark_epoch != ANT_GC_DEAD) o->mark_epoch = 0;
+  if (!obj || Ant_ObjectHeap_CellAt(js, obj) != obj) return false;
+  ant_object_chunk_t *chunk = Ant_ObjectHeap_Chunk(obj);
+  uint32_t cell = Ant_ObjectHeap_CellIndex(chunk, obj);
+  return (chunk->words[cell >> 6].marked >> (cell & 63)) & 1;
 }
 
 static inline ant_promise_state_t *gc_promise_state_unchecked(ant_object_t *obj) {
@@ -424,28 +415,11 @@ static inline void gc_mark_stack_push(ant_t *js, ant_object_t *obj) {
 }
 
 static inline void gc_grey_obj(ant_t *js, ant_object_t *obj) {
-  if (obj->mark_epoch == js->gc.obj_epoch || obj->mark_epoch == ANT_GC_DEAD) return;
-  if (js->gc.minor && obj->flags.generation == 1) return;
-  obj->mark_epoch = js->gc.obj_epoch;
-  gc_mark_stack_push(js, obj);
+  if (Ant_ObjectHeap_TryMark(obj, false)) gc_mark_stack_push(js, obj);
 }
 
 bool gc_object_is_dead(ant_t *js, const ant_object_t *obj) {
-  if (obj->mark_epoch == ANT_GC_DEAD) return true;
-  if (!js->gc.lazy.pending || obj->mark_epoch >= js->gc.lazy.epoch || obj->flags.gc_permanent) return false;
-
-  uint32_t chunk;
-  size_t offset;
-  if (!fixed_arena_locate(&js->obj_arena, obj, &chunk, &offset)) return false;
-  if (chunk > js->gc.lazy.end_chunk || (chunk == js->gc.lazy.end_chunk && offset >= js->gc.lazy.end_off)) return false;
-  if (chunk < js->gc.lazy.prompt_cap && js->gc.lazy.prompt[chunk]) return false;
-
-  return chunk > js->gc.lazy.chunk || (chunk == js->gc.lazy.chunk && offset >= js->gc.lazy.off);
-}
-
-static inline void gc_grey_conservative(ant_t *js, ant_object_t *obj) {
-  if (__builtin_expect(js->gc.lazy.pending, 0) && gc_object_is_dead(js, obj)) return;
-  gc_grey_obj(js, obj);
+  return !ant_object_arena_contains(js, obj);
 }
 
 static inline void gc_mark_string_exact(ant_t *js, ant_value_t v) {
@@ -746,9 +720,7 @@ void gc_mark_value(ant_t *js, ant_value_t v) {
   }
   
   ant_object_t *obj = (ant_object_t *)vptr(v);
-  if (!ant_object_holds_offset(js, vdata(v), obj)) return;
-  
-  gc_grey_obj(js, obj);
+  if (Ant_ObjectHeap_MarkOffset(js, vdata(v), obj, false)) gc_mark_stack_push(js, obj);
 }
 
 static constexpr uint32_t GC_VALUE_OTHER_REFS_MASK =
@@ -762,8 +734,7 @@ static inline void gc_mark_value_fast(ant_t *js, ant_value_t v) {
   if (bit & GC_OBJ_TYPE_MASK) {
     if (bit == (1u << kTypeError) && vdata(v) < 2) return;
     ant_object_t *obj = (ant_object_t *)vptr(v);
-    if (!ant_object_holds_offset(js, vdata(v), obj)) return;
-    gc_grey_obj(js, obj);
+    if (Ant_ObjectHeap_MarkOffset(js, vdata(v), obj, false)) gc_mark_stack_push(js, obj);
   } 
   
   else if (bit & GC_VALUE_OTHER_REFS_MASK) gc_mark_value(js, v);
@@ -801,7 +772,7 @@ static inline bool gc_scan_plain_obj(ant_t *js, ant_object_t *obj) {
   if ((type != kTypeObject && type != kTypeArray) || !shape) return false;
   if (obj->extra_slots || obj->native_tag || ant_shape_may_have_gc_refs(shape)) return false;
 
-  ant_gc_shapes_mark(js, shape);
+  if (!js->gc.minor) ant_gc_shapes_mark(js, shape);
   gc_mark_value_fast(js, ant_object_proto(obj));
   if (type == kTypeObject) gc_mark_value_fast(js, obj->u.data.value);
 
@@ -818,7 +789,7 @@ static inline bool gc_scan_plain_obj(ant_t *js, ant_object_t *obj) {
 
 static void gc_scan_obj(ant_t *js, ant_object_t *obj) {
   if (gc_scan_plain_obj(js, obj)) return;
-  ant_gc_shapes_mark(js, obj->shape);
+  if (!js->gc.minor) ant_gc_shapes_mark(js, obj->shape);
   gc_mark_value_fast(js, ant_object_proto(obj));
   
   if (__builtin_expect(!obj->shape && js->desc_registry != NULL, 0)) 
@@ -911,9 +882,8 @@ static void gc_scan_obj(ant_t *js, ant_object_t *obj) {
 typedef struct {
   ant_object_t **stack;
   size_t sp, cap;
-  const ant_t *js;
+  gc_plain_shape_t plain;
   uint32_t other_refs;
-  uint8_t epoch;
   bool minor;
 } gc_marker_t;
 
@@ -935,12 +905,7 @@ static inline __attribute__((always_inline)) void gc_marker_value(ant_t *js, gc_
   if (__builtin_expect((bit & GC_OBJ_TYPE_MASK) != 0, 1)) {
     if (bit == (1u << kTypeError) && vdata(v) < 2) return;
     ant_object_t *obj = (ant_object_t *)vptr(v);
-    if (!ant_object_holds_offset(m->js, vdata(v), obj)) return;
-
-    uint8_t epoch = obj->mark_epoch;
-    if (epoch == m->epoch || epoch == ANT_GC_DEAD) return;
-    if (m->minor && obj->flags.generation == 1) return;
-    obj->mark_epoch = m->epoch;
+    if (!Ant_ObjectHeap_MarkOffset(js, vdata(v), obj, false)) return;
 
     if (__builtin_expect(m->sp >= m->cap, 0)) {
       if (!gc_marker_grow(js, m->sp)) return;
@@ -963,16 +928,18 @@ static inline __attribute__((always_inline)) bool gc_marker_scan_plain(ant_t *js
   ant_shape_t *shape = obj->shape;
 
   if ((type != kTypeObject && type != kTypeArray) || !shape) return false;
-  if (obj->extra_slots || obj->native_tag || ant_shape_may_have_gc_refs(shape)) return false;
+  if (obj->extra_slots || obj->native_tag) return false;
   if (type == kTypeArray && m->minor && obj->u.array.cap >= GC_CARD_MIN_CAP) return false;
-
-  ant_gc_shapes_mark(js, shape);
-  gc_marker_value(js, m, ant_object_proto(obj));
+  if (shape != m->plain.shape) {
+    if (ant_shape_may_have_gc_refs(shape)) return false;
+    if (!m->minor) ant_gc_shapes_mark(js, shape);
+    gc_marker_value(js, m, ant_object_proto(obj));
+    m->plain = (gc_plain_shape_t){ shape, ant_shape_count(shape), ant_object_inobj_limit(obj) };
+  }
   if (type == kTypeObject) gc_marker_value(js, m, obj->u.data.value);
 
-  uint32_t count = ant_shape_count(shape);
-  if (count > obj->prop_count) count = obj->prop_count;
-  uint32_t inobj = ant_object_inobj_limit(obj);
+  uint32_t count = m->plain.count < obj->prop_count ? m->plain.count : obj->prop_count;
+  uint32_t inobj = m->plain.inobj;
   uint32_t direct = count < inobj ? count : inobj;
 
   for (uint32_t i = count; i > inobj; i--) gc_marker_value(js, m, obj->overflow_prop[i - 1 - inobj]);
@@ -992,33 +959,29 @@ static constexpr size_t GC_PARALLEL_MIN_ROUND = 256;
 
 static void gc_drain_mark_stack(ant_t *js) {
   gc_marker_t m = {
-    .js = js,
     .other_refs = GC_VALUE_OTHER_REFS_MASK | (js->gc.realm_reach ? 1u << kTypeBuiltin : 0),
-    .epoch = js->gc.obj_epoch,
     .minor = js->gc.minor,
   };
 
   if (js->gc.parallel_mark && js->gc.mark_sp && gc_parallel_drain(js, m.other_refs, gc_scan_obj))
     while (js->gc.mark_sp >= GC_PARALLEL_MIN_ROUND && gc_parallel_drain(js, m.other_refs, gc_scan_obj));
 
-  gc_major_tally_t tally = {0};
   for (;;) {
     gc_marker_load(js, &m);
     while (m.sp > 0) {
       ant_object_t *obj = m.stack[--m.sp];
-      if (!m.minor) gc_major_note_marked(obj, &tally);
-      if (gc_marker_scan_plain(js, &m, obj)) continue;
-      js->gc.mark_sp = m.sp;
-      gc_scan_obj(js, obj);
-      gc_marker_load(js, &m);
+      if (!gc_marker_scan_plain(js, &m, obj)) {
+        js->gc.mark_sp = m.sp;
+        gc_scan_obj(js, obj);
+        gc_marker_load(js, &m);
+      }
+      gc_note_survivor(obj);
     }
 
     js->gc.mark_sp = 0;
     if (__builtin_expect(js->gc.deferred_closure_count == 0, 1)) break;
     gc_drain_deferred_closures(js);
   }
-  
-  gc_major_tally_add(&js->gc.marked, &tally);
 }
 
 static bool gc_weak_key_alive(ant_t *js, ant_value_t key) {
@@ -1041,11 +1004,7 @@ static bool gc_weak_key_alive(ant_t *js, ant_value_t key) {
   
   if (((1u << type) & GC_OBJ_TYPE_MASK) == 0) return false;
   ant_object_t *obj = js_obj_ptr(key);
-  if (!obj || !ant_object_arena_contains(js, obj) ||
-      obj->mark_epoch == ANT_GC_DEAD) return false;
-  
-  return (js->gc.minor && obj->flags.generation == 1) ||
-    obj->mark_epoch == js->gc.obj_epoch || obj->flags.gc_permanent;
+  return gc_obj_is_marked(js, obj);
 }
 
 bool gc_value_is_weak(ant_value_t value) {
@@ -1065,8 +1024,7 @@ bool gc_upvalue_is_live(ant_t *js, const sv_upvalue_t *uv) {
 }
 
 static bool gc_weak_collection_live(ant_t *js, const ant_object_t *obj) {
-  return obj && ((js->gc.minor && obj->flags.generation == 1) ||
-    obj->mark_epoch == js->gc.obj_epoch || obj->flags.gc_permanent);
+  return gc_obj_is_marked(js, obj);
 }
 
 static ant_value_t gc_weak_key_from_marked_object(ant_object_t *obj) {
@@ -1081,10 +1039,10 @@ static void gc_drain_mark_stack_weak(ant_t *js) {
   do {
     while (js->gc.mark_sp > 0) {
       ant_object_t *obj = js->gc.mark_stack[--js->gc.mark_sp];
-      if (!js->gc.minor) gc_major_note_marked(obj, &js->gc.marked);
       gc_weak_key_marked(js, gc_weak_key_from_marked_object(obj));
       gc_weak_collection_marked(js, obj);
       gc_scan_obj(js, obj);
+      gc_note_survivor(obj);
     }
     gc_drain_deferred_closures(js);
   } while (js->gc.mark_sp > 0);
@@ -1163,7 +1121,8 @@ static void gc_scan_range(ant_t *js, uintptr_t lo, uintptr_t hi) {
     bool in_cage = ant_cage_contains((const void *)(uintptr_t)w);
     ant_object_t *raw_obj = (ant_object_t *)(uintptr_t)w;
     
-    if (in_cage && ant_object_arena_contains(js, raw_obj)) gc_grey_conservative(js, raw_obj);
+    ant_object_t *cell = in_cage ? Ant_ObjectHeap_CellAt(js, raw_obj) : NULL;
+    if (cell) gc_grey_obj(js, cell);
     sv_closure_t *raw_closure = (sv_closure_t *)(uintptr_t)w;
     
     if (
@@ -1188,7 +1147,7 @@ static void gc_scan_range(ant_t *js, uintptr_t lo, uintptr_t hi) {
     
     if ((1u << type) & GC_OBJ_TYPE_MASK) {
       ant_object_t *obj = (ant_object_t *)vptr(w);
-      if (ant_object_arena_contains(js, obj)) gc_grey_conservative(js, obj);
+      if (ant_object_arena_contains(js, obj)) gc_grey_obj(js, obj);
     }
     
     if (type == kTypeFunction) {
@@ -1584,25 +1543,8 @@ static void gc_mark_roots(ant_t *js) {
   if (!js->gc.minor) gc_grey_pending_promises(js, js->pending_promises_old);
 
   gc_scan_current_stack(js);
-  if (js->gc.minor) goto drain;
-
-  uint8_t epoch = js->gc.obj_epoch;
-  for (ant_object_t *obj = js->permanent_objects; obj; obj = obj->next) {
-    if (obj->mark_epoch == epoch) goto scan;
-    obj->mark_epoch = epoch;
-    gc_major_note_marked(obj, &js->gc.marked);
-  scan:
-    gc_scan_obj(js, obj);
-  }
-
-drain:
   gc_drain_mark_stack(js);
 }
-
-#define GC_FREE_SLOW_TYPE_MASK                  \
-  ((1u << kTypeMap)    | (1u << kTypeSet)     | \
-  (1u << kTypeWeakMap) | (1u << kTypeWeakSet) | \
-  (1u << kTypePromise))
 
 static constexpr uint32_t GC_ARRAY_STORAGE_MAX_CAP = 32;
 static constexpr uint8_t GC_ARRAY_STORAGE_SIZES[] = {2, 3, 4, 6, 8, 12, 16, 24, 32};
@@ -1675,14 +1617,6 @@ void gc_array_storage_release(ant_t *js, ant_value_t *data, uint32_t cap) {
   cache->count[cls]++;
 }
 
-ant_value_t *gc_array_storage_grow(ant_t *js, ant_value_t *data, uint32_t old_cap, uint32_t new_cap) {
-  ant_value_t *next = gc_array_storage_alloc(js, new_cap);
-  if (!next || !data) return next;
-  memcpy(next, data, gc_array_storage_bytes(old_cap));
-  gc_array_storage_release(js, data, old_cap);
-  return next;
-}
-
 static void gc_array_storage_drain(gc_array_storage_cache_t *cache, int cls, uint32_t keep) {
   while (cache->count[cls] > keep) free(gc_array_storage_pop(cache, cls));
 }
@@ -1718,7 +1652,7 @@ size_t gc_array_storage_cached_bytes(ant_t *js) {
   size_t bytes = 0;
   for (int cls = 0; cls < GC_ARRAY_STORAGE_CLASSES; cls++)
     bytes += (size_t)js->array_storage.count[cls] * gc_array_storage_bytes(GC_ARRAY_STORAGE_SIZES[cls]);
-  return bytes + js->gc.lazy.array_debt;
+  return bytes;
 }
 
 static constexpr size_t GC_SHARED_ELEMENTS_PAGED_MIN = 64 * 1024;
@@ -1737,7 +1671,6 @@ gc_shared_elements_t *gc_shared_elements_alloc(ant_t *js, const ant_value_t *val
     block->has_heap |= gc_value_is_heap_ref(values[i]);
   }
   js->alloc_bytes.arrays += bytes;
-  js->gc.shared_array_bytes += bytes;
   
   return block;
 }
@@ -1752,7 +1685,6 @@ void gc_shared_elements_release(ant_t *js, gc_shared_elements_t *block) {
   size_t bytes = sizeof(gc_shared_elements_t) + (size_t)block->count * sizeof(ant_value_t);
   Ant_Assert(js->alloc_bytes.arrays >= bytes, "shared elements released more bytes than were allocated");
   js->alloc_bytes.arrays -= bytes;
-  js->gc.shared_array_bytes = js->gc.shared_array_bytes > bytes ? js->gc.shared_array_bytes - bytes : 0;
   if (bytes >= GC_SHARED_ELEMENTS_PAGED_MIN) ant_cage_free(block, bytes);
   else free(block);
 }
@@ -1763,59 +1695,18 @@ void gc_shared_elements_finalize(ant_t *js, ant_object_t *obj) {
 }
 
 static inline void gc_free_array_storage(ant_t *js, ant_object_t *obj) {
-  if (!obj->u.array.data) return;
+  if (!obj->u.array.data || Ant_Array_HasInlineElements(obj)) return;
   gc_array_storage_release(js, obj->u.array.data, obj->u.array.cap);
   obj->u.array.data = NULL;
 }
 
-static inline __attribute__((always_inline)) void gc_shape_release(ant_shape_t *shape) {
-  uint32_t *refs = (uint32_t *)(void *)((char *)shape + ANT_SHAPE_REF_COUNT_OFFSET);
-  if (*refs > 1) (*refs)--;
-  else ant_shape_release(shape);
-}
-
-static inline __attribute__((always_inline)) bool gc_object_release_plain(ant_t *js, ant_object_t *obj) {
-  uintptr_t attached = (uintptr_t)obj->finalizer | (uintptr_t)obj->extra_slots | obj->native_tag;
-  
-  if (attached != 0 || ((1u << obj->type_tag) & GC_FREE_SLOW_TYPE_MASK)) return false;
-  obj->mark_epoch = ANT_GC_DEAD;
-  
-  if (obj->overflow_prop) {
-    gc_note_overflow_free(js, ant_object_overflow_cap(obj) * sizeof(*obj->overflow_prop));
-    ant_object_overflow_free(obj);
-  }
-  
-  if (obj->shape) {
-    gc_shape_release(obj->shape);
-    obj->shape = NULL;
-  }
-  
-  if (obj->type_tag == kTypeArray) gc_free_array_storage(js, obj);
-  GC_VERIFY_POISON_OBJECT(obj);
-  
-  return true;
-}
-
-void gc_object_free(ant_t *js, ant_object_t *obj) {
-  if (!obj) return;
-
-  if (gc_object_release_plain(js, obj)) {
-    ant_object_cell_free(js, obj);
-    return;
-  }
-
+static void gc_object_release(ant_t *js, ant_object_t *obj) {
   if (obj->finalizer) obj->finalizer(js, obj);
   
   if (obj->native_tag != 0 || ant_object_has_sidecar(obj))
     gc_finalize_host_natives(js, js_obj_from_ptr(obj));
   
-  obj->mark_epoch = ANT_GC_DEAD;
   size_t overflow_bytes = ant_object_overflow_cap(obj) * sizeof(*obj->overflow_prop);
-
-  if (obj->shape) {
-    ant_shape_release(obj->shape);
-    obj->shape = NULL;
-  }
 
   ant_promise_state_t *pd = ant_object_promise_state(obj);
   if (pd) {
@@ -1910,434 +1801,182 @@ void gc_object_free(ant_t *js, ant_object_t *obj) {
     ant_object_overflow_free(obj);
   }
   
+  Ant_Object_DropShape(obj);
+  obj->shape = NULL;
   GC_VERIFY_POISON_OBJECT(obj);
-  ant_object_cell_free(js, obj);
 }
 
-static __attribute__((noinline)) void gc_object_free_shared_array(ant_t *js, ant_object_t *obj) {
-  gc_shared_elements_finalize(js, obj);
-  obj->finalizer = NULL;
-  if (gc_object_release_plain(js, obj)) ant_object_cell_free(js, obj);
-  else gc_object_free(js, obj);
+
+static inline ant_object_chunk_t *object_chunk_at(const ant_fixed_arena_t *a, uint32_t c) {
+  return (ant_object_chunk_t *)a->chunks[c].base;
 }
 
-static inline __attribute__((always_inline)) void gc_object_free_swept(ant_t *js, ant_object_t *obj) {
-  if (obj->finalizer == gc_shared_elements_finalize) gc_object_free_shared_array(js, obj);
-  else gc_object_free(js, obj);
+static inline uint32_t object_chunk_words(const ant_fixed_arena_t *a, uint32_t c) {
+  return (uint32_t)((fixed_arena_chunk_used(a, c) / a->elem_size + 63) >> 6);
 }
 
-static void gc_sweep_young_and_promote(ant_t *js) {
-  ant_fixed_arena_t *oa = &js->obj_arena;
-  uint8_t epoch = js->gc.obj_epoch;
-  
-  ant_object_t *obj = js->objects;
-  void *free_list = oa->free_list;
-  
+static inline ant_object_t *object_cell_ptr(const ant_fixed_arena_t *a, ant_object_chunk_t *chunk, uint32_t cell) {
+  return (ant_object_t *)((uint8_t *)chunk + (size_t)cell * a->elem_size);
+}
+
+ant_object_t *Ant_ObjectHeap_Next(ant_t *js, ant_object_heap_iterator_t *it) {
+  for (; it->arena < ANT_OBJECT_ARENA_COUNT; it->arena++, it->chunk = 0) {
+    ant_fixed_arena_t *a = ant_object_arena_at(js, it->arena);
+    Ant_Arena_FinishObjectRun(a);
+    for (; it->chunk < a->chunk_count; it->chunk++, it->word = 0) {
+      ant_object_chunk_t *chunk = object_chunk_at(a, it->chunk);
+      uint32_t words = object_chunk_words(a, it->chunk);
+      while (!it->remaining && it->word < words) it->remaining = chunk->words[it->word++].allocated;
+      if (!it->remaining) continue;
+      uint32_t cell = (it->word - 1) * 64 + (uint32_t)__builtin_ctzll(it->remaining);
+      it->remaining &= it->remaining - 1;
+      return object_cell_ptr(a, chunk, cell);
+    }
+  }
+  return NULL;
+}
+
+static void object_heap_begin(ant_t *js, bool major) {
+  for (unsigned i = 0; i < ANT_OBJECT_ARENA_COUNT; i++) {
+    ant_fixed_arena_t *a = ant_object_arena_at(js, i);
+    Ant_Arena_FinishObjectRun(a);
+    if (!major) continue;
+    for (uint32_t c = 0; c < a->chunk_count; c++) {
+      ant_object_chunk_t *chunk = object_chunk_at(a, c);
+      uint32_t words = object_chunk_words(a, c);
+      for (uint32_t w = chunk->first_cell >> 6; w < words; w++) chunk->words[w].marked = 0;
+    }
+  }
+}
+
+#ifdef ANT_GC_VERIFY
+static bool object_owns_release_state(const ant_object_t *obj) {
+  return
+    obj->finalizer || obj->native_tag || obj->extra_slots || obj->overflow_prop || ant_object_promise_state(obj) ||
+    (obj->shape && !Ant_Shape_IsRegistered(obj->shape)) ||
+    (obj->type_tag == kTypeArray && obj->u.array.data && !Ant_Array_HasInlineElements(obj));
+}
+#endif
+
+static void poison_dead_cells(const ant_fixed_arena_t *a, ant_object_chunk_t *chunk, uint32_t w, uint64_t dead) {
+#ifdef ANT_GC_VERIFY
+  for (; dead; dead &= dead - 1) {
+    ant_object_t *obj = object_cell_ptr(a, chunk, w * 64 + (uint32_t)__builtin_ctzll(dead));
+    Ant_Assert(!object_owns_release_state(obj), "a dead object owns release state but has no release bit");
+    GC_VERIFY_POISON_OBJECT(obj);
+  }
+#else
+  (void)a; (void)chunk; (void)w; (void)dead;
+#endif
+}
+
+static size_t sweep_chunk_bits(ant_fixed_arena_t *a, uint32_t c) {
+  ant_object_chunk_t *chunk = object_chunk_at(a, c);
+  uint32_t words = object_chunk_words(a, c);
   size_t freed = 0;
-  bool any_wide = js->obj_wide_arena.live_count != 0 || js->obj_large_arena.live_count != 0;
-  js->objects = NULL;
-  
-  while (obj) {
-    ant_object_t *next = obj->next;
-    if (next) __builtin_prefetch(next);
-    
-    if (obj->mark_epoch == epoch) {
-      obj->flags.generation = 1;
-      obj->next = js->objects_old;
-      js->objects_old = obj;
-    } else if (gc_object_release_plain(js, obj)) {
-      ant_fixed_arena_t *wa = any_wide ? ant_object_arena_of(js, obj) : oa;
-      if (__builtin_expect(wa != oa, 0)) {
-        *(void **)obj = wa->free_list;
-        wa->free_list = obj;
-        if (wa->live_count > 0) wa->live_count--;
-      } else {
-        *(void **)obj = free_list;
-        free_list = obj;
-      }
-      freed++;
-    } else {
-      oa->free_list = free_list;
-      gc_object_free_swept(js, obj);
-      free_list = oa->free_list;
-    }
-    
-    obj = next;
+  uint64_t pending = 0;
+
+  chunk->dirty = false;
+
+  for (uint32_t w = chunk->first_cell >> 6; w < words; w++) {
+    ant_cell_bits_t *bits = &chunk->words[w];
+    uint64_t dead = bits->allocated & ~bits->marked;
+    if (!dead) continue;
+    if (!freed && w < chunk->free_word) chunk->free_word = w;
+    bits->allocated &= bits->marked;
+    pending |= dead & bits->release;
+    poison_dead_cells(a, chunk, w, dead & ~bits->release);
+    freed += (size_t)__builtin_popcountll(dead);
   }
-  
-  oa->free_list = free_list;
-  oa->live_count = oa->live_count > freed ? oa->live_count - freed : 0;
+
+  if (freed && c < a->scan_chunk) a->scan_chunk = c;
+  chunk->pending_release = pending != 0;
+  return freed;
 }
 
-static void gc_sweep_arena(ant_t *js, ant_fixed_arena_t *oa, ant_object_t **old, bool tail_only) {
-  size_t elem = oa->elem_size;
-  uint8_t epoch = js->gc.obj_epoch;
-  
-  void *free_list = NULL;
-  size_t freed = 0;
-  
-  bool found_live = false;
-  uint32_t live_chunk = 0;
-  
-  size_t live_used = 0;
-  oa->free_list = NULL;
+static void release_dead_cells(ant_t *js, ant_fixed_arena_t *a, uint32_t c) {
+  ant_object_chunk_t *chunk = object_chunk_at(a, c);
+  uint32_t words = object_chunk_words(a, c);
+  chunk->pending_release = false;
 
-  for (uint32_t chunk = oa->chunk_count; chunk-- > 0;) {
-    uint8_t *base = oa->chunks[chunk].base;
-    
-    for (size_t off = fixed_arena_chunk_used(oa, chunk); off >= elem; off -= elem) {
-      ant_object_t *obj = (ant_object_t *)(base + off - elem);
-      if (off >= 3 * elem) __builtin_prefetch(base + off - 3 * elem);
-
-      uint8_t mark = obj->mark_epoch;
-      if (mark == ANT_GC_DEAD) {
-        if (found_live) { *(void **)obj = free_list; free_list = obj; }
-        continue;
-      }
-
-      if (obj->flags.gc_permanent || mark == epoch) {
-        if (!found_live) {
-          found_live = true;
-          live_chunk = chunk;
-          live_used = off;
-          if (tail_only) goto swept;
-        }
-        
-        if (obj->flags.gc_permanent) continue;
-        if (!obj->flags.generation) obj->flags.generation = 1;
-        obj->next = *old;
-        *old = obj;
-        
-        continue;
-      }
-
-      if (gc_object_release_plain(js, obj)) {
-        freed++;
-        if (found_live) { *(void **)obj = free_list; free_list = obj; }
-        continue;
-      }
-
-      oa->free_list = free_list;
-      gc_object_free_swept(js, obj);
-      free_list = found_live ? oa->free_list : *(void **)obj;
+  for (uint32_t w = chunk->first_cell >> 6; w < words; w++) {
+    ant_cell_bits_t *bits = &chunk->words[w];
+    for (uint64_t dead; (dead = bits->release & ~bits->allocated);) {
+      uint32_t bit = (uint32_t)__builtin_ctzll(dead);
+      bits->release &= ~(UINT64_C(1) << bit);
+      gc_object_release(js, object_cell_ptr(a, chunk, w * 64 + bit));
     }
   }
 
-  swept:
-  oa->free_list = free_list;
-  oa->live_count = oa->live_count > freed ? oa->live_count - freed : 0;
-  if (oa != &js->obj_arena)
-    js->obj_arena.live_count = js->obj_arena.live_count > freed ? js->obj_arena.live_count - freed : 0;
-  
-  if (
-    oa->chunk_count && (live_chunk + 1 < oa->chunk_count || 
-    live_used < fixed_arena_chunk_used(oa, live_chunk))
-  ) fixed_arena_trim(oa, live_chunk, live_used);
+#ifdef ANT_GC_VERIFY
+  for (uint32_t w = chunk->first_cell >> 6; w < words; w++) Ant_Assert(
+    !(chunk->words[w].release & ~chunk->words[w].allocated),
+    "a release callback left a release bit on a free cell"
+  );
+#endif
+
 }
 
-static constexpr size_t GC_LAZY_MIN_CELLS = 131072;
-static constexpr size_t GC_LAZY_BATCH_CELLS = 4096;
-
-static bool gc_lazy_sweep_wanted(ant_t *js) {
-  if (sv_debug_unlikely(SV_DEBUG_GC_LAZY_OFF)) return false;
-  if (sv_debug_unlikely(SV_DEBUG_GC_LAZY_ALWAYS)) return true;
-  return fixed_arena_extent(&js->obj_arena) / js->obj_arena.elem_size >= GC_LAZY_MIN_CELLS;
+static uint32_t object_chunk_live_end(const ant_fixed_arena_t *a, uint32_t c) {
+  ant_object_chunk_t *chunk = object_chunk_at(a, c);
+  for (uint32_t w = object_chunk_words(a, c); w-- > chunk->first_cell >> 6;) {
+    uint64_t bits = chunk->words[w].allocated;
+    if (bits) return w * 64 + 64 - (uint32_t)__builtin_clzll(bits);
+  }
+  return 0;
 }
 
-static void gc_lazy_sweep_begin(ant_t *js) {
-  ant_fixed_arena_t *oa = &js->obj_arena;
-  if (!oa->chunk_count) return;
-
-  uint32_t end_chunk = oa->chunk_count - 1;
-  size_t end_off = fixed_arena_chunk_used(oa, end_chunk);
-  if (end_chunk == 0 && end_off == 0) return;
-
-  size_t live = oa->live_count;
-  size_t expected = live > js->gc.marked.objects ? live - js->gc.marked.objects : 0;
-  size_t owned = js->alloc_bytes.arrays > js->gc.shared_array_bytes ? js->alloc_bytes.arrays - js->gc.shared_array_bytes : 0;
-  size_t debt = owned > js->gc.marked.array_bytes ? owned - js->gc.marked.array_bytes : 0;
-  size_t overflow_debt = js->gc.overflow_live > js->gc.marked.overflow_bytes ? js->gc.overflow_live - js->gc.marked.overflow_bytes : 0;
-
-  js->gc.lazy.pending = true;
-  js->gc.lazy.epoch = js->gc.obj_epoch;
-  js->gc.lazy.chunk = 0;
-  js->gc.lazy.off = 0;
-  js->gc.lazy.end_chunk = end_chunk;
-  js->gc.lazy.end_off = end_off;
-  js->gc.lazy.expected = expected;
-  js->gc.lazy.freed = 0;
-  js->gc.lazy.array_debt = debt;
-  js->gc.lazy.overflow_debt = overflow_debt;
-
-  fixed_arena_hide_frontier(oa);
-  oa->live_count = live - expected;
-  js->alloc_bytes.arrays -= debt;
-  js->gc.overflow_live -= overflow_debt;
-}
-
-static void gc_lazy_sweep_complete(ant_t *js) {
-  ant_fixed_arena_t *oa = &js->obj_arena;
-  js->gc.lazy.pending = false;
-  fixed_arena_show_frontier(oa);
-
-  if (js->gc.lazy.expected >= js->gc.lazy.freed) oa->live_count += js->gc.lazy.expected - js->gc.lazy.freed;
-  else {
-    size_t extra = js->gc.lazy.freed - js->gc.lazy.expected;
-    oa->live_count = oa->live_count > extra ? oa->live_count - extra : 0;
+static void trim_object_arena(ant_fixed_arena_t *a) {
+  Ant_Arena_FinishObjectRun(a);
+  for (uint32_t c = a->chunk_count; c-- > 0;) {
+    uint32_t live_end = object_chunk_live_end(a, c);
+    if (!live_end && c) continue;
+    size_t used = (live_end ? live_end : object_chunk_at(a, c)->first_cell) * a->elem_size;
+    if (c + 1 < a->chunk_count || used < fixed_arena_chunk_used(a, c)) fixed_arena_trim(a, c, used);
+    break;
   }
 
-  js->alloc_bytes.arrays += js->gc.lazy.array_debt;
-  js->gc.lazy.array_debt = 0;
-  js->gc.overflow_live += js->gc.lazy.overflow_debt;
-  js->gc.lazy.overflow_debt = 0;
-  gc_offheap_settled(js);
-  gc_array_storage_trim(js);
+  for (uint32_t c = a->chunk_count; c-- > 1;)
+    if (!object_chunk_live_end(a, c - 1)) fixed_arena_release_chunk(a, c - 1);
+  if (a->scan_chunk > a->chunk_count) a->scan_chunk = a->chunk_count;
 }
 
-static inline void gc_lazy_credit(ant_t *js, const ant_object_t *obj) {
-  if (__builtin_expect(obj->overflow_prop != NULL, 0) && obj->shape) {
-    size_t bytes = sizeof(ant_value_t) * (size_t)ant_object_overflow_cap(obj);
-    if (bytes > js->gc.lazy.overflow_debt) bytes = js->gc.lazy.overflow_debt;
-    js->gc.lazy.overflow_debt -= bytes;
-    js->gc.overflow_live += bytes;
-  }
-
-  if (obj->type_tag != kTypeArray || !obj->u.array.data || obj->finalizer == gc_shared_elements_finalize) return;
-  size_t bytes = gc_array_storage_bytes(obj->u.array.cap);
-  if (bytes > js->gc.lazy.array_debt) bytes = js->gc.lazy.array_debt;
-  js->gc.lazy.array_debt -= bytes;
-  js->alloc_bytes.arrays += bytes;
-}
-
-static __attribute__((noinline)) void gc_lazy_sweep_slow_free(ant_t *js, ant_object_t *obj) {
-  bool running = js->gc_running, objects_running = js->gc_objects_running;
-  js->gc_running = true;
-  js->gc_objects_running = true;
-  js->obj_arena.live_count++;
-  gc_object_free_swept(js, obj);
-  js->gc_running = running;
-  js->gc_objects_running = objects_running;
-}
-
-static inline bool gc_object_needs_prompt_release(ant_t *js, ant_object_t *obj) {
-  if (!obj->native_tag && !obj->finalizer) return false;
-  if (buffer_object_holds_storage(obj)) return true;
-  ant_value_t value = js_obj_from_ptr(obj);
-  return generator_object_holds_coroutine(value) || gc_host_native_holds_resource(js, value);
-}
-
-typedef struct {
-  void *free_list;
-  ant_object_t *old;
-  size_t freed;
-  uint32_t live;
-  bool finalizers;
-} gc_lazy_cells_t;
-
-static void gc_lazy_sweep_cells(ant_t *js, uint8_t *base, size_t lo, size_t hi, gc_lazy_cells_t *s) {
-  ant_fixed_arena_t *oa = &js->obj_arena;
-  size_t elem = oa->elem_size;
-  uint8_t epoch = js->gc.lazy.epoch;
-  void *free_list = s->free_list;
-  ant_object_t *old = s->old;
-
-  for (size_t off = hi; off > lo; off -= elem) {
-    ant_object_t *obj = (ant_object_t *)(base + off - elem);
-    if (off >= lo + 3 * elem) __builtin_prefetch(base + off - 3 * elem);
-
-    uint8_t mark = obj->mark_epoch;
-    if (mark == ANT_GC_DEAD) {
-      *(void **)obj = free_list;
-      free_list = obj;
-      continue;
+static void sweep_objects(ant_t *js, bool major) {
+  for (unsigned i = 0; i < ANT_OBJECT_ARENA_COUNT; i++) {
+    ant_fixed_arena_t *a = ant_object_arena_at(js, i);
+#ifdef ANT_GC_VERIFY
+    Ant_Assert(a->run_cursor == a->run_end && !a->next_run, "an object was allocated while the object heap was being collected");
+#endif
+    Ant_Arena_FinishObjectRun(a);
+    for (uint32_t c = 0; c < a->chunk_count; c++) {
+      if (!major && !object_chunk_at(a, c)->dirty) continue;
+      size_t freed = sweep_chunk_bits(a, c);
+      js->obj_arena.live_count -= freed;
+      if (a != &js->obj_arena) a->live_count -= freed;
     }
-
-    if (obj->flags.gc_permanent || mark >= epoch) {
-      s->live++;
-      if (gc_object_needs_prompt_release(js, obj)) s->finalizers = true;
-      if (obj->flags.gc_permanent) continue;
-      if (!obj->flags.generation) obj->flags.generation = 1;
-      obj->next = old;
-      old = obj;
-      continue;
-    }
-
-    gc_lazy_credit(js, obj);
-    s->freed++;
-    if (gc_object_release_plain(js, obj)) {
-      *(void **)obj = free_list;
-      free_list = obj;
-      continue;
-    }
-
-    oa->free_list = free_list;
-    js->objects_old = old;
-    gc_lazy_sweep_slow_free(js, obj);
-    free_list = oa->free_list;
-    old = js->objects_old;
   }
 
-  s->free_list = free_list;
-  s->old = old;
-}
+  js->old_live_count = js->obj_arena.live_count;
+  js->old_object_bytes = ant_object_live_bytes(js);
 
-static uint32_t *gc_lazy_chunk_live(ant_t *js, uint32_t count) {
-  if (js->gc.lazy.chunk_live_cap < count) {
-    uint32_t *live = realloc(js->gc.lazy.chunk_live, count * sizeof(*live));
-    if (!live) return NULL;
-    js->gc.lazy.chunk_live = live;
-    js->gc.lazy.chunk_live_cap = count;
-  }
-  if (js->gc.lazy.chunk_live_len < count) {
-    memset(js->gc.lazy.chunk_live + js->gc.lazy.chunk_live_len, 0, (count - js->gc.lazy.chunk_live_len) * sizeof(uint32_t));
-    js->gc.lazy.chunk_live_len = count;
-  }
-  return js->gc.lazy.chunk_live;
-}
-
-static inline bool gc_lazy_chunk_was_dense(ant_t *js, uint32_t chunk, size_t cells) {
-  return chunk < js->gc.lazy.chunk_live_len && (size_t)js->gc.lazy.chunk_live[chunk] * 8 >= cells * 7;
-}
-
-static void gc_lazy_sweep_prompt_chunks(ant_t *js) {
-  ant_fixed_arena_t *oa = &js->obj_arena;
-  uint32_t end = js->gc.lazy.end_chunk;
-  if (js->gc.lazy.prompt_cap < end + 1) {
-    uint8_t *prompt = realloc(js->gc.lazy.prompt, end + 1);
-    if (!prompt) {
-      if (js->gc.lazy.prompt) memset(js->gc.lazy.prompt, 0, js->gc.lazy.prompt_cap);
-      gc_lazy_sweep_finish(js);
-      return;
-    }
-    js->gc.lazy.prompt = prompt;
-    js->gc.lazy.prompt_cap = end + 1;
-  }
-  memset(js->gc.lazy.prompt, 0, end + 1);
-
-  if (js->gc.lazy.chunk_live_len > oa->chunk_count) js->gc.lazy.chunk_live_len = oa->chunk_count;
-  uint32_t *live = gc_lazy_chunk_live(js, end + 1);
-
-  js->gc.lazy.sweeping = true;
-  gc_lazy_cells_t s = { .free_list = oa->free_list, .old = js->objects_old };
-  for (uint32_t chunk = 0; chunk <= end; chunk++) {
-    size_t limit = chunk == end ? js->gc.lazy.end_off : fixed_arena_chunk_used(oa, chunk);
-    bool finalizers = fixed_arena_chunk_has_finalizers(oa, chunk);
-    if (!finalizers && !gc_lazy_chunk_was_dense(js, chunk, limit / oa->elem_size)) continue;
-    s.finalizers = false;
-    s.live = 0;
-    gc_lazy_sweep_cells(js, oa->chunks[chunk].base, 0, limit, &s);
-    if (finalizers && !s.finalizers) fixed_arena_chunk_clear_finalizers(oa, chunk);
-    if (live) live[chunk] = s.live;
-    js->gc.lazy.prompt[chunk] = 1;
+  for (unsigned i = 0; i < ANT_OBJECT_ARENA_COUNT; i++) {
+    ant_fixed_arena_t *a = ant_object_arena_at(js, i);
+    for (uint32_t c = 0; c < a->chunk_count; c++)
+      if (object_chunk_at(a, c)->pending_release) release_dead_cells(js, a, c);
   }
 
-  oa->free_list = s.free_list;
-  js->objects_old = s.old;
-  js->gc.lazy.freed += s.freed;
-  js->gc.lazy.sweeping = false;
+  if (major) for (unsigned i = 0; i < ANT_OBJECT_ARENA_COUNT; i++) trim_object_arena(ant_object_arena_at(js, i));
 }
 
-static void gc_lazy_sweep_run(ant_t *js, bool all, uint64_t deadline_ns) {
-  ant_fixed_arena_t *oa = &js->obj_arena;
-  size_t elem = oa->elem_size;
-  size_t batch = GC_LAZY_BATCH_CELLS * elem;
-
-  if (js->gc.lazy.sweeping) return;
-  js->gc.lazy.sweeping = true;
-
-  bool timed = sv_debug_unlikely(SV_DEBUG_GC_TRACE);
-  uint64_t start_ns = timed ? gc_now_ns() : 0;
-  
-  gc_lazy_cells_t s = { .free_list = oa->free_list, .old = js->objects_old };
-  size_t visited = 0;
-
-  while (all || (deadline_ns ? gc_now_ns() < deadline_ns : !s.free_list)) {
-    uint32_t chunk = js->gc.lazy.chunk;
-    size_t limit = chunk == js->gc.lazy.end_chunk ? js->gc.lazy.end_off : fixed_arena_chunk_used(oa, chunk);
-    size_t lo = js->gc.lazy.off;
-
-    if (lo >= limit) {
-      if (chunk == js->gc.lazy.end_chunk) {
-        oa->free_list = s.free_list;
-        js->objects_old = s.old;
-        js->gc.lazy.freed += s.freed;
-        s.freed = 0;
-        gc_lazy_sweep_complete(js);
-        s.free_list = oa->free_list;
-        s.old = js->objects_old;
-        break;
-      }
-      js->gc.lazy.chunk = chunk + 1;
-      js->gc.lazy.off = 0;
-      continue;
-    }
-
-    if (js->gc.lazy.prompt && chunk < js->gc.lazy.prompt_cap && js->gc.lazy.prompt[chunk]) {
-      js->gc.lazy.off = limit;
-      continue;
-    }
-
-    size_t hi = limit - lo > batch ? lo + batch : limit;
-    visited += (hi - lo) / elem;
-    s.finalizers = false;
-    s.live = 0;
-    gc_lazy_sweep_cells(js, oa->chunks[chunk].base, lo, hi, &s);
-    if (chunk < js->gc.lazy.chunk_live_len) js->gc.lazy.chunk_live[chunk] = (lo ? js->gc.lazy.chunk_live[chunk] : 0) + s.live;
-    js->gc.lazy.off = hi;
-  }
-
-  oa->free_list = s.free_list;
-  js->objects_old = s.old;
-  js->gc.lazy.freed += s.freed;
-  
-  uint64_t spent_ns = timed ? gc_now_ns() - start_ns : 0;
-  if (all || deadline_ns) {
-    js->gc.lazy.stat_forced += visited;
-    js->gc.lazy.stat_forced_ns += spent_ns;
-  } else {
-    js->gc.lazy.stat_demand += visited;
-    js->gc.lazy.stat_demand_ns += spent_ns;
-  }
-  
-  js->gc.lazy.sweeping = false;
-}
-
-__attribute__((noinline)) void gc_lazy_sweep_step(ant_t *js) {
-  if (js->gc.lazy.pending) gc_lazy_sweep_run(js, false, 0);
-}
-
-void gc_lazy_sweep_finish(ant_t *js) {
-  if (js && js->gc.lazy.pending) gc_lazy_sweep_run(js, true, 0);
-}
-
-void gc_lazy_sweep_idle(ant_t *js, int64_t budget_ms) {
-  if (!js->gc.lazy.pending) return;
-  if (budget_ms < 0) gc_lazy_sweep_run(js, true, 0);
-  else gc_lazy_sweep_run(js, false, gc_now_ns() + (uint64_t)budget_ms * 500000u);
-  gc_scrub_dead_stack();
-}
-
-static void gc_sweep(ant_t *js) {
-  ant_object_t *old = NULL;
-  js->objects = NULL;
-  
-  gc_sweep_arena(js, &js->obj_large_arena, &old, false);
-  gc_sweep_arena(js, &js->obj_wide_arena, &old, false);
-  
-  bool lazy = gc_lazy_sweep_wanted(js);
-  gc_sweep_arena(js, &js->obj_arena, &old, lazy);
-  js->objects_old = old;
-
-  if (lazy) {
-    gc_lazy_sweep_begin(js);
-    gc_lazy_sweep_prompt_chunks(js);
+void Ant_ObjectHeap_Destroy(ant_t *js) {
+  while (js->obj_arena.live_count) {
+    object_heap_begin(js, true);
+    sweep_objects(js, true);
   }
 }
 
 void gc_pin_existing_objects(ant_t *js) {
   if (!js) return;
-  gc_lazy_sweep_finish(js);
-
   ant_fixed_arena_t *ua = &js->upvalue_arena;
   uint64_t stamp = js->gc.epoch ? js->gc.epoch : ~0ull;
   
@@ -2351,37 +1990,23 @@ void gc_pin_existing_objects(ant_t *js) {
     }
   }
 
-  ant_object_t *tail = NULL;
-  for (ant_object_t *obj = js->objects; obj; obj = obj->next) {
-    obj->flags.gc_permanent = 1;
+  ant_object_heap_iterator_t it = {0};
+  ant_object_t *obj;
+  while ((obj = Ant_ObjectHeap_Next(js, &it))) {
+    bool pinned = gc_pin_permanent(js, js_obj_from_ptr(obj));
+    Ant_Assert(pinned, "out of memory pinning startup objects");
+    Ant_ObjectHeap_TryMark(obj, false);
     obj->flags.generation = 1;
-    tail = obj;
-  }
-  
-  if (tail) {
-    tail->next = js->permanent_objects;
-    js->permanent_objects = js->objects;
-    js->objects = NULL;
-  }
-  
-  tail = NULL;
-  for (ant_object_t *obj = js->objects_old; obj; obj = obj->next) {
-    obj->flags.gc_permanent = 1;
-    tail = obj;
-  }
-  
-  if (tail) {
-    tail->next = js->permanent_objects;
-    js->permanent_objects = js->objects_old;
-    js->objects_old = NULL;
   }
 
+  js->permanent_root_traced = js->permanent_root_len;
   js->young_closure_len = 0;
   js->young_upvalue_len = 0;
   js->young_closure_trigger = GC_CLOSURE_NURSERY_THRESHOLD;
 
   js->gc.last_live = js->obj_arena.live_count;
   js->old_live_count = js->obj_arena.live_count;
+  js->old_object_bytes = ant_object_live_bytes(js);
   
   gc_array_limits_init(js);
   gc_refresh_alloc_limit(js);
@@ -2391,31 +2016,13 @@ uint64_t gc_objects_run(ant_t *js, gc_extra_roots_fn extra_roots) {
   if (!js) return 0;
   
   uint64_t mark_start_ns = gc_now_ns();
-  gc_lazy_sweep_finish(js);
-  
-  js->gc.lazy.last_demand = js->gc.lazy.stat_demand;
-  js->gc.lazy.last_forced = js->gc.lazy.stat_forced;
-  js->gc.lazy.last_demand_ns = js->gc.lazy.stat_demand_ns;
-  js->gc.lazy.last_forced_ns = js->gc.lazy.stat_forced_ns;
-  
-  js->gc.lazy.stat_demand = 0;
-  js->gc.lazy.stat_forced = 0;
-  js->gc.lazy.stat_demand_ns = 0;
-  js->gc.lazy.stat_forced_ns = 0;
-  js->gc.marked = (gc_major_tally_t){0};
-
+  object_heap_begin(js, true);
   js->gc_objects_running = true;
   js->gc.realm_reach = ant_realm_multiple(js);
   if (js->gc.func_profile.enabled) js->gc.func_profile.collections++;
   
   js->gc.epoch++;
   if (js->gc.epoch == 0) js->gc.epoch = 1;
-
-  js->gc.obj_epoch = (uint8_t)(js->gc.obj_epoch + 1u);
-  if (js->gc.obj_epoch == 0 || js->gc.obj_epoch == ANT_GC_DEAD) {
-    js->gc.obj_epoch = 1;
-    gc_obj_epoch_wrapped(js);
-  }
 
   ant_gc_shapes_begin(js);
   
@@ -2436,7 +2043,7 @@ uint64_t gc_objects_run(ant_t *js, gc_extra_roots_fn extra_roots) {
   }
 
   js->gc.parallel_cpu_ns = 0;
-  js->gc.parallel_mark = js->obj_arena.live_count + js->obj_wide_arena.live_count >= GC_PARALLEL_MIN_LIVE;
+  js->gc.parallel_mark = js->obj_arena.live_count >= GC_PARALLEL_MIN_LIVE;
   
   if (extra_roots) extra_roots(js);
   gc_mark_roots(js);
@@ -2459,11 +2066,11 @@ uint64_t gc_objects_run(ant_t *js, gc_extra_roots_fn extra_roots) {
   
   uint64_t mark_ns = gc_now_ns() - mark_start_ns;
   
-  gc_sweep(js);
   gc_promote_pending_promises(js);
+  sweep_objects(js, true);
   
   sv_ic_shape_refs_mark(js);
-  if (ant_gc_shapes_sweep(js)) ant_ic_epoch_bump(js);
+  if (js->old_live_count == js->obj_arena.live_count && ant_gc_shapes_sweep(js)) ant_ic_epoch_bump(js);
   js->permanent_root_traced = js->permanent_root_len;
   js->code_units.young_len = 0;
 
@@ -2541,26 +2148,11 @@ uint64_t gc_objects_run(ant_t *js, gc_extra_roots_fn extra_roots) {
 
 void gc_objects_run_minor(ant_t *js) {
   if (!js) return;
-  uint8_t next_epoch = (uint8_t)(js->gc.obj_epoch + 1u);
-  
-  bool weak_fallback =
-    js->weak_gc.registry_overflow   || 
-    js->weak_gc.minor_edge_overflow || 
-    js->weak_gc.kept_alive_overflow;
-    
-  if (next_epoch == 0 || next_epoch == ANT_GC_DEAD || weak_fallback) gc_lazy_sweep_finish(js);
-  
+  object_heap_begin(js, false);
   js->gc_objects_running = true;
   js->gc.epoch++;
 
   if (js->gc.epoch == 0) js->gc.epoch = 1;
-  js->gc.obj_epoch = (uint8_t)(js->gc.obj_epoch + 1u);
-
-  if (js->gc.obj_epoch == 0 || js->gc.obj_epoch == ANT_GC_DEAD) {
-    js->gc.obj_epoch = 1;
-    gc_obj_epoch_wrapped(js);
-  }
-  
   js->gc.minor = true;
   js->gc.realm_reach = false;
   GC_VERIFY_CARDS(js);
@@ -2590,8 +2182,8 @@ void gc_objects_run_minor(ant_t *js) {
   js->gc.minor = false;
 
   gc_age_regex_cache(js, true);
-  gc_sweep_young_and_promote(js);
   gc_promote_pending_promises(js);
+  sweep_objects(js, false);
   
   js->permanent_root_traced = js->permanent_root_len;
   js->code_units.young_len = 0;

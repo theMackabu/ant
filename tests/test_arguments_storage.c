@@ -32,14 +32,20 @@ int main(void) {
     GC_ROOT_PIN(js, args);
     ant_object_t *ptr = js_obj_ptr(args);
     uint32_t capacity = gc_array_storage_fit(count ? count : 1);
-    assert(ptr->u.array.cap == capacity && ptr->u.array.len == count);
-    assert(js->alloc_bytes.arrays - before == capacity * sizeof(ant_value_t));
+    bool inline_elements = capacity <= ANT_INOBJ_MAX_SLOTS - ant_object_inobj_limit(ptr);
+    assert(Ant_Array_HasInlineElements(ptr) == inline_elements && ptr->u.array.len == count);
+    if (inline_elements) {
+      uint8_t *cell_end = (uint8_t *)ptr + Ant_ObjectHeap_Chunk(ptr)->elem_size;
+      assert((uint8_t *)(ptr->u.array.data + ptr->u.array.cap) == cell_end && ptr->u.array.cap >= capacity);
+    } else assert(ptr->u.array.cap == capacity);
+    assert(js->alloc_bytes.arrays - before == (inline_elements ? 0 : capacity * sizeof(ant_value_t)));
     assert(ptr->extra_slots == NULL && ptr->flags.arguments_object);
     assert(js_get_slot(args, SLOT_ARGUMENTS_OBJECT) == Ant_Value_True);
     for (uint32_t i = 0; i < count; i++) assert(js_arr_get(js, args, i) == values[i]);
     js_arr_push(js, args, Ant_Value_FromNumber(99));
     assert(js_arr_get(js, args, count) == Ant_Value_FromNumber(99));
     assert(ptr->u.array.cap >= count + 1);
+    for (uint32_t i = 0; i < count; i++) assert(js_arr_get(js, args, i) == values[i]);
 
     // Preserve the internal slot API for non-marker values as well.
     ant_value_t payload = Ant_Object_CreateBare(js);

@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "ptr.h"
+#include "utils.h"
 #include "arrays.h"
 #include "keys.h"
 #include "props.h"
@@ -52,9 +53,13 @@ bool parse_array_index(const char *key, size_t klen, ant_offset_t max_len, unsig
   return true;
 }
 
+__attribute__((always_inline))
+static inline ant_object_t *object_cell(ant_value_t value) {
+  return is_object_type(value) ? (ant_object_t *)vptr(js_as_obj(value)) : NULL;
+}
+
 ant_object_t *array_obj_ptr(ant_value_t obj) {
-  if (!is_object_type(obj)) return NULL;
-  ant_object_t *ptr = js_obj_ptr(obj);
+  ant_object_t *ptr = object_cell(obj);
   return (ptr && ptr->type_tag == kTypeArray) ? ptr : NULL;
 }
 
@@ -102,7 +107,8 @@ void array_define_or_set_index(ant_t *js, ant_value_t obj, const char *key, size
   }
 }
 
-ant_offset_t get_array_length(ant_t *js, ant_value_t arr) {
+__attribute__((always_inline))
+static inline ant_offset_t array_length(ant_t *js, ant_value_t arr) {
   if (!is_object_type(arr)) return 0;
 
   ant_object_t *arr_ptr = array_obj_ptr(arr);
@@ -112,6 +118,10 @@ ant_offset_t get_array_length(ant_t *js, ant_value_t arr) {
   if (vtype(val) == kTypeNumber) return (ant_offset_t) Ant_Value_AsNumberUnchecked(val);
   
   return 0;
+}
+
+ant_offset_t get_array_length(ant_t *js, ant_value_t arr) {
+  return array_length(js, arr);
 }
 
 static ant_offset_t to_length_offset(double d) {
@@ -151,10 +161,27 @@ static ant_offset_t array_like_length(ant_t *js, ant_value_t obj) {
   return 0;
 }
 
-ant_offset_t get_dense_buf(ant_value_t arr) {
-  ant_object_t *ptr = js_obj_ptr(js_as_obj(arr));
+__attribute__((always_inline))
+static inline ant_offset_t dense_buf(ant_value_t arr) {
+  ant_object_t *ptr = object_cell(arr);
   if (!ptr || !ptr->flags.fast_array || !ptr->u.array.data || ptr->u.array.cap == 0) return 0;
   return (ant_offset_t)(uintptr_t)ptr;
+}
+
+ant_offset_t get_dense_buf(ant_value_t arr) {
+  return dense_buf(arr);
+}
+
+__attribute__((always_inline))
+static inline ant_offset_t dense_length(ant_t *js, ant_value_t arr) {
+  ant_object_t *ptr = (ant_object_t *)(uintptr_t)dense_buf(arr);
+  if (!ptr) return 0;
+  ant_offset_t semantic_len = array_length(js, arr);
+  return ptr->u.array.cap < semantic_len ? ptr->u.array.cap : semantic_len;
+}
+
+ant_offset_t dense_iterable_length(ant_t *js, ant_value_t obj) {
+  return dense_length(js, obj);
 }
 
 ant_object_t *dense_obj(ant_offset_t doff) {
@@ -191,6 +218,7 @@ static ant_value_t Array_CreateShared(ant_t *js, gc_shared_elements_t *block) {
   if (!obj) return js_mkerr(js, "oom");
   
   gc_shared_elements_retain(block);
+  Ant_ObjectHeap_RequireRelease(obj);
   obj->u.array.data = block->values;
   obj->u.array.len = block->count;
   obj->u.array.cap = block->count;
@@ -294,20 +322,27 @@ ant_offset_t dense_grow(ant_t *js, ant_value_t arr, ant_offset_t needed) {
   if (__builtin_expect(ant_array_is_shared(obj), 0)) return dense_grow_shared(js, arr, obj, needed);
   
   ant_offset_t old_cap = obj->u.array.cap;
-  ant_offset_t new_cap = old_cap ? old_cap : MAX_DENSE_INITIAL_CAP;
+  bool was_inline = Ant_Array_HasInlineElements(obj);
+  ant_offset_t new_cap = old_cap && !was_inline ? old_cap : MAX_DENSE_INITIAL_CAP;
 
-  while (new_cap < needed) new_cap *= 2;
+  while (new_cap < needed || new_cap < old_cap) new_cap *= 2;
   ant_offset_t len = obj->u.array.len;
   if (len > new_cap && len / 8 <= new_cap) new_cap = len;
   if (new_cap > UINT32_MAX) new_cap = UINT32_MAX;
   if ((size_t)new_cap > SIZE_MAX / sizeof(ant_value_t)) return 0;
 
-  ant_value_t *next = gc_array_storage_grow(js, obj->u.array.data, (uint32_t)old_cap, (uint32_t)new_cap);
+  ant_value_t *next = gc_array_storage_alloc(js, (uint32_t)new_cap);
   if (!next) return 0;
-  
+  Ant_ArraySite_NoteGrowth(js, obj, needed);
+  if (obj->u.array.data) {
+    memcpy(next, obj->u.array.data, (size_t)old_cap * sizeof(*next));
+    if (!was_inline) gc_array_storage_release(js, obj->u.array.data, (uint32_t)old_cap);
+  }
+
   gc_array_grew(js);
   for (ant_offset_t i = old_cap; i < new_cap; i++) next[i] = T_EMPTY;
 
+  Ant_ObjectHeap_RequireRelease(obj);
   obj->u.array.data = next;
   obj->u.array.cap = (uint32_t)new_cap;
   obj->flags.dense_length_fits = obj->u.array.len <= obj->u.array.cap;
@@ -329,12 +364,12 @@ ant_value_t arr_get(ant_t *js, ant_value_t arr, ant_offset_t idx) {
     if (!is_empty_slot(v)) return v;
   }
 
-  ant_offset_t semantic_len = get_array_length(js, arr);
+  ant_offset_t semantic_len = array_length(js, arr);
   ant_value_t cur = arr;
   
   if (idx < semantic_len) {
-    ant_offset_t doff = get_dense_buf(arr);
-    ant_value_t v = doff && idx < dense_iterable_length(js, arr) ? dense_get(doff, idx) : T_EMPTY;
+    ant_offset_t doff = dense_buf(arr);
+    ant_value_t v = doff && idx < dense_length(js, arr) ? dense_get(doff, idx) : T_EMPTY;
     if (!is_empty_slot(v)) return v;
   } else if (!fast || !fast->flags.arguments_object) {
     if (fast && array_proto_chain_plain(js, fast)) return Ant_Value_Undefined;
@@ -348,10 +383,10 @@ ant_value_t arr_get(ant_t *js, ant_value_t arr, ant_offset_t idx) {
     ant_value_t cur_obj = js_as_obj(cur);
     if (!array_obj_ptr(cur_obj)) goto shape_lookup;
 
-    ant_offset_t cur_doff = get_dense_buf(cur_obj);
+    ant_offset_t cur_doff = dense_buf(cur_obj);
     if (!cur_doff) goto shape_lookup;
 
-    ant_offset_t cur_len = dense_iterable_length(js, cur_obj);
+    ant_offset_t cur_len = dense_length(js, cur_obj);
     if (idx >= cur_len) goto shape_lookup;
 
     ant_value_t v = dense_get(cur_doff, idx);
@@ -378,11 +413,11 @@ shape_lookup:;
 }
 
 void arr_set_owned(ant_t *js, ant_value_t arr, ant_offset_t idx, ant_value_t val) {
-  ant_offset_t cur_len = get_array_length(js, arr);
-  ant_offset_t doff = get_dense_buf(arr);
+  ant_offset_t cur_len = array_length(js, arr);
+  ant_offset_t doff = dense_buf(arr);
   
   if (doff) {
-    ant_offset_t len = dense_iterable_length(js, arr);
+    ant_offset_t len = dense_length(js, arr);
     
     if (idx < len) {
       dense_set_owned(js, doff, idx, val);
@@ -425,8 +460,8 @@ bool arr_own_dense_element(
   ant_t *js, ant_value_t arr, const char *key, size_t klen, ant_value_t *out
 ) {
   unsigned long idx;
-  ant_offset_t doff = get_dense_buf(arr);
-  if (!doff || !parse_array_index(key, klen, dense_iterable_length(js, arr), &idx)) return false;
+  ant_offset_t doff = dense_buf(arr);
+  if (!doff || !parse_array_index(key, klen, dense_length(js, arr), &idx)) return false;
   ant_value_t v = dense_get(doff, (ant_offset_t)idx);
   if (is_empty_slot(v)) return false;
   if (out) *out = v;
@@ -434,12 +469,12 @@ bool arr_own_dense_element(
 }
 
 bool arr_has(ant_t *js, ant_value_t arr, ant_offset_t idx) {
-  ant_offset_t semantic_len = get_array_length(js, arr);
+  ant_offset_t semantic_len = array_length(js, arr);
   if (idx >= semantic_len) return false;
-  ant_offset_t doff = get_dense_buf(arr);
+  ant_offset_t doff = dense_buf(arr);
   
   if (doff) {
-    ant_offset_t len = dense_iterable_length(js, arr);
+    ant_offset_t len = dense_length(js, arr);
     if (idx < len) {
       ant_value_t v = dense_get(doff, idx);
       if (!is_empty_slot(v)) return true;
@@ -454,10 +489,10 @@ bool arr_has(ant_t *js, ant_value_t arr, ant_offset_t idx) {
     ant_value_t cur_obj = js_as_obj(cur);
     if (!array_obj_ptr(cur_obj)) goto shape_has;
 
-    ant_offset_t cur_doff = get_dense_buf(cur_obj);
+    ant_offset_t cur_doff = dense_buf(cur_obj);
     if (!cur_doff) goto shape_has;
 
-    ant_offset_t cur_len = dense_iterable_length(js, cur_obj);
+    ant_offset_t cur_len = dense_length(js, cur_obj);
     if (idx >= cur_len) goto shape_has;
     if (!is_empty_slot(dense_get(cur_doff, idx))) return true;
 
@@ -500,24 +535,28 @@ ant_value_t array_result_set(ant_t *js, ant_value_t result, bool fresh, ant_offs
   return Ant_Value_Undefined;
 }
 
-static ant_value_t array_init_storage(
-  ant_t *js, ant_object_t *obj, uint32_t minimum_capacity,
-  uint32_t overwritten_prefix, bool exact_capacity
-) {
+static uint32_t array_growth_capacity(uint32_t minimum) {
+  uint32_t capacity = MAX_DENSE_INITIAL_CAP;
+  while (capacity < minimum && capacity <= UINT32_MAX / 2) capacity *= 2;
+  return capacity < minimum ? minimum : capacity;
+}
+
+static ant_value_t array_init_storage(ant_t *js, ant_object_t *obj, uint32_t capacity, uint32_t overwritten_prefix) {
   if (!obj) return js_mkerr(js, "oom");
-  
   ant_value_t arr = mkref(kTypeArray, obj);
-  uint32_t capacity = exact_capacity
-    ? (minimum_capacity ? minimum_capacity : 1u) 
-    : MAX_DENSE_INITIAL_CAP;
-  
-  while (capacity < minimum_capacity && capacity <= UINT32_MAX / 2) capacity *= 2;
-  if (capacity < minimum_capacity) capacity = minimum_capacity;
   if ((size_t)capacity > SIZE_MAX / sizeof(*obj->u.array.data)) return js_mkerr(js, "oom");
 
+  uint32_t named = ant_object_inobj_limit(obj);
+  uint32_t slots = (Ant_ObjectHeap_Chunk(obj)->elem_size - sizeof(*obj)) / sizeof(ant_value_t);
+  if (capacity <= slots - named) {
+    capacity = slots - named;
+    obj->u.array.data = obj->inobj + named;
+  } else {
+    obj->u.array.data = gc_array_storage_alloc(js, capacity);
+    if (obj->u.array.data) Ant_ObjectHeap_RequireRelease(obj);
+  }
   obj->u.array.cap = capacity;
   obj->u.array.len = 0;
-  obj->u.array.data = gc_array_storage_alloc(js, obj->u.array.cap);
   
   if (obj->u.array.data) {
     gc_array_grew(js);
@@ -543,14 +582,104 @@ ant_value_t alloc_array_with_proto_capacity(
   ant_t *js, ant_value_t proto, uint32_t minimum_capacity,
   uint32_t overwritten_prefix, bool exact_capacity
 ) {
-  ant_object_t *obj;
-  [[clang::always_inline]]
-  obj = obj_alloc_with_proto(js, kTypeArray, proto);
-  return array_init_storage(js, obj, minimum_capacity, overwritten_prefix, exact_capacity);
+  uint32_t capacity = minimum_capacity ? minimum_capacity : 1;
+  uint32_t slots = ANT_INOBJ_BASE_SLOTS;
+  if (exact_capacity) {
+    slots = Ant_Array_CellSlots(ANT_INOBJ_BASE_SLOTS, capacity);
+    if (Ant_Object_CellSlots(slots) - ANT_INOBJ_BASE_SLOTS > capacity + 1) slots = ANT_INOBJ_BASE_SLOTS;
+    if (slots == ANT_INOBJ_BASE_SLOTS) capacity = gc_array_storage_fit(capacity);
+  }
+  else if (minimum_capacity && minimum_capacity <= ANT_INOBJ_MAX_SLOTS - ANT_INOBJ_BASE_SLOTS)
+    slots = minimum_capacity <= ANT_INOBJ_MEDIUM_SLOTS - ANT_INOBJ_BASE_SLOTS ? ANT_INOBJ_MEDIUM_SLOTS : ANT_INOBJ_LARGE_SLOTS;
+  else capacity = array_growth_capacity(minimum_capacity);
+  ant_object_t *obj = Ant_Array_AllocCell(js, proto, slots);
+  return array_init_storage(js, obj, capacity, overwritten_prefix);
 }
 
 ant_value_t Ant_Array_Create(ant_t *js) {
-  return alloc_array_with_proto_capacity(js, js->sym.array_proto, MAX_DENSE_INITIAL_CAP, 0, false);
+  return alloc_array_with_proto_capacity(js, js->sym.array_proto, 0, 0, false);
+}
+
+static_assert(ANT_ARRAY_SITE_SLOT == ANT_INOBJ_BASE_SLOTS - 1, "the site link lives in the last named slot");
+
+uint32_t Ant_ArraySite_Alloc(ant_t *js) {
+  ant_array_sites_t *sites = &js->array_sites;
+  if (sites->free_count) return sites->free_ids[--sites->free_count];
+  if (sites->count > ANT_ARRAY_SITE_ID_MASK) return ANT_ARRAY_SITE_NONE;
+
+  ant_array_site_t *entries = vec_grow(sites->entries, &sites->cap, (size_t)sites->count + 1, sizeof(*entries), 256);
+  if (!entries) return ANT_ARRAY_SITE_NONE;
+  sites->entries = entries;
+  entries[sites->count] = (ant_array_site_t){.hint = ANT_ARRAY_SITE_WIDE};
+  return sites->count++;
+}
+
+void Ant_ArraySite_Release(ant_t *js, uint32_t site) {
+  ant_array_sites_t *sites = &js->array_sites;
+  if (site >= sites->count) return;
+
+  ant_array_site_t *entry = &sites->entries[site];
+  free(entry->dependents);
+  *entry = (ant_array_site_t){.hint = ANT_ARRAY_SITE_WIDE, .generation = entry->generation + 1};
+  if (entry->generation > ANT_ARRAY_SITE_GENERATION_MASK) return;
+
+  uint32_t *ids = vec_grow(sites->free_ids, &sites->free_cap, (size_t)sites->free_count + 1, sizeof(*ids), 64);
+  if (!ids) return;
+  sites->free_ids = ids;
+  ids[sites->free_count++] = site;
+}
+
+void Ant_ArraySite_Reserve(ant_t *js, uint32_t site, uint64_t needed) {
+  ant_array_sites_t *sites = &js->array_sites;
+  if (site >= sites->count) return;
+  ant_array_site_t *entry = &sites->entries[site];
+  uint8_t hint = entry->hint;
+  while (hint < ANT_ARRAY_SITE_EXTERNAL && ANT_ARRAY_SITE_CAPACITY[hint] < needed) hint++;
+  if (hint == entry->hint) return;
+  entry->hint = hint;
+
+  ant_array_site_dependents_t *list = entry->dependents;
+  entry->dependents = NULL;
+  if (!list) return;
+  for (uint32_t i = 0; i < list->count; i++) list->items[i].invalidate(list->items[i].owner);
+  free(list);
+}
+
+void Ant_ArraySite_NoteGrowth(ant_t *js, const ant_object_t *obj, uint64_t needed) {
+  if (obj->prop_count > ANT_ARRAY_SITE_SLOT) return;
+  Ant_ArraySite_Reserve(js, Ant_ArraySite_FromLink(&js->array_sites, obj->inobj[ANT_ARRAY_SITE_SLOT]), needed);
+}
+
+bool Ant_ArraySite_Depend(ant_array_sites_t *sites, uint32_t site, void *owner, ant_array_site_invalidate_fn invalidate) {
+  ant_array_site_dependents_t *list = sites->entries[site].dependents;
+  uint32_t count = list ? list->count : 0;
+  if (!list || count == list->cap) {
+    uint32_t cap = list ? list->cap * 2 : 2;
+    ant_array_site_dependents_t *grown = realloc(list, sizeof(*grown) + (size_t)cap * sizeof(grown->items[0]));
+    if (!grown) return false;
+    grown->count = count;
+    grown->cap = cap;
+    sites->entries[site].dependents = list = grown;
+  }
+  list->items[list->count++] = (ant_array_site_dependent_t){.owner = owner, .invalidate = invalidate};
+  return true;
+}
+
+void Ant_ArraySite_Forget(ant_array_sites_t *sites, uint32_t site, void *owner) {
+  ant_array_site_dependents_t *list = site < sites->count ? sites->entries[site].dependents : NULL;
+  if (!list) return;
+  for (uint32_t i = 0; i < list->count; i++) {
+    if (list->items[i].owner != owner) continue;
+    list->items[i] = list->items[--list->count];
+    return;
+  }
+}
+
+void Ant_ArraySites_Destroy(ant_t *js) {
+  for (uint32_t i = 0; i < js->array_sites.count; i++) free(js->array_sites.entries[i].dependents);
+  free(js->array_sites.entries);
+  free(js->array_sites.free_ids);
+  js->array_sites = (ant_array_sites_t){0};
 }
 
 static ant_value_t array_fill_dense(ant_t *js, ant_value_t arr, const ant_value_t *elements, uint32_t count) {
@@ -592,10 +721,10 @@ ant_value_t mkarr_dense_literal_capacity(ant_t *js, const ant_value_t *elements,
 }
 
 ant_value_t mkarr_dense_shaped(ant_t *js, ant_shape_t *shape, const ant_value_t *elements, uint32_t count) {
-  ant_shape_retain(shape);
-  return array_fill_dense(
-    js, array_init_storage(js, obj_alloc_shaped(js, kTypeArray, shape), gc_array_storage_fit(count), count, true),
-    elements, count);
+  uint32_t capacity = gc_array_storage_fit(count ? count : 1);
+  uint32_t slots = Ant_Array_CellSlots(ant_shape_get_inobj_limit(shape), capacity);
+  ant_object_t *obj = Ant_Object_AllocSized(js, kTypeArray, shape, slots);
+  return array_fill_dense(js, array_init_storage(js, obj, capacity, count), elements, count);
 }
 
 ant_value_t Ant_Array_CreateRest(ant_t *js, const ant_value_t *args, uint32_t argc, uint32_t start) {
@@ -605,6 +734,26 @@ ant_value_t Ant_Array_CreateRest(ant_t *js, const ant_value_t *args, uint32_t ar
 
 ant_value_t js_mkarr_dense_literal(ant_t *js, const ant_value_t *elements, uint32_t count) {
   return mkarr_dense_literal_capacity(js, elements, count, false);
+}
+
+static bool array_site_fits(ant_t *js, uint32_t site, uint32_t count) {
+  if (site >= js->array_sites.count) return false;
+  Ant_ArraySite_Reserve(js, site, count);
+  return count <= ANT_ARRAY_SITE_CAPACITY[js->array_sites.entries[site].hint];
+}
+
+static ant_value_t array_alloc_at_site(ant_t *js, uint32_t site, uint32_t count) {
+  uint8_t hint = js->array_sites.entries[site].hint;
+  uint32_t capacity = ANT_ARRAY_SITE_CAPACITY[hint];
+  ant_object_t *cell = Ant_Array_AllocCell(js, js->sym.array_proto, Ant_ArraySite_CellSlots(capacity));
+  ant_value_t arr = array_init_storage(js, cell, capacity, count);
+  if (!is_err(arr) && Ant_ArraySite_Tracked(hint)) cell->inobj[ANT_ARRAY_SITE_SLOT] = Ant_ArraySite_Link(&js->array_sites, site);
+  return arr;
+}
+
+ant_value_t Ant_Array_CreateAtSite(ant_t *js, const ant_value_t *elements, uint32_t count, uint32_t site) {
+  if (!array_site_fits(js, site, count)) return js_mkarr_dense_literal(js, elements, count);
+  return array_fill_dense(js, array_alloc_at_site(js, site, count), elements, count);
 }
 
 ant_value_t Ant_Array_CreateUninit(ant_t *js, uint32_t count, uint32_t capacity, ant_value_t **out_data) {
@@ -626,19 +775,34 @@ ant_value_t Ant_Array_CreateUninit(ant_t *js, uint32_t count, uint32_t capacity,
   return arr;
 }
 
+ant_value_t Ant_Array_CreateUninitAtSite(ant_t *js, uint32_t count, uint32_t site, ant_value_t **out_data) {
+  *out_data = NULL;
+  if (!array_site_fits(js, site, count)) return Ant_Array_CreateUninit(js, count, count, out_data);
+
+  ant_value_t arr = array_alloc_at_site(js, site, count);
+  if (is_err(arr)) return arr;
+  ant_object_t *cell = array_obj_ptr(arr);
+  if (!cell->flags.fast_array || !cell->u.array.data || cell->u.array.cap < count) return js_mkerr(js, "oom");
+
+  cell->u.array.len = count;
+  cell->flags.may_have_dense_elements = count > 0;
+  *out_data = cell->u.array.data;
+  return arr;
+}
+
 ant_value_t js_mkarr_dense_uninit(ant_t *js, uint32_t count, ant_value_t **out_data) {
   return Ant_Array_CreateUninit(js, count, count, out_data);
 }
 
 void arr_del(ant_t *js, ant_value_t arr, ant_offset_t idx) {
-  ant_offset_t semantic_len = get_array_length(js, arr);
+  ant_offset_t semantic_len = array_length(js, arr);
   if (idx >= semantic_len) return;
   
   array_mark_may_have_holes(arr);
-  ant_offset_t doff = get_dense_buf(arr);
+  ant_offset_t doff = dense_buf(arr);
   
   if (doff) {
-    ant_offset_t len = dense_iterable_length(js, arr);
+    ant_offset_t len = dense_length(js, arr);
     if (idx < len) dense_set(js, doff, idx, T_EMPTY);
   }
   
@@ -676,8 +840,8 @@ ant_value_t js_arr_spread_into_owned(ant_t *js, ant_value_t dst, ant_value_t src
   ant_value_t len_result = array_like_length_checked(js, src, &len);
   if (is_err(len_result)) return len_result;
   
-  ant_offset_t base = get_array_length(js, dst);
-  ant_offset_t doff = get_dense_buf(dst);
+  ant_offset_t base = array_length(js, dst);
+  ant_offset_t doff = dense_buf(dst);
   if (doff && real_array_obj_ptr(dst) && dense_capacity(doff) < base + len)
     doff = dense_grow(js, dst, base + len);
   
@@ -690,7 +854,7 @@ ant_value_t js_arr_spread_into_owned(ant_t *js, ant_value_t dst, ant_value_t src
       if (is_err(len_result)) return len_result;
     }
     
-    if (doff && base + i < dense_capacity(doff) && base + i == get_array_length(js, dst)) {
+    if (doff && base + i < dense_capacity(doff) && base + i == array_length(js, dst)) {
       dense_set_owned(js, doff, base + i, value);
       array_len_set(js, dst, base + i + 1);
     } else js_arr_push(js, dst, value);
@@ -929,8 +1093,8 @@ __attribute__((noinline, cold)) bool array_length_set_shared(ant_t *js, ant_valu
 }
 
 void array_length_set_unguarded(ant_t *js, ant_value_t obj, ant_offset_t new_len) {
-  ant_offset_t doff = get_dense_buf(obj);
-  ant_offset_t cur_len = get_array_length(js, obj);
+  ant_offset_t doff = dense_buf(obj);
+  ant_offset_t cur_len = array_length(js, obj);
   
   if (doff) {
     ant_offset_t cap = dense_capacity(doff);
@@ -1089,7 +1253,7 @@ ant_value_t Ant_ArgList_FromArrayLike(ant_t *js, ant_value_t array_like, ant_arg
   ant_offset_t len = 0;
   ant_value_t result = Ant_Value_Undefined;
   
-  if (real_array_obj_ptr(array_like)) len = get_array_length(js, array_like);
+  if (real_array_obj_ptr(array_like)) len = array_length(js, array_like);
   else result = proxy_aware_length(js, array_like, &len);
   if (is_err(result)) goto fail;
 
@@ -1204,8 +1368,8 @@ static ant_offset_t dense_filled_end(ant_offset_t doff, ant_offset_t end, ant_of
 
 ant_value_t array_truncate_length(ant_t *js, ant_value_t obj, ant_offset_t new_len, ant_offset_t *out_len) {
   ant_object_t *ptr = js_obj_ptr(js_as_obj(obj));
-  ant_offset_t cur_len = get_array_length(js, obj);
-  ant_offset_t doff = get_dense_buf(obj);
+  ant_offset_t cur_len = array_length(js, obj);
+  ant_offset_t doff = dense_buf(obj);
   
   ant_offset_t dense_end = 0;
   ant_offset_t final_len = new_len;
@@ -1224,7 +1388,7 @@ ant_value_t array_truncate_length(ant_t *js, ant_value_t obj, ant_offset_t new_l
     if (is_err(deleted)) return deleted;
   }
   
-  doff = get_dense_buf(obj);
+  doff = dense_buf(obj);
   if (doff) {
     ant_offset_t cap = dense_capacity(doff);
     if (dense_end > cap) dense_end = cap;
@@ -1334,7 +1498,7 @@ object_fill_t arr_fill_object_values(ant_t *js, ant_object_t *ptr, ant_value_t *
 
 void js_arr_reserve(ant_t *js, ant_value_t arr, uint32_t n) {
   if (vtype(arr) != kTypeArray && vtype(arr) != kTypeObject) return;
-  ant_offset_t doff = get_dense_buf(arr);
+  ant_offset_t doff = dense_buf(arr);
   if (!doff) return;
   if (n > dense_capacity(doff)) dense_grow(js, arr, n);
 }
@@ -1342,9 +1506,9 @@ void js_arr_reserve(ant_t *js, ant_value_t arr, uint32_t n) {
 void js_arr_push(ant_t *js, ant_value_t arr, ant_value_t val) {
   if (vtype(arr) != kTypeArray && vtype(arr) != kTypeObject) return;
   
-  ant_offset_t doff = get_dense_buf(arr);
+  ant_offset_t doff = dense_buf(arr);
   if (doff) {
-    ant_offset_t len = get_array_length(js, arr);
+    ant_offset_t len = array_length(js, arr);
     ant_offset_t cap = dense_capacity(doff);
     if (len >= cap) {
       doff = dense_grow(js, arr, len + 1);
@@ -1374,7 +1538,7 @@ void js_arr_set_index(ant_t *js, ant_value_t arr, ant_offset_t idx, ant_value_t 
 }
 
 void js_arr_set_dense_length(ant_t *js, ant_value_t arr, ant_offset_t len) {
-  ant_offset_t doff = get_dense_buf(arr);
+  ant_offset_t doff = dense_buf(arr);
   if (!doff) return;
   if (len > dense_capacity(doff)) doff = dense_grow(js, arr, len);
   if (doff) array_len_set(js, arr, len);

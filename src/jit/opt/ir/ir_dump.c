@@ -213,7 +213,7 @@ static void ir_op_text(const ir_graph_t *graph, const ir_frame_layout_t *layout,
       break;
     case IR_OP_INITIALIZE_NAMED: opt_text_appendf(&head, "InitializeNamed +%u", op->offset); break;
     case IR_OP_ALLOCATE_ARRAY:
-      opt_text_appendf(&head, "AllocateArray with %u elements", op->count);
+      opt_text_appendf(&head, "AllocateArray with %u elements, room for %u, site %u", op->count, op->allocate_array.reserve, op->allocate_array.site);
       with_inputs = false;
       break;
     case IR_OP_VIRTUAL_OBJECT: opt_text_appendf(&head, "VirtualObject 0x%" PRIx64, op->shape); break;

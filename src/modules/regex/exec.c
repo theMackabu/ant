@@ -60,9 +60,7 @@ static __attribute__((noinline)) bool regexp_result_apply_shape(
   if (!regexp_result_shape_init(js, cache, array, with_indices)) goto fallback;
 
   if (array->shape != cache->shape) {
-    ant_shape_retain(cache->shape);
-    ant_shape_release(array->shape);
-    array->shape = cache->shape;
+    Ant_Object_SetSharedShape(array, cache->shape);
   }
   
   if (!js_obj_ensure_prop_capacity(js, array, with_indices ? 4 : 3)) goto fallback;

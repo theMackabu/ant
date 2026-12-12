@@ -842,6 +842,7 @@ struct sv_func {
   uint8_t ctor_props;
   uint8_t jit_async_direct_awaits;
   uint8_t opt_unsupported_op[2];
+  uint16_t array_site_count;
 };
 
 static_assert(
@@ -856,6 +857,10 @@ static_assert(
 
 static inline void sv_func_prepare_ic_slots(ant_t *js, sv_func_t *func) {
   if (__builtin_expect(func->ic_count && !func->ic_slots, 0)) sv_func_alloc_ic_slots(js, func);
+}
+
+static inline uint32_t *sv_func_array_sites(const sv_func_t *func) {
+  return (uint32_t *)(void *)(func->obj_sites + func->obj_site_count);
 }
 
 static inline uint8_t sv_ctor_slot_class(uint32_t props) {

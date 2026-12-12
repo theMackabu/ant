@@ -106,9 +106,7 @@ static inline void sv_obj_site_apply(
 
   if (site->shared_shape && ant_shape_proto(site->shared_shape) == ant_object_proto(ptr)) {
     if (site->shared_shape != ptr->shape) {
-      ant_shape_retain(site->shared_shape);
-      ant_shape_release(ptr->shape);
-      ptr->shape = site->shared_shape;
+      Ant_Object_SetSharedShape(ptr, site->shared_shape);
     }
     uint32_t count = ant_shape_count(ptr->shape);
     if (count > ptr->prop_count) (void)js_obj_ensure_prop_capacity(js, ptr, count);
@@ -147,7 +145,7 @@ static inline ant_value_t sv_op_private_token(sv_vm_t *vm, ant_t *js, uint8_t *i
 static inline ant_value_t sv_op_array(sv_vm_t *vm, ant_t *js, uint8_t *ip) {
   uint16_t n = sv_get_u16(ip + 1);
   
-  ant_value_t arr = js_mkarr_dense_literal(js, &vm->stack[vm->sp - n], n);
+  ant_value_t arr = Ant_Array_CreateAtSite(js, &vm->stack[vm->sp - n], n, sv_get_u32(ip + 3));
   if (__builtin_expect(is_err(arr), 0)) return arr;
   
   vm->sp -= n;

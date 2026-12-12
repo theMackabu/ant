@@ -286,7 +286,9 @@ ant_value_t js_own_property_keys(ant_t *js, ant_value_t obj, bool include_symbol
   GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, obj);
 
-  ant_value_t arr = Ant_Array_Create(js);
+  ant_object_t *plain = vtype(obj) == kTypeObject ? js_obj_ptr(obj) : NULL;
+  uint32_t expected = plain && plain->shape ? ant_shape_count(plain->shape) : 0;
+  ant_value_t arr = alloc_array_with_proto_capacity(js, js->sym.array_proto, expected, 0, false);
   GC_ROOT_PIN(js, arr);
   ant_offset_t out_idx = 0;
 
@@ -1400,7 +1402,7 @@ static bool copy_dense_index_layout(ant_t *js, ant_value_t dst, const copy_ctx_t
   ant_shape_t *shape = ant_shape_index_layout(js, &js->index_layout_shape, dst_ptr->shape, (uint32_t)len);
   if (!shape || !js_obj_ensure_prop_capacity(js, dst_ptr, (uint32_t)len)) return false;
 
-  ant_shape_transition_existing(&dst_ptr->shape, shape);
+  Ant_Object_SetSharedShape(dst_ptr, shape);
   ant_object_invalidate_guarded_absence(js, dst_ptr);
 
   for (ant_offset_t i = 0; i < len; i++) {
@@ -1588,10 +1590,7 @@ static bool copy_adopt_shape(ant_t *js, ant_value_t dst, ant_object_t *src, bool
     if (!chain_lacks_plain_key(ant_object_proto(dst_ptr), ant_shape_prop_at(shape, i)->key.interned)) return false;
   
   if (!js_obj_ensure_prop_capacity(js, dst_ptr, count)) return false;
-  ant_shape_retain(shape);
-  ant_shape_release(dst_ptr->shape);
-  
-  dst_ptr->shape = shape;
+  Ant_Object_SetSharedShape(dst_ptr, shape);
   ant_object_invalidate_guarded_absence(js, dst_ptr);
   
   for (uint32_t i = 0; i < count; i++) {

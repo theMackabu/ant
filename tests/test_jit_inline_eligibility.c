@@ -44,7 +44,7 @@ static void check_branch_boundaries(void) {
 
 static void check_stack_effects(void) {
   const struct {
-    uint8_t code[5];
+    uint8_t code[7];
     int pops, pushes;
   } cases[] = {
     {{OP_OBJECT}, 0, 1},

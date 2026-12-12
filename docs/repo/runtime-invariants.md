@@ -236,8 +236,7 @@ the cell at each use. See the
 
 Objects have no prototype or in-object limit field: `ant_object_proto(obj)` and
 `ant_object_inobj_limit(obj)` read the shape, so a checked shape is proof of both.
-Free object cells through `ant_object_cell_free`, which finds the arena from the
-cell's chunk, because the shape is gone by then. Change a prototype only through
+Change a prototype only through
 `ant_object_set_proto` (or the `js_set_proto*` helpers that call it), which moves the
 object to a shape for the new prototype; allocate with a known prototype through
 `js_mkobj_with_proto`. Compiled allocations must use a shape whose prototype is the
@@ -265,12 +264,73 @@ skips the per-access flags load. The shape also holds the object's exotic ops
 [exotic shapes](../../tests/test_opt_exotic_shapes.cjs) regression covers the
 common cases but cannot catch a missed site, so review new ones.
 
+## Object Arena Bitmaps
+
+Object cells live in 8 MiB chunks whose header holds allocated, mark and
+release bitmaps; the physical cell size comes from the chunk, not the shape.
+The C and compiled allocators bump through a run of free cells. A refill
+reserves a batch of free runs from one chunk and queues them: the first cell of
+each queued run holds an `ant_object_run_t` with the next run and the run's
+end, and compiled code opens the next queued run inline before it calls C.
+Reserved cells have their allocated bit set, so anything that asks whether a
+pointer is an object outside a collection must also reject the open and queued
+runs (`ant_object_arena_contains`). The collector returns the unused tail of
+the open run and every queued run before it scans roots. Only the allocated
+bitmap says which cells are objects: heap walks and conservative roots must
+check it, never a header field. Each chunk's `free_word` is the lowest bitmap
+word that may hold a free cell; a sweep lowers it only to the first word that
+freed one.
+
+Mark bits persist across minor collections, so a marked object is old. A major
+clears the marks before tracing. Marking an object also sets its generation
+flag, and the write barrier records edges from old objects to young ones after
+that, so a store into an object marked in this cycle needs the barrier like any
+other old object.
+
+The sweep only intersects the allocated and marked words. It reads a dead cell
+only when its release bit is set, so set the bit with
+`Ant_ObjectHeap_RequireRelease` whenever an object gains anything
+`gc_object_release` frees: a finalizer, native data, a sidecar, overflow
+properties, promise state, external array elements or a private shape. The bit
+stays set until the object dies; detaching the state does not clear it.
+
+A private shape belongs to its object. A shared shape has one GC registration
+plus counted references from the transition tree, caches and compiled code; a
+major drops registrations of shapes no live object marked. Small dense arrays
+may keep their elements in the cell after the named slots; growth copies them
+to external storage, which sets the release bit.
+
+## Array Allocation Sites
+
+Every `OP_ARRAY` carries an isolate-wide site id (`js->array_sites`) that holds
+a hint: wide, medium, large or external storage. Arrays without a site keep
+their elements in the cell only when the size is known: an exact capacity from the C array
+constructors takes the smallest cell that wastes at most one slot, a minimum capacity up to twelve
+takes the medium or large cell, and an array of unknown size starts in a base
+cell with external storage.
+While an array created at a tracked site has at most three named properties,
+named slot 3 holds a sentinel-tagged link to its site, whether its elements
+are inline or external. Every dense growth reads the link and raises the hint,
+so never read named slot 3 of an array past `prop_count`, and set it back to
+`undefined` through the normal property paths before it becomes a property.
+The literal's element count seeds the hint when the function is compiled, and
+the element count at creation raises it to the smallest class that fits.
+Optimized code raises the hint to its element count and then reads it at
+compile time. For the wide, medium and large hints it stores the link,
+registers on the site, so a rise invalidates the code, and emits a patchable
+check that stops a running loop. External allocations carry none of these.
+Site ids are released with their function and reused. Releasing a site bumps
+its generation, which the link carries, so a link from a released site is
+ignored instead of training the site that reuses the id. An id whose
+generation reaches the link's limit is retired instead of reused, so
+generations never wrap.
+
 ## Parallel Marking
 
 Major collections with at least 65536 live objects drain the mark stack on
 helper threads (`src/gc/parallel.c`, `--gc-threads <count>` overrides the count).
-Helpers only scan plain objects and arrays, claim objects with an atomic
-`mark_epoch` exchange, and mark flat strings and shapes through the
+Helpers only scan plain objects and arrays, load the mark word and claim a clear bit with an atomic
+fetch-or, and mark flat strings and shapes through the
 `_shared` variants. Everything else is handed back to the main thread between
 rounds. Keep new marking work for other kinds main-thread-only unless it is
 made safe for concurrent callers, and keep heap sizing driven by total marking

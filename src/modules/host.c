@@ -89,10 +89,6 @@ void gc_finalize_host_natives(ant_t *js, ant_value_t value) {
   #include "gc/module_hooks.h"
 }
 
-bool gc_host_native_holds_resource(ant_t *js, ant_value_t value) {
-  return stream_object_holds_attached_state(value);
-}
-
 void gc_clear_host_weak_refs(ant_t *js, gc_weak_key_alive_fn alive) {
   #define GC_MODULE_WEAK(name) gc_clear_##name##_weak_refs(js, alive);
   #include "gc/module_hooks.h"

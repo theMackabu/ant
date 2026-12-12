@@ -307,7 +307,7 @@ static bool json_prepare_object(
 ) {
   *duplicates = false;
   if (ant_shape_proto(expected) == ant_object_proto(obj) && json_shape_matches(expected, val)) {
-    ant_shape_transition_existing(&obj->shape, expected);
+    Ant_Object_SetSharedShape(obj, expected);
     return js_obj_ensure_prop_capacity(js, obj, ant_shape_count(expected));
   }
 
@@ -320,13 +320,12 @@ static bool json_prepare_object(
     hash = json_layout_hash(val, &key_bytes);
     ant_shape_t *cached = json_layout_cache_find(js, val, hash);
     if (cached && ant_shape_proto(cached) == ant_object_proto(obj)) {
-      ant_shape_transition_existing(&obj->shape, cached);
+      Ant_Object_SetSharedShape(obj, cached);
       return js_obj_ensure_prop_capacity(js, obj, ant_shape_count(cached));
     }
     ant_shape_t *shape = ant_shape_clone_bulk(obj->shape, (uint32_t)count);
     if (!shape) return false;
-    ant_shape_release(obj->shape);
-    obj->shape = shape;
+    Ant_Object_TakeShape(obj, shape);
   }
 
   size_t idx, max;
@@ -340,7 +339,7 @@ static bool json_prepare_object(
     else {
       bool added = bulk
         ? ant_shape_add_interned(js, obj->shape, interned, ANT_PROP_ATTR_DEFAULT, &slot)
-        : ant_shape_add_interned_tr(js, &obj->shape, interned, ANT_PROP_ATTR_DEFAULT, &slot);
+        : Ant_Object_AddInterned(js, obj, interned, ANT_PROP_ATTR_DEFAULT, &slot);
       if (!added) return false;
     }
     if (slot != idx) *duplicates = true;
@@ -379,12 +378,11 @@ static ant_value_t yyjson_to_jsval(
   }
   
   case YYJSON_TYPE_ARR: {
-    ant_value_t arr = Ant_Array_Create(js);
+    size_t count = yyjson_arr_size(val);
+    if (count > UINT32_MAX) return json_parse_oom(js);
+    ant_value_t arr = alloc_array_with_proto_capacity(js, js->sym.array_proto, (uint32_t)count, 0, true);
     if (is_err(arr)) return arr;
     if (!json_temp_pin(roots, arr)) return json_parse_oom(js);
-
-    size_t count = yyjson_arr_size(val);
-    if (count > MAX_DENSE_INITIAL_CAP) js_arr_reserve(js, arr, (uint32_t)count);
 
     size_t idx, max;
     yyjson_val *item;

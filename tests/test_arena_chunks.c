@@ -23,8 +23,8 @@ static void check_slot(const ant_fixed_arena_t *a, void *p) {
 }
 
 static void test_many_chunks(void) {
-  assert(fixed_arena_init(&first, ELEM, 0, 64ULL * 1024 * 1024));
-  assert(fixed_arena_init(&second, ELEM, 0, 64ULL * 1024 * 1024));
+  assert(fixed_arena_init(&first, ELEM, 0, 64ULL * 1024 * 1024, true));
+  assert(fixed_arena_init(&second, ELEM, 0, 64ULL * 1024 * 1024, true));
   assert(first.chunk_count == 1 && second.chunk_count == 1);
 
   size_t per_chunk = fixed_arena_slots_per_chunk(&first);
@@ -98,7 +98,7 @@ static void test_many_chunks(void) {
 
 static void test_limit_and_exhaustion(void) {
   size_t limit = ANT_ARENA_CHUNK_SIZE * 2 + 3 * ant_arena_page_size();
-  assert(fixed_arena_init(&capped, ELEM, 0, limit));
+  assert(fixed_arena_init(&capped, ELEM, 0, limit, true));
 
   size_t allocated = 0;
   void *last = NULL;
@@ -119,7 +119,7 @@ static void test_limit_and_exhaustion(void) {
   assert(!fixed_arena_alloc(&capped));
   fixed_arena_destroy(&capped);
 
-  assert(fixed_arena_init(&capped, ELEM, 0, 64ULL * 1024 * 1024));
+  assert(fixed_arena_init(&capped, ELEM, 0, 64ULL * 1024 * 1024, true));
   for (int i = 0; i < 100; i++) assert(fixed_arena_alloc(&capped));
   ant_fixed_arena_t saved = capped;
   capped.limit = capped.committed;

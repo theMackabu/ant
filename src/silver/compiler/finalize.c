@@ -1,4 +1,5 @@
 #include "private/scope.h"
+#include "silver/literal_sites.h"
 
 static int sv_func_compute_max_stack(const sv_func_t *func);
 
@@ -88,12 +89,15 @@ void sv_func_init_literal_sites(sv_compiler_t *c, sv_func_t *func) {
 
 void sv_func_init_obj_sites(const sv_compiler_t *c, sv_func_t *func) {
   uint32_t count = (uint32_t)c->object_site_count;
-  if (!func || c->alloc_failed || count == 0) return;
+  uint32_t arrays = c->array_site_count > UINT16_MAX ? UINT16_MAX : (uint32_t)c->array_site_count;
+  if (!func || c->alloc_failed || count + arrays == 0) return;
 
-  func->obj_sites = sv_code_bump(c->js, (size_t)count * sizeof(sv_obj_site_cache_t));
+  func->obj_sites = sv_code_bump(c->js, (size_t)count * sizeof(sv_obj_site_cache_t) + (size_t)arrays * sizeof(uint32_t));
+  if (!func->obj_sites) return;
   memset(func->obj_sites, 0, (size_t)count * sizeof(sv_obj_site_cache_t));
   func->obj_site_count = count;
   for (uint32_t i = 0; i < count; i++) func->obj_sites[i].bc_off = c->object_sites[i];
+  Silver_ArraySites_Assign(c->js, func, c->array_sites, arrays);
 
   if (c->shaped_site_count > 0) {
     uint32_t i = 0;

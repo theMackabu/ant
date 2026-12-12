@@ -33,6 +33,49 @@ static void check_prefix_copy(ant_t *js) {
   ant_shape_release(prefix);
 }
 
+static void young_shape(ant_t *js) {
+  GC_ROOT_SAVE(roots, js);
+  ant_value_t old = Ant_Object_CreateBare(js);
+  GC_ROOT_PIN(js, old);
+  gc_run(js);
+  ant_value_t young = Ant_Object_CreateBare(js);
+  js_set(js, young, "unique_young_key", Ant_Value_FromNumber(73));
+  js_set(js, old, "child", young);
+  gc_run_minor(js);
+  assert(gc_obj_is_marked(js, js_obj_ptr(young)));
+  gc_run(js);
+  for (unsigned i = 0; i < 1024; i++) {
+    char name[24];
+    snprintf(name, sizeof(name), "other_key_%u", i);
+    ant_value_t other = Ant_Object_CreateBare(js);
+    js_set(js, other, name, Ant_Value_FromNumber(i));
+  }
+  ant_value_t value = js_get(js, js_get(js, old, "child"), "unique_young_key");
+  assert(vtype(value) == kTypeNumber && Ant_Value_AsNumberUnchecked(value) == 73);
+  GC_ROOT_RESTORE(js, roots);
+}
+
+static void indexed_spread_lifetime(ant_t *js) {
+  gc_run(js);
+  size_t before = ant_shape_total_bytes(js);
+  GC_ROOT_SAVE(roots, js);
+  ant_value_t array = Ant_Array_Create(js);
+  GC_ROOT_PIN(js, array);
+  ant_value_t spread = Ant_Object_CreateBare(js);
+  GC_ROOT_PIN(js, spread);
+  for (unsigned i = 0; i < 4096; i++) js_arr_push(js, array, Ant_Value_FromNumber(i));
+  assert(!is_err(js_copy_data_props(js, spread, array, NULL, 0)));
+  gc_run(js);
+  size_t during = ant_shape_total_bytes(js);
+  assert(during > before);
+  assert(js_obj_ptr(spread)->prop_count == 4096);
+  assert(ant_object_prop_get_unchecked(js_obj_ptr(spread), 4095) == Ant_Value_FromNumber(4095));
+  GC_ROOT_RESTORE(js, roots);
+  gc_run(js);
+  size_t after = ant_shape_total_bytes(js);
+  assert(after <= before + (during - before) / 2);
+}
+
 int main(void) {
   ant_t *js = Ant_Create(nullptr);
   assert(js);
@@ -40,6 +83,8 @@ int main(void) {
   // Only explicit roots keep these objects alive. Conservative C-stack copies
   // must not hide a missing ordinary-value or descriptor edge.
   js_setstackbase(js, NULL);
+  indexed_spread_lifetime(js);
+  young_shape(js);
   GC_ROOT_SAVE(roots, js);
   ant_value_t owner = Ant_Object_CreateBare(js);
   GC_ROOT_PIN(js, owner);

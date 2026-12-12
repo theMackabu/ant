@@ -13,6 +13,7 @@ void emit(sv_compiler_t *c, uint8_t byte);
 void emit_argc(sv_compiler_t *c, int argc);
 void emit_op(sv_compiler_t *c, sv_op_t op);
 void emit_put_const(sv_compiler_t *c, int idx);
+void emit_array(sv_compiler_t *c, uint16_t count);
 int emit_jump(sv_compiler_t *c, sv_op_t op);
 void emit_i32(sv_compiler_t *c, int32_t val);
 void emit_u16(sv_compiler_t *c, uint16_t val);

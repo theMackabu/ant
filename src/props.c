@@ -92,8 +92,8 @@ ant_value_t mkprop_interned_attrs_impl(
     ant_shape_set_attrs_interned(js, ptr->shape, interned_key, attrs);
   } else {
     bool transitioned = (mode & MKPROP_KEYED_STORE)
-      ? ant_shape_add_interned_keyed_tr(js, &ptr->shape, interned_key, attrs, &slot)
-      : ant_shape_add_interned_tr(js, &ptr->shape, interned_key, attrs, &slot);
+      ? Ant_Object_AddInternedKeyed(js, ptr, interned_key, attrs, &slot)
+      : Ant_Object_AddInterned(js, ptr, interned_key, attrs, &slot);
     if (!transitioned) return js_mkerr(js, "oom");
     ant_object_invalidate_guarded_absence(js, ptr);
     added = true;
@@ -164,8 +164,8 @@ ant_value_t mkprop_symbol_attrs_impl(
     ant_shape_set_attrs_symbol(js, ptr->shape, sym_off, attrs);
   } else {
     bool transitioned = (mode & MKPROP_KEYED_STORE)
-      ? ant_shape_add_symbol_keyed_tr(js, &ptr->shape, sym_off, attrs, &slot)
-      : ant_shape_add_symbol_tr(js, &ptr->shape, sym_off, attrs, &slot);
+      ? Ant_Object_AddSymbolKeyed(js, ptr, sym_off, attrs, &slot)
+      : Ant_Object_AddSymbol(js, ptr, sym_off, attrs, &slot);
     if (!transitioned) return js_mkerr(js, "oom");
     ant_object_invalidate_guarded_absence(js, ptr);
     added = true;
@@ -251,7 +251,7 @@ ant_value_t mkprop_append_fast(ant_t *js, ant_value_t obj, const char *key, size
   
   if (found >= 0) slot = (uint32_t)found;
   else {
-    if (!ant_shape_add_interned_tr(js, &ptr->shape, interned, ANT_PROP_ATTR_DEFAULT, &slot)) return js_mkerr(js, "oom");
+    if (!Ant_Object_AddInterned(js, ptr, interned, ANT_PROP_ATTR_DEFAULT, &slot)) return js_mkerr(js, "oom");
     ant_object_invalidate_guarded_absence(js, ptr);
   }
 

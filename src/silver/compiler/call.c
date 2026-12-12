@@ -47,8 +47,7 @@ void compile_concat_spread_to_array(sv_compiler_t *c, sv_ast_t *spread_arg) {
 }
 
 void compile_call_args_array(sv_compiler_t *c, sv_ast_t *call_node) {
-  emit_op(c, OP_ARRAY);
-  emit_u16(c, 0);
+  emit_array(c, 0);
   for (int i = 0; i < ast_argc(call_node); i++) {
     sv_ast_t *arg = ast_arg(call_node, i);
     if (arg && arg->type == N_SPREAD) compile_concat_spread_to_array(c, arg);

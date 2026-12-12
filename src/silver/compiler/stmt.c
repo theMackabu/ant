@@ -290,8 +290,7 @@ bool stmt_list_has_using_decl(const sv_ast_list_t *list, bool *has_await_using) 
 }
 
 void emit_empty_disposal_stack(sv_compiler_t *c) {
-  emit_op(c, OP_ARRAY);
-  emit_u16(c, 0);
+  emit_array(c, 0);
 }
 
 void emit_using_push(sv_compiler_t *c, bool is_async) {

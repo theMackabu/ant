@@ -228,10 +228,7 @@ static __attribute__((noinline)) int Super_StoreAdd(
 ) {
   if (own->flags.frozen || own->flags.sealed || !own->flags.extensible || own->type_tag != kTypeObject) return 0;
   
-  ant_shape_t *old_shape = own->shape;
-  ant_shape_retain(ic->cached_shape);
-  own->shape = ic->cached_shape;
-  ant_shape_release(old_shape);
+  Ant_Object_SetSharedShape(own, ic->cached_shape);
   
   ant_object_invalidate_guarded_absence(js, own);
   ant_property_mutation_invalidate(js, own, atom->str);

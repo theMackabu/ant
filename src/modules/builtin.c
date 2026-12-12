@@ -245,31 +245,24 @@ static ant_value_t js_stats_fn(ant_params_t) {
   size_t proxy_bytes    = 0;
   size_t exotic_bytes   = 0;
 
-  gc_lazy_sweep_finish(js);
-  
-  for (int pass = 0; pass < 3; pass++) {
-    ant_object_t *head = pass == 0 
-      ? js->objects : pass == 1 
-      ? js->objects_old : js->permanent_objects;
+  ant_object_heap_iterator_t it = {0};
+  for (ant_object_t *obj; (obj = Ant_ObjectHeap_Next(js, &it));) {
+    obj_count++;
+    obj_bytes += Ant_ObjectHeap_Chunk(obj)->elem_size;
     
-    for (ant_object_t *obj = head; obj; obj = obj->next) {
-      obj_count++;
-      obj_bytes += ant_object_cell_size(ant_object_inobj_limit(obj));
+    uint32_t inobj_limit = ant_object_inobj_limit(obj);
+
+    if (obj->overflow_prop && obj->prop_count > inobj_limit)
+      overflow_bytes += (obj->prop_count - inobj_limit) * sizeof(ant_value_t);
       
-      uint32_t inobj_limit = ant_object_inobj_limit(obj);
-      
-      if (obj->overflow_prop && obj->prop_count > inobj_limit)
-        overflow_bytes += (obj->prop_count - inobj_limit) * sizeof(ant_value_t);
-        
-      uint8_t extra_count = 0;
-      ant_extra_slot_t *slots = ant_object_extra_slots(obj, &extra_count);
-      
-      if (slots) extra_bytes += ant_object_extra_capacity(obj) * sizeof(ant_extra_slot_t);
-      if (ant_object_promise_state(obj)) promise_bytes += sizeof(ant_promise_state_t);
-      if (ant_object_proxy_state(obj)) proxy_bytes += sizeof(ant_proxy_state_t);
-      if (ant_object_has_sidecar(obj)) extra_bytes += ant_object_sidecar_size(ant_object_sidecar(obj));
-      if (ant_object_owned_exotic_ops(obj)) exotic_bytes += sizeof(ant_exotic_ops_t);
-    }
+    uint8_t extra_count = 0;
+    ant_extra_slot_t *slots = ant_object_extra_slots(obj, &extra_count);
+
+    if (slots) extra_bytes += ant_object_extra_capacity(obj) * sizeof(ant_extra_slot_t);
+    if (ant_object_promise_state(obj)) promise_bytes += sizeof(ant_promise_state_t);
+    if (ant_object_proxy_state(obj)) proxy_bytes += sizeof(ant_proxy_state_t);
+    if (ant_object_has_sidecar(obj)) extra_bytes += ant_object_sidecar_size(ant_object_sidecar(obj));
+    if (ant_object_owned_exotic_ops(obj)) exotic_bytes += sizeof(ant_exotic_ops_t);
   }
 
   ant_value_t alloc = Ant_Object_Create(js);

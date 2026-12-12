@@ -59,12 +59,13 @@ bool regexp_literal_init_fast(
   } else {
     compiled->object_refs++;
     obj->native_ptr = compiled;
+    Ant_ObjectHeap_RequireRelease(obj);
     obj->native_tag = REGEXP_NATIVE_TAG;
     obj->finalizer = regexp_object_finalize;
     state->live_object_data++;
   }
 
-  ant_shape_transition_existing(&obj->shape, state->instance_shape.shape);
+  Ant_Object_SetSharedShape(obj, state->instance_shape.shape);
   obj->prop_count = 1;
   
   ant_object_prop_set_unchecked(obj, REGEXP_LAST_INDEX_SLOT, Ant_Value_FromNumber(0));

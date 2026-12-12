@@ -41,7 +41,7 @@ if (process.argv[2] === 'child') {
   const base = { ...process.env };
   delete base.ANT_DEBUG;
 
-  for (const [debug, args] of [['', []], ['gc:lazy-always', []], ['gc:lazy-always', ['--jitless']], ['gc:lazy-always opt:off', []]]) {
+  for (const [debug, args] of [['', []], ['', ['--jitless']], ['opt:off', []]]) {
     const result = spawnSync(process.execPath, [...args, __filename, 'child'], {
       encoding: 'utf8',
       env: { ...base, ANT_DEBUG: debug, NO_COLOR: '1' },

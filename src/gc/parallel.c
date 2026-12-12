@@ -41,15 +41,14 @@ typedef struct {
   size_t objects_len, objects_cap;
   ant_value_t *values;
   size_t values_len, values_cap;
+  gc_plain_shape_t plain;
   uint64_t waited_ns;
   uint64_t busy_ns;
-  gc_major_tally_t tally;
 } gc_par_worker_t;
 
 typedef struct {
   ant_t *js;
   uint32_t other_refs;
-  uint8_t epoch;
 
   uint32_t idle_hint;
   uv_mutex_t lock;
@@ -124,11 +123,7 @@ static inline __attribute__((always_inline)) void gc_par_value(const ant_t *js, 
   if (__builtin_expect((bit & GC_OBJ_TYPE_MASK) != 0, 1)) {
     if (bit == (1u << kTypeError) && vdata(v) < 2) return;
     ant_object_t *obj = (ant_object_t *)vptr(v);
-    if (!ant_object_holds_offset(js, vdata(v), obj)) return;
-
-    uint8_t epoch = __atomic_load_n(&obj->mark_epoch, __ATOMIC_RELAXED);
-    if (epoch == gc_par.epoch || epoch == ANT_GC_DEAD) return;
-    if (!__atomic_compare_exchange_n(&obj->mark_epoch, &epoch, gc_par.epoch, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) return;
+    if (!Ant_ObjectHeap_MarkOffset(js, vdata(v), obj, true)) return;
     gc_par_push(w, obj);
     return;
   }
@@ -148,15 +143,17 @@ static inline __attribute__((always_inline)) bool gc_par_scan_plain(ant_t *js, g
   ant_shape_t *shape = obj->shape;
 
   if ((type != kTypeObject && type != kTypeArray) || !shape) return false;
-  if (obj->extra_slots || obj->native_tag || ant_shape_may_have_gc_refs(shape)) return false;
-
-  ant_gc_shapes_mark_shared(js, shape);
-  gc_par_value(js, w, ant_object_proto(obj));
+  if (obj->extra_slots || obj->native_tag) return false;
+  if (shape != w->plain.shape) {
+    if (ant_shape_may_have_gc_refs(shape)) return false;
+    ant_gc_shapes_mark_shared(js, shape);
+    gc_par_value(js, w, ant_object_proto(obj));
+    w->plain = (gc_plain_shape_t){ shape, ant_shape_count(shape), ant_object_inobj_limit(obj) };
+  }
   if (type == kTypeObject) gc_par_value(js, w, obj->u.data.value);
 
-  uint32_t count = ant_shape_count(shape);
-  if (count > obj->prop_count) count = obj->prop_count;
-  uint32_t inobj = ant_object_inobj_limit(obj);
+  uint32_t count = w->plain.count < obj->prop_count ? w->plain.count : obj->prop_count;
+  uint32_t inobj = w->plain.inobj;
   uint32_t direct = count < inobj ? count : inobj;
 
   for (uint32_t i = count; i > inobj; i--) gc_par_value(js, w, obj->overflow_prop[i - 1 - inobj]);
@@ -216,20 +213,19 @@ static void gc_par_work(gc_par_worker_t *w) {
   ant_t *js = gc_par.js;
   uint64_t start = gc_now_ns();
   
+  w->plain.shape = NULL;
   w->waited_ns = 0;
-  gc_major_tally_t tally = {0};
   
   do {
     while (w->stack.len > w->stack.base) {
       ant_object_t *obj = w->stack.items[--w->stack.len];
-      gc_major_note_marked(obj, &tally);
+      gc_note_survivor(obj);
       if (!gc_par_scan_plain(js, w, obj)) gc_par_defer_object(w, obj);
       if (w->stack.len - w->stack.base >= GC_PAR_DONATE_MIN && __atomic_load_n(&gc_par.idle_hint, __ATOMIC_RELAXED)) gc_par_donate(w);
     }
     w->stack.len = w->stack.base = 0;
   } while (gc_par_take(w));
   
-  w->tally = tally;
   uint64_t elapsed = gc_now_ns() - start;
   w->busy_ns = elapsed > w->waited_ns ? elapsed - w->waited_ns : 0;
 }
@@ -300,7 +296,6 @@ bool gc_parallel_drain(ant_t *js, uint32_t other_refs, gc_parallel_scan_fn scan)
   uv_mutex_lock(&gc_par.lock);
   gc_par.js = js;
   gc_par.other_refs = other_refs;
-  gc_par.epoch = js->gc.obj_epoch;
   gc_par.active = 1;
   gc_par.idle = 0;
   gc_par.idle_hint = 0;
@@ -309,7 +304,6 @@ bool gc_parallel_drain(ant_t *js, uint32_t other_refs, gc_parallel_scan_fn scan)
   
   for (uint32_t i = 1; i <= gc_par.helpers; i++) {
     gc_par.workers[i].busy_ns = 0;
-    gc_par.workers[i].tally = (gc_major_tally_t){0};
   }
   
   gc_par.finished = false;
@@ -329,7 +323,6 @@ bool gc_parallel_drain(ant_t *js, uint32_t other_refs, gc_parallel_scan_fn scan)
   
   for (uint32_t i = 0; i <= gc_par.helpers; i++) {
     gc_par_worker_t *w = &gc_par.workers[i];
-    gc_major_tally_add(&js->gc.marked, &w->tally);
     for (size_t j = 0; j < w->objects_len; j++) scan(js, w->objects[j]);
     for (size_t j = 0; j < w->values_len; j++) gc_mark_value(js, w->values[j]);
     w->objects_len = 0;

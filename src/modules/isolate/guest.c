@@ -16,6 +16,7 @@
 #include "silver/engine.h"
 #include "modules/vm_interrupt.h"
 #include "isolate_internal.h"
+#include "gc/object_arenas.h"
 
 static constexpr uint32_t GUEST_CALL_NATIVE_TAG = Ant_NativeTag("GCAL");
 
@@ -518,9 +519,11 @@ static bool guest_op_with_args(ant_t *js, ant_guest_t *g, guest_call_t *call) {
 }
 
 static void guest_op_heap(ant_t *js, guest_call_t *call) {
-  call->stats[0] = (double)js->obj_arena.committed;
-  call->stats[1] = (double)(js->obj_arena.live_count * js->obj_arena.elem_size);
-  call->stats[2] = (double)js->obj_arena.limit;
+  size_t limit = 0;
+  for (unsigned i = 0; i < ANT_OBJECT_ARENA_COUNT; i++) limit += ant_object_arena_at(js, i)->limit;
+  call->stats[0] = (double)ant_object_committed(js);
+  call->stats[1] = (double)ant_object_live_bytes(js);
+  call->stats[2] = (double)limit;
   call->stats[3] = (double)js->obj_arena.live_count;
   call->status = GUEST_STATUS_OK;
 }

@@ -66,10 +66,6 @@ static void typedarray_finalize(ant_t *js, ant_object_t *obj) {
   ta_meta_free(js, ta_data, sizeof(*ta_data));
 }
 
-bool typedarray_object_holds_storage(const ant_object_t *obj) {
-  return obj->finalizer == typedarray_finalize;
-}
-
 bool buffer_typedarray_data_read_index(ant_t *js, const TypedArrayData *ta_data, size_t index, ant_value_t *out) {
   uint8_t *data; size_t byte_length;
   if (!out || !Ant_Buffer_GetViewBytes(ta_data, &data, &byte_length) || index >= ta_data->length) return false;
@@ -448,7 +444,6 @@ static inline __attribute__((always_inline)) ant_value_t create_typed_array_view
   
   js_set_exotic_ops(obj, &typedarray_exotic_ops);
   js_set_finalizer(obj, typedarray_finalize);
-  fixed_arena_note_finalizer(js_obj_ptr(obj));
 
   return obj;
 }
