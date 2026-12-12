@@ -106,7 +106,7 @@ static inline ant_value_t sv_op_import(sv_vm_t *vm, ant_t *js, sv_func_t *func) 
     return result;
   }
 
-  ant_value_t import_fn = js_get_module_import_binding(js);
+  ant_value_t import_fn = js_get_module_import_binding(js, Ant_Value_Undefined);
   if (vtype(import_fn) != kTypeFunction && vtype(import_fn) != kTypeBuiltin)
     import_fn = js_getprop_fallback(js, js->global, "import");
 
@@ -537,7 +537,7 @@ static inline ant_value_t sv_op_special_obj(
 ) {
   switch ((sv_special_obj_t)sv_get_u8(ip + 1)) {
     case SV_SPECIAL_MODULE_IMPORT:
-      vm->stack[vm->sp++] = js_get_module_import_binding(js);
+      vm->stack[vm->sp++] = js_get_module_import_binding(js, frame ? frame->callee : Ant_Value_Undefined);
       return Ant_Value_Undefined;
     case SV_SPECIAL_NEW_TARGET:
       vm->stack[vm->sp++] = frame ? frame->new_target : Ant_Value_Undefined;

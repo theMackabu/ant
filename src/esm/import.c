@@ -372,10 +372,10 @@ ant_value_t js_create_module_context(ant_t *js, const char *filename, bool is_ma
   return module_ctx;
 }
 
-ant_value_t js_get_module_import_binding(ant_t *js) {
+ant_value_t js_get_module_import_binding(ant_t *js, ant_value_t call_func) {
   GC_ROOT_SCOPE(root_mark, js);
   
-  ant_value_t module_ctx = js_get_execution_module_ctx(js);
+  ant_value_t module_ctx = js_get_import_owner_module_ctx(js, call_func);
   ant_value_t import_meta = js_get_module_ctx_import_meta(module_ctx);
 
   GC_ROOT_PIN(js, module_ctx);

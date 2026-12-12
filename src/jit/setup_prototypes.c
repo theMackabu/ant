@@ -697,10 +697,11 @@ void jit_setup_prototypes(jit_compile_t *c, MIR_type_t ret_type) {
 
   MIR_type_t special_obj_ret = MIR_JSVAL;
   c->special_obj_proto = MIR_new_proto(c->ctx, "soj_proto",
-                                       1, &special_obj_ret, 3,
+                                       1, &special_obj_ret, 4,
                                        MIR_T_I64, "vm",
                                        MIR_T_I64, "js",
-                                       MIR_T_I32, "which");
+                                       MIR_T_I32, "which",
+                                       MIR_T_P, "closure");
 
   c->strict_arguments_proto = MIR_new_proto(
       c->ctx, "strict_arguments_proto",
