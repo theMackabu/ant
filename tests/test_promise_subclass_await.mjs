@@ -423,6 +423,19 @@ assertEqual(
   1
 );
 
+const originalReason = new Error('original rejection');
+const cleanup = Promise.resolve();
+cleanup.then = function (onFulfilled) {
+  assertEqual('finally forwards cleanup rejection implicitly', arguments.length, 1);
+  onFulfilled();
+  throw new Error('finally thrower did not throw synchronously');
+};
+await assertRejectsWith(
+  'finally thrower preserves the original reason',
+  Promise.reject(originalReason).finally(() => cleanup),
+  originalReason
+);
+
 const finallyThenError = new Error('finally then getter failed');
 const finallyThrowingThen = {};
 Object.defineProperty(finallyThrowingThen, 'then', {

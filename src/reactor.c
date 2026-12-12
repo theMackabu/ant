@@ -128,8 +128,9 @@ js_reactor_await_status_t js_reactor_blocking_await_promise(
   if (promise_state == JS_PROMISE_INVALID) return JS_REACTOR_AWAIT_INVALID;
   
   if (promise_state != JS_PROMISE_PENDING) {
-    js_mark_promise_rejection_handled_chain(js, promise);
+    js_mark_promise_handled(js, promise);
     if (value_out) *value_out = settled;
+    
     return promise_state == JS_PROMISE_FULFILLED
       ? JS_REACTOR_AWAIT_FULFILLED
       : JS_REACTOR_AWAIT_REJECTED;
@@ -138,7 +139,7 @@ js_reactor_await_status_t js_reactor_blocking_await_promise(
   GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, promise);
   GC_ROOT_PIN(js, settled);
-  js_mark_promise_rejection_handled_chain(js, promise);
+  js_mark_promise_handled(js, promise);
 
   uv_loop_t *loop = js->loop;
   uv_poll_t signal_poll;

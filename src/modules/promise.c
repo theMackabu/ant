@@ -116,7 +116,7 @@ ant_promise_state_t *js_promise_data(ant_t *js, ant_value_t promise, bool create
   entry->state = 0;
   entry->value = Ant_Value_Undefined;
   entry->trigger_queued = false;
-  entry->has_rejection_handler = false;
+  entry->is_handled = false;
   entry->processing = false;
   entry->unhandled_reported = false;
   ant_object_make_promise(obj, entry);
@@ -188,30 +188,31 @@ void Ant_Promise_Observe(ant_t *js, ant_value_t promise, ant_value_t on_fulfille
   GC_ROOT_PIN(js, on_fulfilled);
   GC_ROOT_PIN(js, on_rejected);
 
-  ant_value_t awaited = is_err(promise) ? promise : js_promise_assimilate_awaitable(js, promise);
+  ant_value_t awaited = is_err(promise) 
+    ? promise 
+    : js_promise_assimilate_awaitable(js, promise);
+  
   GC_ROOT_PIN(js, awaited);
-  ant_value_t result = is_err(awaited) ? awaited : js_promise_react(js, awaited, on_fulfilled, on_rejected);
+  
+  ant_value_t result = is_err(awaited) 
+    ? awaited 
+    : js_promise_react(js, awaited, on_fulfilled, on_rejected);
+  
   if (is_err(result)) {
     ant_value_t reason = Ant_Error_ConsumeMarker(js, result);
     queue_microtask_with_args(js, on_rejected, &reason, 1);
-  } else {
-    ant_promise_state_t *pd = js_promise_data(js, result, false);
-    if (pd) pd->has_rejection_handler = true;
   }
-
+  else js_mark_promise_handled(js, result);
 }
 
-void js_mark_promise_rejection_handled_chain(ant_t *js, ant_value_t promise) {
-  ant_value_t current = promise;
+void js_mark_promise_handled(ant_t *js, ant_value_t promise) {
+  ant_promise_state_t *pd = js_promise_data(js, promise, false);
+  if (!pd || pd->is_handled) return;
 
-  while (vtype(current) == kTypePromise) {
-    ant_promise_state_t *pd = js_promise_data(js, current, false);
-    if (!pd) break;
-    
-    if (pd->unhandled_reported) js_fire_rejection_handled(js, current, pd->value);
-    pd->has_rejection_handler = true;
+  pd->is_handled = true;
+  if (pd->unhandled_reported) {
     pd->unhandled_reported = false;
-    current = pd->trigger_parent;
+    js_fire_rejection_handled(js, promise, pd->value);
   }
 }
 
@@ -324,9 +325,8 @@ ant_value_t js_promise_tail_await(ant_t *js, ant_value_t value) {
     : promise_handler_append(pd, &h);
   
   if (!queued) return js_mkerr(js, "out of memory queuing await");
-
   if (!direct) gc_write_barrier(js, js_obj_ptr(js_as_obj(value)), result);
-  js_mark_promise_rejection_handled_chain(js, value);
+  js_mark_promise_handled(js, value);
   
   if (pd->state == 0) gc_root_pending_promise(js, js_obj_ptr(js_as_obj(value)));
   else if (!direct) queue_promise_trigger(js, value);
@@ -374,7 +374,7 @@ js_await_result_t js_promise_await_coroutine(ant_t *js, ant_value_t promise, cor
   coro->await_registered = true;
   if (!direct_resume) coroutine_hold(coro, CORO_HOLD_AWAIT);
 
-  js_mark_promise_rejection_handled_chain(js, promise);
+  js_mark_promise_handled(js, promise);
   
   if (pd->state == 0) gc_root_pending_promise(js, js_obj_ptr(js_as_obj(promise)));
   else if (!direct_resume) queue_promise_trigger(js, promise);
@@ -639,7 +639,7 @@ void js_process_promise_thenable_job(
     }
 
     gc_write_barrier(js, js_obj_ptr(js_as_obj(thenable)), promise);
-    js_mark_promise_rejection_handled_chain(js, thenable);
+    js_mark_promise_handled(js, thenable);
     if (source->state == 0)
       gc_root_pending_promise(js, js_obj_ptr(js_as_obj(thenable)));
     else queue_promise_trigger(js, thenable);
@@ -978,11 +978,8 @@ static ant_value_t promise_perform_then(
     gc_write_barrier(js, js_obj_ptr(js_as_obj(call_this)), onFulfilled);
     gc_write_barrier(js, js_obj_ptr(js_as_obj(call_this)), onRejected);
     
-    if (is_callable(onRejected))
-      js_mark_promise_rejection_handled_chain(js, call_this);
-      
-    if (pd->state == 0)
-      gc_root_pending_promise(js, js_obj_ptr(call_this));
+    js_mark_promise_handled(js, call_this);      
+    if (pd->state == 0) gc_root_pending_promise(js, js_obj_ptr(call_this));
   }
 
   if (pd && pd->state != 0) queue_promise_trigger(js, call_this);
@@ -1029,24 +1026,11 @@ static ant_value_t finally_value_thunk(ant_params_t) {
 }
 
 static ant_value_t finally_thrower(ant_params_t) {
-  ant_value_t reason = js_get_slot(call_func, SLOT_DATA);
-  ant_value_t rejected = js_mkpromise(js);
-  js_reject_promise(js, rejected, reason);
-  return rejected;
-}
-
-static ant_value_t finally_identity_reject(ant_params_t) {
-  ant_value_t reason = nargs > 0 ? args[0] : Ant_Value_Undefined;
-  ant_value_t rejected = js_mkpromise(js);
-  js_reject_promise(js, rejected, reason);
-  return rejected;
+  return js_throw(js, js_get_slot(call_func, SLOT_DATA));
 }
 
 static ant_value_t finally_chain_result(
-  ant_t *js,
-  ant_value_t result,
-  ant_value_t completion,
-  bool rejected
+  ant_t *js, ant_value_t result, ant_value_t completion, bool rejected
 ) {
   GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, result);
@@ -1072,15 +1056,7 @@ static ant_value_t finally_chain_result(
   GC_ROOT_PIN(js, on_fulfilled);
   if (is_err(on_fulfilled)) return on_fulfilled;
 
-  ant_value_t on_rejected = Ant_Function_Create(finally_identity_reject);
-  ant_value_t then_args[] = { on_fulfilled, on_rejected };
-  
-  ant_value_t chained = sv_vm_call(
-    js->vm, js, then_fn, promise, 
-    then_args, 2, NULL, Ant_Value_Undefined
-  );
-  
-  return chained;
+  return promise_call_one(js, then_fn, promise, on_fulfilled);
 }
 
 static ant_value_t finally_fulfilled_wrapper(ant_params_t) {
@@ -1541,7 +1517,7 @@ static ant_value_t promise_all_fast(ant_t *js, ant_value_t iterable) {
     if (!pd || !promise_handler_append(pd, &handler)) return Ant_Error_CreateOutOfMemory(js);
 
     gc_write_barrier(js, js_obj_ptr(js_as_obj(item)), tracker);
-    js_mark_promise_rejection_handled_chain(js, item);
+    js_mark_promise_handled(js, item);
     if (pd->state == 0) gc_root_pending_promise(js, js_obj_ptr(js_as_obj(item)));
     else queue_promise_trigger(js, item);
   }
@@ -2037,12 +2013,7 @@ void js_check_unhandled_rejections(ant_t *js) {
   for (size_t i = 0; i < js->pending_rejections.len; i++) {
     ant_value_t p = js->pending_rejections.items[i];
     ant_promise_state_t *pd = js_promise_data(js, p, false);
-    if (!pd || pd->has_rejection_handler || pd->unhandled_reported) continue;
-    
-    if (vtype(pd->trigger_parent) == kTypePromise) {
-      ant_promise_state_t *parent = js_promise_data(js, pd->trigger_parent, false);
-      if (parent && parent->has_rejection_handler) continue;
-    }
+    if (!pd || pd->is_handled || pd->unhandled_reported) continue;
     
     if (js->fatal_error) {
       js_throw(js, pd->value);

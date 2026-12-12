@@ -16,5 +16,5 @@ static inline void promise_mark_handled(ant_value_t v) {
   if (vtype(v) != kTypePromise) return;
   ant_object_t *obj = js_obj_ptr(js_as_obj(v));
   ant_promise_state_t *pd = ant_object_promise_state(obj);
-  if (pd) pd->has_rejection_handler = true;
+  if (pd) pd->is_handled = true;
 }

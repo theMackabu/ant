@@ -1996,7 +1996,7 @@ static void esm_set_evaluation_promise(ant_t *js, ant_value_t ns, ant_value_t pr
   ant_esm_state_t *state = esm_state(js);
   if (state) state->evaluation_count++;
   js_set_slot_wb(js, ns, SLOT_MODULE_EVALUATION, promise);
-  js_mark_promise_rejection_handled_chain(js, promise);
+  js_mark_promise_handled(js, promise);
 }
 
 static ant_value_t esm_record_evaluation_failure(ant_t *js, ant_value_t ns, ant_value_t error) {

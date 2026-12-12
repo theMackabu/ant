@@ -542,8 +542,9 @@ static bool inspector_defer_eval_result(
     return true;
   }
 
-  js_mark_promise_rejection_handled_chain(js, chained);
+  js_mark_promise_handled(js, chained);
   GC_ROOT_RESTORE(js, root_mark);
+  
   return true;
 }
 
