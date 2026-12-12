@@ -3269,7 +3269,12 @@ static ant_value_t stream_finished_register(
     if (is_err(added)) return added;
   }
 
-  return stream_obj;
+  return state;
+}
+
+static ant_value_t stream_finished_remove(ant_params_t) {
+  stream_finished_cleanup(js, &stream_op_current(js, call_func)->finished);
+  return Ant_Value_Undefined;
 }
 
 static ant_value_t js_stream_finished(ant_params_t) {
@@ -3278,11 +3283,14 @@ static ant_value_t js_stream_finished(ant_params_t) {
   ant_value_t options = nargs > 2 && is_object_type(args[1]) && !is_callable(args[1]) ? args[1] : Ant_Value_Undefined;
   ant_value_t callback = is_undefined(options) ? (nargs > 1 ? args[1] : Ant_Value_Undefined) : args[2];
 
-  return stream_finished_register(
+  ant_value_t state = stream_finished_register(
     js, args[0], callback,
     stream_get_option(js, options, "readable") != Ant_Value_False,
     stream_get_option(js, options, "writable") != Ant_Value_False
   );
+
+  if (is_err(state)) return state;
+  return js_heavy_mkfun(js, stream_finished_remove, state);
 }
 
 static ant_value_t stream_pipeline_done(ant_params_t) {
