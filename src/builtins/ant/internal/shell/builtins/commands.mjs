@@ -150,7 +150,7 @@ const KEYWORD_LIST = ['!', 'case', 'coproc', 'do', 'done', 'elif', 'else', 'esac
 
 function commandNames(ctx) {
   const names = new Set([...Object.keys(builtins), ...ctx.funcs.names(), ...KEYWORD_LIST, ...(ctx.root.aliases ? ctx.root.aliases.keys() : [])]);
-  for (const dir of get(ctx, 'PATH').split(':')) {
+  for (const dir of get(ctx, 'PATH').split(process.platform === 'win32' ? ';' : ':')) {
     try {
       for (const name of fs.readdirSync(dir || '.')) names.add(name);
     } catch {}

@@ -59,17 +59,29 @@ function shellOutput(result) {
   return result;
 }
 
+function validStdio(mode) {
+  return mode === 'capture' || mode === 'inherit';
+}
+
+function checkStdio(mode) {
+  if (!validStdio(mode)) throw new TypeError("stdio must be 'capture' or 'inherit'");
+}
+
 class ShellPromise {
   constructor(fn, values, defaults) {
-    this.state = { fn, values, env: defaults.env, cwd: defaults.cwd, throws: defaults.throws, quiet: defaults.quiet, promise: null };
-    queueMicrotask(() => this.run());
+    this.state = { ...defaults, fn, values, promise: null };
+    queueMicrotask(() => {
+      if (validStdio(this.state.stdio)) this.run();
+    });
   }
 
   run() {
     const state = this.state;
     if (!state.promise) {
+      const { env, cwd, stdio, quiet } = state;
+      checkStdio(stdio);
       runtime ??= load('ant:internal/shell/runtime');
-      state.promise = runtime.execute(state.fn, state.values, { shellStart, env: state.env, cwd: state.cwd, print: !state.quiet }).then(result => {
+      state.promise = runtime.execute(state.fn, state.values, { shellStart, env, cwd, stdio, print: !quiet }).then(result => {
         const output = shellOutput(result);
         if (output.exitCode === 0 || !state.throws) return output;
         throw new ShellError(output);
@@ -102,6 +114,12 @@ class ShellPromise {
 
   quiet(value = true) {
     this.state.quiet = !!value;
+    return this;
+  }
+
+  stdio(mode) {
+    this.state.stdio = mode;
+    checkStdio(mode);
     return this;
   }
 
@@ -174,13 +192,13 @@ function braces(pattern) {
   return braceExpand([{ t: 'lit', v: String(pattern), q: false }]).map(word => word.map(part => part.v).join(''));
 }
 
-function createShell(defaults) {
+function createShell() {
   const shell = function $(strings, ...values) {
     const segments = templateSegments(strings);
     compiler ??= load('ant:internal/shell/compiler');
     return new ShellPromise(compiler.compileTemplate(strings, segments, values), values, shell.defaults);
   };
-  shell.defaults = defaults;
+  shell.defaults = { env: null, cwd: null, throws: true, quiet: true, stdio: 'capture' };
   shell.env = values => {
     shell.defaults = { ...shell.defaults, env: values === undefined ? null : values };
     return shell;
@@ -201,11 +219,16 @@ function createShell(defaults) {
     shell.defaults = { ...shell.defaults, quiet: !!value };
     return shell;
   };
+  shell.stdio = mode => {
+    checkStdio(mode);
+    shell.defaults = { ...shell.defaults, stdio: mode };
+    return shell;
+  };
   shell.escape = escape;
   shell.braces = braces;
   shell.Shell = function Shell() {
     if (!new.target) throw new TypeError("Class constructor Shell cannot be invoked without 'new'");
-    return createShell({ env: null, cwd: null, throws: true, quiet: true });
+    return createShell();
   };
   shell.ShellError = ShellError;
   shell.ShellPromise = ShellPromise;
@@ -213,7 +236,7 @@ function createShell(defaults) {
   return shell;
 }
 
-export const $ = createShell({ env: null, cwd: null, throws: true, quiet: true });
+export const $ = createShell();
 
 export { ShellError, ShellPromise, ShellOutput };
 

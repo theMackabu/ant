@@ -5,7 +5,7 @@ import { ShellError } from 'ant:internal/shell/errors';
 import { decodeParameter } from 'ant:internal/shell/escapes';
 import { compilePattern, escapeGlob, globExpand, hasGlob, matchPattern, unescapeGlob } from 'ant:internal/shell/pattern';
 import {
-  AT, Literal, ST, Star, assocKeys, dynamicList, get, ifsOf, isset, joinStar, listOf, scalarOf,
+  AT_INDEX, Literal, STAR_INDEX, Star, assocKeys, dynamicList, get, ifsOf, isset, joinStar, listOf, scalarOf,
   setVar, splitRef
 } from 'ant:internal/shell/variables';
 
@@ -56,16 +56,16 @@ function splitInto(state, text, ifs) {
   if (run) pushText(state, run, false, true);
 }
 
-export function fields(ctx, segs, out) {
-  if (segs.length === 2 && segs[0] === 4) {
-    pushInterp(out, segs[1]);
+export function expandFields(ctx, segments, out) {
+  if (segments.length === 2 && segments[0] === 4) {
+    appendInterpolation(out, segments[1]);
     return out;
   }
   const state = { cur: '', pat: '', glob: false, started: false, delim: 0, fields: [] };
   let ifs = null;
-  for (let i = 0; i < segs.length; i += 2) {
-    const flag = segs[i];
-    let value = segs[i + 1];
+  for (let i = 0; i < segments.length; i += 2) {
+    const flag = segments[i];
+    let value = segments[i + 1];
     if (flag === 0) {
       pushText(state, value, false, true);
       continue;
@@ -118,33 +118,33 @@ export function fields(ctx, segs, out) {
   return out;
 }
 
-export function pushInterp(out, value) {
+export function appendInterpolation(out, value) {
   if (Array.isArray(value)) {
     for (const item of value) out.push(String(item));
   } else out.push(String(value));
 }
 
-export function str(ctx, segs) {
-  if (segs.length === 2) {
-    const v = segs[1];
+export function expandString(ctx, segments) {
+  if (segments.length === 2) {
+    const v = segments[1];
     if (typeof v === 'string') return v;
   }
   let text = '';
-  for (let i = 0; i < segs.length; i += 2) {
-    let value = segs[i + 1];
+  for (let i = 0; i < segments.length; i += 2) {
+    let value = segments[i + 1];
     if (value instanceof Star) value = joinStar(ctx, value.list);
-    else if (Array.isArray(value)) value = segs[i] === 4 || segs[i] === 1 ? String(value) : value.join(' ');
+    else if (Array.isArray(value)) value = segments[i] === 4 || segments[i] === 1 ? String(value) : value.join(' ');
     else if (typeof value !== 'string') value = String(value);
     text += value;
   }
   return text;
 }
 
-export function pat(ctx, segs) {
+export function expandPattern(ctx, segments) {
   let text = '';
-  for (let i = 0; i < segs.length; i += 2) {
-    const flag = segs[i];
-    let value = segs[i + 1];
+  for (let i = 0; i < segments.length; i += 2) {
+    const flag = segments[i];
+    let value = segments[i + 1];
     if (value instanceof Star) value = joinStar(ctx, value.list);
     else if (Array.isArray(value)) value = flag === 1 || flag === 4 ? String(value) : value.join(' ');
     else if (typeof value !== 'string') value = String(value);
@@ -157,11 +157,11 @@ function escapeRegex(text) {
   return text.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');
 }
 
-export function re(ctx, segs) {
+export function expandRegex(ctx, segments) {
   let text = '';
-  for (let i = 0; i < segs.length; i += 2) {
-    const flag = segs[i];
-    let value = segs[i + 1];
+  for (let i = 0; i < segments.length; i += 2) {
+    const flag = segments[i];
+    let value = segments[i + 1];
     if (value instanceof Star) value = joinStar(ctx, value.list);
     else if (Array.isArray(value)) value = value.join(' ');
     else if (typeof value !== 'string') value = String(value);
@@ -176,35 +176,35 @@ function mapValue(value, fn) {
   return fn(value);
 }
 
-function codepoints(s) {
-  return /^[\x00-\x7f]*$/.test(s) ? null : Array.from(s);
+function codepoints(text) {
+  return /^[\x00-\x7f]*$/.test(text) ? null : Array.from(text);
 }
 
 export function byteLocale(ctx) {
   for (const name of ['LC_ALL', 'LC_CTYPE', 'LANG']) {
-    const v = ctx.vars.find(name);
-    const value = v ? scalarOf(v) : undefined;
+    const variable = ctx.vars.find(name);
+    const value = variable ? scalarOf(variable) : undefined;
     if (value) return !/utf-?8/i.test(value);
   }
   return true;
 }
 
-export function units(ctx, s) {
-  if (/^[\x00-\x7f]*$/.test(s)) return null;
-  if (!byteLocale(ctx)) return Array.from(s);
-  return Array.from(toBytes(s), rawByte);
+export function units(ctx, text) {
+  if (/^[\x00-\x7f]*$/.test(text)) return null;
+  if (!byteLocale(ctx)) return Array.from(text);
+  return Array.from(toBytes(text), rawByte);
 }
 
-function trimOne(s, op, pattern, nocase, extglob) {
+function trimOne(text, op, pattern, nocase, extglob) {
   if (!hasGlob(pattern, extglob)) {
     const lit = unescapeGlob(pattern);
-    if (op[0] === '#') return s.startsWith(lit) ? s.slice(lit.length) : s;
-    return s.endsWith(lit) && lit ? s.slice(0, s.length - lit.length) : s;
+    if (op[0] === '#') return text.startsWith(lit) ? text.slice(lit.length) : text;
+    return text.endsWith(lit) && lit ? text.slice(0, text.length - lit.length) : text;
   }
   const re = compilePattern(pattern, nocase, extglob);
-  const chars = codepoints(s);
-  const len = chars ? chars.length : s.length;
-  const slice = (a, b) => (chars ? chars.slice(a, b).join('') : s.slice(a, b));
+  const chars = codepoints(text);
+  const len = chars ? chars.length : text.length;
+  const slice = (a, b) => (chars ? chars.slice(a, b).join('') : text.slice(a, b));
   if (op === '#') {
     for (let i = 0; i <= len; i++) if (re.test(slice(0, i))) return slice(i, len);
   } else if (op === '##') {
@@ -214,34 +214,34 @@ function trimOne(s, op, pattern, nocase, extglob) {
   } else {
     for (let i = 0; i <= len; i++) if (re.test(slice(i, len))) return slice(0, i);
   }
-  return s;
+  return text;
 }
 
-export function trim(ctx, value, op, pattern) {
-  return mapValue(value, s => trimOne(s, op, pattern, ctx.opts.nocasematch, ctx.opts.extglob));
+export function trimPattern(ctx, value, op, pattern) {
+  return mapValue(value, text => trimOne(text, op, pattern, ctx.opts.nocasematch, ctx.opts.extglob));
 }
 
-function replaceOne(s, op, pattern, rep, nocase, extglob) {
-  if (pattern === '' && op !== '/#' && op !== '/%') return s;
-  const chars = codepoints(s);
-  const len = chars ? chars.length : s.length;
-  const slice = (a, b) => (chars ? chars.slice(a, b).join('') : s.slice(a, b));
+function replaceOne(text, op, pattern, rep, nocase, extglob) {
+  if (pattern === '' && op !== '/#' && op !== '/%') return text;
+  const chars = codepoints(text);
+  const len = chars ? chars.length : text.length;
+  const slice = (a, b) => (chars ? chars.slice(a, b).join('') : text.slice(a, b));
   if (!hasGlob(pattern, extglob) && !nocase) {
     const lit = unescapeGlob(pattern);
-    if (op === '/#') return s.startsWith(lit) ? rep + s.slice(lit.length) : s;
-    if (op === '/%') return s.endsWith(lit) ? s.slice(0, s.length - lit.length) + rep : s;
-    if (op === '//') return s.split(lit).join(rep);
-    const at = s.indexOf(lit);
-    return at === -1 ? s : s.slice(0, at) + rep + s.slice(at + lit.length);
+    if (op === '/#') return text.startsWith(lit) ? rep + text.slice(lit.length) : text;
+    if (op === '/%') return text.endsWith(lit) ? text.slice(0, text.length - lit.length) + rep : text;
+    if (op === '//') return text.split(lit).join(rep);
+    const at = text.indexOf(lit);
+    return at === -1 ? text : text.slice(0, at) + rep + text.slice(at + lit.length);
   }
   const re = compilePattern(pattern, nocase, extglob);
   if (op === '/#') {
     for (let i = len; i >= 0; i--) if (re.test(slice(0, i))) return rep + slice(i, len);
-    return s;
+    return text;
   }
   if (op === '/%') {
     for (let i = 0; i <= len; i++) if (re.test(slice(i, len))) return slice(0, i) + rep;
-    return s;
+    return text;
   }
   let out = '';
   let start = 0;
@@ -270,15 +270,15 @@ function replaceOne(s, op, pattern, rep, nocase, extglob) {
   return out + slice(start, len);
 }
 
-export function repl(ctx, value, op, pattern, rep) {
-  return mapValue(value, s => replaceOne(s, op, pattern, rep, ctx.opts.nocasematch, ctx.opts.extglob));
+export function replacePattern(ctx, value, op, pattern, rep) {
+  return mapValue(value, text => replaceOne(text, op, pattern, rep, ctx.opts.nocasematch, ctx.opts.extglob));
 }
 
-export function cased(ctx, value, op, pattern) {
+export function changeCase(ctx, value, op, pattern) {
   const ascii = byteLocale(ctx);
   const test = ch => (!ascii || ch.charCodeAt(0) < 128) && (pattern === null || matchPattern(ch, pattern, false, true));
-  return mapValue(value, s => {
-    const chars = Array.from(s);
+  return mapValue(value, text => {
+    const chars = Array.from(text);
     const upper = op[0] === '^';
     const all = op.length === 2;
     for (let i = 0; i < chars.length; i++) {
@@ -289,17 +289,17 @@ export function cased(ctx, value, op, pattern) {
   });
 }
 
-export function substr(ctx, name, idx, offset, length) {
+export function sliceParameter(ctx, name, idx, offset, length) {
   if (typeof name !== 'string') name = String(name);
   if (idx === undefined) {
     const ref = splitRef(name);
     if (ref) [name, idx] = ref;
   }
-  if (name === '@' || name === '*' || idx === AT || idx === ST) {
+  if (name === '@' || name === '*' || idx === AT_INDEX || idx === STAR_INDEX) {
     let list;
     let base = 0;
     if (name === '@' || name === '*') {
-      list = [ctx.arg0, ...ctx.pos];
+      list = [ctx.arg0, ...ctx.positionalArgs];
       if (offset < 0) base = 1;
     } else {
       const variable = ctx.vars.find(name);
@@ -310,7 +310,7 @@ export function substr(ctx, name, idx, offset, length) {
         const out = [];
         for (const k of keys) if (k >= startIndex) out.push(variable.elements[k]);
         const sliced = length === undefined ? out : length < 0 ? out.slice(0, Math.max(0, out.length + length)) : out.slice(0, length);
-        return name === '*' || idx === ST ? new Star(sliced) : sliced;
+        return name === '*' || idx === STAR_INDEX ? new Star(sliced) : sliced;
       }
       list = listOf(variable);
     }
@@ -319,7 +319,7 @@ export function substr(ctx, name, idx, offset, length) {
     let end = length === undefined ? list.length : length < 0 ? list.length + length : start + length;
     if (length < 0 && end < start) throw new ShellError(`${length}: substring expression < 0`);
     const sliced = list.slice(start, end);
-    return name === '*' || idx === ST ? new Star(sliced) : sliced;
+    return name === '*' || idx === STAR_INDEX ? new Star(sliced) : sliced;
   }
   const value = get(ctx, name, idx);
   const chars = units(ctx, value);
@@ -334,17 +334,17 @@ export function substr(ctx, name, idx, offset, length) {
   return chars ? chars.slice(start, end).join('') : value.slice(start, end);
 }
 
-export function len(ctx, name, idx) {
+export function parameterLength(ctx, name, idx) {
   if (typeof name !== 'string') name = String(name);
   if (idx === undefined) {
     const ref = splitRef(name);
     if (ref) [name, idx] = ref;
   }
-  if (name === '@' || name === '*') return String(ctx.pos.length);
-  if (idx === AT || idx === ST) {
-    const v = ctx.vars.find(name);
-    if (!v && dynamicList(ctx, name)) return String(dynamicList(ctx, name).length);
-    return String(listOf(v).length);
+  if (name === '@' || name === '*') return String(ctx.positionalArgs.length);
+  if (idx === AT_INDEX || idx === STAR_INDEX) {
+    const variable = ctx.vars.find(name);
+    if (!variable && dynamicList(ctx, name)) return String(dynamicList(ctx, name).length);
+    return String(listOf(variable).length);
   }
   const value = get(ctx, name, idx);
   return String(units(ctx, value)?.length ?? value.length);
@@ -384,7 +384,7 @@ export function attrFlags(variable) {
   return flags;
 }
 
-export function xform(ctx, name, idx, op) {
+export function transformParameter(ctx, name, idx, op) {
   const value = get(ctx, name, idx);
   switch (op) {
     case 'Q': return mapValue(value, shellQuote);
@@ -489,7 +489,7 @@ function dquote(value) {
   return `"${value.replace(/(["\\$`])/g, '\\$1')}"`;
 }
 
-export function ind(ctx, name) {
+export function resolveIndirectName(ctx, name) {
   const raw = ctx.vars.findRaw(name);
   if (raw && raw.nameref) return new Literal(raw.value ?? '');
   const target = get(ctx, name, undefined);
@@ -500,12 +500,12 @@ export function ind(ctx, name) {
   return target;
 }
 
-export function names(ctx, prefix, mode) {
+export function parameterNames(ctx, prefix, mode) {
   const list = ctx.vars.names().filter(name => name.startsWith(prefix));
   return mode === '@' ? list : new Star(list);
 }
 
-export function keys(ctx, name, idx) {
+export function arrayKeys(ctx, name, idx) {
   const variable = ctx.vars.find(name);
   let list = [];
   if (variable) {
@@ -513,21 +513,21 @@ export function keys(ctx, name, idx) {
     else if (variable.kind === ASSOCIATIVE) list = assocKeys(variable.elements);
     else if (variable.value !== undefined) list = ['0'];
   }
-  return idx === ST ? new Star(list) : list;
+  return idx === STAR_INDEX ? new Star(list) : list;
 }
 
-export function setp(ctx, name, idx, value) {
+export function assignParameter(ctx, name, idx, value) {
   if (typeof name !== 'string') name = String(name);
   if (!/^[A-Za-z_]/.test(name)) throw new ShellError(`$${name}: cannot assign in this way`);
-  setVar(ctx, name, idx === AT || idx === ST ? undefined : idx, value);
+  setVar(ctx, name, idx === AT_INDEX || idx === STAR_INDEX ? undefined : idx, value);
   return value;
 }
 
-export function perr(ctx, name, message, colon) {
+export function throwParameterError(ctx, name, message, colon) {
   throw new ShellError(`${name}: ${message || (colon ? 'parameter null or not set' : 'parameter not set')}`, 1, true);
 }
 
-export function tilde(ctx, user) {
+export function expandTilde(ctx, user) {
   if (user === '') {
     const home = ctx.vars.find('HOME');
     if (home && scalarOf(home) !== undefined) return scalarOf(home);

@@ -1,5 +1,8 @@
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import { Sink } from 'ant:internal/shell/bytes';
+
+export const windows = process.platform === 'win32' ? createRequire(import.meta.url)('ant:internal/shell/windows') : null;
 
 export const SCALAR = 0;
 export const INDEXED = 1;
@@ -245,7 +248,8 @@ function logicalCwd() {
 
 function resolveCwd(dir) {
   const base = logicalCwd();
-  const joined = dir.startsWith('/') || (process.platform === 'win32' && /^[A-Za-z]:[\\/]/.test(dir)) ? dir : `${base}/${dir}`;
+  if (windows) return windows.resolve(base, dir);
+  const joined = dir.startsWith('/') ? dir : `${base}/${dir}`;
   const parts = [];
   for (const part of joined.split('/')) {
     if (part === '' || part === '.') continue;
@@ -260,33 +264,39 @@ export class Ctx {
     const root = new Root();
     const ctx = new Ctx();
     ctx.root = root;
-    if (options && options.print) {
+    const inherit = options?.stdio === 'inherit';
+    if (!inherit && options?.print) {
       root.out.mirror = process.stdout;
       root.err.mirror = process.stderr;
     }
-    const env = options && options.env ? Object.fromEntries(Object.entries(options.env).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)])) : null;
+    let env = options?.env ?? null;
+    if (windows) env = windows.normalizeEnvironment(env ?? process.env);
+    else if (env) env = Object.fromEntries(Object.entries(env).filter(([, value]) => value !== undefined).map(([name, value]) => [name, String(value)]));
     ctx.vars = new VariableScope(null, env);
     ctx.funcs = new FunctionScope(null);
-    ctx.fds = [{ k: 'null' }, { k: 'cap', sink: root.out }, { k: 'cap', sink: root.err }, undefined, undefined, undefined, undefined, undefined, undefined, undefined];
+    ctx.fds = inherit
+      ? [{ kind: 'host', fd: 0 }, { kind: 'host', fd: 1 }, { kind: 'host', fd: 2 }]
+      : [{ kind: 'null' }, { kind: 'capture', sink: root.out }, { kind: 'capture', sink: root.err }];
+    ctx.fds.length = 10;
     ctx.cwd = options && options.cwd ? resolveCwd(String(options.cwd)) : logicalCwd();
-    ctx.pos = [];
+    ctx.positionalArgs = [];
     ctx.arg0 = 'ant';
     ctx.opts = Object.create(DEFAULT_OPTS);
     ctx.status = 0;
-    ctx.ls = 0;
-    ctx.ne = 0;
+    ctx.substitutionStatus = 0;
+    ctx.errexitSuppressionDepth = 0;
     ctx.post = null;
-    ctx.ln = 0;
+    ctx.lineNumber = 0;
     ctx.umask = typeof process.umask === 'function' ? process.umask() : 0o022;
-    ctx.fstack = [];
-    ctx.flines = null;
+    ctx.functionStack = [];
+    ctx.functionLines = null;
     ctx.limits = null;
     ctx.traps = null;
     ctx.level = 0;
     ctx.dirs = null;
     ctx.lastBg = '';
     ctx.job = null;
-    ctx.us = undefined;
+    ctx.lastArgument = undefined;
     ctx.inTrap = false;
     ctx.aliasing = null;
     if (ctx.vars.env.POSIXLY_CORRECT !== undefined) ctx.opts.posix = true;
@@ -306,24 +316,24 @@ export class Ctx {
     ctx.funcs = new FunctionScope(this.funcs);
     ctx.fds = this.fds.slice();
     ctx.cwd = this.cwd;
-    ctx.pos = this.pos;
+    ctx.positionalArgs = this.positionalArgs;
     ctx.arg0 = this.arg0;
     ctx.opts = Object.assign(Object.create(DEFAULT_OPTS), this.opts);
     ctx.status = this.status;
-    ctx.ls = 0;
-    ctx.ne = this.ne;
+    ctx.substitutionStatus = 0;
+    ctx.errexitSuppressionDepth = this.errexitSuppressionDepth;
     ctx.post = null;
-    ctx.ln = this.ln;
+    ctx.lineNumber = this.lineNumber;
     ctx.umask = this.umask;
-    ctx.fstack = this.fstack.slice();
-    ctx.flines = this.flines ? this.flines.slice() : null;
+    ctx.functionStack = this.functionStack.slice();
+    ctx.functionLines = this.functionLines ? this.functionLines.slice() : null;
     ctx.limits = this.limits ? new Map(this.limits) : null;
     ctx.traps = null;
     ctx.level = this.level + 1;
     ctx.dirs = this.dirs ? this.dirs.slice() : null;
     ctx.lastBg = this.lastBg;
     ctx.job = this.job;
-    ctx.us = this.us;
+    ctx.lastArgument = this.lastArgument;
     ctx.inTrap = false;
     ctx.aliasing = null;
     return ctx;

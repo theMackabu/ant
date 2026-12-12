@@ -4,8 +4,8 @@ import { toBytes } from 'ant:internal/shell/bytes';
 import { SCALAR, INDEXED, ASSOCIATIVE } from 'ant:internal/shell/context';
 import { ShellError } from 'ant:internal/shell/errors';
 
-export const AT = Symbol('@');
-export const ST = Symbol('*');
+export const AT_INDEX = Symbol('@');
+export const STAR_INDEX = Symbol('*');
 
 export class Star {
   constructor(list) {
@@ -81,7 +81,7 @@ export function splitRef(name) {
     const open = name.indexOf('[');
     if (open > 0) {
       const inner = name.slice(open + 1, -1);
-      return [name.slice(0, open), inner === '@' ? AT : inner === '*' ? ST : inner];
+      return [name.slice(0, open), inner === '@' ? AT_INDEX : inner === '*' ? STAR_INDEX : inner];
     }
   }
   return null;
@@ -90,7 +90,7 @@ export function splitRef(name) {
 function special(ctx, name) {
   switch (name) {
     case '?': return String(ctx.status);
-    case '#': return String(ctx.pos.length);
+    case '#': return String(ctx.positionalArgs.length);
     case '$': return String(process.pid);
     case '!': return String(ctx.lastBg);
     case '0': return ctx.arg0;
@@ -109,8 +109,8 @@ function dynamicVar(ctx, name) {
     case 'SECONDS': return String(Math.floor((Date.now() - ctx.root.start) / 1000));
     case 'EPOCHSECONDS': return String(Math.floor(Date.now() / 1000));
     case 'EPOCHREALTIME': return (Date.now() / 1000).toFixed(6);
-    case 'LINENO': return String(ctx.ln);
-    case '_': return ctx.us === undefined ? '' : String(ctx.us);
+    case 'LINENO': return String(ctx.lineNumber);
+    case '_': return ctx.lastArgument === undefined ? '' : String(ctx.lastArgument);
     case 'BASH_COMMAND': return ctx.command ?? '';
     case 'BASHPID': return String(process.pid);
     case 'BASH_SUBSHELL': return String(ctx.level);
@@ -132,8 +132,8 @@ const BASH_VERSION = '5.2.0(1)-release';
 
 export function dynamicList(ctx, name) {
   switch (name) {
-    case 'FUNCNAME': return ctx.fstack.slice().reverse();
-    case 'BASH_LINENO': return (ctx.flines ?? []).slice().reverse().map(String);
+    case 'FUNCNAME': return ctx.functionStack.slice().reverse();
+    case 'BASH_LINENO': return (ctx.functionLines ?? []).slice().reverse().map(String);
     case 'BASH_VERSINFO': return BASH_VERSINFO.slice();
   }
   return null;
@@ -161,7 +161,7 @@ function unbound(ctx, name) {
 }
 
 function arrayIndex(ctx, elements, idx) {
-  const index = arithString(ctx, idx);
+  const index = evaluateArithmetic(ctx, idx);
   return index < 0 ? elements.length + index : index;
 }
 
@@ -170,18 +170,18 @@ export function get(ctx, name, idx) {
     if (name instanceof Literal) return name.value;
     name = String(name);
   }
-  if (name === '_') return ctx.us === undefined ? ctx.vars.env._ ?? '' : String(ctx.us);
+  if (name === '_') return ctx.lastArgument === undefined ? ctx.vars.env._ ?? '' : String(ctx.lastArgument);
   if (idx === undefined) {
     const ref = splitRef(name);
     if (ref) [name, idx] = ref;
   }
   const code = name.charCodeAt(0);
   if (!(code >= 65 && code <= 90) && !(code >= 97 && code <= 122) && code !== 95) {
-    if (name === '@') return ctx.pos.slice();
-    if (name === '*') return new Star(ctx.pos.slice());
+    if (name === '@') return ctx.positionalArgs.slice();
+    if (name === '*') return new Star(ctx.positionalArgs.slice());
     if (code >= 48 && code <= 57) {
       if (name === '0') return ctx.arg0;
-      const value = ctx.pos[Number(name) - 1];
+      const value = ctx.positionalArgs[Number(name) - 1];
       if (value === undefined) {
         if (ctx.opts.u) unbound(ctx, name);
         return '';
@@ -192,18 +192,18 @@ export function get(ctx, name, idx) {
     return s === undefined ? '' : s;
   }
   const variable = ctx.vars.find(name);
-  if (idx === AT || idx === ST) {
+  if (idx === AT_INDEX || idx === STAR_INDEX) {
     if (!variable) {
       const list = dynamicList(ctx, name);
-      if (list) return idx === AT ? list : new Star(list);
+      if (list) return idx === AT_INDEX ? list : new Star(list);
     }
     const list = listOf(variable);
-    return idx === AT ? list : new Star(list);
+    return idx === AT_INDEX ? list : new Star(list);
   }
   if (!variable) {
     if (DYNAMIC.has(name)) {
       const list = dynamicList(ctx, name);
-      if (list) return list[idx === undefined ? 0 : arithString(ctx, idx)] ?? '';
+      if (list) return list[idx === undefined ? 0 : evaluateArithmetic(ctx, idx)] ?? '';
       return dynamicVar(ctx, name);
     }
     if (ctx.opts.u) unbound(ctx, name);
@@ -214,7 +214,7 @@ export function get(ctx, name, idx) {
   else if (variable.kind === ASSOCIATIVE) value = variable.elements.get(idx);
   else if (variable.kind === INDEXED) value = variable.elements[arrayIndex(ctx, variable.elements, idx)];
   else {
-    const i = arithString(ctx, idx);
+    const i = evaluateArithmetic(ctx, idx);
     value = i === 0 || i === -1 ? variable.value : undefined;
   }
   if (value === undefined) {
@@ -235,9 +235,9 @@ export function isset(ctx, name, idx, colon) {
   }
   const code = name.charCodeAt(0);
   if (!(code >= 65 && code <= 90) && !(code >= 97 && code <= 122) && code !== 95) {
-    if (name === '@' || name === '*') return colon ? ctx.pos.length > 0 && ctx.pos.join('') !== '' : ctx.pos.length > 0;
+    if (name === '@' || name === '*') return colon ? ctx.positionalArgs.length > 0 && ctx.positionalArgs.join('') !== '' : ctx.positionalArgs.length > 0;
     let value;
-    if (code >= 48 && code <= 57) value = name === '0' ? ctx.arg0 : ctx.pos[Number(name) - 1];
+    if (code >= 48 && code <= 57) value = name === '0' ? ctx.arg0 : ctx.positionalArgs[Number(name) - 1];
     else value = special(ctx, name);
     return value !== undefined && (!colon || value !== '');
   }
@@ -246,7 +246,7 @@ export function isset(ctx, name, idx, colon) {
     if (DYNAMIC.has(name)) return true;
     return false;
   }
-  if (idx === AT || idx === ST) {
+  if (idx === AT_INDEX || idx === STAR_INDEX) {
     const list = listOf(variable);
     return colon ? list.length > 0 && list.join('') !== '' : list.length > 0;
   }
@@ -254,7 +254,7 @@ export function isset(ctx, name, idx, colon) {
   if (idx === undefined) value = scalarOf(variable);
   else if (variable.kind === ASSOCIATIVE) value = variable.elements.get(idx);
   else if (variable.kind === INDEXED) value = variable.elements[arrayIndex(ctx, variable.elements, idx)];
-  else value = arithString(ctx, idx) === 0 ? variable.value : undefined;
+  else value = evaluateArithmetic(ctx, idx) === 0 ? variable.value : undefined;
   return value !== undefined && (!colon || value !== '');
 }
 
@@ -272,8 +272,8 @@ export function setVar(ctx, name, idx, value, append = false, target = null) {
   const variable = target || ctx.vars.writable(name);
   if (variable.readonly) throw new ShellError(`${name}: readonly variable`);
   if (variable.integer) {
-    let n = arithString(ctx, value);
-    if (append) n = arithOps.add(arithString(ctx, scalarOf(variable) ?? '0'), n);
+    let n = evaluateArithmetic(ctx, value);
+    if (append) n = arithOps.add(evaluateArithmetic(ctx, scalarOf(variable) ?? '0'), n);
     value = String(n);
     append = false;
   }
@@ -312,7 +312,7 @@ export function setArray(ctx, name, elements, append, target = null) {
       if (key !== null) {
         next = arrayIndex(ctx, list, key);
         list[next] = keyAppend ? (list[next] ?? '') + applyCase(variable, value) : applyCase(variable, value);
-      } else list[next] = applyCase(variable, variable.integer ? String(arithString(ctx, value)) : value);
+      } else list[next] = applyCase(variable, variable.integer ? String(evaluateArithmetic(ctx, value)) : value);
       next++;
     }
     variable.setIndexed(list);
@@ -333,13 +333,13 @@ export function assignSpec(ctx, spec, target = null) {
   else setVar(ctx, spec.n, spec.i, spec.v, spec.p, target);
 }
 
-export function arithString(ctx, text) {
+export function evaluateArithmetic(ctx, text) {
   if (typeof text === 'number') return text;
   const s = String(text).trim();
   if (s === '') return 0;
   if (/^-?(?:0|[1-9][0-9]{0,14})$/.test(s)) return Number(s);
   try {
-    return evalArith(A, ctx, parseCached(s));
+    return evalArith(arithmetic, ctx, parseCached(s));
   } catch (error) {
     if (error instanceof ArithError) throw new ShellError(`${s}: ${error.message}${error.token ? ` (error token is "${error.token}")` : ''}`);
     throw error;
@@ -376,24 +376,24 @@ function arithVar(ctx, value, name) {
     throw new ShellError(`${name}: expression recursion level exceeded`);
   }
   try {
-    return arithString(ctx, s);
+    return evaluateArithmetic(ctx, s);
   } finally {
     root.arithDepth--;
   }
 }
 
-export const A = {
+export const arithmetic = {
   ...arithOps,
-  v(ctx, name) {
-    const v = ctx.vars.find(name);
-    if (!v) {
+  readVariable(ctx, name) {
+    const variable = ctx.vars.find(name);
+    if (!variable) {
       if (DYNAMIC.has(name)) return arithVar(ctx, dynamicVar(ctx, name), name);
       if (ctx.opts.u) unbound(ctx, name);
       return 0;
     }
-    return arithVar(ctx, scalarOf(v), name);
+    return arithVar(ctx, scalarOf(variable), name);
   },
-  ve(ctx, name, idx) {
+  readElement(ctx, name, idx) {
     const variable = ctx.vars.find(name);
     if (!variable) {
       if (ctx.opts.u) unbound(ctx, name);
@@ -405,54 +405,50 @@ export const A = {
     else if (idx === 0) value = variable.value;
     return arithVar(ctx, value, name);
   },
-  s(ctx, name, value) {
+  writeVariable(ctx, name, value) {
     setVar(ctx, name, undefined, String(value));
     return value;
   },
-  se(ctx, name, idx, value) {
+  writeElement(ctx, name, idx, value) {
     setVar(ctx, name, String(idx), String(value));
     return value;
   },
-  isA(ctx, name) {
+  isAssociative(ctx, name) {
     const variable = ctx.vars.find(name);
     return variable !== null && variable.kind === ASSOCIATIVE;
   },
-  vs(ctx, name, key) {
+  readKey(ctx, name, key) {
     const variable = ctx.vars.find(name);
     return arithVar(ctx, variable.elements.get(key), name);
   },
-  ss(ctx, name, key, value) {
+  writeKey(ctx, name, key, value) {
     setVar(ctx, name, key, String(value));
     return value;
   },
-  incs(ctx, name, key, delta, post) {
-    const old = A.vs(ctx, name, key);
+  incrementKey(ctx, name, key, delta, post) {
+    const old = arithmetic.readKey(ctx, name, key);
     const value = arithOps.add(old, delta);
     setVar(ctx, name, key, String(value));
     return post ? old : value;
   },
-  bad(key) {
+  invalidOperand(key) {
     throw new ShellError(`${key}: syntax error: operand expected`);
   },
-  inc(ctx, name, delta, post) {
-    const old = A.v(ctx, name);
+  incrementVariable(ctx, name, delta, post) {
+    const old = arithmetic.readVariable(ctx, name);
     const value = arithOps.add(old, delta);
     setVar(ctx, name, undefined, String(value));
     return post ? old : value;
   },
-  ince(ctx, name, idx, delta, post) {
-    const old = A.ve(ctx, name, idx);
+  incrementElement(ctx, name, idx, delta, post) {
+    const old = arithmetic.readElement(ctx, name, idx);
     const value = arithOps.add(old, delta);
-    A.se(ctx, name, idx, value);
+    arithmetic.writeElement(ctx, name, idx, value);
     return post ? old : value;
   }
 };
 
-export function arith(ctx, text) {
-  return arithString(ctx, text);
-}
-
-export function arithFail(ctx, text, message, token) {
+export function throwArithmeticError(ctx, text, message, token) {
   throw new ShellError(`${text}: ${message}${token ? ` (error token is "${token}")` : ''}`);
 }
 

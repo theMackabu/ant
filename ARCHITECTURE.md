@@ -113,6 +113,11 @@ focused [runtime invariants](docs/repo/runtime-invariants.md) reference.
   `builtins/`. Shell state lives in `context.mjs`,
   with variable operations in `variables.mjs`, word expansion in `expansion.mjs`,
   and descriptor handling in `redirects.mjs` and `io.mjs`.
+  Shells and individual commands default to `.stdio('capture')`, which uses
+  empty stdin and collects stdout and stderr. `.stdio('inherit')` borrows
+  descriptors 0, 1 and 2. Pipelines and redirects can override those descriptors.
+  Inherited output goes directly to the parent and leaves the result buffers
+  empty. `.quiet(false)` mirrors captured output and has no effect on inheritance.
 - `src/http/`, `src/net/`, and `src/streams/` provide protocol, networking, and
   streaming support.
 - `src/esm/` handles module loading, export wiring, and built-in bundle access.
@@ -142,7 +147,12 @@ properties, including its tag, after Symbol initialization.
   [upm](https://github.com/unjs/upm), fetched by `vendor/upm.wrap` and patched
   by `vendor/packagefiles/patches/upm-*.patch`, into the builtin
   `ant:internal/pkg`. `src/cli/commands.c` routes every package command
-  through it.
+  through it. The quick path imports `src/pkg/run.ts` directly. During bundling,
+  `gen_builtins.js` redirects upm's `api.ts` import of `./run.ts` to the same
+  adapter. Both paths run package scripts with `ant:shell` syntax, inherited
+  stdio and signal forwarding. On Windows, only stages that resolve to
+  `.cmd` or `.bat` files go through `ComSpec` with batch argument quoting.
+  Install lifecycle scripts have a separate runner in `src/pkg/lifecycle/`.
 - TypeScript stripping is provided by the Skim Meson subproject.
 - `meson/` and the root [meson.build](meson.build) describe the build graph,
   dependency setup, and custom code generation targets.

@@ -4,7 +4,7 @@ import { parseTemplate, parseSource } from 'ant:internal/shell/parser';
 import { parseArith, arithToJS } from 'ant:internal/shell/arith';
 import { formatFunction } from 'ant:internal/shell/format';
 
-const S = JSON.stringify;
+const literal = JSON.stringify;
 
 function hasCmdSub(parts) {
   for (const part of parts) {
@@ -65,11 +65,11 @@ class Compiler {
     return `async(${inner})=>{${body}}`;
   }
 
-  pushParts(T, parts, cv, opts = {}) {
+  pushParts(target, parts, cv, opts = {}) {
     let code = '';
     let pending = [];
     const flushPending = () => {
-      if (pending.length) code += `${T}.push(${pending.join(',')});`;
+      if (pending.length) code += `${target}.push(${pending.join(',')});`;
       pending = [];
     };
     const emit = (flag, expr) => pending.push(String(flag), expr);
@@ -88,22 +88,22 @@ class Compiler {
             const rest = text.slice(m[0].length);
             if (rest === '' || rest.startsWith('/') || (opts.assignment && rest.startsWith(':'))) {
               if (rest === '' && index + 1 < parts.length && !(parts[index + 1].t === 'lit' && parts[index + 1].q === false)) {
-                emit(0, S(text));
+                emit(0, literal(text));
                 break;
               }
-              emit(1, `R.tilde(${cv},${S(m[1])})`);
+              emit(1, `runtime.expandTilde(${cv},${literal(m[1])})`);
               text = rest;
               if (!text) break;
             }
           }
-          emit(part.q ? 1 : opts.split ? 2 : 0, S(text));
+          emit(part.q ? 1 : opts.split ? 2 : 0, literal(text));
           break;
         }
         case 'interp':
-          emit(part.q ? 1 : 4, `V[${part.i}]`);
+          emit(part.q ? 1 : 4, `values[${part.i}]`);
           break;
         case 'param':
-          statement(this.param(T, part, cv, opts));
+          statement(this.param(target, part, cv, opts));
           break;
         case 'cmd': {
           const flag = part.q ? 3 : 2;
@@ -111,9 +111,9 @@ class Compiler {
           const only = list.items.length === 1 && !list.items[0].async ? list.items[0].node : null;
           if (only && only.t === 'simple' && only.words.length === 0 && only.assigns.length === 0 && only.redirs.length === 1 && only.redirs[0].op === '<' && only.redirs[0].fd === null) {
             const t = this.id('t');
-            statement(`{const ${t}=[];${this.pushParts(t, only.redirs[0].target, cv, { tilde: true })}${T}.push(${flag},await R.slurp(${cv},R.S(${cv},${t})));}`);
+            statement(`{const ${t}=[];${this.pushParts(t, only.redirs[0].target, cv, { tilde: true })}${target}.push(${flag},await runtime.fileSubstitution(${cv},runtime.expandString(${cv},${t})));}`);
           } else {
-            statement(`${T}.push(${flag},await R.cs(${cv},${this.closure(cv, c => this.list(list, c, false))}));`);
+            statement(`${target}.push(${flag},await runtime.commandSubstitution(${cv},${this.closure(cv, c => this.list(list, c, false))}));`);
           }
           break;
         }
@@ -125,7 +125,7 @@ class Compiler {
           break;
         }
         case 'procsub':
-          statement(`${T}.push(1,await R.procsub(${cv},${S(part.dir)},${this.closure(cv, c => this.list(part.body, c, false))}));`);
+          statement(`${target}.push(1,await runtime.processSubstitution(${cv},${literal(part.dir)},${this.closure(cv, c => this.list(part.body, c, false))}));`);
           break;
         default:
           throw new Error(`unknown word part ${part.t}`);
@@ -137,7 +137,7 @@ class Compiler {
 
   stringExpr(parts, cv, pre, opts = {}) {
     const text = wordIsPlain(parts, opts.assignment);
-    if (text !== null && !(opts.tilde && text.startsWith('~'))) return S(text);
+    if (text !== null && !(opts.tilde && text.startsWith('~'))) return literal(text);
     if (parts.length === 1) {
       const part = parts[0];
       if (part.t === 'arith') {
@@ -146,65 +146,65 @@ class Compiler {
         return `String(${expr.js})`;
       }
       if (part.t === 'param' && part.op === null && !part.prefix && part.index === null && part.name !== '@' && part.name !== '*') {
-        return `R.get(${cv},${S(part.name)},undefined)`;
+        return `runtime.get(${cv},${literal(part.name)},undefined)`;
       }
     }
     const t = this.id('t');
     pre.push(`const ${t}=[];${this.pushParts(t, parts, cv, opts)}`);
-    return `R.S(${cv},${t})`;
+    return `runtime.expandString(${cv},${t})`;
   }
 
   patternExpr(parts, cv, pre) {
     const t = this.id('t');
     pre.push(`const ${t}=[];${this.pushParts(t, parts, cv, {})}`);
-    return `R.Pt(${cv},${t})`;
+    return `runtime.expandPattern(${cv},${t})`;
   }
 
   indexExpr(part, cv, pre) {
     if (part.index === null || part.index === undefined) return 'undefined';
-    if (part.index === '@') return 'R.AT';
-    if (part.index === '*') return 'R.ST';
+    if (part.index === '@') return 'runtime.AT_INDEX';
+    if (part.index === '*') return 'runtime.STAR_INDEX';
     return this.stringExpr(part.index, cv, pre, {});
   }
 
-  param(T, part, cv, opts) {
+  param(target, part, cv, opts) {
     const pre = [];
     const flag = part.q ? 3 : 2;
-    let name = S(part.name);
+    let name = literal(part.name);
     if (part.prefix === '!' && part.op !== 'names' && !((part.index === '@' || part.index === '*') && part.op === null)) {
-      name = `R.ind(${cv},${S(part.name)})`;
+      name = `runtime.resolveIndirectName(${cv},${literal(part.name)})`;
     }
     const idx = this.indexExpr(part, cv, pre);
-    const get = `R.get(${cv},${name},${idx})`;
-    const marker = part.q && !(part.index === '@' || part.name === '@') ? `${T}.push(1,"");` : '';
+    const get = `runtime.get(${cv},${name},${idx})`;
+    const marker = part.q && !(part.index === '@' || part.name === '@') ? `${target}.push(1,"");` : '';
     let body;
     switch (part.op ?? null) {
       case null:
-        if (part.prefix === '!' && (part.index === '@' || part.index === '*')) body = `${T}.push(${flag},R.keys(${cv},${name},${idx}));`;
-        else body = `${T}.push(${flag},${get});`;
+        if (part.prefix === '!' && (part.index === '@' || part.index === '*')) body = `${target}.push(${flag},runtime.arrayKeys(${cv},${name},${idx}));`;
+        else body = `${target}.push(${flag},${get});`;
         break;
       case 'names':
-        body = `${T}.push(${flag},R.names(${cv},${S(part.name)},${S(part.mode)}));`;
+        body = `${target}.push(${flag},runtime.parameterNames(${cv},${literal(part.name)},${literal(part.mode)}));`;
         break;
       case 'length':
-        body = `${T}.push(${flag},R.len(${cv},${name},${idx}));`;
+        body = `${target}.push(${flag},runtime.parameterLength(${cv},${name},${idx}));`;
         break;
       case '-':
       case '=':
       case '?':
       case '+': {
-        const test = `R.isset(${cv},${name},${idx},${part.colon ? 1 : 0})`;
+        const test = `runtime.isset(${cv},${name},${idx},${part.colon ? 1 : 0})`;
         const argOpts = { split: !part.q, tilde: true };
         if (part.op === '-') {
-          body = `${marker}if(${test}){${T}.push(${flag},${get});}else{${this.pushParts(T, part.arg, cv, argOpts)}}`;
+          body = `${marker}if(${test}){${target}.push(${flag},${get});}else{${this.pushParts(target, part.arg, cv, argOpts)}}`;
         } else if (part.op === '+') {
-          body = `${marker}if(${test}){${this.pushParts(T, part.arg, cv, argOpts)}}`;
+          body = `${marker}if(${test}){${this.pushParts(target, part.arg, cv, argOpts)}}`;
         } else if (part.op === '=') {
           const t = this.id('t');
-          body = `${marker}if(${test}){${T}.push(${flag},${get});}else{const ${t}=[];${this.pushParts(t, part.arg, cv, { tilde: true })}${T}.push(${flag},R.setp(${cv},${name},${idx},R.S(${cv},${t})));}`;
+          body = `${marker}if(${test}){${target}.push(${flag},${get});}else{const ${t}=[];${this.pushParts(t, part.arg, cv, { tilde: true })}${target}.push(${flag},runtime.assignParameter(${cv},${name},${idx},runtime.expandString(${cv},${t})));}`;
         } else {
           const t = this.id('t');
-          body = `if(${test}){${T}.push(${flag},${get});}else{const ${t}=[];${this.pushParts(t, part.arg, cv, {})}R.perr(${cv},${name},R.S(${cv},${t}),${part.colon ? 1 : 0});}`;
+          body = `if(${test}){${target}.push(${flag},${get});}else{const ${t}=[];${this.pushParts(t, part.arg, cv, {})}runtime.throwParameterError(${cv},${name},runtime.expandString(${cv},${t}),${part.colon ? 1 : 0});}`;
         }
         break;
       }
@@ -213,7 +213,7 @@ class Compiler {
       case '%':
       case '%%': {
         const p = this.patternExpr(part.arg, cv, pre);
-        body = `${T}.push(${flag},R.trim(${cv},${get},${S(part.op)},${p}));`;
+        body = `${target}.push(${flag},runtime.trimPattern(${cv},${get},${literal(part.op)},${p}));`;
         break;
       }
       case '/':
@@ -222,7 +222,7 @@ class Compiler {
       case '/%': {
         const p = this.patternExpr(part.arg, cv, pre);
         const rep = part.rep ? this.stringExpr(part.rep, cv, pre, {}) : '""';
-        body = `${T}.push(${flag},R.repl(${cv},${get},${S(part.op)},${p},${rep}));`;
+        body = `${target}.push(${flag},runtime.replacePattern(${cv},${get},${literal(part.op)},${p},${rep}));`;
         break;
       }
       case '^':
@@ -230,7 +230,7 @@ class Compiler {
       case ',':
       case ',,': {
         const p = part.arg.length ? this.patternExpr(part.arg, cv, pre) : 'null';
-        body = `${T}.push(${flag},R.cased(${cv},${get},${S(part.op)},${p}));`;
+        body = `${target}.push(${flag},runtime.changeCase(${cv},${get},${literal(part.op)},${p}));`;
         break;
       }
       case 'substr': {
@@ -242,11 +242,11 @@ class Compiler {
           pre.push(l.pre);
           len = l.js;
         }
-        body = `${T}.push(${flag},R.substr(${cv},${name},${idx},${off.js},${len}));`;
+        body = `${target}.push(${flag},runtime.sliceParameter(${cv},${name},${idx},${off.js},${len}));`;
         break;
       }
       case '@':
-        body = `${T}.push(${flag},R.xform(${cv},${name},${idx},${S(part.transform)}));`;
+        body = `${target}.push(${flag},runtime.transformParameter(${cv},${name},${idx},${literal(part.transform)}));`;
         break;
       default:
         throw new Error(`unknown parameter operator ${part.op}`);
@@ -261,13 +261,13 @@ class Compiler {
         const ast = parseArith(text);
         return { pre: '', js: arithToJS(ast, cv) };
       } catch (error) {
-        return { pre: '', js: `R.arithFail(${cv},${S(text)},${S(error.message)},${S(error.token || '')})` };
+        return { pre: '', js: `runtime.throwArithmeticError(${cv},${literal(text)},${literal(error.message)},${literal(error.token || '')})` };
       }
     }
     const t = this.id('t');
     return {
       pre: `const ${t}=[];${this.pushParts(t, parts, cv, {})}`,
-      js: `R.arith(${cv},R.S(${cv},${t}))`
+      js: `runtime.evaluateArithmetic(${cv},runtime.expandString(${cv},${t}))`
     };
   }
 
@@ -278,34 +278,34 @@ class Compiler {
       else for (const item of braceExpand(word)) if (!emptyUnquoted(item)) expanded.push(item);
     }
     const literals = expanded.map(w => (w.assign ? null : wordIsPlain(w)));
-    if (literals.every(x => x !== null)) return { pre: '', expr: `[${literals.map(S).join(',')}]` };
+    if (literals.every(x => x !== null)) return { pre: '', expr: `[${literals.map(literal).join(',')}]` };
     const a = this.id('a');
     let code = `const ${a}=[`;
     let i = 0;
-    for (; i < expanded.length && literals[i] !== null; i++) code += (i ? ',' : '') + S(literals[i]);
+    for (; i < expanded.length && literals[i] !== null; i++) code += (i ? ',' : '') + literal(literals[i]);
     code += '];';
     for (; i < expanded.length; i++) {
       const word = expanded[i];
       if (literals[i] !== null) {
-        code += `${a}.push(${S(literals[i])});`;
+        code += `${a}.push(${literal(literals[i])});`;
         continue;
       }
       if (word.assign) {
         const pre = [];
         const value = this.assignExpr(word.assign, cv, pre);
-        code += `{${pre.join('')}${a}.push(R.AW(${value}));}`;
+        code += `{${pre.join('')}${a}.push(runtime.assignmentWord(${value}));}`;
         continue;
       }
       if (word.length === 1 && word[0].t === 'interp' && !word[0].q) {
-        code += `R.pushInterp(${a},V[${word[0].i}]);`;
+        code += `runtime.appendInterpolation(${a},values[${word[0].i}]);`;
         continue;
       }
       if (word.length === 1 && word[0].t === 'param' && word[0].q && word[0].op === null && !word[0].prefix && word[0].index === null && word[0].name !== '@' && word[0].name !== '*') {
-        code += `${a}.push(R.get(${cv},${S(word[0].name)},undefined));`;
+        code += `${a}.push(runtime.get(${cv},${literal(word[0].name)},undefined));`;
         continue;
       }
       const t = this.id('t');
-      code += `{const ${t}=[];${this.pushParts(t, word, cv, { tilde: true })}R.F(${cv},${t},${a});}`;
+      code += `{const ${t}=[];${this.pushParts(t, word, cv, { tilde: true })}runtime.expandFields(${cv},${t},${a});}`;
     }
     return { pre: code, expr: a };
   }
@@ -323,15 +323,15 @@ class Compiler {
         } else {
           for (const word of braceExpand(element.value)) {
             const t = this.id('t');
-            code += `{const ${t}=[];${this.pushParts(t, word, cv, { tilde: true })}for(const v of R.F(${cv},${t},[]))${list}.push([null,v,0]);}`;
+            code += `{const ${t}=[];${this.pushParts(t, word, cv, { tilde: true })}for(const v of runtime.expandFields(${cv},${t},[]))${list}.push([null,v,0]);}`;
           }
         }
       }
       pre.push(code);
-      return `{n:${S(assign.name)},i:${idx},v:null,a:${list},p:${assign.append}}`;
+      return `{n:${literal(assign.name)},i:${idx},v:null,a:${list},p:${assign.append}}`;
     }
     const value = this.stringExpr(assign.value, cv, pre, { tilde: true, assignment: true });
-    return `{n:${S(assign.name)},i:${idx},v:${value},a:null,p:${assign.append}}`;
+    return `{n:${literal(assign.name)},i:${idx},v:${value},a:null,p:${assign.append}}`;
   }
 
   redirs(redirs, cv) {
@@ -348,9 +348,9 @@ class Compiler {
       } else {
         const t = this.id('t');
         pre.push(`const ${t}=[];${this.pushParts(t, redir.target, cv, { tilde: true })}`);
-        target = `R.RT(${cv},${t})`;
+        target = `runtime.resolveRedirectTarget(${cv},${t})`;
       }
-      items.push(`[${S(redir.heredoc ? '<<' : redir.op)},${redir.fd === null ? -1 : redir.fd},${target}${redir.fdVar ? `,${S(redir.fdVar)}` : ''}]`);
+      items.push(`[${literal(redir.heredoc ? '<<' : redir.op)},${redir.fd === null ? -1 : redir.fd},${target}${redir.fdVar ? `,${literal(redir.fdVar)}` : ''}]`);
     }
     return { pre: pre.join(''), expr: `[${items.join(',')}]` };
   }
@@ -359,14 +359,14 @@ class Compiler {
     if (!redirs || !redirs.length) return body;
     const r = this.redirs(redirs, cv);
     const tok = this.id('r');
-    return `{${r.pre}const ${tok}=await R.redir(${cv},${r.expr});if(${tok}){try{${body}}finally{await R.unredir(${cv},${tok});}}}`;
+    return `{${r.pre}const ${tok}=await runtime.applyRedirects(${cv},${r.expr});if(${tok}){try{${body}}finally{await runtime.restoreRedirects(${cv},${tok});}}}`;
   }
 
   list(list, cv, chk) {
     let code = '';
     for (const item of list.items) {
       if (item.async) {
-        code += `await R.bg(${cv},${this.closure(cv, c => this.andor(item.node, c, false))},${S(item.text || '')});${cv}.status=0;`;
+        code += `await runtime.startBackgroundJob(${cv},${this.closure(cv, c => this.andor(item.node, c, false))},${literal(item.text || '')});${cv}.status=0;`;
       } else {
         code += this.andor(item.node, cv, chk);
       }
@@ -375,7 +375,7 @@ class Compiler {
   }
 
   guarded(code, cv) {
-    return `${cv}.ne++;${code}${cv}.ne--;`;
+    return `${cv}.errexitSuppressionDepth++;${code}${cv}.errexitSuppressionDepth--;`;
   }
 
   andor(node, cv, chk) {
@@ -395,18 +395,18 @@ class Compiler {
     let timer = null;
     if (node.time) {
       timer = this.id('tm');
-      code += `const ${timer}=R.now();`;
+      code += `const ${timer}=runtime.now();`;
     }
     if (node.cmds.length === 1) {
       const inner = this.command(node.cmds[0], cv, false);
       code += node.bang ? this.guarded(inner, cv) : inner;
     } else {
       const stages = node.cmds.map(cmd => this.stage(cmd, cv));
-      code += `${cv}.ln=${node.line};await R.pipe(${cv},[${stages.join(',')}],${S(node.errs)});`;
+      code += `${cv}.lineNumber=${node.line};await runtime.runPipeline(${cv},[${stages.join(',')}],${literal(node.errs)});`;
     }
     if (node.bang) code += `${cv}.status=${cv}.status===0?1:0;`;
-    if (timer) code += `R.time(${cv},${timer});`;
-    if (chk && !node.bang) code += `if(${cv}.status!==0)await R.ck(${cv});`;
+    if (timer) code += `runtime.printTiming(${cv},${timer});`;
+    if (chk && !node.bang) code += `if(${cv}.status!==0)await runtime.checkStatus(${cv});`;
     return node.time || node.cmds.length === 1 ? `{${code}}` : code;
   }
 
@@ -421,24 +421,24 @@ class Compiler {
       const r = this.redirs(cmd.redirs, inner);
       const pre = [];
       const assigns = cmd.assigns.map(a => this.assignExpr(a, inner, pre));
-      fn = `async(${inner})=>{${inner}.ln=${cmd.line};${argv.pre}${r.pre}${pre.join('')}return R.D(${argv.expr},${assigns.length ? `[${assigns.join(',')}]` : 'null'},${r.expr});}`;
+      fn = `async(${inner})=>{${inner}.lineNumber=${cmd.line};${argv.pre}${r.pre}${pre.join('')}return runtime.commandStage(${argv.expr},${assigns.length ? `[${assigns.join(',')}]` : 'null'},${r.expr});}`;
     } else {
       const body = this.closure(inner, c => this.command(cmd, c, false));
-      fn = `(${inner})=>R.J(${body})`;
+      fn = `(${inner})=>runtime.scriptStage(${body})`;
     }
     [this.loops, this.inFunction] = saved;
     return fn;
   }
 
   command(node, cv, chk) {
-    const ck = chk ? `if(${cv}.status!==0)await R.ck(${cv});` : '';
+    const ck = chk ? `if(${cv}.status!==0)await runtime.checkStatus(${cv});` : '';
     switch (node.t) {
       case 'simple':
         return this.simple(node, cv, chk);
       case 'group':
         return this.withRedirs(node.redirs, cv, this.list(node.body, cv, chk));
       case 'subshell':
-        return this.withRedirs(node.redirs, cv, `await R.sub(${cv},${this.closure(cv, c => this.list(node.body, c, true))});${ck}`);
+        return this.withRedirs(node.redirs, cv, `await runtime.runSubshellGroup(${cv},${this.closure(cv, c => this.list(node.body, c, true))});${ck}`);
       case 'if':
         return this.withRedirs(node.redirs, cv, this.ifCommand(node, cv, chk));
       case 'while':
@@ -450,17 +450,17 @@ class Compiler {
       case 'select':
         return this.withRedirs(node.redirs, cv, this.selectCommand(node, cv, chk));
       case 'coproc':
-        return `await R.coproc(${cv},${S(node.name)},${this.closure(cv, c => this.command(node.body, c, false))},${S(node.text)});`;
+        return `await runtime.startCoprocess(${cv},${literal(node.name)},${this.closure(cv, c => this.command(node.body, c, false))},${literal(node.text)});`;
       case 'case':
         return this.withRedirs(node.redirs, cv, this.caseCommand(node, cv, chk));
       case 'cond': {
         const v = this.id('b');
-        const code = `${cv}.ln=${node.line};let ${v}=false;${this.cond(node.expr, cv, v)}${cv}.status=${v}?0:1;`;
+        const code = `${cv}.lineNumber=${node.line};let ${v}=false;${this.cond(node.expr, cv, v)}${cv}.status=${v}?0:1;`;
         return this.withRedirs(node.redirs, cv, `{${code}}${ck}`);
       }
       case 'arithcmd': {
         const expr = this.arith(node.expr, cv);
-        return this.withRedirs(node.redirs, cv, `{${cv}.ln=${node.line};${expr.pre}${cv}.status=(${expr.js})!==0?0:1;}${ck}`);
+        return this.withRedirs(node.redirs, cv, `{${cv}.lineNumber=${node.line};${expr.pre}${cv}.status=(${expr.js})!==0?0:1;}${ck}`);
       }
       case 'func': {
         const redirs = node.body.redirs && node.body.redirs.length ? node.body.redirs : null;
@@ -468,7 +468,7 @@ class Compiler {
           const inner = node.body.t === 'group' ? this.list(node.body.body, c, true) : this.command({ ...node.body, redirs: [] }, c, true);
           return `${this.withRedirs(redirs, c, inner)}return ${c}.status;`;
         }, { func: true });
-        return `R.defun(${cv},${S(node.name)},${fnBody},${S(formatFunction(node.name, node.body))});${cv}.status=0;`;
+        return `runtime.defineFunction(${cv},${literal(node.name)},${fnBody},${literal(formatFunction(node.name, node.body))});${cv}.status=0;`;
       }
       default:
         throw new Error(`unknown command ${node.t}`);
@@ -476,22 +476,22 @@ class Compiler {
   }
 
   simple(node, cv, chk) {
-    const ck = chk ? `if(${cv}.status!==0)await R.ck(${cv});` : '';
-    let code = `${cv}.ln=${node.line};`;
+    const ck = chk ? `if(${cv}.status!==0)await runtime.checkStatus(${cv});` : '';
+    let code = `${cv}.lineNumber=${node.line};`;
     if (node.words.length === 0) {
       const sub = node.assigns.some(a => hasCmdSub(a.value || []) || (a.array || []).some(e => hasCmdSub(e.value) || (e.key && hasCmdSub(e.key))) || (a.index && hasCmdSub(a.index)));
-      code += `${cv}.ls=0;`;
+      code += `${cv}.substitutionStatus=0;`;
       for (const assign of node.assigns) {
         const pre = [];
         const value = this.assignExpr(assign, cv, pre);
-        code += `{${pre.join('')}R.assign(${cv},${value});}`;
+        code += `{${pre.join('')}runtime.assignSpec(${cv},${value});}`;
       }
       if (node.redirs.length) {
         const r = this.redirs(node.redirs, cv);
-        code += `{${r.pre}await R.run(${cv},[],null,${r.expr});}`;
-        if (sub) code += `if(${cv}.status===0)${cv}.status=${cv}.ls;`;
+        code += `{${r.pre}await runtime.runCommand(${cv},[],null,${r.expr});}`;
+        if (sub) code += `if(${cv}.status===0)${cv}.status=${cv}.substitutionStatus;`;
       } else {
-        code += `${cv}.status=${sub ? `${cv}.ls` : '0'};`;
+        code += `${cv}.status=${sub ? `${cv}.substitutionStatus` : '0'};`;
       }
       return `{${code}}${ck}`;
     }
@@ -514,8 +514,8 @@ class Compiler {
     code += argv.pre + r.pre;
 
     if (first === 'return' && node.redirs.length === 0 && node.assigns.length === 0) {
-      if (this.inFunction) return `{${code}return R.ret(${cv},${argv.expr});}`;
-      return `{${code}throw R.Ret(${cv},${argv.expr});}`;
+      if (this.inFunction) return `{${code}return runtime.returnFromFunction(${cv},${argv.expr});}`;
+      return `{${code}throw runtime.createReturnSignal(${cv},${argv.expr});}`;
     }
 
     if (node.assigns.length) {
@@ -524,12 +524,12 @@ class Compiler {
       for (const assign of node.assigns) {
         const pre = [];
         const value = this.assignExpr(assign, cv, pre);
-        assigns += `{${pre.join('')}R.tset(${cv},${frame},${value});}`;
+        assigns += `{${pre.join('')}runtime.setTemporaryVariable(${cv},${frame},${value});}`;
       }
-      code += `const ${frame}=R.tframe(${cv});try{${assigns}}catch(e){R.tpop(${cv},${frame});throw e;}`;
-      code += `await R.run(${cv},${argv.expr},${frame},${r.expr});`;
+      code += `const ${frame}=runtime.pushTemporaryFrame(${cv});try{${assigns}}catch(e){runtime.popFrame(${cv},${frame});throw e;}`;
+      code += `await runtime.runCommand(${cv},${argv.expr},${frame},${r.expr});`;
     } else {
-      code += `await R.run(${cv},${argv.expr},null,${r.expr});`;
+      code += `await runtime.runCommand(${cv},${argv.expr},null,${r.expr});`;
     }
     return `{${code}}${ck}`;
   }
@@ -570,7 +570,7 @@ class Compiler {
   forCommand(node, cv, chk) {
     let items;
     let pre = '';
-    if (node.words === null) items = `R.positional(${cv})`;
+    if (node.words === null) items = `runtime.positionalArguments(${cv})`;
     else {
       const argv = this.argv(node.words, cv);
       pre = argv.pre;
@@ -579,14 +579,14 @@ class Compiler {
     return this.loop((label, status) => {
       const v = this.id('v');
       const body = this.list(node.body, cv, chk);
-      return `{${pre}let ${status}=0;${label}:for(const ${v} of ${items}){R.setv(${cv},${S(node.name)},${v});${body}${status}=${cv}.status;}${cv}.status=${status};}`;
+      return `{${pre}let ${status}=0;${label}:for(const ${v} of ${items}){runtime.setLoopVariable(${cv},${literal(node.name)},${v});${body}${status}=${cv}.status;}${cv}.status=${status};}`;
     });
   }
 
   selectCommand(node, cv, chk) {
     let items;
     let pre = '';
-    if (node.words === null) items = `R.positional(${cv})`;
+    if (node.words === null) items = `runtime.positionalArguments(${cv})`;
     else {
       const argv = this.argv(node.words, cv);
       pre = argv.pre;
@@ -596,7 +596,7 @@ class Compiler {
       const v = this.id('v');
       const state = this.id('q');
       const body = this.list(node.body, cv, chk);
-      return `{${pre}const ${state}={m:true,items:${items}};let ${status}=0;${label}:for(;;){const ${v}=await R.select(${cv},${state});if(${v}===null)break;R.setv(${cv},${S(node.name)},${v});${body}${status}=${cv}.status;}${cv}.status=${status};}`;
+      return `{${pre}const ${state}={m:true,items:${items}};let ${status}=0;${label}:for(;;){const ${v}=await runtime.select(${cv},${state});if(${v}===null)break;runtime.setLoopVariable(${cv},${literal(node.name)},${v});${body}${status}=${cv}.status;}${cv}.status=${status};}`;
     });
   }
 
@@ -629,7 +629,7 @@ class Compiler {
       for (const pattern of item.patterns) {
         const p = [];
         const expr = this.patternExpr(pattern, cv, p);
-        condCode += `if(!${m}){${p.join('')}if(R.match(${cv},${v},${expr}))${m}=true;}`;
+        condCode += `if(!${m}){${p.join('')}if(runtime.matchCasePattern(${cv},${v},${expr}))${m}=true;}`;
       }
       const body = this.list(item.body, cv, chk);
       let tail = '';
@@ -653,7 +653,7 @@ class Compiler {
       case 'unary': {
         const pre = [];
         const operand = this.stringExpr(expr.w, cv, pre, { tilde: true });
-        return `{${pre.join('')}${v}=R.t1(${cv},${S(expr.op)},${operand});}`;
+        return `{${pre.join('')}${v}=runtime.testUnary(${cv},${literal(expr.op)},${operand});}`;
       }
       case 'binary': {
         const pre = [];
@@ -661,14 +661,14 @@ class Compiler {
         let code;
         if (expr.op === '==' || expr.op === '=' || expr.op === '!=') {
           const right = this.patternExpr(expr.r, cv, pre);
-          code = `${v}=${expr.op === '!=' ? '!' : ''}R.cmatch(${cv},${left},${right});`;
+          code = `${v}=${expr.op === '!=' ? '!' : ''}runtime.matchConditionPattern(${cv},${left},${right});`;
         } else if (expr.op === '=~') {
           const t = this.id('t');
           pre.push(`const ${t}=[];${this.pushParts(t, expr.r, cv, {})}`);
-          code = `${v}=R.rematch(${cv},${left},R.Re(${cv},${t}));`;
+          code = `${v}=runtime.matchRegex(${cv},${left},runtime.expandRegex(${cv},${t}));`;
         } else {
           const right = this.stringExpr(expr.r, cv, pre, { tilde: true });
-          code = `${v}=R.t2(${cv},${S(expr.op)},${left},${right},true);`;
+          code = `${v}=runtime.testBinary(${cv},${literal(expr.op)},${left},${right},true);`;
         }
         return `{${pre.join('')}${code}}`;
       }
@@ -685,7 +685,7 @@ export function compileProgram(ast) {
   const flush = () => {
     if (!group.length) return;
     const text = group.map(item => item.text || '').join('; ');
-    body += `if(c0.opts.n)return;if(c0.opts.v)await R.verbose(c0,${S(text)});if(c0.root.aliases!==null)R.line(c0);try{${compiler.list({ t: 'list', items: group }, 'c0', true)}}catch(e){R.fatal(c0,e);}`;
+    body += `if(c0.opts.n)return;if(c0.opts.v)await runtime.printSourceLine(c0,${literal(text)});if(c0.root.aliases!==null)runtime.snapshotAliases(c0);try{${compiler.list({ t: 'list', items: group }, 'c0', true)}}catch(e){runtime.handleShellError(c0,e);}`;
     group = [];
   };
   for (const item of ast.items) {
@@ -694,7 +694,7 @@ export function compileProgram(ast) {
     group.push(item);
   }
   flush();
-  return `const A=R.A;${body}`;
+  return `const arithmetic=runtime.arithmetic;${body}`;
 }
 
 const compileCache = new WeakMap();
@@ -707,7 +707,7 @@ function lower(ast, label) {
     const plan = JSON.stringify(ast);
     console.error(`[shell:compile] ${label} JavaScript (${source.length} bytes)\n${source}\n[shell:compile] AST (${plan.length} bytes)\n${plan}`);
   }
-  return new AsyncFunction('R', 'c0', 'V', source);
+  return new AsyncFunction('runtime', 'c0', 'values', source);
 }
 
 export function compileSource(text, name, extglob = false) {

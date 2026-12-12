@@ -297,8 +297,8 @@ export function parseArith(text) {
 }
 
 const BINARY_JS = {
-  '+': 'A.add', '-': 'A.sub', '*': 'A.mul', '/': 'A.div', '%': 'A.mod', '**': 'A.pow',
-  '<<': 'A.shl', '>>': 'A.shr', '&': 'A.and', '|': 'A.or', '^': 'A.xor'
+  '+': 'arithmetic.add', '-': 'arithmetic.sub', '*': 'arithmetic.mul', '/': 'arithmetic.div', '%': 'arithmetic.mod', '**': 'arithmetic.pow',
+  '<<': 'arithmetic.shl', '>>': 'arithmetic.shr', '&': 'arithmetic.and', '|': 'arithmetic.or', '^': 'arithmetic.xor'
 };
 const COMPARE_JS = { '<': '<', '>': '>', '<=': '<=', '>=': '>=', '==': '===', '!=': '!==' };
 const COMPOUND = { '+=': '+', '-=': '-', '*=': '*', '/=': '/', '%=': '%', '<<=': '<<', '>>=': '>>', '&=': '&', '^=': '^', '|=': '|' };
@@ -309,16 +309,16 @@ export function arithToJS(node, cv) {
       case 'n': return typeof n.v === 'bigint' ? `${n.v}n` : String(n.v);
       case 'v': {
         const name = JSON.stringify(n.name);
-        if (n.key === null) return `A.v(${cv},${name})`;
-        return `(A.isA(${cv},${name})?A.vs(${cv},${name},${JSON.stringify(n.key)}):A.ve(${cv},${name},${n.index ? gen(n.index) : `A.bad(${JSON.stringify(n.key)})`}))`;
+        if (n.key === null) return `arithmetic.readVariable(${cv},${name})`;
+        return `(arithmetic.isAssociative(${cv},${name})?arithmetic.readKey(${cv},${name},${JSON.stringify(n.key)}):arithmetic.readElement(${cv},${name},${n.index ? gen(n.index) : `arithmetic.invalidOperand(${JSON.stringify(n.key)})`}))`;
       }
       case ',': return `(${gen(n.l)},${gen(n.r)})`;
       case '?': return `(${gen(n.c)}!==0?${gen(n.y)}:${gen(n.n)})`;
       case 'u':
-        if (n.op === '-') return `A.neg(${gen(n.e)})`;
+        if (n.op === '-') return `arithmetic.neg(${gen(n.e)})`;
         if (n.op === '+') return gen(n.e);
         if (n.op === '!') return `(${gen(n.e)}===0?1:0)`;
-        return `A.not(${gen(n.e)})`;
+        return `arithmetic.not(${gen(n.e)})`;
       case 'b':
         if (n.op === '&&') return `(${gen(n.l)}!==0&&${gen(n.r)}!==0?1:0)`;
         if (n.op === '||') return `(${gen(n.l)}!==0||${gen(n.r)}!==0?1:0)`;
@@ -328,15 +328,15 @@ export function arithToJS(node, cv) {
         const t = n.target;
         const name = JSON.stringify(t.name);
         const value = n.op === '=' ? gen(n.e) : `${BINARY_JS[COMPOUND[n.op]]}(${gen(t)},${gen(n.e)})`;
-        if (t.key !== null) return `(A.isA(${cv},${name})?A.ss(${cv},${name},${JSON.stringify(t.key)},${value}):A.se(${cv},${name},${t.index ? gen(t.index) : `A.bad(${JSON.stringify(t.key)})`},${value}))`;
-        return `A.s(${cv},${name},${value})`;
+        if (t.key !== null) return `(arithmetic.isAssociative(${cv},${name})?arithmetic.writeKey(${cv},${name},${JSON.stringify(t.key)},${value}):arithmetic.writeElement(${cv},${name},${t.index ? gen(t.index) : `arithmetic.invalidOperand(${JSON.stringify(t.key)})`},${value}))`;
+        return `arithmetic.writeVariable(${cv},${name},${value})`;
       }
       case 'pre':
       case 'post': {
         const t = n.target;
         const delta = n.op === '++' ? 1 : -1;
-        if (t.key !== null) return `(A.isA(${cv},${JSON.stringify(t.name)})?A.incs(${cv},${JSON.stringify(t.name)},${JSON.stringify(t.key)},${delta},${n.t === 'post'}):A.ince(${cv},${JSON.stringify(t.name)},${t.index ? gen(t.index) : `A.bad(${JSON.stringify(t.key)})`},${delta},${n.t === 'post'}))`;
-        return `A.inc(${cv},${JSON.stringify(t.name)},${delta},${n.t === 'post'})`;
+        if (t.key !== null) return `(arithmetic.isAssociative(${cv},${JSON.stringify(t.name)})?arithmetic.incrementKey(${cv},${JSON.stringify(t.name)},${JSON.stringify(t.key)},${delta},${n.t === 'post'}):arithmetic.incrementElement(${cv},${JSON.stringify(t.name)},${t.index ? gen(t.index) : `arithmetic.invalidOperand(${JSON.stringify(t.key)})`},${delta},${n.t === 'post'}))`;
+        return `arithmetic.incrementVariable(${cv},${JSON.stringify(t.name)},${delta},${n.t === 'post'})`;
       }
     }
     throw new Error('unknown arithmetic node');
@@ -344,61 +344,61 @@ export function arithToJS(node, cv) {
   return gen(node);
 }
 
-export function evalArith(A, c, n) {
+export function evalArith(arithmetic, ctx, n) {
   switch (n.t) {
     case 'n': return n.v;
     case 'v':
-      if (n.key === null) return A.v(c, n.name);
-      if (A.isA(c, n.name)) return A.vs(c, n.name, n.key);
-      return A.ve(c, n.name, n.index ? evalArith(A, c, n.index) : A.bad(n.key));
-    case ',': evalArith(A, c, n.l); return evalArith(A, c, n.r);
-    case '?': return evalArith(A, c, n.c) !== 0 ? evalArith(A, c, n.y) : evalArith(A, c, n.n);
+      if (n.key === null) return arithmetic.readVariable(ctx, n.name);
+      if (arithmetic.isAssociative(ctx, n.name)) return arithmetic.readKey(ctx, n.name, n.key);
+      return arithmetic.readElement(ctx, n.name, n.index ? evalArith(arithmetic, ctx, n.index) : arithmetic.invalidOperand(n.key));
+    case ',': evalArith(arithmetic, ctx, n.l); return evalArith(arithmetic, ctx, n.r);
+    case '?': return evalArith(arithmetic, ctx, n.c) !== 0 ? evalArith(arithmetic, ctx, n.y) : evalArith(arithmetic, ctx, n.n);
     case 'u': {
-      const v = evalArith(A, c, n.e);
-      if (n.op === '-') return A.neg(v);
+      const v = evalArith(arithmetic, ctx, n.e);
+      if (n.op === '-') return arithmetic.neg(v);
       if (n.op === '+') return v;
       if (n.op === '!') return v === 0 ? 1 : 0;
-      return A.not(v);
+      return arithmetic.not(v);
     }
     case 'b': {
-      if (n.op === '&&') return evalArith(A, c, n.l) !== 0 && evalArith(A, c, n.r) !== 0 ? 1 : 0;
-      if (n.op === '||') return evalArith(A, c, n.l) !== 0 || evalArith(A, c, n.r) !== 0 ? 1 : 0;
-      const l = evalArith(A, c, n.l);
-      const r = evalArith(A, c, n.r);
-      return binaryValue(A, n.op, l, r);
+      if (n.op === '&&') return evalArith(arithmetic, ctx, n.l) !== 0 && evalArith(arithmetic, ctx, n.r) !== 0 ? 1 : 0;
+      if (n.op === '||') return evalArith(arithmetic, ctx, n.l) !== 0 || evalArith(arithmetic, ctx, n.r) !== 0 ? 1 : 0;
+      const l = evalArith(arithmetic, ctx, n.l);
+      const r = evalArith(arithmetic, ctx, n.r);
+      return binaryValue(arithmetic, n.op, l, r);
     }
     case '=': {
       const t = n.target;
-      const value = n.op === '=' ? evalArith(A, c, n.e) : binaryValue(A, COMPOUND[n.op], evalArith(A, c, t), evalArith(A, c, n.e));
-      if (t.key === null) return A.s(c, t.name, value);
-      if (A.isA(c, t.name)) return A.ss(c, t.name, t.key, value);
-      return A.se(c, t.name, t.index ? evalArith(A, c, t.index) : A.bad(t.key), value);
+      const value = n.op === '=' ? evalArith(arithmetic, ctx, n.e) : binaryValue(arithmetic, COMPOUND[n.op], evalArith(arithmetic, ctx, t), evalArith(arithmetic, ctx, n.e));
+      if (t.key === null) return arithmetic.writeVariable(ctx, t.name, value);
+      if (arithmetic.isAssociative(ctx, t.name)) return arithmetic.writeKey(ctx, t.name, t.key, value);
+      return arithmetic.writeElement(ctx, t.name, t.index ? evalArith(arithmetic, ctx, t.index) : arithmetic.invalidOperand(t.key), value);
     }
     case 'pre':
     case 'post': {
       const t = n.target;
       const delta = n.op === '++' ? 1 : -1;
-      if (t.key === null) return A.inc(c, t.name, delta, n.t === 'post');
-      if (A.isA(c, t.name)) return A.incs(c, t.name, t.key, delta, n.t === 'post');
-      return A.ince(c, t.name, t.index ? evalArith(A, c, t.index) : A.bad(t.key), delta, n.t === 'post');
+      if (t.key === null) return arithmetic.incrementVariable(ctx, t.name, delta, n.t === 'post');
+      if (arithmetic.isAssociative(ctx, t.name)) return arithmetic.incrementKey(ctx, t.name, t.key, delta, n.t === 'post');
+      return arithmetic.incrementElement(ctx, t.name, t.index ? evalArith(arithmetic, ctx, t.index) : arithmetic.invalidOperand(t.key), delta, n.t === 'post');
     }
   }
   throw new Error('unknown arithmetic node');
 }
 
-function binaryValue(A, op, l, r) {
+function binaryValue(arithmetic, op, l, r) {
   switch (op) {
-    case '+': return A.add(l, r);
-    case '-': return A.sub(l, r);
-    case '*': return A.mul(l, r);
-    case '/': return A.div(l, r);
-    case '%': return A.mod(l, r);
-    case '**': return A.pow(l, r);
-    case '<<': return A.shl(l, r);
-    case '>>': return A.shr(l, r);
-    case '&': return A.and(l, r);
-    case '|': return A.or(l, r);
-    case '^': return A.xor(l, r);
+    case '+': return arithmetic.add(l, r);
+    case '-': return arithmetic.sub(l, r);
+    case '*': return arithmetic.mul(l, r);
+    case '/': return arithmetic.div(l, r);
+    case '%': return arithmetic.mod(l, r);
+    case '**': return arithmetic.pow(l, r);
+    case '<<': return arithmetic.shl(l, r);
+    case '>>': return arithmetic.shr(l, r);
+    case '&': return arithmetic.and(l, r);
+    case '|': return arithmetic.or(l, r);
+    case '^': return arithmetic.xor(l, r);
     case '<': return l < r ? 1 : 0;
     case '>': return l > r ? 1 : 0;
     case '<=': return l <= r ? 1 : 0;

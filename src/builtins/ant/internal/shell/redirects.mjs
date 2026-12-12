@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import ops from 'ant:internal/shell_ops';
 import { EMPTY, Sink, encodeOut, toBytes } from 'ant:internal/shell/bytes';
+import { windows } from 'ant:internal/shell/context';
 import { ShellError } from 'ant:internal/shell/errors';
-import { fields, str } from 'ant:internal/shell/expansion';
+import { expandFields, expandString } from 'ant:internal/shell/expansion';
 import { errorMessage, flushEntry } from 'ant:internal/shell/io';
 import { get, setVar } from 'ant:internal/shell/variables';
 
@@ -18,8 +19,8 @@ const FD_CAPTURE = 9;
 const FD_ADOPT = 10;
 
 export function resolvePath(ctx, path) {
+  if (windows) return windows.resolve(ctx.cwd, path);
   if (path.startsWith('/')) return path;
-  if (process.platform === 'win32' && /^[A-Za-z]:[\\/]/.test(path)) return path;
   return ctx.cwd.endsWith('/') ? ctx.cwd + path : ctx.cwd + '/' + path;
 }
 
@@ -60,11 +61,11 @@ function binaryTarget(value) {
     (typeof Blob !== 'undefined' && value instanceof Blob) || (typeof Response !== 'undefined' && value instanceof Response);
 }
 
-export function RT(ctx, segs) {
-  if (segs.length === 2 && segs[0] === 4 && binaryTarget(segs[1])) return segs[1];
-  const out = fields(ctx, segs, []);
+export function resolveRedirectTarget(ctx, segments) {
+  if (segments.length === 2 && segments[0] === 4 && binaryTarget(segments[1])) return segments[1];
+  const out = expandFields(ctx, segments, []);
   if (out.length !== 1) {
-    errorMessage(ctx, `${str(ctx, segs) || '""'}: ambiguous redirect`);
+    errorMessage(ctx, `${expandString(ctx, segments) || '""'}: ambiguous redirect`);
     return null;
   }
   return out[0];
@@ -97,7 +98,7 @@ function redirFd(ctx, fdArg, name, fallback) {
   return fdArg < 0 ? fallback : fdArg;
 }
 
-export async function redir(ctx, redirs) {
+export async function applyRedirects(ctx, redirs) {
   const post = takePost(ctx);
   const saved = ctx.fds.slice();
   const owned = [];
@@ -117,7 +118,7 @@ export async function redir(ctx, redirs) {
       case '<': {
         const fd = redirFd(ctx, fdArg, name, 0);
         if (typeof target === 'object') {
-          ctx.fds[fd] = { k: 'bytes', data: await binaryBytes(target), pos: 0 };
+          ctx.fds[fd] = { kind: 'bytes', data: await binaryBytes(target), pos: 0 };
           break;
         }
         const dev = devFd(target);
@@ -127,7 +128,7 @@ export async function redir(ctx, redirs) {
           break;
         }
         try {
-          ctx.fds[fd] = { k: 'bytes', data: await readBytes(resolvePath(ctx, target)), pos: 0 };
+          ctx.fds[fd] = { kind: 'bytes', data: await readBytes(resolvePath(ctx, target)), pos: 0 };
         } catch (error) {
           return fail(`${target}: ${errnoText(error)}`);
         }
@@ -144,7 +145,7 @@ export async function redir(ctx, redirs) {
         if (typeof target === 'object') {
           if (!(target instanceof Uint8Array || target instanceof ArrayBuffer || ArrayBuffer.isView(target))) return fail('redirection target must be a buffer');
           const sink = new Sink();
-          const entry = { k: 'cap', sink };
+          const entry = { kind: 'capture', sink };
           ctx.fds[fd] = entry;
           if (both) ctx.fds[2] = entry;
           fills.push({ sink, target });
@@ -163,7 +164,7 @@ export async function redir(ctx, redirs) {
         const opened = await ops.open(path, kind, umaskArg(ctx));
         if (typeof opened === 'string') return fail(`${target}: ${capitalize(opened)}`);
         owned.push(opened);
-        const entry = { k: 'host', fd: opened };
+        const entry = { kind: 'host', fd: opened };
         ctx.fds[fd] = entry;
         if (both) ctx.fds[2] = entry;
         break;
@@ -192,7 +193,7 @@ export async function redir(ctx, redirs) {
           const opened = await ops.open(path, FD_OPEN_WRITE, umaskArg(ctx));
           if (typeof opened === 'string') return fail(`${target}: ${capitalize(opened)}`);
           owned.push(opened);
-          const entry = { k: 'host', fd: opened };
+          const entry = { kind: 'host', fd: opened };
           ctx.fds[1] = entry;
           ctx.fds[2] = entry;
           break;
@@ -202,7 +203,7 @@ export async function redir(ctx, redirs) {
       case '<<':
       case '<<<': {
         const fd = redirFd(ctx, fdArg, name, 0);
-        ctx.fds[fd] = { k: 'bytes', data: toBytes(target), pos: 0 };
+        ctx.fds[fd] = { kind: 'bytes', data: toBytes(target), pos: 0 };
         break;
       }
     }
@@ -223,18 +224,18 @@ export async function makePermanent(ctx, token) {
   const owned = (ctx.root.owned ??= new Set());
   for (const fd of token.owned) owned.add(fd);
   for (let i = 0; i < ctx.fds.length; i++) {
-    const e = ctx.fds[i];
-    if (e && e.k === 'host' && token.owned.includes(e.fd)) e.rootOwned = true;
+    const entry = ctx.fds[i];
+    if (entry && entry.kind === 'host' && token.owned.includes(entry.fd)) entry.rootOwned = true;
   }
-  for (const e of token.closed) {
-    if (!e.rootOwned || ctx.fds.includes(e)) continue;
-    if (e.pipe && e.buf) {
+  for (const entry of token.closed) {
+    if (!entry.rootOwned || ctx.fds.includes(entry)) continue;
+    if (entry.pipe && entry.buf) {
       try {
-        await flushEntry(e);
+        await flushEntry(entry);
       } catch {}
     }
-    ops.close(e.fd);
-    owned.delete(e.fd);
+    ops.close(entry.fd);
+    owned.delete(entry.fd);
   }
 }
 
@@ -245,7 +246,7 @@ async function binaryBytes(value) {
   return new Uint8Array(await value.arrayBuffer());
 }
 
-export async function unredir(ctx, token) {
+export async function restoreRedirects(ctx, token) {
   for (const fd of token.owned) ops.close(fd);
   ctx.fds = token.saved;
   if (token.fills) {
@@ -351,44 +352,44 @@ export class Captures {
   }
 }
 
-export function stageFds(plan, stage, s, ctx, caps) {
+export function stageFds(plan, stage, stageCtx, ctx, caps) {
   for (let fd = 3; fd < 10; fd++) {
-    const e = s.fds[fd];
-    if (e === ctx.fds[fd]) continue;
-    if (!e) ops.fd(plan, stage, FD_CLOSE, fd, -1);
-    else entryFd(plan, stage, fd, e, caps);
+    const entry = stageCtx.fds[fd];
+    if (entry === ctx.fds[fd]) continue;
+    if (!entry) ops.fd(plan, stage, FD_CLOSE, fd, -1);
+    else entryFd(plan, stage, fd, entry, caps);
   }
 }
 
 export function baseFds(plan, fds, caps) {
   for (let fd = 0; fd < 10; fd++) {
-    const e = fds[fd];
-    if (e) entryFd(plan, -1, fd, e, caps);
+    const entry = fds[fd];
+    if (entry) entryFd(plan, -1, fd, entry, caps);
   }
 }
 
-function entryFd(plan, stage, fd, e, caps) {
-  switch (e.k) {
-    case 'cap':
-      ops.fd(plan, stage, FD_CAPTURE, fd, caps.index(e.sink));
+function entryFd(plan, stage, fd, entry, caps) {
+  switch (entry.kind) {
+    case 'capture':
+      ops.fd(plan, stage, FD_CAPTURE, fd, caps.index(entry.sink));
       break;
     case 'host':
-      ops.fd(plan, stage, FD_HOST, fd, e.fd);
+      ops.fd(plan, stage, FD_HOST, fd, entry.fd);
       break;
     case 'stream':
-      if (e.pos < e.data.length) {
-        ops.fd(plan, stage, FD_BYTES, fd, e.eof ? -1 : e.fd, e.data.subarray(e.pos));
-        e.data = EMPTY;
-        e.pos = 0;
-      } else if (e.eof) ops.fd(plan, stage, FD_BYTES, fd, -1, EMPTY);
-      else ops.fd(plan, stage, FD_HOST, fd, e.fd);
+      if (entry.pos < entry.data.length) {
+        ops.fd(plan, stage, FD_BYTES, fd, entry.eof ? -1 : entry.fd, entry.data.subarray(entry.pos));
+        entry.data = EMPTY;
+        entry.pos = 0;
+      } else if (entry.eof) ops.fd(plan, stage, FD_BYTES, fd, -1, EMPTY);
+      else ops.fd(plan, stage, FD_HOST, fd, entry.fd);
       break;
     case 'adopt':
-      ops.fd(plan, stage, FD_ADOPT, fd, e.fd);
+      ops.fd(plan, stage, FD_ADOPT, fd, entry.fd);
       break;
     case 'bytes': {
-      const data = e.pos ? e.data.subarray(e.pos) : e.data;
-      e.pos = e.data.length;
+      const data = entry.pos ? entry.data.subarray(entry.pos) : entry.data;
+      entry.pos = entry.data.length;
       ops.fd(plan, stage, FD_BYTES, fd, -1, data);
       break;
     }

@@ -51,6 +51,7 @@ typedef struct {
       char **argv;
       size_t argc;
       char **env;
+      bool windows_verbatim;
     } external;
     struct {
       char *stdout_data;
@@ -88,7 +89,7 @@ void ant_process_plan_dispose(ant_process_plan_t *plan);
 void ant_process_plan_release(ant_t *js, ant_process_plan_t *plan);
 
 bool ant_process_plan_add_capture(ant_process_plan_t *plan, size_t *index);
-bool ant_process_plan_take_external(ant_process_plan_t *plan, char *file, char **argv, size_t argc, char **env);
+bool ant_process_plan_take_external(ant_process_plan_t *plan, char *file, char **argv, size_t argc, char **env, bool windows_verbatim);
 
 bool ant_process_plan_add_native_stage(
   ant_process_plan_t *plan,
@@ -105,4 +106,5 @@ bool ant_process_plan_add_fd(
 
 ant_value_t ant_process_plan_rejected_result(ant_t *js, ant_value_t error);
 ant_value_t ant_process_plan_submit(ant_t *js, ant_process_plan_t *plan);
+void ant_process_plan_signal(ant_value_t promise, int signal);
 ant_value_t ant_process_plan_spawned(ant_t *js, ant_process_plan_t *plan);

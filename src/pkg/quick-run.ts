@@ -3,7 +3,7 @@ import { treeStanding } from 'upm/src/link.ts';
 import { LOCKFILE } from 'upm/src/lock.ts';
 import { parseManifest } from 'upm/src/package-json.ts';
 import { currentPlatform } from 'upm/src/resolve.ts';
-import { readScripts, runScript, shellLine } from 'upm/src/run.ts';
+import { readScripts, runScript, shellLine } from './run.ts';
 import { readState, sameStamp, settingsOf, stampOf } from 'upm/src/state.ts';
 import type { InstallState, Stamp, TarballStamp } from 'upm/src/state.ts';
 import { findRoot, workspacesOf } from 'upm/src/workspaces.ts';

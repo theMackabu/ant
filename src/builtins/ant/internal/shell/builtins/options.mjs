@@ -80,7 +80,7 @@ defineSpecial('set', (ctx, argv, io) => {
       return 2;
     }
   }
-  if (setPositional) ctx.pos = argv.slice(i).map(argString);
+  if (setPositional) ctx.positionalArgs = argv.slice(i).map(argString);
   return 0;
 });
 
@@ -94,11 +94,11 @@ define('shift', (ctx, argv, io) => {
     }
     n = Number(s);
   }
-  if (n > ctx.pos.length) {
+  if (n > ctx.positionalArgs.length) {
     if (ctx.opts.shift_verbose) io.error('shift', `${n}: shift count out of range`);
     return 1;
   }
-  ctx.pos = ctx.pos.slice(n);
+  ctx.positionalArgs = ctx.positionalArgs.slice(n);
   return 0;
 });
 
@@ -111,7 +111,7 @@ define('getopts', (ctx, argv, io) => {
   const name = argString(argv[2]);
   const silent = spec.startsWith(':') || get(ctx, 'OPTERR') === '0';
   const optstring = silent ? spec.slice(1) : spec;
-  const args = argv.length > 3 ? argv.slice(3).map(argString) : ctx.pos;
+  const args = argv.length > 3 ? argv.slice(3).map(argString) : ctx.positionalArgs;
   let optind = Number(get(ctx, 'OPTIND')) || 1;
   const state = ctx.root.getopts && ctx.root.getopts.optind === optind ? ctx.root.getopts : { optind, offset: 0 };
   const finish = () => {

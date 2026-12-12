@@ -300,7 +300,8 @@ static ant_value_t sh_ops_external(ant_params_t) {
   }
 
   if (nargs > 3 && vtype(args[3]) == kTypeArray && !(env = sh_copy_string_array(js, args[3], &envc, &error))) goto failed;
-  if (ant_process_plan_take_external(&plan->plan, file, argv, argc, env)) return Ant_Value_Undefined;
+  bool windows_verbatim = nargs > 4 && args[4] == Ant_Value_True;
+  if (ant_process_plan_take_external(&plan->plan, file, argv, argc, env, windows_verbatim)) return Ant_Value_Undefined;
   error = Ant_Error_CreateOutOfMemory(js);
 
 failed:
@@ -366,6 +367,14 @@ static ant_value_t sh_ops_submit(ant_params_t) {
   sh_plan_t *plan = sh_plan_arg(args, nargs);
   if (!plan) return ant_process_plan_rejected_result(js, js_mkerr(js, "Invalid compiled process plan"));
   return ant_process_plan_submit(js, &plan->plan);
+}
+
+static ant_value_t sh_ops_signal(ant_params_t) {
+  int signal;
+  if (nargs < 2 || vtype(args[0]) != kTypePromise || !sh_int_arg(args[1], 1, 127, &signal))
+    return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid shell signal");
+  ant_process_plan_signal(args[0], signal);
+  return Ant_Value_Undefined;
 }
 
 static sh_fs_request_t *sh_fs_request_new(ant_t *js, int fd) {
@@ -957,6 +966,7 @@ ant_value_t shell_ops_library(ant_t *js) {
   js_set(js, lib, "native", Ant_Function_Create(sh_ops_native));
   js_set(js, lib, "fd", Ant_Function_Create(sh_ops_fd));
   js_set(js, lib, "submit", Ant_Function_Create(sh_ops_submit));
+  js_set(js, lib, "signal", Ant_Function_Create(sh_ops_signal));
   js_set(js, lib, "spawned", Ant_Function_Create(sh_ops_spawned));
   js_set(js, lib, "open", Ant_Function_Create(sh_ops_open));
   js_set(js, lib, "write", Ant_Function_Create(sh_ops_write));

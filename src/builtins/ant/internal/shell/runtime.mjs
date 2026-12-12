@@ -1,23 +1,27 @@
 import fs from 'node:fs';
 import os from 'node:os';
+import { isatty } from 'node:tty';
 import ops from 'ant:internal/shell_ops';
 import { EMPTY, Sink, decodeBytes, encodeOut } from 'ant:internal/shell/bytes';
 import { lookupBuiltin } from 'ant:internal/shell/builtins';
 import { compileSource } from 'ant:internal/shell/compiler';
-import { Ctx, DEFAULT_OPTS, SCALAR, ShellVariable } from 'ant:internal/shell/context';
+import { Ctx, DEFAULT_OPTS, SCALAR, ShellVariable, windows } from 'ant:internal/shell/context';
 import { ShellError, ShellExit, ShellReturn, toShellError } from 'ant:internal/shell/errors';
 import {
-  cased, fields, ind, keys, len, names, pat, perr, pushInterp, re, repl, setp, shellQuote, str,
-  substr, tilde, trim, xform
+  appendInterpolation, arrayKeys, assignParameter, changeCase, expandFields, expandPattern, expandRegex,
+  expandString, expandTilde, parameterLength, parameterNames, replacePattern, resolveIndirectName,
+  shellQuote, sliceParameter, throwParameterError, transformParameter, trimPattern
 } from 'ant:internal/shell/expansion';
 import { IO, errorMessage, fillStream, flushEntry, flushPipes, write } from 'ant:internal/shell/io';
 import { ereToRegExp, matchPattern } from 'ant:internal/shell/pattern';
 import {
-  Captures, FD_DUP, RT, allocFd, baseFds, errnoText, limitsArg, makePermanent, needsShellRedirs,
-  readBytes, redir, resolvePath, runPost, stageFds, stageRedirs, takePost, umaskArg, unredir
+  allocFd, applyRedirects, baseFds, Captures, errnoText, FD_DUP, limitsArg, makePermanent,
+  needsShellRedirs, readBytes, resolvePath, resolveRedirectTarget, restoreRedirects, runPost, stageFds,
+  stageRedirs, takePost, umaskArg
 } from 'ant:internal/shell/redirects';
 import {
-  A, AT, AssignWord, ST, arith, arithFail, arithString, assignSpec, get, isset, setArray, setVar
+  arithmetic, assignSpec, AssignWord, AT_INDEX, evaluateArithmetic, get, isset, setArray, setVar,
+  STAR_INDEX, throwArithmeticError
 } from 'ant:internal/shell/variables';
 
 const whichCache = new Map();
@@ -35,23 +39,23 @@ function executable(path) {
 }
 
 export function which(ctx, name) {
+  if (windows) {
+    const path = isset(ctx, 'PATH') ? get(ctx, 'PATH') : '';
+    const extensions = isset(ctx, 'PATHEXT') ? get(ctx, 'PATHEXT') : '';
+    return windows.findCommand(ctx.cwd, name, path, extensions, executable);
+  }
   if (name.includes('/')) return resolvePath(ctx, name);
   const pathVar = get(ctx, 'PATH');
   const key = pathVar + '\0' + name;
   const cached = whichCache.get(key);
   if (cached && executable(cached)) return cached;
-  for (let dir of pathVar.split(process.platform === 'win32' ? ';' : ':')) {
+  for (let dir of pathVar.split(':')) {
     if (dir === '') dir = '.';
     const candidate = resolvePath(ctx, dir.endsWith('/') ? dir + name : dir + '/' + name);
     if (executable(candidate)) {
       if (whichCache.size > 4096) whichCache.clear();
       whichCache.set(key, candidate);
       return candidate;
-    }
-    if (process.platform === 'win32') {
-      for (const ext of ['.exe', '.cmd', '.bat', '.com']) {
-        if (executable(candidate + ext)) return candidate + ext;
-      }
     }
   }
   return null;
@@ -61,7 +65,7 @@ export function clearWhich() {
   whichCache.clear();
 }
 
-export function envList(ctx, extra) {
+function envList(ctx, extra) {
   if (!ctx.vars.dirty && !extra) return null;
   const out = [];
   const seen = new Set();
@@ -84,10 +88,10 @@ export function envList(ctx, extra) {
 function argvStrings(argv) {
   const out = new Array(argv.length);
   for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    const s = typeof a === 'string' ? a : String(a);
-    if (s.includes('\0')) throw new TypeError('ant:shell: command arguments cannot contain NUL bytes');
-    out[i] = encodeOut(s);
+    const argument = argv[i];
+    const text = typeof argument === 'string' ? argument : String(argument);
+    if (text.includes('\0')) throw new TypeError('ant:shell: command arguments cannot contain NUL bytes');
+    out[i] = encodeOut(text);
   }
   return out;
 }
@@ -103,7 +107,13 @@ function externalStage(plan, ctx, argv, tempEnv) {
     ops.native(plan, '', commandNotFound(name), 127);
     return;
   }
-  if (name.includes('/')) {
+  if (windows && /\.(cmd|bat)$/i.test(path)) {
+    const shell = (isset(ctx, 'COMSPEC') && get(ctx, 'COMSPEC')) || process.env.ComSpec || process.env.COMSPEC || 'cmd.exe';
+    const args = windows.batchArguments(path, argv.slice(1));
+    ops.external(plan, shell, args, envList(ctx, tempEnv), true);
+    return;
+  }
+  if (!windows && name.includes('/')) {
     let st = null;
     try {
       st = fs.statSync(path);
@@ -131,7 +141,8 @@ async function finishPlan(ctx, plan, caps) {
   const flushed = flushPipes(ctx);
   if (flushed) await flushed;
   if (ctx.job !== null) ops.spawned(plan).then(pids => ctx.job.onPids(pids));
-  const result = await ops.submit(plan);
+  const pending = ops.submit(plan);
+  const result = await (ctx.root.waitForPlan ? ctx.root.waitForPlan(ctx, pending) : pending);
   caps.deliver(result);
   if (result.diagnostics) await write(ctx, 2, result.diagnostics);
   ctx.root.signal = result.signalCode;
@@ -158,13 +169,13 @@ function popFrame(ctx, frame) {
   if (at > 0) frames.splice(at, 1);
 }
 
-export function tframe(ctx) {
+function pushTemporaryFrame(ctx) {
   const frame = new Map();
   pushFrame(ctx, frame);
   return frame;
 }
 
-export function tset(ctx, frame, spec) {
+function setTemporaryVariable(ctx, frame, spec) {
   let variable = frame.get(spec.n);
   if (!variable) {
     const existing = ctx.vars.find(spec.n);
@@ -175,10 +186,6 @@ export function tset(ctx, frame, spec) {
     frame.set(spec.n, variable);
   }
   assignSpec(ctx, spec, variable);
-}
-
-export function tpop(ctx, frame) {
-  popFrame(ctx, frame);
 }
 
 function trace(ctx, argv, frame) {
@@ -250,7 +257,7 @@ function invokeBuiltin(ctx, builtin, argv) {
   return finishBuiltin(ctx, builtin, io, result);
 }
 
-export function run(ctx, argv, frame, redirs) {
+function runCommand(ctx, argv, frame, redirs) {
   if (ctx.opts.n) throw new ShellExit(ctx.status);
   if (ctx.job !== null && ctx.job.killed) throw new ShellExit(128 + ctx.job.killed);
   if (ctx.root.abort !== null) throw new ShellExit(ctx.root.abort.status);
@@ -262,13 +269,13 @@ export function run(ctx, argv, frame, redirs) {
       if (builtin) {
         if (name.includes('\0')) throw new TypeError('ant:shell: command arguments cannot contain NUL bytes');
         const last = argv[argv.length - 1];
-        const r = invokeBuiltin(ctx, builtin, argv);
-        if (typeof r === 'number') {
-          ctx.us = last;
-          return (ctx.status = r);
+        const result = invokeBuiltin(ctx, builtin, argv);
+        if (typeof result === 'number') {
+          ctx.lastArgument = last;
+          return (ctx.status = result);
         }
-        return r.then(status => {
-          ctx.us = last;
+        return result.then(status => {
+          ctx.lastArgument = last;
           return (ctx.status = status);
         });
       }
@@ -280,9 +287,9 @@ export function run(ctx, argv, frame, redirs) {
 async function runSlow(ctx, argv, frame, redirs) {
   if (frame && !(frame instanceof Map)) {
     const specs = frame;
-    frame = tframe(ctx);
+    frame = pushTemporaryFrame(ctx);
     try {
-      for (const spec of specs) tset(ctx, frame, spec);
+      for (const spec of specs) setTemporaryVariable(ctx, frame, spec);
     } catch (error) {
       popFrame(ctx, frame);
       throw error;
@@ -297,35 +304,35 @@ async function runSlow(ctx, argv, frame, redirs) {
         for (const [name, variable] of temp) assignSpec(ctx, { n: name, i: undefined, v: variable.value ?? '', a: null, p: false });
       }
       if (redirs) {
-        const token = await redir(ctx, redirs);
+        const token = await applyRedirects(ctx, redirs);
         if (!token) return (ctx.status = 1);
-        await unredir(ctx, token);
+        await restoreRedirects(ctx, token);
       }
       return (ctx.status = 0);
     }
     if (ctx.opts.x) {
-      const r = trace(ctx, argv, frame);
-      if (r !== true && r !== false) await r;
+      const traced = trace(ctx, argv, frame);
+      if (traced !== true && traced !== false) await traced;
     }
     const name = typeof argv[0] === 'string' ? argv[0] : String(argv[0]);
     if (name.includes('\0')) throw new TypeError('ant:shell: command arguments cannot contain NUL bytes');
     if (name === 'exec' && argv.length === 1) {
       if (redirs) {
-        const token = await redir(ctx, redirs);
+        const token = await applyRedirects(ctx, redirs);
         if (!token) return (ctx.status = 1);
         await makePermanent(ctx, token);
       }
       return (ctx.status = 0);
     }
     if (redirs && needsShellRedirs(redirs)) {
-      const token = await redir(ctx, redirs);
+      const token = await applyRedirects(ctx, redirs);
       if (!token) return (ctx.status = 1);
       const temp = frame;
       frame = null;
       try {
         return (ctx.status = await runSlow(ctx, argv, temp, null));
       } finally {
-        await unredir(ctx, token);
+        await restoreRedirects(ctx, token);
       }
     }
     if (ctx.opts.expand_aliases && aliasView(ctx) && aliasView(ctx).has(name) && !(ctx.aliasing && ctx.aliasing.has(name))) {
@@ -338,7 +345,7 @@ async function runSlow(ctx, argv, frame, redirs) {
     return (ctx.status = await runExternal(ctx, argvStrings(argv), frame, redirs));
   } finally {
     if (frame) popFrame(ctx, frame);
-    if (argv.length !== 0) ctx.us = argv[argv.length - 1];
+    if (argv.length !== 0) ctx.lastArgument = argv[argv.length - 1];
   }
 }
 
@@ -346,25 +353,25 @@ function aliasView(ctx) {
   return ctx.root.aliasView !== undefined ? ctx.root.aliasView : ctx.root.aliases;
 }
 
-export function line(ctx) {
+function snapshotAliases(ctx) {
   const root = ctx.root;
   root.aliasView = root.aliases ? new Map(root.aliases) : null;
 }
 
-export function verbose(ctx, text) {
+function printSourceLine(ctx, text) {
   return write(ctx, 2, text + '\n');
 }
 
 async function runAlias(ctx, name, argv, redirs) {
   const text = aliasView(ctx).get(name) + (argv.length > 1 ? ' ' + argv.slice(1).map(a => shellQuote(String(a))).join(' ') : '');
-  const token = redirs ? await redir(ctx, redirs) : null;
+  const token = redirs ? await applyRedirects(ctx, redirs) : null;
   if (redirs && !token) return 1;
   (ctx.aliasing ??= new Set()).add(name);
   try {
     return await evalString(ctx, text, 'alias');
   } finally {
     ctx.aliasing.delete(name);
-    if (token) await unredir(ctx, token);
+    if (token) await restoreRedirects(ctx, token);
   }
 }
 
@@ -401,34 +408,34 @@ export async function runCommandOnly(ctx, argv, frame, redirs, allowBuiltins = t
 
 async function runBuiltin(ctx, builtin, argv, redirs) {
   if (!redirs) return invokeBuiltin(ctx, builtin, argv);
-  const token = await redir(ctx, redirs);
+  const token = await applyRedirects(ctx, redirs);
   if (!token) return 1;
   try {
     return await invokeBuiltin(ctx, builtin, argv);
   } finally {
-    await unredir(ctx, token);
+    await restoreRedirects(ctx, token);
   }
 }
 
-export async function callFunction(ctx, fn, argv, frame, redirs) {
+async function callFunction(ctx, fn, argv, frame, redirs) {
   let token = null;
   if (redirs) {
-    token = await redir(ctx, redirs);
+    token = await applyRedirects(ctx, redirs);
     if (!token) return 1;
   }
   const root = ctx.root;
   if (++root.funcDepth > 2000) {
     root.funcDepth--;
-    if (token) await unredir(ctx, token);
+    if (token) await restoreRedirects(ctx, token);
     throw new ShellError(`${fn.name}: maximum function nesting level exceeded`, 1, true);
   }
   const local = new Map();
   pushFrame(ctx, local);
-  const savedPos = ctx.pos;
-  const savedNe = ctx.ne;
-  ctx.pos = argvStrings(argv).slice(1);
-  ctx.fstack.push(fn.name);
-  (ctx.flines ??= []).push(ctx.ln);
+  const savedArguments = ctx.positionalArgs;
+  const savedSuppressionDepth = ctx.errexitSuppressionDepth;
+  ctx.positionalArgs = argvStrings(argv).slice(1);
+  ctx.functionStack.push(fn.name);
+  (ctx.functionLines ??= []).push(ctx.lineNumber);
   let status;
   try {
     status = await fn.body(ctx);
@@ -447,34 +454,34 @@ export async function callFunction(ctx, fn, argv, frame, redirs) {
     }
     root.funcDepth--;
     popFrame(ctx, local);
-    ctx.ne = savedNe;
-    ctx.pos = savedPos;
-    ctx.fstack.pop();
-    ctx.flines.pop();
+    ctx.errexitSuppressionDepth = savedSuppressionDepth;
+    ctx.positionalArgs = savedArguments;
+    ctx.functionStack.pop();
+    ctx.functionLines.pop();
     if (local.savedOpts) ctx.opts = Object.assign(Object.create(DEFAULT_OPTS), local.savedOpts);
-    if (token) await unredir(ctx, token);
+    if (token) await restoreRedirects(ctx, token);
   }
   return (ctx.status = status);
 }
 
-export async function runSub(s, fn) {
+async function executeSubshell(subshell, fn) {
   let status;
   try {
-    await fn(s);
-    status = s.status;
+    await fn(subshell);
+    status = subshell.status;
   } catch (error) {
     if (error instanceof ShellExit || error instanceof ShellReturn) status = error.status;
     else {
       const shellError = toShellError(error);
       if (!shellError) throw error;
-      await errorMessage(s, shellError.message);
+      await errorMessage(subshell, shellError.message);
       status = shellError.status;
     }
   }
-  return runExitTrap(s, status);
+  return runExitTrap(subshell, status);
 }
 
-export async function runExitTrap(ctx, status) {
+async function runExitTrap(ctx, status) {
   const trap = ctx.traps && ctx.traps.EXIT;
   if (!trap) return status;
   delete ctx.traps.EXIT;
@@ -500,23 +507,23 @@ export async function evalString(ctx, text, name = 'eval') {
     }
     throw error;
   }
-  await fn(R, ctx, []);
+  await fn(runtimeBindings, ctx, []);
   return ctx.status;
 }
 
-export async function sub(ctx, fn) {
-  const s = ctx.subshell();
-  ctx.status = await runSub(s, fn);
+async function runSubshellGroup(ctx, fn) {
+  const subshell = ctx.subshell();
+  ctx.status = await executeSubshell(subshell, fn);
   return ctx.status;
 }
 
-export async function cs(ctx, fn) {
-  const s = ctx.subshell();
+async function commandSubstitution(ctx, fn) {
+  const subshell = ctx.subshell();
   const sink = new Sink();
-  s.fds[1] = { k: 'cap', sink };
-  if (!ctx.opts.inherit_errexit) s.opts.e = false;
-  ctx.ls = await runSub(s, fn);
-  if (!ctx.opts.posix) ctx.status = ctx.ls;
+  subshell.fds[1] = { kind: 'capture', sink };
+  if (!ctx.opts.inherit_errexit) subshell.opts.e = false;
+  ctx.substitutionStatus = await executeSubshell(subshell, fn);
+  if (!ctx.opts.posix) ctx.status = ctx.substitutionStatus;
   let text = sink.text();
   let end = text.length;
   while (end > 0 && text.charCodeAt(end - 1) === 10) end--;
@@ -525,14 +532,14 @@ export async function cs(ctx, fn) {
   return text;
 }
 
-export async function slurp(ctx, target) {
+async function fileSubstitution(ctx, target) {
   try {
     const text = decodeBytes(await readBytes(resolvePath(ctx, target)));
-    ctx.ls = 0;
+    ctx.substitutionStatus = 0;
     return text.replace(/\n+$/, '');
   } catch (error) {
     await errorMessage(ctx, `${target}: ${errnoText(error)}`);
-    ctx.ls = 1;
+    ctx.substitutionStatus = 1;
     return '';
   }
 }
@@ -542,17 +549,17 @@ function freeProcsubFd(ctx) {
   return -1;
 }
 
-export async function procsub(ctx, dir, fn) {
+async function processSubstitution(ctx, dir, fn) {
   const fd = freeProcsubFd(ctx);
   if (fd < 0) throw new ShellError('process substitution: no free file descriptor');
   const [readFd, writeFd] = ops.pipe();
-  const s = ctx.subshell();
+  const subshell = ctx.subshell();
   if (dir === '<') {
-    const out = { k: 'host', fd: writeFd, pipe: true, buf: null };
-    s.fds[1] = out;
-    runSub(s, async x => {
+    const out = { kind: 'host', fd: writeFd, pipe: true, buf: null };
+    subshell.fds[1] = out;
+    executeSubshell(subshell, async child => {
       try {
-        await fn(x);
+        await fn(child);
       } finally {
         try {
           await flushEntry(out);
@@ -560,22 +567,22 @@ export async function procsub(ctx, dir, fn) {
         ops.close(writeFd);
       }
     }).catch(() => {});
-    const entry = { k: 'stream', fd: readFd, data: EMPTY, pos: 0, eof: false };
+    const entry = { kind: 'stream', fd: readFd, data: EMPTY, pos: 0, eof: false };
     ctx.fds[fd] = entry;
     (ctx.post ??= []).push(async () => {
       ops.close(readFd);
       if (ctx.fds[fd] === entry) ctx.fds[fd] = undefined;
     });
   } else {
-    s.fds[0] = { k: 'stream', fd: readFd, data: EMPTY, pos: 0, eof: false };
-    const job = runSub(s, async x => {
+    subshell.fds[0] = { kind: 'stream', fd: readFd, data: EMPTY, pos: 0, eof: false };
+    const job = executeSubshell(subshell, async child => {
       try {
-        await fn(x);
+        await fn(child);
       } finally {
         ops.close(readFd);
       }
     });
-    const entry = { k: 'host', fd: writeFd, pipe: true, buf: null };
+    const entry = { kind: 'host', fd: writeFd, pipe: true, buf: null };
     ctx.fds[fd] = entry;
     (ctx.post ??= []).push(async () => {
       try {
@@ -591,7 +598,7 @@ export async function procsub(ctx, dir, fn) {
 
 const PSEUDO_PID_BASE = 1 << 30;
 
-function startJob(ctx, s, fn, text) {
+function startJob(ctx, subshell, fn, text) {
   const root = ctx.root;
   const n = ++root.jobCounter;
   const job = { n, text, pid: 0, pids: new Set(), done: false, status: 0, promise: null, killed: 0, onPids: null, spawned: null };
@@ -608,8 +615,8 @@ function startJob(ctx, s, fn, text) {
       }
     }
   };
-  s.job = job;
-  job.promise = runSub(s, fn).then(
+  subshell.job = job;
+  job.promise = executeSubshell(subshell, fn).then(
     status => {
       job.done = true;
       job.status = status;
@@ -635,21 +642,23 @@ async function settleJobPid(ctx, job) {
   return job;
 }
 
-export async function bg(ctx, fn, text) {
-  const job = startJob(ctx, ctx.subshell(), fn, text || '');
+async function startBackgroundJob(ctx, fn, text) {
+  const child = ctx.subshell();
+  if (child.fds[0]?.kind === 'host' && child.fds[0].fd === 0) child.fds[0] = { kind: 'null' };
+  const job = startJob(ctx, child, fn, text || '');
   await settleJobPid(ctx, job);
 }
 
-export async function coproc(ctx, name, fn, text) {
+async function startCoprocess(ctx, name, fn, text) {
   const [inRead, inWrite] = ops.pipe();
   const [outRead, outWrite] = ops.pipe();
-  const s = ctx.subshell();
-  const outEntry = { k: 'host', fd: outWrite, pipe: true, buf: null };
-  s.fds[0] = { k: 'stream', fd: inRead, data: EMPTY, pos: 0, eof: false };
-  s.fds[1] = outEntry;
-  const job = startJob(ctx, s, async x => {
+  const subshell = ctx.subshell();
+  const outEntry = { kind: 'host', fd: outWrite, pipe: true, buf: null };
+  subshell.fds[0] = { kind: 'stream', fd: inRead, data: EMPTY, pos: 0, eof: false };
+  subshell.fds[1] = outEntry;
+  const job = startJob(ctx, subshell, async child => {
     try {
-      await fn(x);
+      await fn(child);
     } finally {
       try {
         await flushEntry(outEntry);
@@ -659,9 +668,9 @@ export async function coproc(ctx, name, fn, text) {
     }
   }, text || '');
   const readFd = allocFd(ctx, 60);
-  ctx.fds[readFd] = { k: 'stream', fd: outRead, data: EMPTY, pos: 0, eof: false, rootOwned: true };
+  ctx.fds[readFd] = { kind: 'stream', fd: outRead, data: EMPTY, pos: 0, eof: false, rootOwned: true };
   const writeFd = allocFd(ctx, 60);
-  ctx.fds[writeFd] = { k: 'host', fd: inWrite, pipe: true, buf: null, rootOwned: true };
+  ctx.fds[writeFd] = { kind: 'host', fd: inWrite, pipe: true, buf: null, rootOwned: true };
   const owned = (ctx.root.owned ??= new Set());
   owned.add(outRead);
   owned.add(inWrite);
@@ -763,32 +772,32 @@ export function setSignalTrap(ctx, signal, active) {
   }
 }
 
-export function releaseSignalTraps(root) {
+function releaseSignalTraps(root) {
   if (!root.signalCtxs) return;
   for (const ctx of root.signalCtxs) for (const signal of Object.keys(ctx.traps || {})) setSignalTrap(ctx, signal, false);
   root.signalCtxs = null;
 }
 
 async function readLine(ctx) {
-  const e = ctx.fds[0];
-  if (!e) return null;
-  if (e.k === 'stream') await fillStream(ctx, e, 10, 0);
-  if (e.k === 'bytes' || e.k === 'stream') {
-    if (e.pos >= e.data.length) return null;
-    let end = e.data.indexOf(10, e.pos);
+  const input = ctx.fds[0];
+  if (!input) return null;
+  if (input.kind === 'stream') await fillStream(ctx, input, 10, 0);
+  if (input.kind === 'bytes' || input.kind === 'stream') {
+    if (input.pos >= input.data.length) return null;
+    let end = input.data.indexOf(10, input.pos);
     const found = end !== -1;
-    if (!found) end = e.data.length;
-    const line = decodeBytes(e.data.subarray(e.pos, end));
-    e.pos = found ? end + 1 : end;
+    if (!found) end = input.data.length;
+    const line = decodeBytes(input.data.subarray(input.pos, end));
+    input.pos = found ? end + 1 : end;
     return line;
   }
-  if (e.k === 'host') {
+  if (input.kind === 'host') {
     const bytes = [];
     const buf = Buffer.alloc(1);
     for (;;) {
       let n = 0;
       try {
-        n = fs.readSync(e.fd, buf, 0, 1, null);
+        n = fs.readSync(input.fd, buf, 0, 1, null);
       } catch {}
       if (n <= 0) return bytes.length ? decodeBytes(Uint8Array.from(bytes)) : null;
       if (buf[0] === 10) return decodeBytes(Uint8Array.from(bytes));
@@ -798,7 +807,7 @@ async function readLine(ctx) {
   return null;
 }
 
-export async function select(ctx, state) {
+async function select(ctx, state) {
   const items = state.items;
   for (;;) {
     if (state.m) {
@@ -825,12 +834,12 @@ export async function select(ctx, state) {
   }
 }
 
-export function defun(ctx, name, body, text) {
+function defineFunction(ctx, name, body, text) {
   ctx.funcs.set(name, { name, body, text });
 }
 
-export function ck(ctx) {
-  if (ctx.status === 0 || ctx.ne > 0) return;
+function checkStatus(ctx) {
+  if (ctx.status === 0 || ctx.errexitSuppressionDepth > 0) return;
   const trap = ctx.traps && ctx.traps.ERR;
   if (trap) return errTrap(ctx, trap);
   if (ctx.opts.e) throw new ShellExit(ctx.status);
@@ -838,53 +847,53 @@ export function ck(ctx) {
 
 async function errTrap(ctx, trap) {
   const status = ctx.status;
-  ctx.ne++;
+  ctx.errexitSuppressionDepth++;
   try {
     await evalString(ctx, trap, 'trap');
   } finally {
-    ctx.ne--;
+    ctx.errexitSuppressionDepth--;
   }
   ctx.status = status;
   if (ctx.opts.e) throw new ShellExit(status);
 }
 
-export function retStatus(ctx, argv) {
+function parseReturnStatus(ctx, argv) {
   if (argv.length < 2) return ctx.status;
-  const s = String(argv[1]);
-  if (!/^-?[0-9]+$/.test(s)) {
-    errorMessage(ctx, `return: ${s}: numeric argument required`);
+  const argument = String(argv[1]);
+  if (!/^-?[0-9]+$/.test(argument)) {
+    errorMessage(ctx, `return: ${argument}: numeric argument required`);
     return 2;
   }
-  return Number(s) & 255;
+  return Number(argument) & 255;
 }
 
-export function ret(ctx, argv) {
-  return (ctx.status = retStatus(ctx, argv));
+function returnFromFunction(ctx, argv) {
+  return (ctx.status = parseReturnStatus(ctx, argv));
 }
 
-export function Ret(ctx, argv) {
-  return new ShellReturn(retStatus(ctx, argv));
+function createReturnSignal(ctx, argv) {
+  return new ShellReturn(parseReturnStatus(ctx, argv));
 }
 
-export function setv(ctx, name, value) {
+function setLoopVariable(ctx, name, value) {
   setVar(ctx, name, undefined, value);
 }
 
-export function positional(ctx) {
-  return ctx.pos.slice();
+function positionalArguments(ctx) {
+  return ctx.positionalArgs.slice();
 }
 
-export function match(ctx, value, pattern) {
+function matchCasePattern(ctx, value, pattern) {
   return matchPattern(value, pattern, ctx.opts.nocasematch, ctx.opts.extglob);
 }
 
-export function cmatch(ctx, value, pattern) {
+function matchConditionPattern(ctx, value, pattern) {
   return matchPattern(value, pattern, ctx.opts.nocasematch, true);
 }
 
 const regexCache = new Map();
 
-export function rematch(ctx, value, source) {
+function matchRegex(ctx, value, source) {
   let regex = regexCache.get(source);
   if (!regex) {
     try {
@@ -901,10 +910,10 @@ export function rematch(ctx, value, source) {
     regexCache.set(source, regex);
   }
   if (ctx.opts.nocasematch && !regex.flags.includes('i')) regex = new RegExp(regex.source, regex.flags + 'i');
-  const m = regex.exec(value);
+  const matches = regex.exec(value);
   const variable = ctx.vars.writable('BASH_REMATCH');
-  variable.setIndexed(m ? Array.from(m, x => x ?? '') : []);
-  return !!m;
+  variable.setIndexed(matches ? Array.from(matches, x => x ?? '') : []);
+  return !!matches;
 }
 
 function statOf(path, link = false) {
@@ -925,19 +934,22 @@ function access(path, mode) {
 }
 
 function testInteger(text, inCond, ctx) {
-  if (inCond) return arithString(ctx, text);
-  const s = text.trim();
-  if (!/^[-+]?[0-9]+$/.test(s)) throw new ShellError(`${text}: integer expression expected`, 2);
-  return Number(s);
+  if (inCond) return evaluateArithmetic(ctx, text);
+  const integerText = text.trim();
+  if (!/^[-+]?[0-9]+$/.test(integerText)) throw new ShellError(`${text}: integer expression expected`, 2);
+  return Number(integerText);
 }
 
-export function t1(ctx, op, operand) {
+export function testUnary(ctx, op, operand) {
   switch (op) {
     case '-n': return operand !== '';
     case '-z': return operand === '';
     case '-v': return isset(ctx, operand, undefined, false) || (/\[/.test(operand) && isset(ctx, operand, undefined, false));
     case '-o': return !!ctx.opts[operand] || (operand === 'errexit' && ctx.opts.e) || (operand === 'nounset' && ctx.opts.u) || (operand === 'xtrace' && ctx.opts.x) || (operand === 'noglob' && ctx.opts.f) || (operand === 'noclobber' && ctx.opts.C);
-    case '-t': return false;
+    case '-t': {
+      const entry = /^[0-9]+$/.test(operand) && ctx.fds[Number(operand)];
+      return entry?.kind === 'host' && isatty(entry.fd);
+    }
     case '-R': return false;
   }
   const path = resolvePath(ctx, operand);
@@ -974,62 +986,58 @@ export function t1(ctx, op, operand) {
   throw new ShellError(`${op}: unary operator expected`, 2);
 }
 
-export function t2(ctx, op, a, b, inCond) {
+export function testBinary(ctx, op, left, right, inCond) {
   switch (op) {
-    case '=': case '==': return a === b;
-    case '!=': return a !== b;
-    case '<': return a < b;
-    case '>': return a > b;
-    case '-eq': return testInteger(a, inCond, ctx) === testInteger(b, inCond, ctx);
-    case '-ne': return testInteger(a, inCond, ctx) !== testInteger(b, inCond, ctx);
-    case '-lt': return testInteger(a, inCond, ctx) < testInteger(b, inCond, ctx);
-    case '-le': return testInteger(a, inCond, ctx) <= testInteger(b, inCond, ctx);
-    case '-gt': return testInteger(a, inCond, ctx) > testInteger(b, inCond, ctx);
-    case '-ge': return testInteger(a, inCond, ctx) >= testInteger(b, inCond, ctx);
+    case '=': case '==': return left === right;
+    case '!=': return left !== right;
+    case '<': return left < right;
+    case '>': return left > right;
+    case '-eq': return testInteger(left, inCond, ctx) === testInteger(right, inCond, ctx);
+    case '-ne': return testInteger(left, inCond, ctx) !== testInteger(right, inCond, ctx);
+    case '-lt': return testInteger(left, inCond, ctx) < testInteger(right, inCond, ctx);
+    case '-le': return testInteger(left, inCond, ctx) <= testInteger(right, inCond, ctx);
+    case '-gt': return testInteger(left, inCond, ctx) > testInteger(right, inCond, ctx);
+    case '-ge': return testInteger(left, inCond, ctx) >= testInteger(right, inCond, ctx);
     case '-nt': {
-      const x = statOf(resolvePath(ctx, a));
-      const y = statOf(resolvePath(ctx, b));
-      return !!x && (!y || x.mtimeMs > y.mtimeMs);
+      const leftStat = statOf(resolvePath(ctx, left));
+      const rightStat = statOf(resolvePath(ctx, right));
+      return !!leftStat && (!rightStat || leftStat.mtimeMs > rightStat.mtimeMs);
     }
     case '-ot': {
-      const x = statOf(resolvePath(ctx, a));
-      const y = statOf(resolvePath(ctx, b));
-      return !!y && (!x || x.mtimeMs < y.mtimeMs);
+      const leftStat = statOf(resolvePath(ctx, left));
+      const rightStat = statOf(resolvePath(ctx, right));
+      return !!rightStat && (!leftStat || leftStat.mtimeMs < rightStat.mtimeMs);
     }
     case '-ef': {
-      const x = statOf(resolvePath(ctx, a));
-      const y = statOf(resolvePath(ctx, b));
-      return !!x && !!y && x.dev === y.dev && x.ino === y.ino;
+      const leftStat = statOf(resolvePath(ctx, left));
+      const rightStat = statOf(resolvePath(ctx, right));
+      return !!leftStat && !!rightStat && leftStat.dev === rightStat.dev && leftStat.ino === rightStat.ino;
     }
   }
   throw new ShellError(`${op}: binary operator expected`, 2);
 }
 
-export function now() {
+function now() {
   return Date.now();
 }
 
-export function time(ctx, start) {
+function printTiming(ctx, start) {
   const elapsed = (Date.now() - start) / 1000;
   const minutes = Math.floor(elapsed / 60);
   const seconds = (elapsed - minutes * 60).toFixed(3);
   return write(ctx, 2, `\nreal\t${minutes}m${seconds}s\nuser\t0m0.000s\nsys\t0m0.000s\n`);
 }
 
-export function D(argv, assigns, redirs) {
+function commandStage(argv, assigns, redirs) {
   return { argv, assigns, redirs, js: null };
 }
 
-export function J(fn) {
+function scriptStage(fn) {
   return { argv: null, assigns: null, redirs: null, js: fn };
 }
 
-export function AW(spec) {
+function assignmentWord(spec) {
   return new AssignWord(spec);
-}
-
-export function assign(ctx, spec) {
-  assignSpec(ctx, spec);
 }
 
 function setPipeStatus(ctx, statuses) {
@@ -1053,7 +1061,7 @@ async function evaluateBuiltinStage(stageCtx, builtin, argv) {
   return { out: io.outs ?? '', err: io.errs ?? '', status: status ?? 0 };
 }
 
-export async function pipe(ctx, stages, mergeErrors) {
+async function runPipeline(ctx, stages, mergeErrors) {
   const count = stages.length;
   const contexts = new Array(count);
   const descriptors = new Array(count);
@@ -1105,11 +1113,11 @@ export async function pipe(ctx, stages, mergeErrors) {
     if (!last) {
       const [readFd, fd] = ops.pipe();
       writeFd = fd;
-      next = kinds[j] === 'js' ? { k: 'stream', fd: readFd, data: EMPTY, pos: 0, eof: false, pipeOwned: true } : { k: 'adopt', fd: readFd };
+      next = kinds[j] === 'js' ? { kind: 'stream', fd: readFd, data: EMPTY, pos: 0, eof: false, pipeOwned: true } : { kind: 'adopt', fd: readFd };
     }
     if (kinds[i] === 'js') {
       const index = i;
-      const outEntry = last ? null : { k: 'host', fd: writeFd, pipe: true, buf: null };
+      const outEntry = last ? null : { kind: 'host', fd: writeFd, pipe: true, buf: null };
       tasks.push(runJsStage(ctx, contexts[i], descriptors[i], input, outEntry, mergeErrors[i]).then(status => {
         statuses[index] = status;
       }));
@@ -1118,7 +1126,7 @@ export async function pipe(ctx, stages, mergeErrors) {
       const captures = new Captures(plan);
       const fds = ctx.fds.slice();
       fds[0] = input;
-      if (!last) fds[1] = { k: 'adopt', fd: writeFd };
+      if (!last) fds[1] = { kind: 'adopt', fd: writeFd };
       baseFds(plan, fds, captures);
       const failed = [];
       for (let k = i; k < j; k++) {
@@ -1128,8 +1136,8 @@ export async function pipe(ctx, stages, mergeErrors) {
         if (kinds[k] === 'empty') ops.native(plan, '', '', 0);
         else if (kinds[k] === 'builtin') {
           if (stageCtx.opts.x) await trace(stageCtx, stage.argv, null);
-          const r = await evaluateBuiltinStage(stageCtx, stage.builtin, stage.argv);
-          ops.native(plan, encodeOut(r.out), encodeOut(r.err), r.status & 255);
+          const result = await evaluateBuiltinStage(stageCtx, stage.builtin, stage.argv);
+          ops.native(plan, encodeOut(result.out), encodeOut(result.err), result.status & 255);
         } else {
           if (stageCtx.opts.x) await trace(stageCtx, stage.argv, null);
           const env = stage.assigns ? stage.assigns.filter(a => !a.a).map(a => [a.n, a.v]) : null;
@@ -1165,7 +1173,7 @@ export async function pipe(ctx, stages, mergeErrors) {
 }
 
 async function runJsStage(ctx, stageCtx, stage, input, outEntry, mergeErr) {
-  const body = stage.js ? stage.js : x => run(x, stage.argv, stage.assigns, stage.redirs);
+  const body = stage.js ? stage.js : child => runCommand(child, stage.argv, stage.assigns, stage.redirs);
   try {
     if (stageCtx === ctx) {
       const saved = ctx.fds;
@@ -1182,8 +1190,8 @@ async function runJsStage(ctx, stageCtx, stage, input, outEntry, mergeErr) {
     stageCtx.fds[0] = input;
     if (outEntry) stageCtx.fds[1] = outEntry;
     if (mergeErr) stageCtx.fds[2] = stageCtx.fds[1];
-    const status = await runSub(stageCtx, async x => {
-      await body(x);
+    const status = await executeSubshell(stageCtx, async child => {
+      await body(child);
       if (outEntry && outEntry.buf) await flushEntry(outEntry);
     });
     return status;
@@ -1200,32 +1208,40 @@ async function runJsStage(ctx, stageCtx, stage, input, outEntry, mergeErr) {
   }
 }
 
-export function fatal(ctx, error) {
+function handleShellError(ctx, error) {
   const shellError = toShellError(error);
   if (!shellError) throw error;
-  ctx.ne = 0;
+  ctx.errexitSuppressionDepth = 0;
   errorMessage(ctx, shellError.message);
   if (shellError.fatal) throw new ShellExit(127);
   if (ctx.opts.posix) throw new ShellExit(127);
   ctx.status = shellError.status;
 }
 
-export const R = {
-  AT, ST, A,
-  F: fields, S: str, Pt: pat, Re: re,
-  get, isset, len, trim, repl, cased, substr, xform, ind, names, keys, setp, perr, tilde, arith, arithFail,
-  cs, slurp, procsub, pushInterp, RT,
-  run, pipe, D, J, redir, unredir, sub, bg, coproc, select, defun, ck, ret, Ret, setv, positional, assign, AW,
-  tframe, tset, tpop, fillStream, findJob, line, verbose, match, cmatch, rematch, t1, t2, now, time, fatal
+const runtimeBindings = {
+  AT_INDEX, STAR_INDEX, arithmetic,
+  expandFields, expandString, expandPattern, expandRegex, appendInterpolation, get, isset,
+  parameterLength, trimPattern, replacePattern, changeCase, sliceParameter, transformParameter,
+  resolveIndirectName, parameterNames, arrayKeys, assignParameter, throwParameterError, expandTilde,
+  evaluateArithmetic, throwArithmeticError,
+  commandSubstitution, fileSubstitution, processSubstitution, resolveRedirectTarget, applyRedirects,
+  restoreRedirects,
+  runCommand, runPipeline, commandStage, scriptStage, runSubshellGroup, startBackgroundJob,
+  startCoprocess, select, defineFunction, checkStatus, returnFromFunction, createReturnSignal,
+  setLoopVariable, positionalArguments, assignSpec, assignmentWord, pushTemporaryFrame,
+  setTemporaryVariable, popFrame,
+  matchCasePattern, matchConditionPattern, matchRegex, testUnary, testBinary, snapshotAliases,
+  printSourceLine, now, printTiming, handleShellError
 };
 
 export async function execute(fn, values, options) {
   const ctx = Ctx.top(options);
   ctx.root.shellStart = options.shellStart;
+  ctx.root.waitForPlan = options.waitForPlan;
   let status;
   try {
     try {
-      await fn(R, ctx, values);
+      await fn(runtimeBindings, ctx, values);
       status = ctx.status;
     } catch (error) {
       if (error instanceof ShellExit || error instanceof ShellReturn) status = error.status;
@@ -1235,6 +1251,11 @@ export async function execute(fn, values, options) {
         await errorMessage(ctx, shellError.message);
         status = shellError.fatal ? 127 : shellError.status;
       }
+    }
+    if (ctx.trapChain) await ctx.trapChain;
+    if (ctx.root.abort) {
+      status = ctx.root.abort.status;
+      ctx.root.abort = null;
     }
     status = await runExitTrap(ctx, status);
   } finally {

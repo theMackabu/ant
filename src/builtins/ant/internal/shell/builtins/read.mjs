@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { isatty } from 'node:tty';
 import { argString, define } from 'ant:internal/shell/builtins/shared';
 import { decodeBytes } from 'ant:internal/shell/bytes';
 import { fillStream } from 'ant:internal/shell/io';
@@ -10,23 +11,23 @@ const encoder = new TextEncoder();
 class Reader {
   constructor(entry) {
     this.entry = entry;
-    this.eof = !entry || (entry.k !== 'bytes' && entry.k !== 'host' && entry.k !== 'stream');
+    this.eof = !entry || (entry.kind !== 'bytes' && entry.kind !== 'host' && entry.kind !== 'stream');
   }
 
   byte() {
-    const e = this.entry;
+    const entry = this.entry;
     if (this.eof) return -1;
-    if (e.k === 'bytes' || e.k === 'stream') {
-      if (e.pos >= e.data.length) {
+    if (entry.kind === 'bytes' || entry.kind === 'stream') {
+      if (entry.pos >= entry.data.length) {
         this.eof = true;
         return -1;
       }
-      return e.data[e.pos++];
+      return entry.data[entry.pos++];
     }
     const buf = Buffer.alloc(1);
     let n = 0;
     try {
-      n = fs.readSync(e.fd, buf, 0, 1, null);
+      n = fs.readSync(entry.fd, buf, 0, 1, null);
     } catch {
       n = 0;
     }
@@ -38,19 +39,19 @@ class Reader {
   }
 
   until(delim, maxChars, raw) {
-    const e = this.entry;
+    const entry = this.entry;
     if (this.eof) return null;
-    if ((e.k === 'bytes' || e.k === 'stream') && maxChars < 0 && delim >= 0) {
-      if (e.pos >= e.data.length) {
+    if ((entry.kind === 'bytes' || entry.kind === 'stream') && maxChars < 0 && delim >= 0) {
+      if (entry.pos >= entry.data.length) {
         this.eof = true;
         return null;
       }
-      let end = e.data.indexOf(delim, e.pos);
+      let end = entry.data.indexOf(delim, entry.pos);
       const found = end !== -1;
-      if (!found) end = e.data.length;
-      if (!raw && e.data.subarray(e.pos, end).indexOf(92) !== -1) return this.slow(delim, maxChars, raw);
-      const text = decodeBytes(e.data.subarray(e.pos, end));
-      e.pos = found ? end + 1 : end;
+      if (!found) end = entry.data.length;
+      if (!raw && entry.data.subarray(entry.pos, end).indexOf(92) !== -1) return this.slow(delim, maxChars, raw);
+      const text = decodeBytes(entry.data.subarray(entry.pos, end));
+      entry.pos = found ? end + 1 : end;
       if (!found) this.eof = true;
       return { chars: Array.from(text), escaped: null, found };
     }
@@ -135,7 +136,8 @@ function splitRead(chars, escaped, ifs, count) {
   return fields;
 }
 
-define('read', (ctx, argv, io) => {
+define('read', async (ctx, argv, io) => {
+  let prompt = '';
   let raw = false;
   let arrayName = null;
   let delim = 10;
@@ -170,7 +172,7 @@ define('read', (ctx, argv, io) => {
         }
         case 'n': count = Number(value()); break;
         case 'N': count = Number(value()); exact = true; break;
-        case 'p': value(); break;
+        case 'p': prompt = value(); break;
         case 't': timeout = Number(value()); break;
         case 'u': fd = Number(value()); break;
         case 'i': value(); break;
@@ -194,10 +196,14 @@ define('read', (ctx, argv, io) => {
   const entry = ctx.fds[fd];
   const options = { exact, delim, count, raw, arrayName, names };
   if (timeout === 0) {
-    const ready = entry && ((entry.k === 'bytes' && entry.pos < entry.data.length) || (entry.k === 'stream' && (entry.pos < entry.data.length || entry.eof)));
+    const ready = entry && ((entry.kind === 'bytes' && entry.pos < entry.data.length) || (entry.kind === 'stream' && (entry.pos < entry.data.length || entry.eof)));
     return ready ? 0 : 1;
   }
-  if (entry && entry.k === 'stream' && !entry.eof && !(count < 0 && !exact && delim >= 0 && entry.data.indexOf(delim, entry.pos) !== -1)) {
+  if (prompt && entry?.kind === 'host' && isatty(entry.fd)) {
+    io.err(prompt);
+    await io.flush();
+  }
+  if (entry && entry.kind === 'stream' && !entry.eof && !(count < 0 && !exact && delim >= 0 && entry.data.indexOf(delim, entry.pos) !== -1)) {
     const filled = fillStream(ctx, entry, exact ? -1 : delim, count >= 0 ? count * 4 : 0);
     if (timeout > 0 && Number.isFinite(timeout)) {
       let timer;
@@ -280,7 +286,7 @@ define('mapfile readarray', (ctx, argv, io) => {
   }
   const name = argv[i] !== undefined ? argString(argv[i]) : 'MAPFILE';
   const entry = ctx.fds[fd];
-  if (entry && entry.k === 'stream' && !entry.eof) {
+  if (entry && entry.kind === 'stream' && !entry.eof) {
     return fillStream(ctx, entry, -1, 0).then(() => finishMapfile(ctx, entry, { name, strip, delim, limit, origin, skip }));
   }
   return finishMapfile(ctx, entry, { name, strip, delim, limit, origin, skip });

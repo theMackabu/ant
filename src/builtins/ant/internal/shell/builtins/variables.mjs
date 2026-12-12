@@ -3,7 +3,7 @@ import { SCALAR, INDEXED, ASSOCIATIVE } from 'ant:internal/shell/context';
 import { ShellError } from 'ant:internal/shell/errors';
 import { declareLine } from 'ant:internal/shell/expansion';
 import { isName } from 'ant:internal/shell/parser';
-import { AssignWord, arith, setArray, setVar } from 'ant:internal/shell/variables';
+import { AssignWord, evaluateArithmetic, setArray, setVar } from 'ant:internal/shell/variables';
 
 function splitAssignText(text) {
   const m = /^([A-Za-z_][A-Za-z0-9_]*)(\[[^\]]*\])?(\+?)=([^]*)$/.exec(text);
@@ -81,8 +81,8 @@ function declare(ctx, argv, io, mode) {
     }
     return status;
   }
-  const local = mode === 'local' || (mode === 'declare' && ctx.fstack.length > 0 && !on.has('g'));
-  if (mode === 'local' && ctx.fstack.length === 0) {
+  const local = mode === 'local' || (mode === 'declare' && ctx.functionStack.length > 0 && !on.has('g'));
+  if (mode === 'local' && ctx.functionStack.length === 0) {
     io.error('local', 'can only be used in a function');
     return 1;
   }
@@ -216,10 +216,10 @@ defineSpecial('unset', (ctx, argv, io) => {
         if (m[2] === '@' || m[2] === '*') ctx.vars.unset(m[1]);
         else if (own.kind === ASSOCIATIVE) own.elements.delete(m[2]);
         else if (own.kind === INDEXED) {
-          let index = arith(ctx, m[2]);
+          let index = evaluateArithmetic(ctx, m[2]);
           if (index < 0) index += own.elements.length;
           delete own.elements[index];
-        } else if (arith(ctx, m[2]) === 0) own.value = undefined;
+        } else if (evaluateArithmetic(ctx, m[2]) === 0) own.value = undefined;
       }
       continue;
     }
@@ -228,8 +228,8 @@ defineSpecial('unset', (ctx, argv, io) => {
       status = 1;
       continue;
     }
-    const v = ctx.vars.find(name);
-    if (!v && !parsed.on.has('v') && ctx.funcs.get(name)) {
+    const variable = ctx.vars.find(name);
+    if (!variable && !parsed.on.has('v') && ctx.funcs.get(name)) {
       ctx.funcs.delete(name);
       continue;
     }
@@ -247,6 +247,6 @@ define('let', (ctx, argv, io) => {
     return 1;
   }
   let value = 0;
-  for (const arg of argv.slice(1)) value = arith(ctx, argString(arg));
+  for (const arg of argv.slice(1)) value = evaluateArithmetic(ctx, argString(arg));
   return value === 0 ? 1 : 0;
 });

@@ -187,6 +187,11 @@ jobs:
             windows-*) "$ANT_BIN" tests/test_ant_cron_windows.cjs ;;
           esac
 
+      - name: Test Windows package scripts
+        if: inputs.platform == 'windows-x64'
+        shell: bash
+        run: ./build/${{ steps.config.outputs.binary_name }} tests/test_pkg_run_shell.cjs
+
       - name: Test Windows self-upgrade replacement
         if: inputs.platform == 'windows-x64'
         shell: bash

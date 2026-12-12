@@ -25,9 +25,12 @@
 #include "internal.h"
 #include "modules/buffer.h"
 #include "modules/process.h"
+#include "ptr.h"
 #include "process_stage.h"
 
 #define PROCESS_CHUNK_SIZE 65536
+
+static constexpr uint32_t PROCESS_RUN_TAG = Ant_NativeTag("PRUN");
 
 typedef struct ant_process_run ant_process_run_t;
 typedef struct ant_process_native_stage ant_process_native_stage_t;
@@ -99,6 +102,7 @@ struct ant_process_run {
   size_t open_list;
   size_t open_index;
   int final_signal;
+  int pending_signal;
   size_t remaining_stages;
   bool spawned;
   bool spawning;
@@ -296,7 +300,7 @@ static ant_process_plan_command_t *process_plan_push(ant_process_plan_t *plan) {
   return command;
 }
 
-bool ant_process_plan_take_external(ant_process_plan_t *plan, char *file, char **argv, size_t argc, char **env) {
+bool ant_process_plan_take_external(ant_process_plan_t *plan, char *file, char **argv, size_t argc, char **env, bool windows_verbatim) {
   if (!plan || !file || !argv || argc == 0 || !argv[0]) return false;
 
   ant_process_plan_command_t *command = process_plan_push(plan);
@@ -307,6 +311,7 @@ bool ant_process_plan_take_external(ant_process_plan_t *plan, char *file, char *
   command->as.external.argv = argv;
   command->as.external.argc = argc;
   command->as.external.env = env;
+  command->as.external.windows_verbatim = windows_verbatim;
 
   return true;
 }
@@ -898,6 +903,9 @@ static void process_spawn_external(ant_process_run_t *run, ant_process_plan_stag
     .args = command->as.external.argv,
     .env = command->as.external.env,
     .cwd = run->plan.cwd,
+#ifdef _WIN32
+    .flags = command->as.external.windows_verbatim ? UV_PROCESS_WINDOWS_VERBATIM_ARGUMENTS : 0,
+#endif
     .stdio = stdio,
     .stdio_count = stdio_count,
   };
@@ -942,6 +950,20 @@ static void process_report_pids(ant_process_run_t *run) {
   free(pids);
 }
 
+void ant_process_plan_signal(ant_value_t promise, int signal) {
+  ant_process_run_t *run = js_get_native(promise, PROCESS_RUN_TAG);
+  if (!run || run->settled) return;
+  if (!run->spawned) {
+    run->pending_signal = signal;
+    return;
+  }
+  for (size_t i = 0; run->stages && i < run->plan.command_count; i++) {
+    ant_process_stage_t *stage = &run->stages[i].process;
+    if (stage->started && uv_is_active((uv_handle_t *)&stage->handle))
+      ant_process_stage_kill(stage, signal);
+  }
+}
+
 static void process_spawn(ant_process_run_t *run) {
   run->spawned = true;
   if (!process_start_captures(run) || !process_make_pipeline(run)) return;
@@ -965,6 +987,7 @@ static void process_spawn(ant_process_run_t *run) {
   for (size_t i = 0; i < count; i++) process_start_stage(run, i, base, base_ok);
   process_limits_restore(run, &limits);
 
+  if (run->pending_signal) ant_process_plan_signal(run->promise, run->pending_signal);
   process_close_owned_fds(run);
   process_report_pids(run);
 
@@ -1150,6 +1173,7 @@ static bool process_run_busy(ant_process_run_t *run) {
 static void process_run_try_finish(ant_process_run_t *run) {
   if (!run || process_run_busy(run)) return;
   run->settled = true;
+  js_clear_native(run->promise, PROCESS_RUN_TAG);
 
   ant_t *js = run->js;
   GC_ROOT_SAVE(root_mark, js);
@@ -1195,6 +1219,7 @@ ant_value_t ant_process_plan_submit(ant_t *js, ant_process_plan_t *plan) {
 
   ant_value_t promise = run->promise;
   gc_root_pending_promise(js, js_obj_ptr(promise));
+  js_set_native(promise, run, PROCESS_RUN_TAG);
   process_open_next(run);
 
   return promise;

@@ -1,13 +1,13 @@
 import { argString, define } from 'ant:internal/shell/builtins/shared';
 import { ShellError } from 'ant:internal/shell/errors';
-import { t1, t2 } from 'ant:internal/shell/runtime';
+import { testUnary, testBinary } from 'ant:internal/shell/runtime';
 
 const UNARY = new Set(['-a', '-b', '-c', '-d', '-e', '-f', '-g', '-h', '-k', '-p', '-r', '-s', '-t', '-u', '-w', '-x', '-G', '-L', '-N', '-O', '-S', '-z', '-n', '-o', '-v', '-R']);
 const BINARY = new Set(['=', '==', '!=', '<', '>', '-eq', '-ne', '-lt', '-le', '-gt', '-ge', '-nt', '-ot', '-ef']);
 
 function testEval(ctx, args) {
-  const unary = (op, x) => (op === '-t' ? false : t1(ctx, op, x));
-  const binary = (a, op, b) => t2(ctx, op, a, b, false);
+  const unary = (op, operand) => testUnary(ctx, op, operand);
+  const binary = (left, op, right) => testBinary(ctx, op, left, right, false);
   const n = args.length;
   if (n === 0) return false;
   if (n === 1) return args[0] !== '';
@@ -90,7 +90,7 @@ function runTest(ctx, args, io, name) {
   }
 }
 
-define('test', (ctx, argv, io) => runTest(ctx, argv.slice(1).map(argString), io, 'test'));
+define('test', (ctx, argv, io) => runTest(ctx, argv.slice(1).map(argString), io, 'test'), { stdin: true });
 define('[', (ctx, argv, io) => {
   const args = argv.slice(1).map(argString);
   if (args[args.length - 1] !== ']') {
@@ -98,4 +98,4 @@ define('[', (ctx, argv, io) => {
     return 2;
   }
   return runTest(ctx, args.slice(0, -1), io, '[');
-});
+}, { stdin: true });

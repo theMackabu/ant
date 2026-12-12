@@ -131,6 +131,9 @@ const upmSources = {
 
     build.onResolve({ filter: /^\.\/[a-z-]+\.ts$/ }, args => {
       if (!upmSrc || path.dirname(args.importer) !== upmSrc || UPM_EFFECTFUL.has(args.path.slice(2))) return undefined;
+      if (args.path === './run.ts' && path.basename(args.importer) === 'api.ts') {
+        return { path: fileURLToPath(new URL('../pkg/run.ts', import.meta.url)) };
+      }
       return upmSource(path.join(upmSrc, args.path.slice(2)));
     });
   }

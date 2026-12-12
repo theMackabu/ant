@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import { argString, define } from 'ant:internal/shell/builtins/shared';
+import { windows } from 'ant:internal/shell/context';
 import { resolvePath } from 'ant:internal/shell/redirects';
 import { get, isset, setVar } from 'ant:internal/shell/variables';
 
@@ -26,12 +27,11 @@ function exportedUpdate(ctx, name, value) {
 
 function changeDirectory(ctx, io, target, physical, print) {
   let path;
-  if (target.startsWith('/')) path = target;
+  if (windows ? windows.isAbsolute(target) : target.startsWith('/')) path = resolvePath(ctx, target);
   else {
-    let base = ctx.cwd;
     if (!/^\.\.?(\/|$)/.test(target)) {
       const cdpath = isset(ctx, 'CDPATH', undefined, true) ? get(ctx, 'CDPATH') : '';
-      for (const dir of cdpath.split(':')) {
+      for (const dir of cdpath.split(windows ? ';' : ':')) {
         if (!dir) continue;
         const candidate = resolvePath(ctx, dir.endsWith('/') ? dir + target : dir + '/' + target);
         try {
@@ -43,9 +43,9 @@ function changeDirectory(ctx, io, target, physical, print) {
         } catch {}
       }
     }
-    if (!path) path = base.endsWith('/') ? base + target : base + '/' + target;
+    if (!path) path = resolvePath(ctx, target);
   }
-  path = physical ? path : normalizeLogical(path);
+  if (!windows && !physical) path = normalizeLogical(path);
   let st;
   try {
     st = fs.statSync(path);

@@ -36,6 +36,7 @@ declare module 'ant:shell' {
     nothrow(): ShellPromise;
     throws(shouldThrow?: boolean): ShellPromise;
     quiet(quiet?: boolean): ShellPromise;
+    stdio(mode: 'capture' | 'inherit'): ShellPromise;
     env(values?: Record<string, string | undefined>): ShellPromise;
     cwd(directory?: string): ShellPromise;
     text(encoding?: string): Promise<string>;
@@ -53,6 +54,7 @@ declare module 'ant:shell' {
     nothrow(): Shell;
     throws(shouldThrow?: boolean): Shell;
     quiet(quiet?: boolean): Shell;
+    stdio(mode: 'capture' | 'inherit'): Shell;
     escape(value: string): string;
     braces(pattern: string): string[];
     Shell: new () => Shell;

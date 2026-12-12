@@ -3,41 +3,41 @@ import { encodeOut } from 'ant:internal/shell/bytes';
 import { ShellExit } from 'ant:internal/shell/errors';
 
 export function write(ctx, fd, data) {
-  const e = ctx.fds[fd];
-  if (!e) return false;
-  if (e.k === 'cap') {
-    e.sink.push(data);
+  const entry = ctx.fds[fd];
+  if (!entry) return false;
+  if (entry.kind === 'capture') {
+    entry.sink.push(data);
     return true;
   }
-  if (e.k === 'host') {
-    if (e.pipe) {
-      if (e.broken) throw new ShellExit(141);
-      e.buf = e.buf ? e.buf + data : data;
-      return e.buf.length >= 65536 ? flushEntry(e) : true;
+  if (entry.kind === 'host') {
+    if (entry.pipe) {
+      if (entry.broken) throw new ShellExit(141);
+      entry.buf = entry.buf ? entry.buf + data : data;
+      return entry.buf.length >= 65536 ? flushEntry(entry) : true;
     }
-    return ops.write(e.fd, encodeOut(data)).then(r => r === 0);
+    return ops.write(entry.fd, encodeOut(data)).then(r => r === 0);
   }
   return false;
 }
 
-export function flushEntry(e) {
-  const previous = e.flushing;
+export function flushEntry(entry) {
+  const previous = entry.flushing;
   const flush = async () => {
     if (previous) await previous;
-    const data = e.buf;
-    e.buf = null;
+    const data = entry.buf;
+    entry.buf = null;
     if (!data) return true;
-    if (e.broken) throw new ShellExit(141);
-    const r = await ops.pwrite(e.fd, encodeOut(data));
+    if (entry.broken) throw new ShellExit(141);
+    const r = await ops.pwrite(entry.fd, encodeOut(data));
     if (r === 0) return true;
     if (/broken pipe/i.test(r)) {
-      e.broken = true;
+      entry.broken = true;
       throw new ShellExit(141);
     }
     return false;
   };
   const promise = flush();
-  e.flushing = promise.catch(() => {});
+  entry.flushing = promise.catch(() => {});
   return promise;
 }
 
@@ -45,9 +45,9 @@ export function flushPipes(ctx) {
   let pending = null;
   const fds = ctx.fds;
   for (let fd = 1; fd < fds.length; fd++) {
-    const e = fds[fd];
-    if (e && e.pipe && e.buf) {
-      const p = flushEntry(e);
+    const entry = fds[fd];
+    if (entry && entry.pipe && entry.buf) {
+      const p = flushEntry(entry);
       pending = pending ? pending.then(() => p) : p;
     }
   }
@@ -58,26 +58,26 @@ export function errorMessage(ctx, message) {
   return write(ctx, 2, `ant:shell: ${message}\n`);
 }
 
-export async function fillStream(ctx, e, delim, minBytes) {
+export async function fillStream(ctx, entry, delim, minBytes) {
   const flushed = flushPipes(ctx);
   if (flushed) await flushed;
-  while (!e.eof) {
-    const available = e.data.length - e.pos;
-    if (delim >= 0 && available > 0 && e.data.indexOf(delim, e.pos) !== -1) return;
+  while (!entry.eof) {
+    const available = entry.data.length - entry.pos;
+    if (delim >= 0 && available > 0 && entry.data.indexOf(delim, entry.pos) !== -1) return;
     if (minBytes > 0 && available >= minBytes) return;
-    const chunk = await ops.pread(e.fd, 65536);
+    const chunk = await ops.pread(entry.fd, 65536);
     if (typeof chunk === 'string' || chunk.length === 0) {
-      e.eof = true;
+      entry.eof = true;
       return;
     }
-    if (available === 0) e.data = chunk;
+    if (available === 0) entry.data = chunk;
     else {
       const merged = new Uint8Array(available + chunk.length);
-      merged.set(e.data.subarray(e.pos));
+      merged.set(entry.data.subarray(entry.pos));
       merged.set(chunk, available);
-      e.data = merged;
+      entry.data = merged;
     }
-    e.pos = 0;
+    entry.pos = 0;
   }
 }
 

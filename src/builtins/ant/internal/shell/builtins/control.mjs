@@ -49,9 +49,9 @@ async function sourceFile(ctx, argv, io) {
   }
   const name = argString(argv[1]);
   let path = null;
-  if (name.includes('/')) path = resolvePath(ctx, name);
+  if (name.includes('/') || (process.platform === 'win32' && name.includes('\\'))) path = resolvePath(ctx, name);
   else {
-    for (const dir of get(ctx, 'PATH').split(':')) {
+    for (const dir of get(ctx, 'PATH').split(process.platform === 'win32' ? ';' : ':')) {
       const candidate = resolvePath(ctx, (dir || '.') + '/' + name);
       try {
         if (fs.statSync(candidate).isFile()) {
@@ -69,8 +69,8 @@ async function sourceFile(ctx, argv, io) {
     io.error(argString(argv[0]), `${name}: No such file or directory`);
     return 1;
   }
-  const savedPos = ctx.pos;
-  if (argv.length > 2) ctx.pos = argv.slice(2).map(argString);
+  const savedPos = ctx.positionalArgs;
+  if (argv.length > 2) ctx.positionalArgs = argv.slice(2).map(argString);
   try {
     await io.flush();
     return await evalString(ctx, text, name);
@@ -78,7 +78,7 @@ async function sourceFile(ctx, argv, io) {
     if (error instanceof ShellReturn) return (ctx.status = error.status);
     throw error;
   } finally {
-    if (argv.length > 2) ctx.pos = savedPos;
+    if (argv.length > 2) ctx.positionalArgs = savedPos;
   }
 }
 
@@ -95,17 +95,17 @@ defineSpecial('exec', async (ctx, argv, io) => {
 }, { stdin: true });
 
 define('caller', (ctx, argv, io) => {
-  const depth = ctx.fstack.length;
-  const lines = ctx.flines ?? [];
+  const depth = ctx.functionStack.length;
+  const lines = ctx.functionLines ?? [];
   if (argv.length < 2) {
     if (depth === 0) return 1;
-    io.out(`${lines[depth - 1] ?? ctx.ln} ${depth > 1 ? ctx.fstack[depth - 2] : 'main'}\n`);
+    io.out(`${lines[depth - 1] ?? ctx.lineNumber} ${depth > 1 ? ctx.functionStack[depth - 2] : 'main'}\n`);
     return 0;
   }
   const frame = Number(argString(argv[1]));
   if (!Number.isInteger(frame) || frame < 0 || frame >= depth) return 1;
   const at = depth - 1 - frame;
-  io.out(`${lines[at] ?? ctx.ln} ${at > 0 ? ctx.fstack[at - 1] : 'main'} ant\n`);
+  io.out(`${lines[at] ?? ctx.lineNumber} ${at > 0 ? ctx.functionStack[at - 1] : 'main'} ant\n`);
   return 0;
 });
 
