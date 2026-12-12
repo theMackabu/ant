@@ -559,7 +559,7 @@ void js_reject_promise(ant_t *js, ant_value_t p, ant_value_t val) {
   if (js->pending_rejections.len < js->pending_rejections.cap)
     js->pending_rejections.items[js->pending_rejections.len++] = p;
 
-  queue_promise_trigger(js, p);
+  if (promise_has_handlers(pd)) queue_promise_trigger(js, p);
 }
 
 static ant_value_t builtin_resolve_internal(ant_params_t) {
