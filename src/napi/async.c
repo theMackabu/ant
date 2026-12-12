@@ -17,9 +17,9 @@ static void AsyncWork_Execute(uv_work_t *req) {
 
 static void AsyncWork_Complete(uv_work_t *req, int status) {
   napi_async_work work = req->data;
-  work->queued = false;
 
   if (work->complete) work->complete(work->env, status == UV_ECANCELED ? napi_cancelled : napi_ok, work->data);
+  work->queued = false;
   if (work->delete_after_complete) free(work);
 }
 

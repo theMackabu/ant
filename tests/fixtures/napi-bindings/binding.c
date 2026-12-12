@@ -2,11 +2,15 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 typedef struct napi_env__ *napi_env;
 typedef struct napi_value__ *napi_value;
 typedef struct napi_callback_info__ *napi_callback_info;
 typedef struct napi_async_cleanup_hook_handle__ *napi_async_cleanup_hook_handle;
+typedef struct napi_async_work__ *napi_async_work;
+typedef struct napi_deferred__ *napi_deferred;
 typedef int napi_status;
 typedef struct { uint64_t lower; uint64_t upper; } napi_type_tag;
 typedef napi_value (*napi_callback)(napi_env, napi_callback_info);
@@ -70,6 +74,11 @@ extern napi_status node_api_get_module_file_name(napi_env, const char **);
 extern napi_status node_api_post_finalizer(napi_env, napi_finalize, void *, void *);
 extern napi_status napi_add_async_cleanup_hook(napi_env, napi_async_cleanup_hook, void *, napi_async_cleanup_hook_handle *);
 extern napi_status napi_remove_async_cleanup_hook(napi_async_cleanup_hook_handle);
+extern napi_status napi_create_async_work(napi_env, napi_value, napi_value, void (*)(napi_env, void *), void (*)(napi_env, napi_status, void *), void *, napi_async_work *);
+extern napi_status napi_queue_async_work(napi_env, napi_async_work);
+extern napi_status napi_delete_async_work(napi_env, napi_async_work);
+extern napi_status napi_create_promise(napi_env, napi_deferred *, napi_value *);
+extern napi_status napi_resolve_deferred(napi_env, napi_deferred, napi_value);
 
 #define AUTO_LENGTH SIZE_MAX
 
@@ -447,6 +456,40 @@ static napi_value add_remove_async_cleanup(napi_env env, napi_callback_info info
   return boolean(env, napi_remove_async_cleanup_hook(handle) == 0);
 }
 
+typedef struct {
+  napi_async_work work;
+  napi_deferred deferred;
+  int value;
+} async_data;
+
+static void async_execute(napi_env env, void *data) {
+  ((async_data *)data)->value = 42;
+}
+
+static void async_complete(napi_env env, napi_status status, void *data) {
+  async_data *work = data;
+  napi_delete_async_work(env, work->work);
+  // Reuse freed allocations so a stale work pointer cannot appear harmless.
+  void *blocks[32];
+  for (size_t i = 0; i < 32; i++) {
+    blocks[i] = malloc((i + 1) * 16 + 8);
+    memset(blocks[i], 1, (i + 1) * 16 + 8);
+  }
+  napi_resolve_deferred(env, work->deferred, number(env, status == 0 ? work->value : -1));
+  for (size_t i = 0; i < 32; i++) free(blocks[i]);
+  free(work);
+}
+
+static napi_value async_work(napi_env env, napi_callback_info info) {
+  async_data *work = calloc(1, sizeof(*work));
+  napi_value result = NULL, name = NULL;
+  napi_create_string_utf8(env, "async-work", AUTO_LENGTH, &name);
+  napi_create_promise(env, &work->deferred, &result);
+  napi_create_async_work(env, NULL, name, async_execute, async_complete, work, &work->work);
+  napi_queue_async_work(env, work->work);
+  return result;
+}
+
 __attribute__((visibility("default")))
 napi_value napi_register_module_v1(napi_env env, napi_value exports) {
   static const struct { const char *name; napi_callback cb; } methods[] = {
@@ -492,6 +535,7 @@ napi_value napi_register_module_v1(napi_env env, napi_value exports) {
     { "posted", posted },
     { "installAsyncCleanup", install_async_cleanup },
     { "addRemoveAsyncCleanup", add_remove_async_cleanup },
+    { "asyncWork", async_work },
   };
 
   for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++) {
