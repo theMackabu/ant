@@ -31,7 +31,7 @@ async function interrupt(name, signal, code) {
   try {
     const status = await new Promise((resolve, reject) => {
       child.on('error', reject);
-      child.on('close', resolve);
+      child.on('close', (status, killedBy) => resolve(killedBy ?? status));
     });
     assert.strictEqual(status, code, stderr);
     assert.strictEqual(stdout, 'ready\n');
@@ -54,7 +54,7 @@ events = [(b'\r\nname? ', b'alice\n'), (b'\r\nhello alice\r\nchild-ready\r\n', b
 while time.monotonic() < deadline:
     done, status = os.waitpid(pid, os.WNOHANG)
     if done:
-        assert not events and os.waitstatus_to_exitcode(status) == 130, (status, output)
+        assert not events and os.waitstatus_to_exitcode(status) == -signal.SIGINT, (status, output)
         break
     if select.select([master], [], [], 0.05)[0]:
         try:
@@ -169,8 +169,8 @@ async function main() {
   assert.strictEqual(run(['metadata']).stdout, `metadata sample 1.2.3\n${cwd}\n`);
   assert.strictEqual(run(['redirect']).stdout, 'written\nafter\n');
   assert.strictEqual(run(['invalid']).status, 2);
-  await interrupt('interrupt', 'SIGINT', 130);
-  await interrupt('group', 'SIGTERM', 143);
+  await interrupt('interrupt', 'SIGINT', 'SIGINT');
+  await interrupt('group', 'SIGTERM', 'SIGTERM');
   await interrupt('trapped', 'SIGTERM', 42);
   terminal();
 }

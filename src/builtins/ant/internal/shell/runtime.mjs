@@ -18,7 +18,7 @@ import { IO, errorMessage, fillStream, flushEntry, write } from 'ant:internal/sh
 import { ereToRegExp, matchPattern } from 'ant:internal/shell/pattern';
 import { baseFds, Captures, FD_DUP, limitsArg, resolvePath, stageFds, umaskArg } from 'ant:internal/shell/fds';
 import {
-  allocFd, applyRedirects, errnoText, makePermanent, needsShellRedirs, readBytes, restoreRedirects,
+  allocFd, applyRedirects, errnoText, makePermanent, mergesErrors, needsShellRedirs, readBytes, restoreRedirects,
   runPost, stageRedirs, takePost
 } from 'ant:internal/shell/redirects';
 import {
@@ -813,8 +813,8 @@ function setPipeStatus(ctx, statuses) {
   variable.setIndexed(statuses.map(String));
 }
 
-async function evaluateBuiltinStage(stageCtx, builtin, argv, assigns) {
-  const io = new IO(stageCtx);
+async function evaluateBuiltinStage(stageCtx, builtin, argv, assigns, merged) {
+  const io = new IO(stageCtx, merged);
   let status = 0;
   let frame = null;
   try {
@@ -911,7 +911,7 @@ async function runPipeline(ctx, stages, mergeErrors) {
         if (kinds[k] === 'empty') ops.native(plan, '', '', 0);
         else if (kinds[k] === 'builtin') {
           if (stageCtx.opts.x) await trace(stageCtx, stage.argv, null);
-          const result = await evaluateBuiltinStage(stageCtx, stage.builtin, stage.argv, stage.assigns);
+          const result = await evaluateBuiltinStage(stageCtx, stage.builtin, stage.argv, stage.assigns, mergesErrors(stage.redirs, mergeErrors[k]));
           ops.native(plan, encodeOut(result.out), encodeOut(result.err), result.status & 255);
         } else {
           if (stageCtx.opts.x) await trace(stageCtx, stage.argv, null);

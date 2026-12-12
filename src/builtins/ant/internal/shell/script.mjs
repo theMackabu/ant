@@ -11,24 +11,35 @@ import { ShellExit } from 'ant:internal/shell/errors';
 const load = createRequire(import.meta.url);
 const simpleBuiltins = new Set([':', 'true', 'false', 'exit', 'echo', 'cd', 'pwd']);
 const signals = ['SIGTERM', 'SIGINT', 'SIGHUP'];
+let interruptedBy = null;
 
 async function waitForPlan(ctx, pending) {
   const terminal = process.stdin.isTTY;
   let interrupted = 0;
+  let forwarded = null;
   const forward = signal => {
     if (terminal && signal !== 'SIGTERM') return;
     const name = signal.slice(3);
     const number = signalNumber(name);
-    if (ctx.traps?.[name] === undefined) interrupted = number;
+    if (ctx.traps?.[name] === undefined) {
+      interrupted = number;
+      forwarded = signal;
+    }
     ops.signal(pending, number);
   };
   for (const signal of signals) process.on(signal, forward);
   try {
     const result = await pending;
-    if (interrupted) throw new ShellExit(128 + interrupted);
+    if (interrupted) {
+      interruptedBy = forwarded;
+      throw new ShellExit(128 + interrupted);
+    }
     if (terminal && (result.signalCode === 'SIGINT' || result.signalCode === 'SIGHUP')) {
       const name = result.signalCode.slice(3);
-      if (ctx.traps?.[name] === undefined) throw new ShellExit(128 + signalNumber(name));
+      if (ctx.traps?.[name] === undefined) {
+        interruptedBy = result.signalCode;
+        throw new ShellExit(128 + signalNumber(name));
+      }
     }
     return result;
   } finally {
@@ -84,9 +95,16 @@ function literalScript(line) {
   return commands;
 }
 
-async function runLiteralScript(commands, options) {
-  const ctx = Ctx.top(options);
-  ctx.root.waitForPlan = waitForPlan;
+function finish(status) {
+  if (interruptedBy && process.platform !== 'win32' && status === 128 + signalNumber(interruptedBy.slice(3))) {
+    try {
+      process.kill(process.pid, interruptedBy);
+    } catch {}
+  }
+  return status;
+}
+
+async function runLiteral(ctx, commands) {
   for (const { op, argv, assignments } of commands) {
     if ((op === '&&' && ctx.status !== 0) || (op === '||' && ctx.status === 0)) continue;
     const frame = assignments.length ? pushTemporaryFrame(ctx) : null;
@@ -108,12 +126,16 @@ export async function runPackageScript(line, cwd, env) {
   const options = { cwd, env, shellStart: Date.now(), stdio: 'inherit', waitForPlan };
   const commands = ops.debugEnabled ? null : literalScript(line);
   if (commands) {
+    const ctx = Ctx.top(options);
+    ctx.root.waitForPlan = waitForPlan;
+    let status;
     try {
-      return await runLiteralScript(commands, options);
+      status = await runLiteral(ctx, commands);
     } catch (error) {
-      if (error instanceof ShellExit) return error.status;
-      throw error;
+      if (!(error instanceof ShellExit)) throw error;
+      status = error.status;
     }
+    return finish(status);
   }
   const { compileSource } = load('ant:internal/shell/compiler');
   let fn;
@@ -126,5 +148,5 @@ export async function runPackageScript(line, cwd, env) {
   }
   const { execute } = load('ant:internal/shell/runtime');
   const result = await execute(fn, [], options);
-  return result.exitCode;
+  return finish(result.exitCode);
 }

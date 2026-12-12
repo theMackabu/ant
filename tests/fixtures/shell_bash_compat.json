@@ -585,6 +585,30 @@
   "err": false
  },
  {
+  "src": "type nosuch_zz echo 2>&1 | sed 's/^.*type: //'",
+  "out": "nosuch_zz: not found\necho is a shell builtin\n",
+  "code": 0,
+  "err": false
+ },
+ {
+  "src": "type echo nosuch_zz |& sed 's/^.*type: //'",
+  "out": "echo is a shell builtin\nnosuch_zz: not found\n",
+  "code": 0,
+  "err": false
+ },
+ {
+  "src": "type nosuch_zz echo 2>&1 >/dev/null | sed 's/^.*type: //'",
+  "out": "nosuch_zz: not found\n",
+  "code": 0,
+  "err": false
+ },
+ {
+  "src": "type nosuch_zz echo 2>/dev/null | cat",
+  "out": "echo is a shell builtin\n",
+  "code": 0,
+  "err": false
+ },
+ {
   "src": "echo hello",
   "out": "hello\n",
   "code": 0,

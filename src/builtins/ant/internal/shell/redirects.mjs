@@ -216,6 +216,52 @@ export async function restoreRedirects(ctx, token) {
   }
 }
 
+export function mergesErrors(redirs, pipeErrors) {
+  if (pipeErrors) return true;
+  if (!redirs) return false;
+  let out = 1;
+  let err = 2;
+  let fresh = 16;
+  const get = fd => (fd === 1 ? out : fd === 2 ? err : fd + 3);
+  const set = (fd, value) => {
+    if (fd === 1) out = value;
+    else if (fd === 2) err = value;
+  };
+  for (const [op, fdArg, target] of redirs) {
+    if (typeof target !== 'string') continue;
+    const dev = devFd(target);
+    switch (op) {
+      case '<':
+        set(fdArg < 0 ? 0 : fdArg, dev >= 0 ? get(dev) : fresh++);
+        break;
+      case '>':
+      case '>|':
+      case '>>':
+      case '<>':
+      case '&>':
+      case '&>>': {
+        const both = op === '&>' || op === '&>>';
+        set(both ? 1 : fdArg < 0 ? (op === '<>' ? 0 : 1) : fdArg, dev >= 0 ? get(dev) : fresh++);
+        if (both) err = out;
+        break;
+      }
+      case '>&':
+      case '<&': {
+        const fd = fdArg < 0 ? (op === '>&' ? 1 : 0) : fdArg;
+        if (/^[0-9]$/.test(target)) set(fd, get(Number(target)));
+        else if (target !== '-' && op === '>&' && fdArg < 0) out = err = fresh++;
+        else set(fd, fresh++);
+        break;
+      }
+      case '<<':
+      case '<<<':
+        set(fdArg < 0 ? 0 : fdArg, fresh++);
+        break;
+    }
+  }
+  return out === err;
+}
+
 export function stageRedirs(plan, stage, ctx, redirs) {
   for (const [op, fdArg, target] of redirs) {
     if (target === null) return false;

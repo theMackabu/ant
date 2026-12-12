@@ -109,3 +109,11 @@ echo ~nosuchuser_zz ~nosuchuser_zz/x
 x=$(type nosuch_zz echo 2>&1); echo "$x" | sed 's/^.*type: //'
 ---
 x=$(type echo nosuch_zz 2>&1); echo "$x" | sed 's/^.*type: //'
+---
+type nosuch_zz echo 2>&1 | sed 's/^.*type: //'
+---
+type echo nosuch_zz |& sed 's/^.*type: //'
+---
+type nosuch_zz echo 2>&1 >/dev/null | sed 's/^.*type: //'
+---
+type nosuch_zz echo 2>/dev/null | cat

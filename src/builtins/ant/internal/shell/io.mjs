@@ -82,8 +82,9 @@ export async function fillStream(ctx, entry, delim, minBytes) {
 }
 
 export class IO {
-  constructor(ctx) {
+  constructor(ctx, merged = false) {
     this.ctx = ctx;
+    this.merged = merged;
     this.outs = null;
     this.errs = null;
   }
@@ -95,7 +96,7 @@ export class IO {
 
   err(text) {
     const fds = this.ctx.fds;
-    if (fds[1] && fds[1] === fds[2]) {
+    if (this.merged || (fds[1] && fds[1] === fds[2])) {
       this.out(text);
       this.errs ??= '';
     } else if (this.errs === null) this.errs = text;
