@@ -1,3 +1,5 @@
+// ugly file, I know...
+
 #include <stdint.h>
 #include <stdlib.h>
 
@@ -5,6 +7,7 @@
 #include "esm/exports.h"
 #include "esm/library.h"
 #include "esm/loader.h"
+#include "modules/globals.h"
 #include "modules/process.h"
 #include "modules/vm.h"
 #include "value.h"
@@ -24,6 +27,7 @@ uint32_t process_env_generation(void) { return 0; }
 bool process_has_event_listeners(ant_t *js, const char *event_type) { return false; }
 bool process_report_uncaught_exception(ant_t *js) { return false; }
 bool process_report_unhandled_rejection(ant_t *js, ant_value_t promise, ant_value_t reason) { return false; }
+void process_report_rejection_handled(ant_t *js, ant_value_t promise, ant_value_t reason) { js_fire_rejection_handled(js, promise, reason); }
 
 int process_run_exit_handlers(ant_t *js, int status) { return status; }
 uint64_t ant_worker_thread_id(ant_t *js) { return 0; }
