@@ -5,7 +5,7 @@ import { argString, builtins, define, parseFlags } from 'ant:internal/shell/buil
 import { shellQuote } from 'ant:internal/shell/expansion';
 import { matchPattern } from 'ant:internal/shell/pattern';
 import { resolvePath } from 'ant:internal/shell/fds';
-import { clearWhich, enabledBuiltin, which } from 'ant:internal/shell/command';
+import { clearWhich, enabledBuiltin, executable, which } from 'ant:internal/shell/command';
 import { runCommandOnly } from 'ant:internal/shell/runtime';
 import { SHOPT_NAMES, get, isset } from 'ant:internal/shell/variables';
 
@@ -15,14 +15,15 @@ function describe(ctx, name) {
   if (fn) return { kind: 'function', text: `${name} is a function\n${fn.text}` };
   if (enabledBuiltin(ctx, name)) return { kind: 'builtin', text: `${name} is a shell builtin` };
   const path = which(ctx, name);
-  if (path && (!name.includes('/') || fs.existsSync(path))) return { kind: 'file', text: `${name} is ${path}`, path };
+  if (path && (!name.includes('/') || executable(path))) return { kind: 'file', text: `${name} is ${path}`, path };
   return null;
 }
 
 define('type', (ctx, argv, io) => {
-  const parsed = parseFlags(argv, 'afptP');
+  const parsed = parseFlags(argv, 'afptP', false);
   if (parsed.error) {
     io.error('type', parsed.error);
+    io.err('type: usage: type [-afptP] name [name ...]\n');
     return 2;
   }
   let status = 0;
@@ -51,7 +52,13 @@ define('command', async (ctx, argv, io) => {
       i++;
       break;
     }
-    if (!/^-[pvV]+$/.test(a)) break;
+    if (a === '-' || a[0] !== '-') break;
+    const invalid = /[^pvV]/.exec(a.slice(1));
+    if (invalid) {
+      io.error('command', `-${invalid[0]}: invalid option`);
+      io.err('command: usage: command [-pVv] command [arg ...]\n');
+      return 2;
+    }
     if (a.includes('v')) verbose = 'v';
     if (a.includes('V')) verbose = 'V';
   }

@@ -79,16 +79,26 @@ define('cd', (ctx, argv, io) => {
       i++;
       break;
     }
-    if (!/^-[LPe@]+$/.test(a)) break;
+    if (a === '-' || a[0] !== '-') break;
+    const invalid = /[^LPe@]/.exec(a.slice(1));
+    if (invalid) {
+      io.error('cd', `-${invalid[0]}: invalid option`);
+      io.err('cd: usage: cd [-L|[-P [-e]]] [-@] [dir]\n');
+      return 2;
+    }
     if (a.includes('P')) physical = true;
     if (a.includes('L')) physical = false;
   }
   if (argv.length - i > 1) {
     io.error('cd', 'too many arguments');
-    return 1;
+    return 2;
   }
   let target = i < argv.length ? argString(argv[i]) : null;
   let print = false;
+  if (target === '') {
+    io.error('cd', 'null directory');
+    return 1;
+  }
   if (target === null) {
     if (!isset(ctx, 'HOME', undefined, false)) {
       const home = process.platform === 'win32' ? os.homedir() : null;
@@ -111,7 +121,18 @@ define('cd', (ctx, argv, io) => {
 });
 
 define('pwd', (ctx, argv, io) => {
-  const physical = argv.slice(1).some(a => argString(a) === '-P');
+  let physical = false;
+  for (let i = 1; i < argv.length; i++) {
+    const a = argString(argv[i]);
+    if (a === '--' || a === '-' || a[0] !== '-') break;
+    const invalid = /[^LP]/.exec(a.slice(1));
+    if (invalid) {
+      io.error('pwd', `-${invalid[0]}: invalid option`);
+      io.err('pwd: usage: pwd [-LP]\n');
+      return 2;
+    }
+    physical = a.lastIndexOf('P') > a.lastIndexOf('L');
+  }
   let path = ctx.cwd;
   if (physical) {
     try {

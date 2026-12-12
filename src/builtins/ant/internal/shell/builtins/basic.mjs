@@ -9,11 +9,16 @@ define('false', () => 1);
 
 defineSpecial('exit', (ctx, argv, io) => {
   let status = ctx.status;
-  if (argv.length > 1) {
-    const s = argString(argv[1]).trim();
+  const first = argv.length > 1 && argString(argv[1]) === '--' ? 2 : 1;
+  if (argv.length > first) {
+    const s = argString(argv[first]).trim();
     if (!/^[-+]?[0-9]+$/.test(s)) {
-      io.error('exit', `${argString(argv[1])}: numeric argument required`);
-      status = 2;
+      io.error('exit', `${argString(argv[first])}: numeric argument required`);
+      return 2;
+    }
+    if (argv.length > first + 1) {
+      io.error('exit', 'too many arguments');
+      status = 1;
     } else status = Number(BigInt.asUintN(8, BigInt(s)));
   }
   throw new ShellExit(status);

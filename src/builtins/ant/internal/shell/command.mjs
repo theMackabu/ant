@@ -13,38 +13,55 @@ import { assignSpec, get, isset } from 'ant:internal/shell/variables';
 const load = createRequire(import.meta.url);
 const whichCache = new Map();
 
-function executable(path) {
+const NOT_FILE = 0;
+const PLAIN_FILE = 1;
+const EXECUTABLE_FILE = 2;
+
+function fileKind(path) {
   try {
-    if (!fs.statSync(path, { throwIfNoEntry: false })?.isFile()) return false;
-    if (process.platform === 'win32') return true;
+    if (!fs.statSync(path, { throwIfNoEntry: false })?.isFile()) return NOT_FILE;
+    if (process.platform === 'win32') return EXECUTABLE_FILE;
     fs.accessSync(path, fs.constants.X_OK);
-    return true;
-  } catch {
-    return false;
+    return EXECUTABLE_FILE;
+  } catch (error) {
+    return error?.code === 'EACCES' ? PLAIN_FILE : NOT_FILE;
   }
 }
 
-export function which(ctx, name) {
+export function executable(path) {
+  return fileKind(path) === EXECUTABLE_FILE;
+}
+
+function temporaryPath(tempEnv) {
+  let path;
+  if (tempEnv) for (const [name, value] of tempEnv) if (name === 'PATH') path = value;
+  return path;
+}
+
+export function which(ctx, name, searchPath) {
   if (windows) {
-    const path = isset(ctx, 'PATH') ? get(ctx, 'PATH') : '';
+    const path = searchPath ?? (isset(ctx, 'PATH') ? get(ctx, 'PATH') : '');
     const extensions = isset(ctx, 'PATHEXT') ? get(ctx, 'PATHEXT') : '';
     return windows.findCommand(ctx.cwd, name, path, extensions, executable);
   }
   if (name.includes('/')) return resolvePath(ctx, name);
-  const pathVar = get(ctx, 'PATH');
+  const pathVar = searchPath ?? get(ctx, 'PATH');
   const key = pathVar + '\0' + name;
   const cached = whichCache.get(key);
   if (cached && executable(cached)) return cached;
+  let plain = null;
   for (let dir of pathVar.split(':')) {
     if (dir === '') dir = '.';
     const candidate = resolvePath(ctx, dir.endsWith('/') ? dir + name : dir + '/' + name);
-    if (executable(candidate)) {
+    const kind = fileKind(candidate);
+    if (kind === EXECUTABLE_FILE) {
       if (whichCache.size > 4096) whichCache.clear();
       whichCache.set(key, candidate);
       return candidate;
     }
+    if (kind === PLAIN_FILE) plain ??= candidate;
   }
-  return null;
+  return plain;
 }
 
 export function clearWhich() {
@@ -54,14 +71,8 @@ export function clearWhich() {
 function envList(ctx, extra) {
   if (!ctx.vars.dirty && !extra) return null;
   const out = [];
-  const seen = new Set();
-  if (extra) {
-    for (const [name, value] of extra) {
-      if (seen.has(name)) continue;
-      seen.add(name);
-      out.push(`${name}=${value}`);
-    }
-  }
+  const seen = new Map(extra);
+  for (const [name, value] of seen) out.push(`${name}=${value}`);
   for (const name of ctx.vars.names()) {
     if (seen.has(name)) continue;
     const variable = ctx.vars.find(name);
@@ -88,7 +99,7 @@ function commandNotFound(name) {
 
 export function externalStage(plan, ctx, argv, tempEnv) {
   const name = argv[0];
-  const path = name === '' ? null : which(ctx, name);
+  const path = name === '' ? null : which(ctx, name, temporaryPath(tempEnv));
   if (!path) {
     ops.native(plan, '', commandNotFound(name), 127);
     return;
@@ -103,7 +114,12 @@ export function externalStage(plan, ctx, argv, tempEnv) {
     let st = null;
     try {
       st = fs.statSync(path);
-    } catch {}
+    } catch (error) {
+      if (error?.code === 'ENOTDIR') {
+        ops.native(plan, '', `ant:shell: ${name}: Not a directory\n`, 126);
+        return;
+      }
+    }
     if (!st) {
       ops.native(plan, '', `ant:shell: ${name}: No such file or directory\n`, 127);
       return;

@@ -813,10 +813,15 @@ function setPipeStatus(ctx, statuses) {
   variable.setIndexed(statuses.map(String));
 }
 
-async function evaluateBuiltinStage(stageCtx, builtin, argv) {
+async function evaluateBuiltinStage(stageCtx, builtin, argv, assigns) {
   const io = new IO(stageCtx);
   let status = 0;
+  let frame = null;
   try {
+    if (assigns && assigns.length) {
+      frame = pushTemporaryFrame(stageCtx);
+      for (const spec of assigns) setTemporaryVariable(stageCtx, frame, spec);
+    }
     status = await builtin.run(stageCtx, argv, io);
   } catch (error) {
     if (error instanceof ShellExit || error instanceof ShellReturn) status = error.status;
@@ -825,6 +830,8 @@ async function evaluateBuiltinStage(stageCtx, builtin, argv) {
       if (!shellError) throw error;
       status = reportBuiltinError(io, shellError);
     }
+  } finally {
+    if (frame) popFrame(stageCtx, frame);
   }
   return { out: io.outs ?? '', err: io.errs ?? '', status: status ?? 0 };
 }
@@ -904,7 +911,7 @@ async function runPipeline(ctx, stages, mergeErrors) {
         if (kinds[k] === 'empty') ops.native(plan, '', '', 0);
         else if (kinds[k] === 'builtin') {
           if (stageCtx.opts.x) await trace(stageCtx, stage.argv, null);
-          const result = await evaluateBuiltinStage(stageCtx, stage.builtin, stage.argv);
+          const result = await evaluateBuiltinStage(stageCtx, stage.builtin, stage.argv, stage.assigns);
           ops.native(plan, encodeOut(result.out), encodeOut(result.err), result.status & 255);
         } else {
           if (stageCtx.opts.x) await trace(stageCtx, stage.argv, null);

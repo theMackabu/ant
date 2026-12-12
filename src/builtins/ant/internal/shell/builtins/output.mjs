@@ -322,6 +322,11 @@ define('printf', (ctx, argv, io) => {
     }
   }
   if (args[0] === '--') args = args.slice(1);
+  else if (args.length && args[0].length > 1 && args[0][0] === '-') {
+    io.error('printf', `${args[0].slice(0, 2)}: invalid option`);
+    io.err('printf: usage: printf [-v var] format [arguments]\n');
+    return 2;
+  }
   if (args.length === 0) {
     io.err('printf: usage: printf [-v var] format [arguments]\n');
     return 2;

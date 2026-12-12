@@ -244,6 +244,347 @@
   "err": false
  },
  {
+  "src": "exit 1 2; echo after",
+  "out": "",
+  "code": 1,
+  "err": true
+ },
+ {
+  "src": "(exit 3 4); echo \"sub=$?\"",
+  "out": "sub=1\n",
+  "code": 0,
+  "err": true
+ },
+ {
+  "src": "exit abc; echo \"after $?\"",
+  "out": "after 2\n",
+  "code": 0,
+  "err": true,
+  "posix": {
+   "out": "",
+   "code": 2,
+   "err": true
+  }
+ },
+ {
+  "src": "(exit abc); echo \"sub=$?\"",
+  "out": "sub=2\n",
+  "code": 0,
+  "err": true
+ },
+ {
+  "src": "exit -- 3",
+  "out": "",
+  "code": 3,
+  "err": false
+ },
+ {
+  "src": "f() { exit 1 2; echo in-f; }; f; echo after",
+  "out": "",
+  "code": 1,
+  "err": true
+ },
+ {
+  "src": "cd /tmp /tmp; echo $?",
+  "out": "2\n",
+  "code": 0,
+  "err": true
+ },
+ {
+  "src": "cd ''; echo $?",
+  "out": "1\n",
+  "code": 0,
+  "err": true
+ },
+ {
+  "src": "cd -x /tmp; echo $?",
+  "out": "2\n",
+  "code": 0,
+  "err": true
+ },
+ {
+  "src": "cd -- -x; echo $?",
+  "out": "1\n",
+  "code": 0,
+  "err": true
+ },
+ {
+  "src": "cd -P -L /tmp && echo ok",
+  "out": "ok\n",
+  "code": 0,
+  "err": false
+ },
+ {
+  "src": "cd -Pe /tmp && echo ok",
+  "out": "ok\n",
+  "code": 0,
+  "err": false
+ },
+ {
+  "src": "pwd -x; echo $?",
+  "out": "2\n",
+  "code": 0,
+  "err": true
+ },
+ {
+  "src": "pwd -LP >/dev/null; echo $?",
+  "out": "0\n",
+  "code": 0,
+  "err": false
+ },
+ {
+  "src": "pwd extra args >/dev/null; echo $?",
+  "out": "0\n",
+  "code": 0,
+  "err": false
+ },
+ {
+  "src": "pwd -- >/dev/null; echo $?",
+  "out": "0\n",
+  "code": 0,
+  "err": false
+ },
+ {
+  "src": "printf -n; echo $?",
+  "out": "2\n",
+  "code": 0,
+  "err": true
+ },
+ {
+  "src": "printf -e x; echo $?",
+  "out": "2\n",
+  "code": 0,
+  "err": true
+ },
+ {
+  "src": "printf -- '%s\\n' dash; echo $?",
+  "out": "dash\n0\n",
+  "code": 0,
+  "err": false
+ },
+ {
+  "src": "printf -- -n; echo; echo $?",
+  "out": "-n\n0\n",
+  "code": 0,
+  "err": false
+ },
+ {
+  "src": "printf '%s\\n' -n",
+  "out": "-n\n",
+  "code": 0,
+  "err": false
+ },
+ {
+  "src": "printf -; echo; echo $?",
+  "out": "-\n0\n",
+  "code": 0,
+  "err": false
+ },
+ {
+  "src": "printf --; echo $?",
+  "out": "2\n",
+  "code": 0,
+  "err": true
+ },
+ {
+  "src": "command -e x; echo $?",
+  "out": "2\n",
+  "code": 0,
+  "err": true
+ },
+ {
+  "src": "command -- echo hi",
+  "out": "hi\n",
+  "code": 0,
+  "err": false
+ },
+ {
+  "src": "command; echo $?",
+  "out": "0\n",
+  "code": 0,
+  "err": false
+ },
+ {
+  "src": "type +y; echo $?",
+  "out": "1\n",
+  "code": 0,
+  "err": true
+ },
+ {
+  "src": "type /tmp; echo $?",
+  "out": "1\n",
+  "code": 0,
+  "err": true
+ },
+ {
+  "src": "type -e; echo $?",
+  "out": "2\n",
+  "code": 0,
+  "err": true
+ },
+ {
+  "src": "type -- echo",
+  "out": "echo is a shell builtin\n",
+  "code": 0,
+  "err": false
+ },
+ {
+  "src": "d=$(mktemp -d); echo x > $d/plain; type $d/plain >/dev/null 2>&1; echo $?; command -v $d/plain; echo $?; rm -r $d",
+  "out": "1\n1\n",
+  "code": 0,
+  "err": false
+ },
+ {
+  "src": "d=$(mktemp -d); echo x > $d/plain; $d/plain; echo $?; rm -r $d",
+  "out": "126\n",
+  "code": 0,
+  "err": true
+ },
+ {
+  "src": "d=$(mktemp -d); echo x > $d/plainfile_zz; PATH=$d:$PATH plainfile_zz; echo $?; rm -r $d",
+  "out": "126\n",
+  "code": 0,
+  "err": true
+ },
+ {
+  "src": "d=$(mktemp -d); mkdir $d/dir_zz; PATH=$d:$PATH dir_zz; echo $?; rm -r $d",
+  "out": "127\n",
+  "code": 0,
+  "err": true
+ },
+ {
+  "src": "d=$(mktemp -d); echo x > $d/plain; $d/plain/x; echo $?; rm -r $d",
+  "out": "126\n",
+  "code": 0,
+  "err": true
+ },
+ {
+  "src": "d=$(mktemp -d); printf '#!/bin/sh\\necho ran\\n' > $d/tool_zz; chmod +x $d/tool_zz; true | PATH=$d tool_zz; echo $?; rm -r $d",
+  "out": "ran\n0\n",
+  "code": 0,
+  "err": false
+ },
+ {
+  "src": "true | PATH=/nonexistent ls; echo $?",
+  "out": "127\n",
+  "code": 0,
+  "err": true
+ },
+ {
+  "src": "PATH=/nonexistent ls; echo $?",
+  "out": "127\n",
+  "code": 0,
+  "err": true
+ },
+ {
+  "src": "PATH=/nonexistent type ls | cat; echo \"${PIPESTATUS[0]}\"",
+  "out": "1\n",
+  "code": 0,
+  "err": true
+ },
+ {
+  "src": "true | FOO=first FOO=second sh -c 'echo $FOO'",
+  "out": "second\n",
+  "code": 0,
+  "err": false
+ },
+ {
+  "src": "FOO=first FOO=second sh -c 'echo $FOO'",
+  "out": "second\n",
+  "code": 0,
+  "err": false
+ },
+ {
+  "src": "!; echo $?",
+  "out": "1\n",
+  "code": 0,
+  "err": false
+ },
+ {
+  "src": "! ; echo $?",
+  "out": "1\n",
+  "code": 0,
+  "err": false
+ },
+ {
+  "src": "true && !; echo $?",
+  "out": "1\n",
+  "code": 0,
+  "err": false
+ },
+ {
+  "src": "! !; echo $?",
+  "out": "0\n",
+  "code": 0,
+  "err": false
+ },
+ {
+  "src": "! ! true; echo $?",
+  "out": "0\n",
+  "code": 0,
+  "err": false
+ },
+ {
+  "src": "! && echo no",
+  "out": "",
+  "code": 2,
+  "err": true
+ },
+ {
+  "src": "! || echo no",
+  "out": "",
+  "code": 2,
+  "err": true
+ },
+ {
+  "src": "(!); echo $?",
+  "out": "",
+  "code": 2,
+  "err": true
+ },
+ {
+  "src": "time 2>/dev/null; echo $?",
+  "out": "0\n",
+  "code": 0,
+  "err": true
+ },
+ {
+  "src": "echo a | time -p true 2>/dev/null; echo $?",
+  "out": "0\n",
+  "code": 0,
+  "err": false
+ },
+ {
+  "src": "echo \\",
+  "out": "\\\n",
+  "code": 0,
+  "err": false
+ },
+ {
+  "src": "echo a\\",
+  "out": "a\\\n",
+  "code": 0,
+  "err": false
+ },
+ {
+  "src": "echo ~nosuchuser_zz ~nosuchuser_zz/x",
+  "out": "~nosuchuser_zz ~nosuchuser_zz/x\n",
+  "code": 0,
+  "err": false
+ },
+ {
+  "src": "x=$(type nosuch_zz echo 2>&1); echo \"$x\" | sed 's/^.*type: //'",
+  "out": "nosuch_zz: not found\necho is a shell builtin\n",
+  "code": 0,
+  "err": false
+ },
+ {
+  "src": "x=$(type echo nosuch_zz 2>&1); echo \"$x\" | sed 's/^.*type: //'",
+  "out": "echo is a shell builtin\nnosuch_zz: not found\n",
+  "code": 0,
+  "err": false
+ },
+ {
   "src": "echo hello",
   "out": "hello\n",
   "code": 0,

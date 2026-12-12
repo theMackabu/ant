@@ -169,6 +169,12 @@ export class Parser {
     return this.pos >= this.src.length;
   }
 
+  atCommandEnd() {
+    if (this.atEnd()) return true;
+    const op = this.peekOp();
+    return op === '\n' || op === ';' || op === '&' || op === ';;';
+  }
+
   parseProgram() {
     const list = this.parseList(() => this.atEnd());
     if (!this.atEnd()) this.fail(`unexpected token '${this.describeNext()}'`);
@@ -259,8 +265,12 @@ export class Parser {
       this.skipSpace();
       if (this.src.startsWith('-p', this.pos) && isMeta(this.ch(this.pos + 2))) this.pos += 2;
     }
-    while (this.takeReserved('!')) bang = !bang;
-    const cmds = [this.parseCommand()];
+    let prefixed = time;
+    while (this.takeReserved('!')) {
+      bang = !bang;
+      prefixed = true;
+    }
+    const cmds = [prefixed && this.atCommandEnd() ? { t: 'simple', assigns: [], words: [], redirs: [], line } : this.parseCommand()];
     const errs = [false];
     for (;;) {
       const op = this.peekOp();
@@ -294,6 +304,7 @@ export class Parser {
         case '[[': node = this.parseCond(); break;
         case 'function': node = this.parseFunctionKeyword(); return node;
         case 'coproc': return this.parseCoproc();
+        case 'time': return this.parseSimple();
         default: this.fail(`unexpected token '${reserved}'`);
       }
     } else if (this.peekOp() === '(') {
@@ -1008,7 +1019,12 @@ export class Parser {
           this.pos += 2;
           continue;
         }
-        if (n === '') this.fail('trailing backslash');
+        if (n === '') {
+          flush();
+          parts.push(lit('\\', true));
+          this.pos++;
+          continue;
+        }
         if (n === '\0') this.fail('backslash cannot escape an interpolation boundary');
         flush();
         parts.push(lit(n, true));

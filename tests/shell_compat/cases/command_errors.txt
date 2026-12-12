@@ -1,0 +1,111 @@
+exit 1 2; echo after
+---
+(exit 3 4); echo "sub=$?"
+---
+exit abc; echo "after $?"
+---
+(exit abc); echo "sub=$?"
+---
+exit -- 3
+---
+f() { exit 1 2; echo in-f; }; f; echo after
+---
+cd /tmp /tmp; echo $?
+---
+cd ''; echo $?
+---
+cd -x /tmp; echo $?
+---
+cd -- -x; echo $?
+---
+cd -P -L /tmp && echo ok
+---
+cd -Pe /tmp && echo ok
+---
+pwd -x; echo $?
+---
+pwd -LP >/dev/null; echo $?
+---
+pwd extra args >/dev/null; echo $?
+---
+pwd -- >/dev/null; echo $?
+---
+printf -n; echo $?
+---
+printf -e x; echo $?
+---
+printf -- '%s\n' dash; echo $?
+---
+printf -- -n; echo; echo $?
+---
+printf '%s\n' -n
+---
+printf -; echo; echo $?
+---
+printf --; echo $?
+---
+command -e x; echo $?
+---
+command -- echo hi
+---
+command; echo $?
+---
+type +y; echo $?
+---
+type /tmp; echo $?
+---
+type -e; echo $?
+---
+type -- echo
+---
+d=$(mktemp -d); echo x > $d/plain; type $d/plain >/dev/null 2>&1; echo $?; command -v $d/plain; echo $?; rm -r $d
+---
+d=$(mktemp -d); echo x > $d/plain; $d/plain; echo $?; rm -r $d
+---
+d=$(mktemp -d); echo x > $d/plainfile_zz; PATH=$d:$PATH plainfile_zz; echo $?; rm -r $d
+---
+d=$(mktemp -d); mkdir $d/dir_zz; PATH=$d:$PATH dir_zz; echo $?; rm -r $d
+---
+d=$(mktemp -d); echo x > $d/plain; $d/plain/x; echo $?; rm -r $d
+---
+d=$(mktemp -d); printf '#!/bin/sh\necho ran\n' > $d/tool_zz; chmod +x $d/tool_zz; true | PATH=$d tool_zz; echo $?; rm -r $d
+---
+true | PATH=/nonexistent ls; echo $?
+---
+PATH=/nonexistent ls; echo $?
+---
+PATH=/nonexistent type ls | cat; echo "${PIPESTATUS[0]}"
+---
+true | FOO=first FOO=second sh -c 'echo $FOO'
+---
+FOO=first FOO=second sh -c 'echo $FOO'
+---
+!; echo $?
+---
+! ; echo $?
+---
+true && !; echo $?
+---
+! !; echo $?
+---
+! ! true; echo $?
+---
+! && echo no
+---
+! || echo no
+---
+(!); echo $?
+---
+time 2>/dev/null; echo $?
+---
+echo a | time -p true 2>/dev/null; echo $?
+---
+echo \
+---
+echo a\
+---
+echo ~nosuchuser_zz ~nosuchuser_zz/x
+---
+x=$(type nosuch_zz echo 2>&1); echo "$x" | sed 's/^.*type: //'
+---
+x=$(type echo nosuch_zz 2>&1); echo "$x" | sed 's/^.*type: //'

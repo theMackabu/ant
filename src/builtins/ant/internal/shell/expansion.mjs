@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import os from 'node:os';
 import { rawByte, toBytes } from 'ant:internal/shell/bytes';
 import { SCALAR, INDEXED, ASSOCIATIVE } from 'ant:internal/shell/context';
@@ -555,5 +556,21 @@ export function expandTilde(ctx, user) {
     const info = os.userInfo();
     if (info.username === user) return info.homedir;
   } catch {}
-  return '~' + user;
+  return passwdHome(user) ?? '~' + user;
+}
+
+function passwdHome(user) {
+  if (process.platform === 'win32') return null;
+  let entries;
+  try {
+    entries = fs.readFileSync('/etc/passwd', 'utf8');
+  } catch {
+    return null;
+  }
+  for (const line of entries.split('\n')) {
+    if (line[0] === '#') continue;
+    const fields = line.split(':');
+    if (fields[0] === user && fields.length >= 6) return fields[5] || null;
+  }
+  return null;
 }

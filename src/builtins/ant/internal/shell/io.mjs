@@ -94,7 +94,11 @@ export class IO {
   }
 
   err(text) {
-    if (this.errs === null) this.errs = text;
+    const fds = this.ctx.fds;
+    if (fds[1] && fds[1] === fds[2]) {
+      this.out(text);
+      this.errs ??= '';
+    } else if (this.errs === null) this.errs = text;
     else this.errs += text;
   }
 
@@ -111,7 +115,7 @@ export class IO {
     const stderr = this.errs;
     this.outs = this.errs = null;
     const ok = stdout === null ? true : write(this.ctx, 1, stdout);
-    if (stderr === null) return ok;
+    if (stderr === null || stderr === '') return ok;
     if (typeof ok === 'boolean') return this.flushStderr(stderr, ok);
     return ok.then(success => this.flushStderr(stderr, success));
   }

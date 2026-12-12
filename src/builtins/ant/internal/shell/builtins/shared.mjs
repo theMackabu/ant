@@ -15,7 +15,7 @@ export function argString(arg) {
   return typeof arg === 'string' ? arg : String(arg);
 }
 
-export function parseFlags(argv, allowed) {
+export function parseFlags(argv, allowed, plus = true) {
   const on = new Set();
   const off = new Set();
   let i = 1;
@@ -26,7 +26,7 @@ export function parseFlags(argv, allowed) {
       i++;
       break;
     }
-    if (!/^[-+][A-Za-z]+$/.test(a)) break;
+    if (!(plus ? /^[-+][A-Za-z]+$/ : /^-[A-Za-z]+$/).test(a)) break;
     for (const flag of a.slice(1)) {
       if (!allowed.includes(flag)) return { error: `${a[0]}${flag}: invalid option` };
       (a[0] === '-' ? on : off).add(flag);
