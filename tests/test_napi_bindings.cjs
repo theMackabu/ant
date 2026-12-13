@@ -176,6 +176,16 @@ async function main(addon) {
 
   assert.strictEqual(b.moduleFileName(), pathToFileURL(addon).href);
 
+  const Widget = b.widgetClass();
+  const widget = new Widget();
+  assert.strictEqual(Widget.name, 'Widget');
+  assert.strictEqual(widget.constructor, Widget);
+  assert.ok(widget instanceof Widget);
+  assert.deepStrictEqual(Object.getOwnPropertyDescriptor(Widget.prototype, 'constructor'), {
+    value: Widget, writable: true, enumerable: false, configurable: true,
+  });
+  assert.deepStrictEqual(Object.keys(Widget.prototype), []);
+
   assert.strictEqual(b.postFinalizer(), true);
   assert.strictEqual(b.posted(), false);
   await new Promise((resolve) => setTimeout(resolve, 50));

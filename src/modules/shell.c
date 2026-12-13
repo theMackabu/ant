@@ -23,8 +23,7 @@
 #include "process_plan.h"
 #include "ptr.h"
 
-#define SH_READ_LIMIT (1 << 20)
-
+static constexpr int SH_READ_LIMIT = 1 << 20;
 static constexpr uint32_t SH_PLAN_TAG = Ant_NativeTag("SHPL");
 
 typedef struct {

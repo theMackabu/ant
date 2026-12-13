@@ -61,6 +61,7 @@ extern napi_status node_api_throw_syntax_error(napi_env, const char *, const cha
 extern napi_status napi_create_dataview(napi_env, size_t, napi_value, size_t, napi_value *);
 extern napi_status napi_get_dataview_info(napi_env, napi_value, size_t *, void **, napi_value *, size_t *);
 extern napi_status napi_detach_arraybuffer(napi_env, napi_value);
+extern napi_status napi_define_class(napi_env, const char *, size_t, napi_callback, void *, size_t, const void *, napi_value *);
 extern napi_status napi_is_detached_arraybuffer(napi_env, napi_value, bool *);
 extern napi_status node_api_create_buffer_from_arraybuffer(napi_env, napi_value, size_t, size_t, napi_value *);
 extern napi_status node_api_create_sharedarraybuffer(napi_env, size_t, void **, napi_value *);
@@ -447,6 +448,18 @@ static napi_value add_remove_async_cleanup(napi_env env, napi_callback_info info
   return boolean(env, napi_remove_async_cleanup_hook(handle) == 0);
 }
 
+static napi_value widget_construct(napi_env env, napi_callback_info info) {
+  napi_value self = NULL;
+  napi_get_cb_info(env, info, NULL, NULL, &self, NULL);
+  return self;
+}
+
+static napi_value widget_class(napi_env env, napi_callback_info info) {
+  napi_value result = NULL;
+  if (napi_define_class(env, "Widget", AUTO_LENGTH, widget_construct, NULL, 0, NULL, &result) != 0) return NULL;
+  return result;
+}
+
 __attribute__((visibility("default")))
 napi_value napi_register_module_v1(napi_env env, napi_value exports) {
   static const struct { const char *name; napi_callback cb; } methods[] = {
@@ -488,6 +501,7 @@ napi_value napi_register_module_v1(napi_env env, napi_value exports) {
     { "externalSharedBuffer", external_shared_buffer },
     { "isShared", is_shared },
     { "moduleFileName", module_file_name },
+    { "widgetClass", widget_class },
     { "postFinalizer", post_finalizer },
     { "posted", posted },
     { "installAsyncCleanup", install_async_cleanup },
