@@ -180,7 +180,7 @@ static void wasi_bind_memory_export(
 
   ant_value_t ab = create_arraybuffer_obj(js, buffer);
   ant_value_t mem_obj = Ant_Object_CreateBare(js);
-  
+
   js_set_slot_wb(js, mem_obj, SLOT_DATA, ab);
   js_set_slot_wb(js, mem_obj, SLOT_CTOR, instance_obj);
   js_set(js, exports_obj, name, mem_obj);

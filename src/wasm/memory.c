@@ -65,13 +65,13 @@ static void wasm_detach_external_arraybuffer(ant_t *js, ant_value_t buffer) {
 static ant_value_t wasm_make_external_arraybuffer(ant_t *js, uint8_t *data, size_t len, ant_value_t owner) {
   ArrayBufferData *buffer = create_external_array_buffer_data(data, len);
   if (!buffer) return Ant_Error_CreateOutOfMemory(js);
-  
+
   buffer->undetachable = 1;
   ant_value_t result = create_arraybuffer_obj(js, buffer);
-  
-  if (is_object_type(owner) && is_object_type(result)) 
+
+  if (is_object_type(owner) && is_object_type(result))
     js_set_slot_wb(js, result, SLOT_ENTRIES, owner);
-  
+
   return result;
 }
 
@@ -84,7 +84,7 @@ ant_value_t js_wasm_memory_buffer_getter(ant_params_t) {
 
   data = wasm_memory_data(handle->as.memory);
   len = wasm_memory_data_size(handle->as.memory);
-  
+
   ArrayBufferData *cached = buffer_get_arraybuffer_data(handle->memory_buffer);
   if (cached && !cached->is_detached && cached->data == (uint8_t *)data && cached->length == len)
     return handle->memory_buffer;
@@ -95,13 +95,13 @@ ant_value_t js_wasm_memory_buffer_getter(ant_params_t) {
 
   handle->memory_buffer = buffer;
   handle->view_memory = wasm_memory_instance(handle->as.memory);
-  
+
   if (handle->view_memory) {
     handle->view_data = handle->view_memory->memory_data;
     handle->view_pages = handle->view_memory->cur_page_count;
     Ant_List_Insert(&js->wasm_memory_views, handle);
   }
-  
+
   js_set_slot_wb(js, call_this, SLOT_AUX, buffer);
   return buffer;
 }

@@ -118,7 +118,7 @@ static inline ant_promise_state_t *gc_promise_state_unchecked(ant_object_t *obj)
 static inline void gc_pending_promise_link(ant_t *js, ant_object_t *obj, ant_promise_state_t *pd, bool weak) {
   pd->gc_pending_weak = weak;
   pd->gc_pending_rooted = true;
-  
+
   bool young = obj->flags.generation == 0;
   ant_object_t **list = young ? &js->pending_promises_young : &js->pending_promises_old;
   
@@ -163,7 +163,7 @@ void gc_unroot_pending_promise(ant_t *js, ant_object_t *obj) {
 
   pd->gc_pending_rooted = false;
   pd->gc_pending_weak = false;
-  
+
   ant_object_t *prev = pd->gc_pending_prev;
   ant_object_t *next = pd->gc_pending_next;
 
@@ -2555,7 +2555,7 @@ uint64_t gc_objects_run(ant_t *js, gc_extra_roots_fn extra_roots) {
   gc_abandon_dead_promise_waiters(js, js->pending_promises_young);
   gc_abandon_dead_promise_waiters(js, js->pending_promises_old);
   gc_clear_host_weak_refs(js, gc_weak_key_alive);
-  
+
   #define GC_CORE_WEAK(name) gc_clear_##name##_weak_refs(js, gc_weak_key_alive);
   #include "gc/module_hooks.h"
   gc_age_regex_cache(js, false);
