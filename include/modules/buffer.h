@@ -25,6 +25,7 @@ typedef struct ArrayBufferData {
   uint8_t untransferable;
   uint8_t resizable;
   uint8_t views_slow;
+  uint8_t undetachable;
 } ArrayBufferData;
 
 #if UINTPTR_MAX == UINT64_MAX

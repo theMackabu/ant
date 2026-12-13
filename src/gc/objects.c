@@ -115,11 +115,10 @@ static inline ant_promise_state_t *gc_promise_state_unchecked(ant_object_t *obj)
   return obj->u.promise.state;
 }
 
-void gc_root_pending_promise(ant_t *js, ant_object_t *obj) {
-  ant_promise_state_t *pd = ant_object_promise_state(obj);
-  if (!js || !pd || pd->gc_pending_rooted) return;
-
+static inline void gc_pending_promise_link(ant_t *js, ant_object_t *obj, ant_promise_state_t *pd, bool weak) {
+  pd->gc_pending_weak = weak;
   pd->gc_pending_rooted = true;
+  
   bool young = obj->flags.generation == 0;
   ant_object_t **list = young ? &js->pending_promises_young : &js->pending_promises_old;
   
@@ -129,6 +128,20 @@ void gc_root_pending_promise(ant_t *js, ant_object_t *obj) {
   
   if (*list) gc_promise_state_unchecked(*list)->gc_pending_prev = obj;
   *list = obj;
+}
+
+void gc_root_pending_promise(ant_t *js, ant_object_t *obj) {
+  ant_promise_state_t *pd = ant_object_promise_state(obj);
+  if (!js || !pd) return;
+
+  if (pd->gc_pending_rooted) pd->gc_pending_weak = false;
+  else gc_pending_promise_link(js, obj, pd, false);
+}
+
+void gc_watch_promise_waiter(ant_t *js, ant_object_t *obj) {
+  ant_promise_state_t *pd = ant_object_promise_state(obj);
+  if (!js || !pd || pd->gc_pending_rooted) return;
+  gc_pending_promise_link(js, obj, pd, true);
 }
 
 static void gc_promote_pending_promises(ant_t *js) {
@@ -149,6 +162,8 @@ void gc_unroot_pending_promise(ant_t *js, ant_object_t *obj) {
   if (!js || !pd || !pd->gc_pending_rooted) return;
 
   pd->gc_pending_rooted = false;
+  pd->gc_pending_weak = false;
+  
   ant_object_t *prev = pd->gc_pending_prev;
   ant_object_t *next = pd->gc_pending_next;
 
@@ -1513,7 +1528,11 @@ static void gc_mark_permanent_roots(ant_t *js) {
 }
 
 static void gc_grey_pending_promises(ant_t *js, ant_object_t *head) {
-  for (ant_object_t *obj = head; obj; obj = gc_promise_state_unchecked(obj)->gc_pending_next) gc_grey_obj(js, obj);
+  for (ant_object_t *obj = head; obj;) {
+    ant_promise_state_t *pd = gc_promise_state_unchecked(obj);
+    if (!pd->gc_pending_weak) gc_grey_obj(js, obj);
+    obj = pd->gc_pending_next;
+  }
 }
 
 static void gc_mark_roots(ant_t *js) {
@@ -1728,6 +1747,51 @@ ant_promise_state_t *gc_promise_state_alloc(ant_t *js) {
   return fixed_arena_alloc(&js->promise_arena);
 }
 
+static void gc_promise_abandon_waiter(const ant_object_t *obj, promise_handler_t *handler) {
+  coroutine_t *coro = handler->await_coro;
+  if (!coro || !coro->await_registered || vtype(coro->awaited_promise) != kTypePromise) return;
+  if (js_obj_ptr(js_as_obj(coro->awaited_promise)) != obj) return;
+
+  handler->await_coro = NULL;
+  coroutine_abandon_await(coro);
+}
+
+static bool gc_promise_has_waiter(ant_promise_state_t *pd) {
+  if (pd->has_inline_handler) return pd->inline_handler.await_coro != NULL;
+  if (pd->handlers) for (promise_handler_t *h = utarray_front(pd->handlers); h; h = utarray_next(pd->handlers, h))
+    if (h->await_coro) return true;
+  return false;
+}
+
+static __attribute__((noinline)) void gc_promise_abandon_waiters(ant_object_t *obj, ant_promise_state_t *pd) {
+  pd->gc_pending_weak = false;
+  if (pd->has_inline_handler) gc_promise_abandon_waiter(obj, &pd->inline_handler);
+  if (pd->handlers) for (promise_handler_t *h = utarray_front(pd->handlers); h; h = utarray_next(pd->handlers, h))
+    gc_promise_abandon_waiter(obj, h);
+}
+
+void gc_unpin_pending_promise(ant_t *js, ant_object_t *obj) {
+  ant_promise_state_t *pd = ant_object_promise_state(obj);
+  if (!js || !pd || !pd->gc_pending_rooted) return;
+
+  if (pd->state == 0 && !js->destroying && gc_promise_has_waiter(pd)) pd->gc_pending_weak = true;
+  else gc_unroot_pending_promise(js, obj);
+}
+
+static void gc_abandon_dead_promise_waiters(ant_t *js, ant_object_t *head) {
+  for (ant_object_t *obj = head; obj;) {
+    ant_promise_state_t *pd = gc_promise_state_unchecked(obj);
+    ant_object_t *next = pd->gc_pending_next;
+
+    if (pd->gc_pending_weak && !gc_weak_key_alive(js, js_obj_from_ptr(obj))) {
+      gc_promise_abandon_waiters(obj, pd);
+      gc_unroot_pending_promise(js, obj);
+    }
+
+    obj = next;
+  }
+}
+
 static void gc_promise_state_release(ant_t *js, ant_promise_state_t *pd) {
   if (js->destroying) {
     if (pd->has_inline_handler) coroutine_abandon_await(pd->inline_handler.await_coro);
@@ -1848,7 +1912,10 @@ void gc_object_free(ant_t *js, ant_object_t *obj) {
 
   ant_promise_state_t *pd = ant_object_promise_state(obj);
   if (pd) {
-    if (pd->gc_pending_rooted) gc_unroot_pending_promise(js, obj);
+    if (pd->gc_pending_rooted) {
+      if (pd->gc_pending_weak) gc_promise_abandon_waiters(obj, pd);
+      gc_unroot_pending_promise(js, obj);
+    }
     gc_promise_state_release(js, pd);
     obj->u.promise.state = NULL;
   }
@@ -2480,7 +2547,10 @@ uint64_t gc_objects_run(ant_t *js, gc_extra_roots_fn extra_roots) {
   );
   
   opt_tier_gc_weak(js);
+  gc_abandon_dead_promise_waiters(js, js->pending_promises_young);
+  gc_abandon_dead_promise_waiters(js, js->pending_promises_old);
   gc_clear_host_weak_refs(js, gc_weak_key_alive);
+  
   #define GC_CORE_WEAK(name) gc_clear_##name##_weak_refs(js, gc_weak_key_alive);
   #include "gc/module_hooks.h"
   gc_age_regex_cache(js, false);

@@ -312,10 +312,7 @@ ant_value_t js_promise_tail_await(ant_t *js, ant_value_t value) {
     queue_promise_reaction_job(js, Ant_Value_Undefined, result, pd->value, false);
 
   if (!queued) return js_mkerr(js, "out of memory queuing await");
-  if (pending) {
-    gc_write_barrier(js, js_obj_ptr(js_as_obj(value)), result);
-    gc_root_pending_promise(js, js_obj_ptr(js_as_obj(value)));
-  }
+  if (pending) gc_write_barrier(js, js_obj_ptr(js_as_obj(value)), result);
 
   js_mark_promise_handled(js, value);
   return result;
@@ -357,12 +354,14 @@ js_await_result_t js_promise_await_coroutine(ant_t *js, ant_value_t promise, cor
 
   coro->awaited_promise = promise;
   coro->await_registered = true;
+
   if (pending) {
     coroutine_hold(coro, CORO_HOLD_AWAIT);
-    gc_root_pending_promise(js, js_obj_ptr(js_as_obj(promise)));
+    gc_watch_promise_waiter(js, js_obj_ptr(js_as_obj(promise)));
   }
 
   js_mark_promise_handled(js, promise);
+
   return result;
 }
 
@@ -635,12 +634,9 @@ void js_process_promise_thenable_job(
       return;
     }
 
-    if (pending) {
-      gc_write_barrier(js, js_obj_ptr(js_as_obj(thenable)), promise);
-      gc_root_pending_promise(js, js_obj_ptr(js_as_obj(thenable)));
-    }
-
+    if (pending) gc_write_barrier(js, js_obj_ptr(js_as_obj(thenable)), promise);
     js_mark_promise_handled(js, thenable);
+
     return;
   }
 
@@ -980,7 +976,6 @@ static ant_value_t promise_perform_then(
     gc_write_barrier(js, js_obj_ptr(js_as_obj(call_this)), nextP);
     gc_write_barrier(js, js_obj_ptr(js_as_obj(call_this)), onFulfilled);
     gc_write_barrier(js, js_obj_ptr(js_as_obj(call_this)), onRejected);
-    gc_root_pending_promise(js, js_obj_ptr(call_this));
   }
 
   js_mark_promise_handled(js, call_this);
@@ -1521,9 +1516,7 @@ static ant_value_t promise_all_fast(ant_t *js, ant_value_t iterable) {
     } else {
       promise_handler_t handler = { tracker, index, PROMISE_ALL_ELEMENT, NULL };
       if (!promise_handler_append(pd, &handler)) return Ant_Error_CreateOutOfMemory(js);
-
       gc_write_barrier(js, js_obj_ptr(js_as_obj(item)), tracker);
-      gc_root_pending_promise(js, js_obj_ptr(js_as_obj(item)));
     }
 
     js_mark_promise_handled(js, item);

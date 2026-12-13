@@ -137,6 +137,18 @@ async function main(addon) {
   assert.strictEqual(b.isDetached({}), false);
   assert.strictEqual(b.detach({}), false);
 
+  const externalView = b.externalBuffer();
+  const externalBacking = externalView.buffer;
+  assert.strictEqual(b.detach(externalBacking), true);
+  assert.strictEqual(b.isDetached(externalBacking), true);
+  assert.strictEqual(externalBacking.byteLength, 0);
+  assert.strictEqual(externalView.length, 0);
+  assert.strictEqual(b.detach(externalBacking), true);
+
+  const wasmBacking = new WebAssembly.Memory({ initial: 1 }).buffer;
+  assert.strictEqual(b.detach(wasmBacking), false);
+  assert.strictEqual(wasmBacking.byteLength, 65536);
+
   const backing = new ArrayBuffer(8);
   const bytes = new Uint8Array(backing);
   for (let i = 0; i < 8; i++) bytes[i] = i;

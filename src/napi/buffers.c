@@ -186,7 +186,7 @@ napi_detach_arraybuffer(napi_env env, napi_value arraybuffer) {
   ArrayBufferData *buffer = Napi_ArrayBufferData(arraybuffer);
   if (!buffer || buffer->is_shared) return Ant_Napi_SetLastError(env, napi_arraybuffer_expected, NULL);
   if (buffer->is_detached) return Napi_Ok(env);
-  if (!buffer_can_transfer(buffer)) return Ant_Napi_SetLastError(env, napi_detachable_arraybuffer_expected, NULL);
+  if (buffer->undetachable) return Ant_Napi_SetLastError(env, napi_detachable_arraybuffer_expected, NULL);
 
   buffer_detach(env->js, buffer);
   return Napi_Ok(env);
