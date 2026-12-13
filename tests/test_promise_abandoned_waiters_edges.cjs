@@ -35,7 +35,7 @@ const cases = {
     }
     await churn(10);
     for (let i = 0; i < gens.length; i += 7) assert.strictEqual(reads[i](), i + 2);
-    return pendingOk;
+    return pendingOk === Math.ceil(gens.length / 7);
   },
   async forAwaitAbandonThenTouchIterator() {
     const its = [];
@@ -77,9 +77,12 @@ const cases = {
     const refs = []; let cleaned = 0;
     const reg = new FinalizationRegistry(() => { cleaned++; });
     for (let i = 0; i < 1000; i++) { const p = never(); reg.register(p, i); refs.push(new WeakRef(p)); (async () => { await p; })(); }
-    await churn(40);
-    const alive = refs.filter(r => r.deref() !== undefined).length;
-    return alive < 1000 || cleaned >= 0;
+    let alive = refs.length;
+    for (let round = 0; round < 40 && alive === refs.length; round++) {
+      await churn(5);
+      alive = refs.filter(r => r.deref() !== undefined).length;
+    }
+    return alive < refs.length && refs.every(r => r.deref() === undefined || r.deref() instanceof Promise);
   },
   async reusedWaiterAwaitsLivePromiseNext() {
     let ok = 0;
@@ -92,11 +95,32 @@ const cases = {
     }
     return ok === 60;
   },
-  async cancelledThenCollected() {
-    const ac = [];
-    for (let i = 0; i < 1000; i++) { const g = (async function* () { try { await never(); } finally { } })(); g.next(); g.return(); ac.push(g); }
+  async queuedReturnBehindLiveAwait() {
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const nexts = [], returns = [];
+    for (let i = 0; i < 1000; i++) {
+      const g = (async function* () { const v = await gate; yield v + i; })();
+      nexts.push(g.next());
+      returns.push(g.return(-i));
+    }
     await churn();
-    return ac.length === 1000;
+    release(10);
+    const first = await Promise.all(nexts);
+    const second = await Promise.all(returns);
+    return first.every((r, i) => r.value === 10 + i && r.done === false) && second.every((r, i) => r.value === -i && r.done === true);
+  },
+  async queuedRequestsBehindAbandonedAwait() {
+    let settled = 0;
+    const gens = [];
+    for (let i = 0; i < 1000; i++) {
+      const g = (async function* () { await never(); yield i; })();
+      g.next().then(() => { settled++; }, () => { settled++; });
+      g.return(i).then(() => { settled++; }, () => { settled++; });
+      gens.push(g);
+    }
+    await churn();
+    return settled === 0 && gens.length === 1000;
   },
   async raceLosersAndAllSettled() {
     let ok = 0;

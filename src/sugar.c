@@ -181,6 +181,8 @@ static bool coroutine_detach_await_registration(coroutine_t *coro) {
 }
 
 void coroutine_clear_await_registration(coroutine_t *coro) {
+  if (coro && coro->await_registered && !coro->await_resume_job)
+    Ant_Promise_RemoveWaiter(coro->js, coro->awaited_promise, coro);
   if (coroutine_detach_await_registration(coro)) coroutine_release(coro);
 }
 

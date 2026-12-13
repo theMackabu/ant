@@ -5,6 +5,7 @@
 #include "modules/generator.h"
 #include "modules/iterator.h"
 #include "modules/microtasks.h"
+#include "modules/promise.h"
 #include "modules/symbol.h"
 #include "silver/engine.h"
 #include "sugar.h"
@@ -77,6 +78,58 @@ static void check_abandoned_repl_await(ant_t *js) {
   coroutine_release(coro);
   run(js, "globalThis.counterResult = readCounter();");
   assert(js_get(js, js->global, "counterResult") == Ant_Value_FromNumber(43));
+}
+
+static void check_cancelled_waiters(ant_t *js) {
+  run(js, "globalThis.source = new Promise(resolve => { globalThis.finish = resolve; });");
+  ant_value_t source = js_get(js, js->global, "source");
+  ant_object_t *obj = js_obj_ptr(js_as_obj(source));
+  ant_promise_state_t *pd = ant_object_promise_state(obj);
+  const char *code = "await source";
+
+  for (int i = 0; i < 64; i++) {
+    js_eval_result_t result = js_eval_bytecode_repl(js, code, strlen(code));
+    assert(result.async_coro && coroutine_cancel(result.async_coro));
+    coroutine_release(result.async_coro);
+  }
+  gc_run(js);
+  assert(!pd->gc_pending_rooted && !pd->has_inline_handler);
+  assert(!pd->handlers || !utarray_len(pd->handlers));
+
+  run(js, "globalThis.order = ''; source.then(() => { order += 'a'; });");
+  js_eval_result_t first = js_eval_bytecode_repl(js, code, strlen(code));
+  js_eval_result_t second = js_eval_bytecode_repl(js, code, strlen(code));
+  gc_run(js);
+  run(js, "source.then(() => { order += 'b'; });");
+  assert(coroutine_cancel(first.async_coro));
+  coroutine_release(first.async_coro);
+  assert(pd->gc_pending_weak && second.async_coro->await_registered);
+  assert(coroutine_cancel(second.async_coro));
+  coroutine_release(second.async_coro);
+  assert(!pd->gc_pending_rooted && utarray_len(pd->handlers) == 2);
+  gc_run_minor(js);
+
+  run(js, "globalThis.lone = new Promise(resolve => { globalThis.finishLone = resolve; });"
+          "globalThis.survivor = 0; lone.then(value => { survivor = value; });");
+  const char *lone_code = "await lone";
+  js_eval_result_t dropped = js_eval_bytecode_repl(js, lone_code, strlen(lone_code));
+  ant_promise_state_t *lone = ant_object_promise_state(js_obj_ptr(js_as_obj(js_get(js, js->global, "lone"))));
+  assert(coroutine_cancel(dropped.async_coro));
+  coroutine_release(dropped.async_coro);
+  assert(lone->has_inline_handler && !utarray_len(lone->handlers));
+  run(js, "finishLone(42);");
+  process_microtasks(js);
+  run(js, "if (survivor !== 42) throw Error('surviving handler did not run');");
+
+  gc_root_pending_promise(js, obj);
+  js_eval_result_t pinned = js_eval_bytecode_repl(js, code, strlen(code));
+  assert(coroutine_cancel(pinned.async_coro));
+  coroutine_release(pinned.async_coro);
+  assert(pd->gc_pending_rooted && !pd->gc_pending_weak);
+  gc_unpin_pending_promise(js, obj);
+  run(js, "finish(1);");
+  process_microtasks(js);
+  run(js, "if (order !== 'ab') throw Error('lost or reordered reactions');");
 }
 
 static ant_value_t collect_in_generator(ant_params_t) {
@@ -242,6 +295,7 @@ int main(void) {
   assert(reaction_visited(js, 0) && reaction_visited(js, 3));
 
   check_abandoned_repl_await(js);
+  check_cancelled_waiters(js);
   check_generator_await(js);
   Ant_Destroy(js);
   puts("PASS pending jobs and reactions: minor collections scan what was queued since the last collection");

@@ -1778,6 +1778,11 @@ void gc_unpin_pending_promise(ant_t *js, ant_object_t *obj) {
   else gc_unroot_pending_promise(js, obj);
 }
 
+void gc_promise_waiter_removed(ant_t *js, ant_object_t *obj) {
+  ant_promise_state_t *pd = ant_object_promise_state(obj);
+  if (pd && pd->gc_pending_weak) gc_unpin_pending_promise(js, obj);
+}
+
 static void gc_abandon_dead_promise_waiters(ant_t *js, ant_object_t *head) {
   for (ant_object_t *obj = head; obj;) {
     ant_promise_state_t *pd = gc_promise_state_unchecked(obj);

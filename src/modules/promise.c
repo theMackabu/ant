@@ -64,6 +64,34 @@ static inline promise_handler_t *promise_handler_at(ant_promise_state_t *pd, uin
   return (promise_handler_t *)utarray_eltptr(pd->handlers, (unsigned int)index);
 }
 
+static void promise_handler_remove(ant_promise_state_t *pd, promise_handler_t *handler) {
+  if (pd->has_inline_handler) {
+    pd->inline_handler = (promise_handler_t){ 0 };
+    pd->has_inline_handler = false;
+    return;
+  }
+
+  uint32_t index = (uint32_t)utarray_eltidx(pd->handlers, handler);
+  uint32_t *traced = ant_promise_handlers_traced(pd->handlers);
+  if (index < *traced) (*traced)--;
+  utarray_erase(pd->handlers, index, 1);
+  if (utarray_len(pd->handlers) != 1) return;
+
+  pd->inline_handler = *(promise_handler_t *)utarray_front(pd->handlers);
+  pd->has_inline_handler = true;
+  utarray_clear(pd->handlers);
+  *traced = 0;
+}
+
+static promise_handler_t *promise_find_waiter(ant_promise_state_t *pd, const coroutine_t *coro) {
+  if (pd->has_inline_handler) return pd->inline_handler.await_coro == coro ? &pd->inline_handler : NULL;
+  if (!pd->handlers) return NULL;
+
+  for (promise_handler_t *h = utarray_front(pd->handlers); h; h = utarray_next(pd->handlers, h))
+    if (h->await_coro == coro) return h;
+  return NULL;
+}
+
 static inline void promise_handlers_clear(ant_promise_state_t *pd) {
   if (!pd) return;
   pd->has_inline_handler = false;
@@ -281,6 +309,19 @@ void Ant_Promise_ClearAwaitCoroutine(ant_t *js, ant_value_t promise, coroutine_t
   
   while ((h = (promise_handler_t *)utarray_next(pd->handlers, h)))
     if (h->await_coro == coro) h->await_coro = NULL;
+}
+
+void Ant_Promise_RemoveWaiter(ant_t *js, ant_value_t promise, coroutine_t *coro) {
+  if (!js || vtype(promise) != kTypePromise) return;
+
+  ant_promise_state_t *pd = js_promise_data(js, promise, false);
+  if (!pd || pd->state != 0) return;
+
+  promise_handler_t *waiter = promise_find_waiter(pd, coro);
+  if (!waiter) return;
+
+  promise_handler_remove(pd, waiter);
+  gc_promise_waiter_removed(js, js_obj_ptr(js_as_obj(promise)));
 }
 
 ant_value_t js_promise_tail_await(ant_t *js, ant_value_t value) {

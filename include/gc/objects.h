@@ -155,6 +155,7 @@ void gc_shared_elements_mark(ant_t *js, const gc_shared_elements_t *block);
 void gc_root_pending_promise(ant_t *js, ant_object_t *obj);
 void gc_watch_promise_waiter(ant_t *js, ant_object_t *obj);
 void gc_unpin_pending_promise(ant_t *js, ant_object_t *obj);
+void gc_promise_waiter_removed(ant_t *js, ant_object_t *obj);
 void gc_unroot_pending_promise(ant_t *js, ant_object_t *obj);
 
 gc_shared_elements_t *gc_shared_elements_alloc(ant_t *js, const ant_value_t *values, uint32_t count);
