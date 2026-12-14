@@ -1478,6 +1478,24 @@ static ant_value_t process_abort(ant_params_t) {
   return Ant_Value_Undefined;
 }
 
+static ant_value_t process_read_cwd(ant_t *js, int *status) {
+  char inline_cwd[4096];
+  char *cwd = inline_cwd;
+  size_t size = sizeof(inline_cwd);
+  
+  *status = uv_cwd(cwd, &size);
+  if (*status == UV_ENOBUFS) {
+    cwd = malloc(size);
+    if (!cwd) return Ant_Error_CreateOutOfMemory(js);
+    *status = uv_cwd(cwd, &size);
+  }
+
+  ant_value_t result = *status == 0 ? js_mkstr(js, cwd, size) : Ant_Value_Undefined;
+  if (cwd != inline_cwd) free(cwd);
+  
+  return result;
+}
+
 static ant_value_t process_chdir(ant_params_t) {
   if (js->worker) return js_mkerr_code(js, JS_ERR_TYPE, "ERR_WORKER_UNSUPPORTED_OPERATION", "process.chdir() is not supported in workers");
   if (nargs < 1) return js_mkerr(js, "process.chdir requires 1 argument");
@@ -1486,7 +1504,36 @@ static ant_value_t process_chdir(ant_params_t) {
   if (!dir) return js_mkerr(js, "directory must be a string");
   
   int result = uv_chdir(dir);
-  if (result != 0) return js_mkerr(js, "ENOENT: no such file or directory, chdir");
+  if (result != 0) {
+    GC_ROOT_SCOPE(root_mark, js);
+    const char *code = uv_err_name(result);
+    int cwd_status;
+    
+    ant_value_t cwd = process_read_cwd(js, &cwd_status);
+    if (is_err(cwd)) return cwd;
+    GC_ROOT_PIN(js, cwd);
+
+    ant_value_t props = Ant_Object_CreateBare(js);
+    GC_ROOT_PIN(js, props);
+    
+    js_set(js, props, "errno", Ant_Value_FromNumber(result));
+    js_set(js, props, "code", js_mkstr(js, code, strlen(code)));
+    js_set(js, props, "syscall", js_mkstr(js, "chdir", 5));
+    
+    if (cwd_status == 0) js_set(js, props, "path", cwd);
+    js_set(js, props, "dest", args[0]);
+
+    if (cwd_status != 0) return js_mkerr_props(
+      js, JS_ERR_GENERIC, props, "%s: %s, chdir -> '%s'", 
+      code, uv_strerror(result), dir
+    );
+      
+    return js_mkerr_props(
+      js, JS_ERR_GENERIC, props, "%s: %s, chdir '%s' -> '%s'", 
+      code, uv_strerror(result), js_getstr(js, cwd, NULL), dir
+    );
+  }
+  
   atomic_fetch_add_explicit(&process_cwd_epoch, 1, memory_order_release);
   return Ant_Value_Undefined;
 }
@@ -2304,30 +2351,21 @@ static ant_value_t process_cwd(ant_params_t) {
   uint64_t epoch = atomic_load_explicit(&process_cwd_epoch, memory_order_acquire);
   if (ps->cwd_epoch == epoch && vtype(ps->cached_cwd) == kTypeString) return ps->cached_cwd;
 
-  char inline_cwd[4096];
-  char *cwd = inline_cwd;
+  int status;
+  ant_value_t result = process_read_cwd(js, &status);
+  if (is_err(result)) return result;
   
-  size_t size = sizeof(inline_cwd);
-  int status = uv_cwd(cwd, &size);
-  
-  if (status == UV_ENOBUFS) {
-    cwd = malloc(size);
-    if (!cwd) return Ant_Error_CreateOutOfMemory(js);
-    status = uv_cwd(cwd, &size);
-  }
-  
-  ant_value_t result;
-  if (status == 0) result = js_mkstr(js, cwd, size);
-  else {
+  if (status != 0) {
     const char *code = uv_err_name(status);
     ant_value_t props = Ant_Object_CreateBare(js);
+    
     js_set(js, props, "code", js_mkstr(js, code, strlen(code)));
     js_set(js, props, "errno", Ant_Value_FromNumber(status));
     js_set(js, props, "syscall", js_mkstr(js, "uv_cwd", 6));
-    result = js_mkerr_props(js, JS_ERR_GENERIC, props, "%s: %s, uv_cwd", code, uv_strerror(status));
+    
+    return js_mkerr_props(js, JS_ERR_GENERIC, props, "%s: %s, uv_cwd", code, uv_strerror(status));
   }
   
-  if (cwd != inline_cwd) free(cwd);
   if (vtype(result) == kTypeString) {
     ps->cached_cwd = result;
     ps->cwd_epoch = epoch;
