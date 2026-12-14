@@ -668,6 +668,11 @@ struct ant_isolate_t {
   ant_ptr_pair_map_t cfunc_named;
 
   struct {
+    struct ant_cfunc_slab *slabs;
+    ant_ptr_pair_map_t free;
+  } cfunc_records;
+
+  struct {
     ant_with_unscopables_cache_t with_unscopables_absent;
     ant_to_primitive_cache_t to_primitive_absent;
     ant_for_in_cache_t for_in[ANT_FOR_IN_CACHE_SIZE];

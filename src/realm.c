@@ -92,6 +92,7 @@ ant_realm_t *ant_realm_create(ant_t *js) {
   ant_realm_t *realm = calloc(1, sizeof(*realm));
   if (!realm) return NULL;
 
+  realm->js = js;
   ant_realm_t *prev = js->realm;
   bool was_single = !ant_realm_multiple(js);
   

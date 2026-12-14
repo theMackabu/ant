@@ -13,7 +13,9 @@ typedef struct ant_realm_token {
 struct ant_realm {
   ant_realm_t *next;
   ant_realm_t **pprev;
+  
   ant_realm_token_t *token;
+  ant_t *js;
   
   bool is_main;
   bool initializing;

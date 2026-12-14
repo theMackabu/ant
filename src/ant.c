@@ -149,7 +149,9 @@ static ant_t *isolate_init(void *buf, size_t len, const ant_isolate_options_t *o
     return NULL;
   }
   
+  main_realm->js = js;
   main_realm->is_main = true;
+  
   Ant_List_Insert(&js->realms, main_realm);
   js->realm = js->main_realm = main_realm;
 
@@ -355,6 +357,7 @@ void Ant_Destroy(ant_t *js) {
 
   ant_ptr_pair_free(&js->cfunc_promoted);
   ant_ptr_pair_free(&js->cfunc_named);
+  ant_cfunc_records_destroy(js);
 
   js_pool_destroy(&js->pool.rope);
   js_pool_destroy(&js->rope_gc.young);
