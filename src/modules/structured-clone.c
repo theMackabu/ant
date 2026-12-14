@@ -489,17 +489,25 @@ static ant_value_t sc_clone_rec(ant_t *js, ant_value_t val, sc_t *sc) {
 
 static ant_value_t sc_transfer_item_error(ant_t *js, sc_t *sc, ant_value_t item) {
   ArrayBufferData *data = is_object_type(item) ? buffer_get_arraybuffer_data(item) : NULL;
-  if (!data || data->is_shared) return sc_clone_error(js, "Found invalid value in transferList.");
-  if (sc_transfer_entry(js, sc, item)) return sc_clone_error(js, "Transfer list contains duplicate ArrayBuffer");
-  if (!buffer_can_transfer(data) || data->untransferable || ant_wire_is_untransferable(js, item))
+  
+  if (!data || data->is_shared) 
+    return sc_clone_error(js, "Found invalid value in transferList.");
+  
+  if (sc_transfer_entry(js, sc, item)) 
+    return sc_clone_error(js, "Transfer list contains duplicate ArrayBuffer");
+  
+  if (!buffer_can_transfer(data) || Ant_Buffer_StoragePinned(data) || data->untransferable || ant_wire_is_untransferable(js, item))
     return sc_clone_error(js, "Cannot transfer object of unsupported type.");
+  
   return Ant_Value_Undefined;
 }
 
 static ant_value_t sc_collect_transfer(ant_t *js, sc_t *sc, ant_value_t options) {
   if (vtype(options) == kTypeUndefined || vtype(options) == kTypeNull) return Ant_Value_Undefined;
+  
   if (!is_object_type(options)) return js_mkerr_typed(
-    js, JS_ERR_TYPE, "Failed to execute 'structuredClone': Options cannot be converted to a dictionary"
+    js, JS_ERR_TYPE, 
+    "Failed to execute 'structuredClone': Options cannot be converted to a dictionary"
   );
 
   ant_value_t list = js_getprop_fallback(js, options, "transfer");

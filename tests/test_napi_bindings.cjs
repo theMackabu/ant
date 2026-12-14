@@ -4,6 +4,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { pathToFileURL } = require('node:url');
+const { MessageChannel } = require('node:worker_threads');
+
+const loopTurns = async () => { for (let i = 0; i < 3; i++) await new Promise(resolve => setImmediate(resolve)); };
 
 if (process.platform === 'win32') {
   console.log('skip: native addon fixture requires a Unix compiler');
@@ -139,11 +142,44 @@ async function main(addon) {
 
   const externalView = b.externalBuffer();
   const externalBacking = externalView.buffer;
+  const finalizedBeforeDetach = b.externalBufferFinalized();
   assert.strictEqual(b.detach(externalBacking), true);
   assert.strictEqual(b.isDetached(externalBacking), true);
   assert.strictEqual(externalBacking.byteLength, 0);
   assert.strictEqual(externalView.length, 0);
   assert.strictEqual(b.detach(externalBacking), true);
+  assert.strictEqual(b.externalBufferFinalized(), finalizedBeforeDetach);
+  await loopTurns();
+  assert.strictEqual(b.externalBufferFinalized(), finalizedBeforeDetach + 1);
+
+  const movedFrom = b.externalBuffer().buffer;
+  const finalizedBeforeMove = b.externalBufferFinalized();
+  const moved = movedFrom.transfer();
+  assert.strictEqual(movedFrom.byteLength, 0);
+  assert.strictEqual(b.isDetached(movedFrom), true);
+  assert.strictEqual(moved.byteLength, 4);
+  new Uint8Array(moved)[2] = 91;
+  assert.strictEqual(b.externalBufferByte(2), 91);
+  await loopTurns();
+  assert.strictEqual(b.externalBufferFinalized(), finalizedBeforeMove);
+
+  const grown = moved.transfer(8);
+  assert.strictEqual(moved.byteLength, 0);
+  assert.strictEqual(grown.byteLength, 8);
+  new Uint8Array(grown)[2] = 17;
+  assert.strictEqual(b.externalBufferByte(2), 91);
+  await loopTurns();
+  assert.strictEqual(b.externalBufferFinalized(), finalizedBeforeMove + 1);
+
+  const pinned = b.externalBuffer().buffer;
+  const { port1 } = new MessageChannel();
+  assert.throws(() => port1.postMessage(pinned, [pinned]), { name: 'DataCloneError' });
+  assert.throws(() => structuredClone(pinned, { transfer: [pinned] }), { name: 'DataCloneError' });
+  assert.strictEqual(pinned.byteLength, 4);
+  const wasmPinned = new WebAssembly.Memory({ initial: 1 }).buffer;
+  assert.throws(() => port1.postMessage(wasmPinned, [wasmPinned]), { name: 'DataCloneError' });
+  assert.strictEqual(wasmPinned.byteLength, 65536);
+  port1.close();
 
   const wasmBacking = new WebAssembly.Memory({ initial: 1 }).buffer;
   assert.strictEqual(b.detach(wasmBacking), false);

@@ -212,7 +212,15 @@ static napi_value delete_property(napi_env env, napi_callback_info info) {
 
 static uint8_t external_buffer_bytes[4] = { 1, 2, 3, 4 };
 
-static void external_buffer_finalize(napi_env env, void *data, void *hint) {}
+static int external_buffer_finalized = 0;
+
+static void external_buffer_finalize(napi_env env, void *data, void *hint) {
+  external_buffer_finalized++;
+}
+
+static napi_value external_buffer_finalized_count(napi_env env, napi_callback_info info) {
+  return number(env, external_buffer_finalized);
+}
 
 static napi_value external_buffer(napi_env env, napi_callback_info info) {
   napi_value result = NULL;
@@ -479,6 +487,7 @@ napi_value napi_register_module_v1(napi_env env, napi_value exports) {
     { "deleteProperty", delete_property },
     { "externalBuffer", external_buffer },
     { "externalBufferByte", external_buffer_byte },
+    { "externalBufferFinalized", external_buffer_finalized_count },
     { "escape", escape },
     { "tag", tag },
     { "checkTag", check_tag },
