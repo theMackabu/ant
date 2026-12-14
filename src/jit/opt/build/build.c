@@ -1803,17 +1803,21 @@ static ant_value_t opt_plain_getter(const ant_shape_prop_t *prop) {
   return prop->getter;
 }
 
-static bool opt_field_slot_ok(ant_t *js, ant_shape_t *shape, uint32_t index, const sv_atom_t *atom, bool store, ant_value_t *getter) {
+static bool opt_field_prop_ok(ant_t *js, ant_shape_t *shape, uint32_t index, const sv_atom_t *atom, bool store, ant_value_t *getter) {
   const ant_shape_prop_t *prop = ant_shape_prop_at(shape, index);
   if (!prop || prop->type != ANT_SHAPE_KEY_STRING || prop->key.interned != atom->str) return false;
   if (prop->has_getter || prop->has_setter) {
     if (store || !getter || !(*getter = opt_plain_getter(prop))) return false;
   }
   if (!atom->len || (atom->str[0] >= '0' && atom->str[0] <= '9')) return false;
-  if (atom->len == 6 && memcmp(atom->str, "length", 6) == 0) return false;
   if (index > 0xffff) return false;
   if (store && ((prop->attrs & ANT_PROP_ATTR_WRITABLE) == 0 || ant_property_key_is_watched(js, atom->str))) return false;
   return true;
+}
+
+static bool opt_field_slot_ok(ant_t *js, ant_shape_t *shape, uint32_t index, const sv_atom_t *atom, bool store, ant_value_t *getter) {
+  if (atom->len == 6 && memcmp(atom->str, "length", 6) == 0) return false;
+  return opt_field_prop_ok(js, shape, index, atom, store, getter);
 }
 
 static bool opt_field_ok(ant_t *js, ant_shape_t *shape, uint32_t index, const sv_atom_t *atom, bool store) {
@@ -1925,6 +1929,7 @@ static opt_flow_t opt_build_probed_field(opt_builder_t *b, sv_func_t *func, uint
 static ir_node_id_t opt_probe_field(opt_builder_t *b, sv_func_t *func, uint16_t ic_index, ir_node_id_t object, ir_node_id_t address, ir_block_id_t *slow, uint32_t *slow_count);
 static opt_flow_t opt_build_string_field(opt_builder_t *b, const sv_ic_entry_t *ic, const sv_atom_t *atom, sv_op_t opcode);
 static opt_flow_t opt_build_length(opt_builder_t *b);
+static opt_flow_t opt_build_own_length(opt_builder_t *b);
 static ir_node_id_t opt_value_phi(opt_builder_t *b, uint32_t stack_index, const ir_node_id_t *inputs, uint32_t count);
 static ir_block_id_t opt_build_slow_path(opt_builder_t *b, const ir_block_id_t *entries, uint32_t count, const opt_frame_t *before);
 static ir_block_id_t opt_build_slow_path_counted(opt_builder_t *b, const ir_block_id_t *entries, uint32_t count, const opt_frame_t *before, bool counted);
@@ -2078,6 +2083,26 @@ static uint32_t opt_field_memo_merge(opt_builder_t *b, const sv_atom_t *atom, bo
       opt_field_case_add(cases, &count, &entry);
     }
   }
+  return count;
+}
+
+static uint32_t opt_own_length_cases(opt_builder_t *b, const sv_ic_entry_t *ic, const sv_atom_t *atom, opt_field_case_t *cases) {
+  uint32_t count = 0;
+  ant_t *js = b->js;
+  if (ic->shape_ref_mask & SV_IC_POLY_MEGA) return 0;
+
+  bool held = ic->epoch == js->ic.epoch || (ic->shape_ref_mask & SV_IC_SHAPE_REF_CACHED);
+  if (ic->cached_shape && held && sv_gf_kind_is_own(ic->get_kind) && opt_field_prop_ok(js, ic->cached_shape, ic->cached_index, atom, false, NULL))
+    opt_field_case_add(cases, &count, &(opt_field_case_t){.shape = ic->cached_shape, .index = ic->cached_index});
+
+  const sv_gf_poly_t *poly = (ic->shape_ref_mask & SV_IC_HAS_GET_POLY) ? ic->guard.get.poly : NULL;
+  for (uint32_t i = 0; poly && i < SV_GF_POLY_WAYS && count < OPT_MAX_FIELD_SHAPES; i++) {
+    const sv_gf_poly_entry_t *e = &poly->entries[i];
+    if (!e->shape || e->shape == SV_IC_SHAPE_SLOT_DEAD || e->epoch != js->ic.epoch) continue;
+    if (sv_gf_kind_is_own(e->kind) && opt_field_prop_ok(js, e->shape, e->index, atom, false, NULL))
+      opt_field_case_add(cases, &count, &(opt_field_case_t){.shape = e->shape, .index = e->index});
+  }
+
   return count;
 }
 
@@ -2328,6 +2353,10 @@ static opt_flow_t opt_build_length(opt_builder_t *b) {
   if (seen == SV_TFB_LENGTH_TYPED && opt_may_speculate(b, OPT_EXIT_BAD_ELEMENTS)) return opt_build_typed_array_length(b, value);
   if (seen == SV_TFB_LENGTH_ARRAY && opt_may_speculate(b, OPT_EXIT_BAD_ELEMENTS)) return opt_build_array_length(b, value);
   if (seen == SV_TFB_LENGTH_STRING && opt_may_speculate(b, OPT_EXIT_BAD_TYPE)) return opt_build_string_length(b, value);
+  if (seen == SV_TFB_LENGTH_OTHER && opt_may_speculate(b, OPT_EXIT_SLOW_PATH)) {
+    opt_flow_t flow = opt_build_own_length(b);
+    if (flow != OPT_FLOW_GENERIC) return flow;
+  }
   opt_frame_t before = opt_frame_clone(b, &b->frame);
   ir_block_id_t slow[1], not_array, not_string;
   ir_condition_t elements = ir_cond(IR_COND_ELEMENTS_KIND);
@@ -2612,6 +2641,8 @@ static bool opt_getter_plan(opt_builder_t *b, opt_field_plan_t *plan) {
 
 static opt_flow_t opt_build_getter_field(opt_builder_t *b, const opt_field_plan_t *plan, ir_node_id_t object, ir_node_id_t address);
 
+static opt_flow_t opt_build_named_field(opt_builder_t *b, sv_op_t opcode, const sv_atom_t *atom, sv_ic_entry_t *ic, uint16_t ic_index);
+
 static opt_flow_t opt_build_field(opt_builder_t *b, const uint8_t *ip, sv_op_t opcode) {
   sv_func_t *func = b->func;
   uint32_t atom_index = sv_get_u32(ip + 1);
@@ -2626,6 +2657,13 @@ static opt_flow_t opt_build_field(opt_builder_t *b, const uint8_t *ip, sv_op_t o
     if (flow != OPT_FLOW_GENERIC) return flow;
   }
   if (!store && opcode == OP_GET_FIELD && atom->len == 6 && memcmp(atom->str, "length", 6) == 0) return opt_build_length(b);
+  return opt_build_named_field(b, opcode, atom, ic, ic_index);
+}
+
+static opt_flow_t opt_build_planned_field(opt_builder_t *b, opt_field_plan_t *plan, const sv_atom_t *atom, sv_ic_entry_t *ic);
+
+static opt_flow_t opt_build_named_field(opt_builder_t *b, sv_op_t opcode, const sv_atom_t *atom, sv_ic_entry_t *ic, uint16_t ic_index) {
+  bool store = opcode == OP_PUT_FIELD || opcode == OP_INIT_FIELD;
   if (opcode == OP_INIT_FIELD && ic->slow_hits >= SV_INIT_FIELD_FILL_LIMIT) {
     bool learned = ic->cached_shape || ic->guard.add.from_shape;
     if (!learned || sv_init_field_ic_full(ic, b->js->ic.epoch)) return OPT_FLOW_GENERIC;
@@ -2643,11 +2681,16 @@ static opt_flow_t opt_build_field(opt_builder_t *b, const uint8_t *ip, sv_op_t o
     }
     plan.count = kept;
   }
-  if (!store) opt_narrow_to_prototype(b, &plan, opt_peek(b, 0));
-  opt_drop_superseded_cases(b, &plan);
-  bool getters = opt_getter_plan(b, &plan);
-  if (!plan.count && !plan.add_count) return opt_build_field_without_cases(b, ic, ic_index, store, opcode);
-  if (!opt_retain_field_plan(b, &plan)) return OPT_FLOW_GENERIC;
+  return opt_build_planned_field(b, &plan, atom, ic);
+}
+
+static opt_flow_t opt_build_planned_field(opt_builder_t *b, opt_field_plan_t *plan, const sv_atom_t *atom, sv_ic_entry_t *ic) {
+  bool store = plan->store;
+  if (!store) opt_narrow_to_prototype(b, plan, opt_peek(b, 0));
+  opt_drop_superseded_cases(b, plan);
+  bool getters = opt_getter_plan(b, plan);
+  if (!plan->count && !plan->add_count) return opt_build_field_without_cases(b, ic, plan->ic_index, store, plan->opcode);
+  if (!opt_retain_field_plan(b, plan)) return OPT_FLOW_GENERIC;
 
   ir_node_id_t object = opt_tagged(b, opt_peek(b, store ? 1 : 0));
   ir_node_id_t value = store ? opt_tagged(b, opt_peek(b, 0)) : IR_NONE;
@@ -2655,12 +2698,24 @@ static opt_flow_t opt_build_field(opt_builder_t *b, const uint8_t *ip, sv_op_t o
   if (address == IR_NONE) return opt_build_access_call(b, false);
   if (store && ant_property_key_breaks_protector(b->js, atom->str) && ir_node(b->graph, object)->op.code != IR_OP_ALLOCATE_OBJECT)
     opt_exit_unless(b, ir_cond(IR_COND_NO_SIDECAR), &address, 1, OPT_EXIT_SLOW_PATH);
-  if (getters) return opt_build_getter_field(b, &plan, object, address);
-  bool fallback = plan.add_count || !opt_may_speculate(b, OPT_EXIT_BAD_SHAPE);
+  if (getters) return opt_build_getter_field(b, plan, object, address);
+  bool fallback = plan->add_count || !opt_may_speculate(b, OPT_EXIT_BAD_SHAPE);
   if (!fallback) opt_vec_push(&b->graph->arena, &b->ctx->object_like, object);
-  if (plan.count == 1 && !fallback) return opt_build_monomorphic_field(b, &plan, object, address, value);
-  if (!fallback && opt_field_cases_share_slot(&plan)) return opt_build_shared_slot_field(b, &plan, object, address, value);
-  return opt_build_polymorphic_field(b, &plan, object, address, value, fallback);
+  if (plan->count == 1 && !fallback) return opt_build_monomorphic_field(b, plan, object, address, value);
+  if (!fallback && opt_field_cases_share_slot(plan)) return opt_build_shared_slot_field(b, plan, object, address, value);
+  return opt_build_polymorphic_field(b, plan, object, address, value, fallback);
+}
+
+static opt_flow_t opt_build_own_length(opt_builder_t *b) {
+  uint16_t ic_index = sv_get_u16(b->func->code + b->pc + 1);
+  if (!b->func->ic_slots || ic_index >= b->func->ic_count) return OPT_FLOW_GENERIC;
+
+  sv_atom_t atom = sv_length_atom(b->js);
+  sv_ic_entry_t *ic = &b->func->ic_slots[ic_index];
+  opt_field_plan_t plan = {.opcode = OP_GET_FIELD, .ic_index = ic_index};
+
+  plan.count = opt_own_length_cases(b, ic, &atom, plan.cases);
+  return plan.count ? opt_build_planned_field(b, &plan, &atom, ic) : OPT_FLOW_GENERIC;
 }
 
 static ir_node_id_t opt_probe_field(opt_builder_t *b, sv_func_t *func, uint16_t ic_index, ir_node_id_t object, ir_node_id_t address, ir_block_id_t *slow, uint32_t *slow_count) {

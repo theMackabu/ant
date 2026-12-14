@@ -514,6 +514,7 @@ export function targets() {
     'test_object_values_entries_semantics.cjs',
     'test_opt_alloc.cjs',
     'test_opt_string_strict_equals.cjs',
+    'test_opt_own_length.cjs',
     'test_opt_class_computed_members.cjs',
     'test_opt_arrays.cjs',
     'test_opt_arrow_closures.cjs',
