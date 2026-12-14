@@ -1084,7 +1084,13 @@ export function targets() {
     defaultOff: true,
     type: 'snapshot',
     name: 'ky',
-    entry: 'examples/npm/ky/index.js'
+    entry: 'examples/npm/ky/index.js',
+    scrub: [
+      [/('X-Forwarded-For': \[ ')[^']*(' \])/g, '$1<addresses>$2'],
+      [/(origin: ')[^']*(')/g, '$1<address>$2'],
+      [/(Via: \[ ')[^']*(' \])/g, '$1<proxies>$2'],
+      [/ant\/[\w.-]+/g, 'ant/<version>']
+    ]
   });
 
   return list;
