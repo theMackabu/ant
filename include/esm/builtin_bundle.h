@@ -19,6 +19,7 @@ typedef struct {
   const char *source_name;
   size_t module_id;
   ant_builtin_name_kind_t kind;
+  bool listed;
 } ant_builtin_bundle_alias_t;
 
 bool esm_has_builtin_scheme(const char *specifier);

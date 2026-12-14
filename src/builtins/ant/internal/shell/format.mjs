@@ -1,3 +1,4 @@
+// @ant: compact_on_build
 const INDENT = '    ';
 
 function raw(word) {

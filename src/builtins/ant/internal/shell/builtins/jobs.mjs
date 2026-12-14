@@ -1,3 +1,4 @@
+// @ant: compact_on_build
 import { argString, define, defineSpecial } from 'ant:internal/shell/builtins/shared';
 import { shellQuote } from 'ant:internal/shell/expansion';
 import { SIGNALS, signalNumber } from 'ant:internal/shell/command';

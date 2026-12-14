@@ -1,3 +1,4 @@
+// @ant: compact_on_build
 import { win32 } from 'node:path';
 import { quote } from 'upm/src/run.ts';
 

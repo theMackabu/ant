@@ -1,3 +1,4 @@
+// @ant: compact_on_build
 const BRACE_ITEM = Symbol('brace-item');
 
 function braceAtoms(word) {

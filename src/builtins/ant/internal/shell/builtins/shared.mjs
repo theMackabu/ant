@@ -1,3 +1,4 @@
+// @ant: compact_on_build
 import { builtins } from 'ant:internal/shell/builtins';
 
 export { builtins };

@@ -1,3 +1,4 @@
+// @ant: compact_on_build
 import { RESERVED_WORDS } from 'ant:internal/shell/builtins';
 import { decodeAnsiC } from 'ant:internal/shell/escapes';
 

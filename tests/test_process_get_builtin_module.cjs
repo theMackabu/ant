@@ -15,7 +15,8 @@ for (const name of ['fs', 'path', 'path/posix', 'http', 'https', 'querystring', 
 }
 assert.strictEqual(new Set(builtinModules).size, builtinModules.length);
 for (const name of builtinModules) {
-  assert.ok(!name.includes(':'), name);
+  if (name.startsWith('node:')) assert.strictEqual(isBuiltin(name.slice(5)), false, name);
+  else assert.ok(!name.includes(':'), name);
   assert.strictEqual(isBuiltin(name), true, name);
   assert.notStrictEqual(process.getBuiltinModule(name), undefined, name);
 }

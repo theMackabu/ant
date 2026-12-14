@@ -1,3 +1,4 @@
+// @ant: compact_on_build
 import ops from 'ant:internal/shell_ops';
 import { EMPTY } from 'ant:internal/shell/bytes';
 import { windows } from 'ant:internal/shell/context';
