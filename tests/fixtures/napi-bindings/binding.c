@@ -35,6 +35,9 @@ extern napi_status napi_get_value_string_latin1(napi_env, napi_value, char *, si
 extern napi_status napi_get_value_string_utf8(napi_env, napi_value, char *, size_t, size_t *);
 extern napi_status napi_get_value_int32(napi_env, napi_value, int32_t *);
 extern napi_status napi_get_property_names(napi_env, napi_value, napi_value *);
+extern napi_status napi_get_named_property(napi_env, napi_value, const char *, napi_value *);
+extern napi_status napi_get_property(napi_env, napi_value, napi_value, napi_value *);
+extern napi_status napi_get_element(napi_env, napi_value, uint32_t, napi_value *);
 extern napi_status napi_has_element(napi_env, napi_value, uint32_t, bool *);
 extern napi_status napi_delete_property(napi_env, napi_value, napi_value, bool *);
 extern napi_status napi_create_external_buffer(napi_env, size_t, void *, napi_finalize, void *, napi_value *);
@@ -191,6 +194,19 @@ static napi_value property_names(napi_env env, napi_callback_info info) {
   napi_value argv[1], result = NULL;
   args(env, info, argv, 1);
   if (napi_get_property_names(env, argv[0], &result) != 0) return NULL;
+  return result;
+}
+
+static napi_value read_primitive(napi_env env, napi_callback_info info) {
+  napi_value argv[2], slice, property, first, result;
+  args(env, info, argv, 2);
+  if (napi_get_named_property(env, argv[0], "slice", &slice) != 0 ||
+      napi_get_property(env, argv[0], argv[1], &property) != 0 ||
+      napi_get_element(env, argv[0], 0, &first) != 0 ||
+      napi_create_array(env, &result) != 0) return NULL;
+  napi_set_element(env, result, 0, slice);
+  napi_set_element(env, result, 1, property);
+  napi_set_element(env, result, 2, first);
   return result;
 }
 
@@ -483,6 +499,7 @@ napi_value napi_register_module_v1(napi_env env, napi_value exports) {
     { "readUtf8", read_utf8 },
     { "toInt32", to_int32 },
     { "propertyNames", property_names },
+    { "readPrimitive", read_primitive },
     { "hasElement", has_element },
     { "deleteProperty", delete_property },
     { "externalBuffer", external_buffer },

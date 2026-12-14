@@ -74,10 +74,21 @@ static int Descriptor_Flags(napi_property_attributes attributes) {
   return flags;
 }
 
+static bool Property_CanRead(napi_env env, napi_value object) {
+  if (!env || !env->js || Napi_IsEmpty(object)) return false;
+  ant_value_t value = Napi_Decode(object);
+  return is_object_type(value) || vtype(value) == kTypeBuiltin || is_boxable_primitive_type(vtype(value));
+}
+
 static napi_status Property_Get(napi_env env, napi_value object, ant_value_t key, napi_value *result) {
   ant_t *js = env->js;
   ant_value_t target = Napi_Decode(object);
   ant_value_t out = Ant_Value_Undefined;
+
+  if (is_boxable_primitive_type(vtype(target))) {
+    target = js_normalize_sloppy_this(js, target);
+    if (Napi_Failed(env, target)) return Ant_Napi_CapturePending(env, target);
+  }
 
   if (vtype(key) == kTypeSymbol) out = js_get_sym(js, target, key);
   else {
@@ -354,7 +365,7 @@ napi_set_property(napi_env env, napi_value object, napi_value key, napi_value va
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_get_property(napi_env env, napi_value object, napi_value key, napi_value *result) {
   ant_value_t name = Ant_Value_Undefined;
-  if (!Property_ArgsValid(env, object) || !result) return Napi_InvalidArg(env);
+  if (!Property_CanRead(env, object) || !result) return Napi_InvalidArg(env);
 
   napi_status status = Key_Normalize(env, key, &name);
   return status == napi_ok ? Property_Get(env, object, name, result) : status;
@@ -394,7 +405,7 @@ napi_set_named_property(napi_env env, napi_value object, const char *utf8name, n
 
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_get_named_property(napi_env env, napi_value object, const char *utf8name, napi_value *result) {
-  if (!Property_ArgsValid(env, object) || !utf8name || !result) return Napi_InvalidArg(env);
+  if (!Property_CanRead(env, object) || !utf8name || !result) return Napi_InvalidArg(env);
   return Property_Get(env, object, Key_FromName(env->js, utf8name), result);
 }
 
@@ -412,7 +423,7 @@ napi_set_element(napi_env env, napi_value object, uint32_t index, napi_value val
 
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_get_element(napi_env env, napi_value object, uint32_t index, napi_value *result) {
-  if (!Property_ArgsValid(env, object) || !result) return Napi_InvalidArg(env);
+  if (!Property_CanRead(env, object) || !result) return Napi_InvalidArg(env);
   return Property_Get(env, object, Key_FromIndex(env->js, index), result);
 }
 

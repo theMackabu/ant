@@ -72,6 +72,7 @@ static int run_env_preloads(ant_t *js) {
 }
 
 static int ant_runtime_main(int argc, char *argv[]) {
+  setvbuf(stdout, NULL, _IOLBF, 0);
   bool internal_crash_report_mode = ant_crash_is_internal_report(argc, argv);
 
   if (internal_crash_report_mode) argc = 1;

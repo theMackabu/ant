@@ -308,6 +308,8 @@ static int run_cli(const ant_cli_t *cli, bool crash_report) {
 }
 
 static int ant_main(int argc, char *argv[]) {
+  setvbuf(stdout, NULL, _IOLBF, 0);
+
   bool crash_report = ant_crash_is_internal_report(argc, argv);
   if (crash_report) argc = 1;
   ant_cli_process_init(argc, argv, crash_report);

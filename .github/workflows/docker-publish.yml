@@ -1,6 +1,17 @@
 name: Publish Docker Images
 
 on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      build_timestamp:
+        required: true
+        type: string
+    secrets:
+      DOCKERHUB_TOKEN:
+        required: true
   workflow_dispatch:
     inputs:
       tag:
@@ -26,12 +37,13 @@ jobs:
         id: metadata
         env:
           IMAGE_TAG: ${{ inputs.tag }}
+          BUILD_TIMESTAMP: ${{ inputs.build_timestamp }}
         run: |
           if [[ ! "$IMAGE_TAG" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,121}$ ]]; then
             echo 'Invalid Docker tag' >&2
             exit 1
           fi
-          echo "timestamp=$(date +%s)" >> "$GITHUB_OUTPUT"
+          echo "timestamp=${BUILD_TIMESTAMP:-$(date +%s)}" >> "$GITHUB_OUTPUT"
 
   musl:
     needs: prepare

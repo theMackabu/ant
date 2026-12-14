@@ -48,6 +48,22 @@ async function main(addon) {
   named[Symbol('s')] = 1;
   assert.deepStrictEqual(b.propertyNames(named).sort(), ['2', 'inherited', 'own']);
 
+  assert.deepStrictEqual(b.readPrimitive('', 'length'), [String.prototype.slice, 0, undefined]);
+  assert.deepStrictEqual(b.readPrimitive('abc', Symbol.iterator), [String.prototype.slice, String.prototype[Symbol.iterator], 'a']);
+  assert.deepStrictEqual(b.readPrimitive(0, 'toFixed'), [undefined, Number.prototype.toFixed, undefined]);
+  const receiver = Symbol('receiver');
+  Object.defineProperty(String.prototype, receiver, {
+    configurable: true,
+    get() { 'use strict'; return this; },
+  });
+  try {
+    const boxed = b.readPrimitive('abc', receiver)[1];
+    assert.ok(boxed instanceof String);
+    assert.strictEqual(boxed.valueOf(), 'abc');
+  } finally {
+    delete String.prototype[receiver];
+  }
+
   assert.strictEqual(b.hasElement([1, 2], 1), true);
   assert.strictEqual(b.hasElement([1, 2], 2), false);
   const deletable = { gone: 1 };
