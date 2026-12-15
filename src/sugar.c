@@ -76,6 +76,11 @@ void coroutine_pool_destroy(ant_t *js) {
   js->act_free_count = 0;
 }
 
+static void coroutine_seal_activation(coroutine_t *coro) {
+  sv_activation_seal(coro->js, coro->act);
+  coro->act->frame_count = 0;
+}
+
 static void destroy_coroutine_resources(coroutine_t *coro, bool keep_act) {
   if (!coro) return;
   if (coro->js) gc_forget_coroutine(coro->js, coro);
@@ -86,8 +91,7 @@ static void destroy_coroutine_resources(coroutine_t *coro, bool keep_act) {
   }
 
   if (coro->act) {
-    sv_activation_seal(coro->js, coro->act);
-    coro->act->frame_count = 0;
+    coroutine_seal_activation(coro);
     
     if (!keep_act || coro->act->capacity > CORO_POOLED_ACT_MAX) {
       free(coro->act);
@@ -177,6 +181,8 @@ static bool coroutine_detach_await_registration(coroutine_t *coro) {
 }
 
 void coroutine_clear_await_registration(coroutine_t *coro) {
+  if (coro && coro->await_registered && !coro->await_resume_job)
+    Ant_Promise_RemoveWaiter(coro->js, coro->awaited_promise, coro);
   if (coroutine_detach_await_registration(coro)) coroutine_release(coro);
 }
 
@@ -189,7 +195,14 @@ void coroutine_abandon_await(coroutine_t *coro) {
   bool held = (coro->hold_bits & CORO_HOLD_AWAIT) != 0;
   coro->hold_bits &= (uint8_t)~CORO_HOLD_AWAIT;
   
-  if (held) coroutine_release(coro);
+  if (!held) return;
+
+  if (
+    coro->refcount > 1 && coro->act &&
+    !(coro->hold_bits & CORO_HOLD_ACTIVE)
+  ) coroutine_seal_activation(coro);
+
+  coroutine_release(coro);
 }
 
 static void coroutine_activate(ant_t *js, coroutine_t *coro) {

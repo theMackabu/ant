@@ -68,26 +68,31 @@ static napi_status External_Create(
   ArrayBufferData **buffer_out, ant_value_t *object_out
 ) {
   napi_external_buffer_t *entry = calloc(1, sizeof(*entry));
-  ArrayBufferData *buffer = entry ? create_external_array_buffer_data(bytes, byte_length) : NULL;
+  if (!entry) return Napi_OutOfMemory(env);
+
+  ArrayBufferData *storage = &entry->storage;
+  storage->data = bytes;
+  storage->length = byte_length;
+  storage->capacity = byte_length;
+  storage->is_shared = shared;
+  storage->ref_count = 1;
+
+  ArrayBufferData *buffer = shared ? storage : Ant_Buffer_BorrowStorage(storage);
   if (!buffer) {
     free(entry);
     return Napi_OutOfMemory(env);
   }
-
-  buffer->is_shared = shared;
-  buffer->ref_count = 1;
 
   ant_value_t object = shared
     ? create_shared_arraybuffer_obj(env->js, buffer)
     : create_arraybuffer_obj(env->js, buffer);
 
   if (Napi_Failed(env, object)) {
-    free_array_buffer_data(env->js, buffer);
-    free(entry);
+    if (!shared) free_array_buffer_data(env->js, buffer);
+    free_array_buffer_data(env->js, storage);
     return Ant_Napi_CapturePending(env, object);
   }
 
-  entry->data = buffer;
   entry->bytes = bytes;
   entry->finalizer = finalizer;
   entry->finalize_hint = finalize_hint;
@@ -101,17 +106,18 @@ static napi_status External_Create(
 }
 
 static void External_Finalize(napi_env env, const napi_external_buffer_t *entry) {
-  if (entry->data->is_shared) {
+  if (entry->storage.is_shared) {
     if (entry->finalizer.without_env) entry->finalizer.without_env(entry->bytes, entry->finalize_hint);
   } else if (entry->finalizer.with_env) entry->finalizer.with_env(env, entry->bytes, entry->finalize_hint);
 }
 
 void Ant_Napi_SweepExternalBuffers(napi_env env, bool teardown) {
   napi_external_buffer_t **link = &env->external_buffers;
+  if (teardown) env->js->buffers.external_released = NULL;
 
   while (*link) {
     napi_external_buffer_t *entry = *link;
-    bool unreferenced = atomic_load(&entry->data->ref_count) == 1;
+    bool unreferenced = atomic_load(&entry->storage.ref_count) == 1;
 
     if (!unreferenced && !teardown) {
       link = &entry->next;
@@ -120,8 +126,7 @@ void Ant_Napi_SweepExternalBuffers(napi_env env, bool teardown) {
 
     *link = entry->next;
     if (unreferenced) External_Finalize(env, entry);
-    free_array_buffer_data(env->js, entry->data);
-    free(entry);
+    free_array_buffer_data(env->js, &entry->storage);
   }
 }
 
@@ -186,7 +191,7 @@ napi_detach_arraybuffer(napi_env env, napi_value arraybuffer) {
   ArrayBufferData *buffer = Napi_ArrayBufferData(arraybuffer);
   if (!buffer || buffer->is_shared) return Ant_Napi_SetLastError(env, napi_arraybuffer_expected, NULL);
   if (buffer->is_detached) return Napi_Ok(env);
-  if (!buffer_can_transfer(buffer)) return Ant_Napi_SetLastError(env, napi_detachable_arraybuffer_expected, NULL);
+  if (buffer->undetachable) return Ant_Napi_SetLastError(env, napi_detachable_arraybuffer_expected, NULL);
 
   buffer_detach(env->js, buffer);
   return Napi_Ok(env);

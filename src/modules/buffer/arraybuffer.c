@@ -253,14 +253,19 @@ void free_array_buffer_data(ant_t *js, ArrayBufferData *data) {
 void buffer_detach(ant_t *js, ArrayBufferData *data) {
   ArrayBufferData *owner = data->owner;
   if (data->storage != ARRAY_BUFFER_STORAGE_INLINE) data->capacity = 0;
-  if (owner) data->storage = ARRAY_BUFFER_STORAGE_INLINE;
   
-  data->owner = NULL;
   data->data = NULL;
   data->length = 0;
   data->is_detached = 1;
   data->views_slow = 1;
+  if (!owner) return;
+
+  data->owner = NULL;
+  data->storage = ARRAY_BUFFER_STORAGE_INLINE;
+
+  bool pinned = owner->storage == ARRAY_BUFFER_STORAGE_EXTERNAL;
   free_array_buffer_data(js, owner);
+  if (pinned && js->buffers.external_released) js->buffers.external_released(js);
 }
 
 bool buffer_can_transfer(const ArrayBufferData *data) {
@@ -284,6 +289,20 @@ void buffer_transfer_storage(ant_t *js, ArrayBufferData *from, ArrayBufferData *
 ArrayBufferData *buffer_storage_holder_new(void) {
   ArrayBufferData *data = calloc(1, sizeof(*data));
   if (data) data->ref_count = 1;
+  return data;
+}
+
+ArrayBufferData *Ant_Buffer_BorrowStorage(ArrayBufferData *owner) {
+  ArrayBufferData *data = calloc(1, sizeof(*data));
+  if (!data) return NULL;
+
+  owner->ref_count++;
+  data->owner = owner;
+  data->data = owner->data;
+  data->length = owner->length;
+  data->capacity = owner->capacity;
+  data->storage = ARRAY_BUFFER_STORAGE_BORROWED;
+
   return data;
 }
 

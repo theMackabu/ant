@@ -1,3 +1,6 @@
+#[cfg(feature = "silverfir")]
+pub mod wasm;
+
 #[cfg(feature = "temporal")]
 pub use temporal_capi as _temporal;
 

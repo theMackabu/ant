@@ -1,3 +1,4 @@
+// @ant: compact_on_build
 import { argString, define } from 'ant:internal/shell/builtins/shared';
 import { ShellError } from 'ant:internal/shell/errors';
 import { testUnary, testBinary } from 'ant:internal/shell/runtime';

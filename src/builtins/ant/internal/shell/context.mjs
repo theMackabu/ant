@@ -1,3 +1,4 @@
+// @ant: compact_on_build
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import { Sink } from 'ant:internal/shell/bytes';

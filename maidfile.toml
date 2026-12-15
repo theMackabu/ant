@@ -10,7 +10,7 @@ script = "meson setup --reconfigure"
 script = ['.github/download.sh "%{arg.1}"', "open .github/artifacts"]
 
 [tasks.test_intl_rust]
-script = "node meson/rust.mjs --crate src/rust --temporal-capi vendor/temporal_capi-0.2.6 --cache .cache/rust --features intl --test intl::"
+script = "node meson/rust.mjs --crate src/rust --temporal-capi vendor/temporal_capi-0.2.6 --silverfir vendor/sf-nano-core-0.7.0 --cache .cache/rust --features intl --test intl::"
 
 [tasks.setup]
 script = ['meson subprojects download', 'meson setup build --wipe']

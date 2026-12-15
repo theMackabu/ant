@@ -11,6 +11,8 @@
 #endif
 
 #include <ffi.h>
+#include <limits.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -22,10 +24,14 @@
 #include "cfunc.h"
 #include "common.h"
 #include "ptr.h"
+#include "index.h"
 #include "errors.h"
 #include "internal.h"
+#include "vfs_bundle.h"
+#include "esm/loader.h"
 #include "silver/vm.h"
 
+#include "modules/bigint.h"
 #include "modules/buffer.h"
 #include "modules/ffi.h"
 
@@ -80,9 +86,10 @@ typedef enum {
 typedef struct {
   ffi_type **ffi_arg_types;
   ffi_value_type_id_t *args;
-  size_t arg_count;
   ffi_value_type_id_t returns;
-  bool variadic;
+  uint8_t arg_count;
+  bool variadic: 1;
+  bool raw: 1;
 } ffi_signature_t;
 
 typedef struct {
@@ -284,7 +291,7 @@ static ant_value_t ffi_parse_signature(ant_t *js, ant_value_t value, bool for_ca
     if (!ffi_type_is_data(type)) return ffi_signature_fail(out, FFI_ERR_TYPE("Unsupported FFI argument type"));
     out->args[i] = type;
     out->ffi_arg_types[i] = ffi_type_table[type].ffi;
-    out->arg_count = i + 1;
+    out->arg_count = (uint8_t)(i + 1);
   }
 
   return Ant_Value_Undefined;
@@ -515,6 +522,89 @@ static ant_value_t ffi_value_from_c(ant_t *js, const void *src, ffi_value_type_i
   }
 }
 
+static bool ffi_raw_address(ant_t *js, ant_value_t value, uintptr_t *address) {
+  uint64_t bits;
+  if (!bigint_to_uint64_checked(js, value, &bits) || bits > UINTPTR_MAX) return false;
+  *address = (uintptr_t)bits;
+  return true;
+}
+
+static ant_value_t ffi_invalid_value(ant_t *js, const char *message) {
+  return js_mkerr_code(js, JS_ERR_TYPE, "ERR_INVALID_ARG_VALUE", message);
+}
+
+static ant_value_t ffi_invalid_type(ant_t *js, const char *message) {
+  return js_mkerr_code(js, JS_ERR_TYPE, "ERR_INVALID_ARG_TYPE", message);
+}
+
+static ant_value_t ffi_buffer_address(ant_t *js, ant_value_t value, uintptr_t *address) {
+  const uint8_t *bytes;
+  size_t length;
+  if (!buffer_source_get_bytes(js, value, &bytes, &length))
+    return ffi_invalid_type(js, "Expected a buffer source");
+  if (!bytes) return ffi_invalid_value(js, "Buffer source is detached or out of bounds");
+
+  if (!length) {
+    TypedArrayData *ta = buffer_get_typedarray_data(value);
+    DataViewData *dv = buffer_get_dataview_data(value);
+    if (!(ta && ta->buffer->length) && !(dv && dv->buffer->length)) bytes = NULL;
+  }
+
+  *address = (uintptr_t)bytes;
+  return Ant_Value_Undefined;
+}
+
+static ant_value_t ffi_raw_to_c(ant_t *js, ant_value_t value, ffi_value_type_id_t type, void *dst) {
+  if (type == FFI_VALUE_POINTER) {
+    uintptr_t address = 0;
+    if (!ffi_is_nullish(value) && !ffi_raw_address(js, value, &address)) {
+      if (vtype(value) == kTypeBigInt) return ffi_invalid_value(js, "Pointer out of range");
+      ant_value_t error = ffi_buffer_address(js, value, &address);
+      if (is_err(error)) return error;
+    }
+    memcpy(dst, &address, sizeof(address));
+    return Ant_Value_Undefined;
+  }
+
+  if (vtype(value) == kTypeBigInt) {
+    int64_t i;
+    uint64_t u;
+    if (type == FFI_VALUE_INT64 && bigint_to_int64_checked(js, value, &i)) memcpy(dst, &i, sizeof(i));
+    else if (type == FFI_VALUE_UINT64 && bigint_to_uint64_checked(js, value, &u)) memcpy(dst, &u, sizeof(u));
+    else return ffi_invalid_value(js, "BigInt outside the FFI type's range");
+    return Ant_Value_Undefined;
+  }
+
+  if (vtype(value) != kTypeNumber) return ffi_invalid_value(js, "Expected a numeric FFI value");
+  double n = Ant_Value_AsNumberUnchecked(value);
+  if (type != FFI_VALUE_FLOAT && type != FFI_VALUE_DOUBLE) {
+    bool valid = false;
+    switch (type) {
+      case FFI_VALUE_INT8:   valid = n >= INT8_MIN && n <= INT8_MAX; break;
+      case FFI_VALUE_INT16:  valid = n >= INT16_MIN && n <= INT16_MAX; break;
+      case FFI_VALUE_INT:    valid = n >= INT32_MIN && n <= INT32_MAX; break;
+      case FFI_VALUE_UINT8:  valid = n >= 0 && n <= UINT8_MAX; break;
+      case FFI_VALUE_UINT16: valid = n >= 0 && n <= UINT16_MAX; break;
+      case FFI_VALUE_UINT32: valid = n >= 0 && n <= UINT32_MAX; break;
+      case FFI_VALUE_INT64:  valid = fabs(n) <= MAX_SAFE_INTEGER; break;
+      case FFI_VALUE_UINT64: valid = n >= 0 && n <= MAX_SAFE_INTEGER; break;
+      default: break;
+    }
+    if (!valid || trunc(n) != n) return ffi_invalid_value(js, "Invalid FFI integer");
+  }
+
+  return ffi_value_to_c(js, value, type, dst);
+}
+
+static ant_value_t ffi_raw_from_c(ant_t *js, const void *src, ffi_value_type_id_t type) {
+  switch (type) {
+    case FFI_VALUE_POINTER: { FFI_LOAD(uintptr_t); return bigint_from_uint64(js, v_); }
+    case FFI_VALUE_INT64:   { FFI_LOAD(int64_t); return bigint_from_int64(js, v_); }
+    case FFI_VALUE_UINT64:  { FFI_LOAD(uint64_t); return bigint_from_uint64(js, v_); }
+    default: return ffi_value_from_c(js, src, type);
+  }
+}
+
 static ant_value_t ffi_pointer_check(ant_t *js, const ffi_pointer_handle_t *handle, size_t size, const char *op) {
   const ffi_pointer_region_t *region = handle->region;
 
@@ -647,12 +737,16 @@ static void ffi_frame_release(ffi_frame_t *frame) {
   free(frame->heap);
 }
 
-static ant_value_t ffi_frame_arg(ant_t *js, ffi_frame_t *frame, size_t i, ant_value_t value, ffi_value_type_id_t type) {
+static ant_value_t ffi_frame_arg(ant_t *js, ffi_frame_t *frame, size_t i, ant_value_t value, ffi_value_type_id_t type, bool raw) {
   void *dst = &frame->values[i];
   frame->avalues[i] = dst;
   frame->atypes[i] = ffi_type_table[type].ffi;
 
-  if (type == FFI_VALUE_POINTER || (type == FFI_VALUE_STRING && (ffi_pointer_data(value) || ffi_callback_data(value)))) {
+  if (raw) {
+    if (type != FFI_VALUE_POINTER || vtype(value) != kTypeString)
+      return ffi_raw_to_c(js, value, type, dst);
+    type = FFI_VALUE_STRING;
+  } else if (type == FFI_VALUE_POINTER || (type == FFI_VALUE_STRING && (ffi_pointer_data(value) || ffi_callback_data(value)))) {
     frame->avalues[i] = NULL;
     frame->pending++;
     return Ant_Value_Undefined;
@@ -689,7 +783,10 @@ static ant_value_t ffi_function_invoke(ant_t *js, ffi_function_handle_t *functio
 
   ffi_value_box_t result = {0};
   ffi_call(cif, function->func_ptr, &result, frame->avalues);
-  return ffi_value_from_c(js, &result, signature->returns);
+
+  return signature->raw
+    ? ffi_raw_from_c(js, &result, signature->returns)
+    : ffi_value_from_c(js, &result, signature->returns);
 }
 
 ant_value_t ffi_function_call(ant_params_t) {
@@ -697,13 +794,18 @@ ant_value_t ffi_function_call(ant_params_t) {
   if (!function) return ffi_receiver_error(js, ffi_function_label);
 
   const ffi_signature_t *signature = &function->signature;
-  size_t argc = (size_t)nargs;
+  if (signature->raw && function->library->closed)
+    return js_mkerr_code(js, JS_ERR_GENERIC, "ERR_FFI_LIBRARY_CLOSED", "Library is closed");
 
-  if (signature->variadic ? argc < signature->arg_count : argc != signature->arg_count) return FFI_ERR_TYPE(
-    "FFIFunction '%s' expects %s%zu arguments, got %d",
-    function->symbol_name, signature->variadic ? "at least " : "",
-    signature->arg_count, nargs
-  );
+  size_t argc = (size_t)nargs;
+  if (signature->variadic ? argc < signature->arg_count : argc != signature->arg_count) {
+    if (signature->raw) return ffi_invalid_value(js, "Invalid argument count");
+    return FFI_ERR_TYPE(
+      "FFIFunction '%s' expects %s%zu arguments, got %d",
+      function->symbol_name, signature->variadic ? "at least " : "",
+      (size_t)signature->arg_count, nargs
+    );
+  }
 
   ffi_frame_t frame;
   if (!ffi_frame_init(&frame, argc)) return Ant_Error_CreateOutOfMemory(js);
@@ -711,7 +813,7 @@ ant_value_t ffi_function_call(ant_params_t) {
   ant_value_t out = Ant_Value_Undefined;
   for (size_t i = 0; i < argc && !is_err(out); i++) {
     ffi_value_type_id_t type = i < signature->arg_count ? signature->args[i] : ffi_infer_variadic_type(args[i]);
-    out = ffi_frame_arg(js, &frame, i, args[i], type);
+    out = ffi_frame_arg(js, &frame, i, args[i], type, signature->raw);
   }
 
   for (size_t i = 0; i < argc && frame.pending && !is_err(out); i++) {
@@ -743,7 +845,7 @@ static void ffi_callback_trampoline(ffi_cif *cif, void *ret, void **args, void *
 
   ant_t *js = callback->js;
   const ffi_signature_t *signature = &callback->signature;
-  memset(ret, 0, ffi_type_table[signature->returns].size);
+  if (signature->returns != FFI_VALUE_VOID) memset(ret, 0, ffi_type_table[signature->returns].size);
 
   if (!pthread_equal(pthread_self(), callback->owner_thread))
     FFI_CALLBACK_BAIL(Ant_Value_Undefined, "invoked off the JS thread");
@@ -751,7 +853,9 @@ static void ffi_callback_trampoline(ffi_cif *cif, void *ret, void **args, void *
 
   ant_value_t js_args[FFI_MAX_ARGS];
   for (size_t i = 0; i < signature->arg_count; i++) {
-    js_args[i] = ffi_value_from_c(js, args[i], signature->args[i]);
+    js_args[i] = signature->raw
+      ? ffi_raw_from_c(js, args[i], signature->args[i])
+      : ffi_value_from_c(js, args[i], signature->args[i]);
     if (is_err(js_args[i])) FFI_CALLBACK_BAIL(js_args[i], "argument conversion failed");
   }
 
@@ -762,7 +866,9 @@ static void ffi_callback_trampoline(ffi_cif *cif, void *ret, void **args, void *
   if (is_err(result)) FFI_CALLBACK_BAIL(result, "threw an exception");
   if (signature->returns == FFI_VALUE_VOID) return;
 
-  ant_value_t error = ffi_value_to_c(js, result, signature->returns, ret);
+  ant_value_t error = signature->raw
+    ? ffi_raw_to_c(js, result, signature->returns, ret)
+    : ffi_value_to_c(js, result, signature->returns, ret);
   if (is_err(error)) FFI_CALLBACK_BAIL(error, "returned an incompatible value");
 }
 
@@ -815,11 +921,22 @@ static ant_value_t ffi_dlopen(ant_params_t) {
   if (nargs < 1) return FFI_ERR_TYPE("dlopen(path) requires a library path");
   ffi_init_prototypes(js);
 
-  ant_value_t path_val = js_tostring_val(js, args[0]);
-  if (is_err(path_val)) return path_val;
+  const char *path = NULL;
+  if (!is_null(args[0])) {
+    ant_value_t path_val = js_tostring_val(js, args[0]);
+    if (is_err(path_val)) return path_val;
 
-  const char *path = js_getstr(js, path_val, NULL);
-  if (!path) return FFI_ERR_TYPE("Invalid library path");
+    path = js_getstr(js, path_val, NULL);
+    if (!path) return FFI_ERR_TYPE("Invalid library path");
+
+    const ant_bundle_t *bundle = js_esm_bundle(js);
+    const char *materialized = bundle ? ant_bundle_materialized_path(bundle, path) : NULL;
+    if (materialized) path = materialized;
+  }
+
+#ifdef _WIN32
+  if (!path) return FFI_ERR_TYPE("Current process lookup is not supported on Windows");
+#endif
 
   void *dl = dlopen(path, RTLD_LAZY);
   if (!dl) return FFI_ERR_TYPE("Failed to load library: %s", dlerror());
@@ -982,7 +1099,7 @@ static ant_value_t ffi_callback_discard(ffi_callback_handle_t *callback, ant_val
   return error;
 }
 
-static ant_value_t ffi_create_callback(ant_params_t) {
+static ant_value_t ffi_make_callback(ant_native_params_t, bool raw) {
   if (nargs < 2) return FFI_ERR_TYPE("callback(signature, fn) requires a signature and function");
 
   bool fn_first = is_callable(args[0]) && is_object_type(args[1]);
@@ -999,6 +1116,7 @@ static ant_value_t ffi_create_callback(ant_params_t) {
   ant_value_t error = ffi_parse_signature(js, signature_val, true, &callback->signature);
   if (is_err(error)) return ffi_callback_discard(callback, error);
 
+  callback->signature.raw = raw;
   if (!ffi_prep_signature(&callback->cif, &callback->signature))
     return ffi_callback_discard(callback, FFI_ERR_TYPE("Failed to prepare FFICallback signature"));
 
@@ -1016,6 +1134,10 @@ static ant_value_t ffi_create_callback(ant_params_t) {
   js_set_slot_wb(js, callback->owner_obj, SLOT_DATA, fn);
 
   return callback->owner_obj;
+}
+
+static ant_value_t ffi_create_callback(ant_params_t) {
+  return ffi_make_callback(js, args, nargs, false);
 }
 
 ant_value_t ffi_callback_address(ant_params_t) {
@@ -1051,4 +1173,149 @@ ant_value_t ffi_library(ant_t *js) {
   js_set_tostringtag(js, ffi_obj, Ant_String_FromLiteral(js, "FFI"));
 
   return ffi_obj;
+}
+
+static ant_value_t ffi_raw_symbol(ant_params_t) {
+  ffi_library_handle_t *lib = nargs ? ffi_library_data(args[0]) : NULL;
+  if (!lib || lib->closed || nargs < 2 || vtype(args[1]) != kTypeString)
+    return FFI_ERR_TYPE("Expected an open library and symbol name");
+
+  void *symbol = dlsym(lib->handle, js_getstr(js, args[1], NULL));
+  if (!symbol) return js_mkerr_code(js, JS_ERR_GENERIC, "ERR_FFI_CALL_FAILED", "Symbol not found");
+
+  return bigint_from_uint64(js, (uintptr_t)symbol);
+}
+
+static ant_value_t ffi_raw_bind(ant_params_t) {
+  ffi_library_handle_t *lib = nargs ? ffi_library_data(args[0]) : NULL;
+  uintptr_t addr;
+  if (!lib || lib->closed || nargs < 3 || !ffi_raw_address(js, args[1], &addr) || !addr)
+    return ffi_invalid_value(js, "Expected an open library and a nonzero function address");
+
+  ffi_signature_t signature;
+  ant_value_t error = ffi_parse_signature(js, args[2], true, &signature);
+  if (is_err(error)) return error;
+  if (lib->closed) return ffi_signature_fail(&signature, FFI_ERR_TYPE("Library is closed"));
+
+  signature.raw = true;
+  return ffi_make_function(js, lib, "native", &signature, (void *)addr);
+}
+
+static ant_value_t ffi_raw_callback(ant_params_t) {
+  ant_value_t obj = ffi_make_callback(js, args, nargs, true);
+  if (is_err(obj)) return obj;
+
+  uintptr_t code = (uintptr_t)ffi_callback_data(obj)->code_ptr;
+  js_set(js, obj, "pointer", bigint_from_uint64(js, code));
+
+  return obj;
+}
+
+static ant_value_t ffi_raw_pointer(ant_params_t) {
+  if (!nargs) return ffi_invalid_type(js, "Expected a buffer source");
+
+  uintptr_t addr;
+  ant_value_t error = ffi_buffer_address(js, args[0], &addr);
+
+  return is_err(error) ? error : bigint_from_uint64(js, addr);
+}
+
+static ant_value_t ffi_raw_loop(ant_params_t) {
+  return bigint_from_uint64(js, (uintptr_t)js->loop);
+}
+
+static ant_value_t ffi_raw_string(ant_params_t) {
+  uintptr_t addr;
+  if (!nargs || vtype(args[0]) != kTypeBigInt) return ffi_invalid_type(js, "Expected a bigint pointer");
+  if (!ffi_raw_address(js, args[0], &addr)) return ffi_invalid_value(js, "Pointer out of range");
+  if (!addr) return Ant_Value_Null;
+
+  const char *str = (const char *)addr;
+  return js_mkstr(js, str, strlen(str));
+}
+
+static bool ffi_parse_size(ant_value_t value, size_t *out) {
+  if (vtype(value) != kTypeNumber) return false;
+
+  double n = Ant_Value_AsNumberUnchecked(value);
+  if (!(n >= 0 && n <= MAX_SAFE_INTEGER && n <= (double)SIZE_MAX) || trunc(n) != n) return false;
+
+  *out = (size_t)n;
+  return true;
+}
+
+static ant_value_t ffi_raw_arraybuffer(ant_params_t) {
+  uintptr_t addr;
+  size_t length;
+
+  if (nargs < 2 || vtype(args[0]) != kTypeBigInt || vtype(args[1]) != kTypeNumber)
+    return ffi_invalid_type(js, "Expected a bigint pointer and numeric length");
+  if (!ffi_raw_address(js, args[0], &addr) || !ffi_parse_size(args[1], &length) || length > UINTPTR_MAX - addr)
+    return ffi_invalid_value(js, "Invalid native memory range");
+  if (length && !addr)
+    return js_mkerr_code(js, JS_ERR_GENERIC, "ERR_FFI_INVALID_POINTER", "Cannot create a view from a null pointer");
+
+  ant_value_t copy_flag = nargs >= 3 ? args[2] : Ant_Value_Undefined;
+  if (!is_undefined(copy_flag) && copy_flag != Ant_Value_True && copy_flag != Ant_Value_False)
+    return ffi_invalid_type(js, "Expected a boolean copy flag");
+
+  if (length && copy_flag == Ant_Value_False) {
+    ArrayBufferData *view = create_external_array_buffer_data((uint8_t *)addr, length);
+    if (!view) return Ant_Error_CreateOutOfMemory(js);
+    view->undetachable = 1;
+    return create_arraybuffer_obj(js, view);
+  }
+
+  ArrayBufferData *copy = create_array_buffer_data(js, length);
+  if (!copy) return Ant_Error_CreateOutOfMemory(js);
+  if (length) memcpy(copy->data, (void *)addr, length);
+
+  ant_value_t obj = create_arraybuffer_obj(js, copy);
+  free_array_buffer_data(js, copy);
+
+  return obj;
+}
+
+static ant_value_t ffi_raw_memory(ant_params_t) {
+  uintptr_t addr;
+  size_t offset;
+
+  if (nargs < 3 || vtype(args[1]) != kTypeBigInt || vtype(args[2]) != kTypeNumber)
+    return ffi_invalid_type(js, "Expected a bigint pointer and numeric byte offset");
+  if (!ffi_raw_address(js, args[1], &addr) || !ffi_parse_size(args[2], &offset))
+    return ffi_invalid_value(js, "Invalid pointer or byte offset");
+  if (!addr)
+    return js_mkerr_code(js, JS_ERR_GENERIC, "ERR_FFI_INVALID_POINTER", "Cannot dereference a null pointer");
+
+  ffi_value_type_id_t type = ffi_type_from_value(js, args[0]);
+  if (!ffi_type_is_data(type) || type == FFI_VALUE_STRING || type == FFI_VALUE_POINTER)
+    return FFI_ERR_TYPE("Expected a primitive numeric type");
+  if (offset > UINTPTR_MAX - addr || ffi_type_table[type].size > UINTPTR_MAX - addr - offset)
+    return ffi_invalid_value(js, "Native memory range overflow");
+
+  void *location = (void *)(addr + offset);
+  return nargs == 3
+    ? ffi_raw_from_c(js, location, type)
+    : ffi_raw_to_c(js, args[3], type, location);
+}
+
+static const ant_cfunc_meta_t ffi_internal_exports[] = {
+  { ffi_raw_symbol,      "getSymbol",           2, 0 },
+  { ffi_raw_bind,        "bindFunction",        3, 0 },
+  { ffi_raw_callback,    "callback",            2, 0 },
+  { ffi_raw_pointer,     "getRawPointer",       1, 0 },
+  { ffi_raw_loop,        "getCurrentEventLoop", 0, 0 },
+  { ffi_raw_string,      "toString",            1, 0 },
+  { ffi_raw_arraybuffer, "toArrayBuffer",       2, 0 },
+  { ffi_raw_memory,      "memory",              3, 0 },
+};
+
+ant_value_t internal_ffi_library(ant_t *js) {
+  ffi_init_prototypes(js);
+
+  ant_value_t obj = Ant_Object_CreateBare(js);
+  js_define_methods(js, obj, ffi_internal_exports, countof(ffi_internal_exports), ANT_PROP_ATTR_DEFAULT);
+  js_set(js, obj, "charType", CHAR_MIN < 0 ? Ant_String_FromLiteral(js, "int8") : Ant_String_FromLiteral(js, "uint8"));
+
+  return obj;
 }

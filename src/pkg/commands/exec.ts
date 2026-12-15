@@ -1,3 +1,4 @@
+import { setExecInstalled } from 'upm/src/api.ts';
 import { describe } from 'upm/src/util.ts';
 
 import { spawnSync } from 'node:child_process';
@@ -5,8 +6,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { nameOfSpec, parseSource } from '../args.ts';
+import { nameOfSpec, parseSource, takeFlags } from '../args.ts';
 import { globalBin } from '../global/bins.ts';
+import { afterExecInstall } from '../lifecycle/report.ts';
 import { useSource } from '../registry.ts';
 import { upm } from '../session.ts';
 import type { Session } from '../session.ts';
@@ -20,10 +22,12 @@ function runGlobal(bin: string, args: string[]): number {
   return ran.status ?? 1;
 }
 
+const EXEC_FLAGS = new Set(['--ant', '--trust']);
+
 export async function exec(args: string[], session: Session): Promise<number> {
-  let rest = args;
-  if (rest[0] === '--ant') {
-    rest = rest.slice(1);
+  let { taken, rest } = takeFlags(args, EXEC_FLAGS);
+  
+  if (taken.has('--ant')) {
     if (rest.length === 0) return usage('--ant needs a command');
     process.env.PATH = `${nodeShim()}${path.delimiter}${process.env.PATH ?? ''}`;
   }
@@ -40,5 +44,6 @@ export async function exec(args: string[], session: Session): Promise<number> {
     rest = [spec, ...commandArgs];
   }
 
+  setExecInstalled((root, specs) => afterExecInstall(root, specs, taken.has('--trust'), session.verbose));
   return await upm(['exec', ...rest], session);
 }

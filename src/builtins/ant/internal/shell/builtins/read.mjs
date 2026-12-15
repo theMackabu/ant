@@ -1,3 +1,4 @@
+// @ant: compact_on_build
 import fs from 'node:fs';
 import { isatty } from 'node:tty';
 import { argString, define } from 'ant:internal/shell/builtins/shared';

@@ -118,7 +118,6 @@ uuidv7_dep = subproject('uuidv7').get_variable('uuidv7_dep')
 argtable3_dep = subproject('argtable3', default_options: ['optimization=s']).get_variable('argtable3_dep')
 crprintf_dep = subproject('crprintf').get_variable('crprintf_dep')
 ada_dep = subproject('ada').get_variable('ada_dep')
-wamr_dep = subproject('wasm-micro-runtime').get_variable('wamr_dep')
 double_conversion_dep = subproject('double-conversion', default_options: ['b_ndebug=true']).get_variable('double_conversion_dep')
 dragonbox_dep = subproject('dragonbox').get_variable('dragonbox_dep')
 yyjson_dep = subproject('yyjson', default_options: ['non-standard-json=disabled',]).get_variable('yyjson_dep')
@@ -179,7 +178,7 @@ ant_format_deps = [
 ]
 
 ant_runtime_deps = [
-  ssl_dep, crypto_dep, uthash_dep, wamr_dep,
+  ssl_dep, crypto_dep, uthash_dep,
   double_conversion_dep, dragonbox_dep, skim_dep,
 ]
 

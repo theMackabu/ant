@@ -1,6 +1,12 @@
 abi_json = files('abi.json')
 abi_value = files('scripts/abi-value.mjs')
 
+configure_file(
+  output: 'version.json',
+  output_format: 'json',
+  configuration: {'version': '@0@.@1@.@2@-g@3@'.format(version_major, version_minor, version_patch, git_hash)},
+)
+
 initial_memory = run_command(node, abi_value, abi_json, 'INITIAL_MEMORY', check: true).stdout().strip()
 maximum_memory = run_command(node, abi_value, abi_json, 'MAX_MEMORY_LIMIT', check: true).stdout().strip()
 

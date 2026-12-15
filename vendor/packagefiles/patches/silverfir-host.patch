@@ -1,0 +1,161 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -23,6 +23,7 @@
+      the `interp` feature, or both (the default)."
+ );
+
++pub mod host;
+ mod config;
+ pub(crate) mod constants;
+ mod error;
+--- a/src/module/mod.rs
++++ b/src/module/mod.rs
+@@ -26,6 +26,8 @@
+ /// imports and runtime resource limits, but does not validate the code again.
+ #[derive(Debug)]
+ pub struct Module {
++    pub host_imports: collections::Vec<(String, String, u8, usize)>,
++    pub host_exports: collections::Vec<(String, u8, usize)>,
+     name: String,
+     binary_version: u32,
+     pub(crate) types: type_context::TypeContext,
+--- a/src/module/parser.rs
++++ b/src/module/parser.rs
+@@ -198,7 +198,8 @@
+     let mut data_segments: collections::Vec<Data> = collections::Vec::new();
+     let mut start_func_index: Option<usize> = None;
+     let mut data_count: Option<usize> = None;
+-    let mut export_names: collections::Vec<String> = collections::Vec::new();
++    let mut host_imports = collections::Vec::new();
++    let mut export_names: collections::Vec<(String, u8, usize)> = collections::Vec::new();
+
+     loop {
+         if payload.is_empty() {
+@@ -220,6 +221,7 @@
+             }
+             WasmSection::Import => {
+                 parse_import_section(
++                    &mut host_imports,
+                     &types,
+                     &mut functions,
+                     &mut tables,
+@@ -290,6 +292,8 @@
+     }
+
+     Ok(Module {
++        host_imports,
++        host_exports: export_names,
+         name: name.into(),
+         binary_version: version,
+         types: TypeContext::new(types),
+@@ -659,6 +663,7 @@
+ }
+
+ fn parse_import_section(
++    imports: &mut collections::Vec<(String, String, u8, usize)>,
+     types: &[Rc<DefType>],
+     functions: &mut collections::Vec<Function>,
+     tables: &mut collections::Vec<Table>,
+@@ -673,6 +678,14 @@
+         let field_name = payload.read_length_prefixed_utf8()?.to_string();
+
+         let kind = ExternalKind::try_from(payload.read_u8()?)?;
++        let index = match kind {
++            ExternalKind::Function => functions.len(),
++            ExternalKind::Table => tables.len(),
++            ExternalKind::Memory => memories.len(),
++            ExternalKind::Global => globals.len(),
++            ExternalKind::Tag => tags.len(),
++        };
++        imports.push((module_name.clone(), field_name.clone(), kind as u8, index));
+
+         match kind {
+             ExternalKind::Function => {
+@@ -817,7 +830,7 @@
+     memories: &mut [Memory],
+     globals: &mut [Global],
+     tags: &mut [Tag],
+-    export_names: &mut collections::Vec<String>,
++    export_names: &mut collections::Vec<(String, u8, usize)>,
+     payload: &mut Payload,
+ ) -> Result<(), WasmError> {
+     let count = payload.read_leb128_u32()?;
+@@ -828,10 +841,10 @@
+         let index = payload.read_leb128_u32()? as usize;
+
+         // Validate unique export name
+-        if export_names.iter().any(|n| n == &name) {
++        if export_names.iter().any(|(n, _, _)| n == &name) {
+             return Err(WasmError::invalid("duplicate export name"));
+         }
+-        export_names.push(name.clone());
++        export_names.push((name.clone(), kind as u8, index));
+
+         match kind {
+             ExternalKind::Function => {
+--- a/src/vm/instance.rs
++++ b/src/vm/instance.rs
+@@ -288,6 +288,29 @@
+             .collect()
+     }
+
++    pub fn visit_host_refs(&self, mut visit: impl FnMut(usize)) {
++        let Inner::Jit(inst) = &self.inner;
++        let store = inst.store();
++        let module = store.module();
++        for table in &module.tables {
++            crate::host::visit_table(table, &mut visit);
++        }
++        for global in &module.globals {
++            crate::host::visit_global(global, &mut visit);
++        }
++        for segment in &module.elements {
++            for r in &segment.refs {
++                crate::host::visit_ref(*r, &mut visit);
++            }
++        }
++        store.gc_heap().borrow().visit_host_refs(&mut visit);
++        for entry in self.registry.ref_registry_shared().borrow().iter() {
++            if let crate::vm::link::RefRegistryEntry::Exn(exn) = entry {
++                crate::host::visit_values(&exn.fields, &mut visit);
++            }
++        }
++    }
++
+     fn from_module_in_registry(
+         engine: &Engine,
+         module: Module,
+@@ -663,6 +686,15 @@
+             instances: collections::Vec::new(),
+             tier: None,
+         }
++    }
++
++    pub fn instantiate_owned(&self, engine: &Engine, module: Module, imports: &[Import])
++        -> Result<(InstanceId, Instance), WasmError>
++    {
++        let mut local = Self::from_registry(self.registry.clone());
++        let id = local.instantiate(engine, module, imports).map_err(|e| e.into_parts().1)?;
++        let instance = local.take(id).ok_or(WasmError::invalid("missing instance"))?;
++        Ok((id, instance))
+     }
+
+     fn from_registry(registry: LinkRegistry) -> Self {
+--- a/src/vm/jit/gc_heap.rs
++++ b/src/vm/jit/gc_heap.rs
+@@ -46,5 +46,15 @@
+     pub(crate) fn new() -> Self {
+         Self {
+             objects: collections::Vec::new(),
++        }
++    }
++
++    pub(crate) fn visit_host_refs(&self, visit: &mut impl FnMut(usize)) {
++        for object in &self.objects {
++            let fields = match object {
++                GcObject::Struct(s) => &s.fields,
++                GcObject::Array(a) => &a.elements,
++            };
++            crate::host::visit_values(fields, visit);
+         }
+     }

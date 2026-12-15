@@ -110,7 +110,6 @@ and are fetched automatically:
 - mimalloc 3.6.1 (optional runtime allocator, `-Dallocator=mimalloc`)
 - MIR `f7837cb110ae56faf3fc585358f6ced4afce6c99` (themackabu/mir)
 - PCRE2 10.49
-- SIMDe 0.8.2
 - Skim `bab20e35f0e6903614ce642f86c45e115c348b71`
 - temporal_capi 0.2.6
 - tlsuv 0.46.2
@@ -119,7 +118,7 @@ and are fetched automatically:
 - utf8proc 2.12.0
 - uthash 2.4.0
 - uuidv7-h `9ae44fec0eb2843d5230caac484b0388c93b836b`
-- wasm-micro-runtime `ffc22889948b1f063d7258d34d4e636ee0914925`
+- Silverfir-nano `0.7.0` (JIT, guard pages and WASI Preview 1)
 - yyjson 0.13.0
 - zlib-ng 2.3.3
 
@@ -128,6 +127,11 @@ and are fetched automatically:
 Ant's Rust code builds into one static library, `src/rust` (crate `ant-rust`),
 so everything shares a single size-optimized standard library. It carries:
 
+- the native WebAssembly engine (Silverfir-nano with JIT and WASI Preview 1).
+  The Meson wrap preserves import and export order and exposes the shared
+  memory, table, global and tag state used by the JavaScript bindings.
+  The Rust build generates `silverfir.h` from `src/rust/src/wasm.rs` with
+  `cbindgen` for both native binaries, including builds with the sandbox disabled.
 - the Temporal API (`temporal_capi` 0.2.6 and `temporal_rs` 0.2.6)
 - the legacy `TextDecoder` encodings (`encoding_c` and `encoding_rs`)
 - `Intl`, on ICU4X 2.2 components with compressed English locale data

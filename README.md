@@ -14,7 +14,7 @@ console.log(`${(size / 2 ** 20).toFixed(2)} MB`);
 
 ```console
 $ ant size.js
-10.44 MB
+10.90 MB
 ```
 
 ## Table of contents
@@ -33,7 +33,7 @@ $ ant size.js
 
 |                     | Ant        | Node    | Bun    | Deno   |
 | ------------------- | ---------- | ------- | ------ | ------ |
-| Binary size         | **~10 MB** | ~140 MB | ~61 MB | ~77 MB |
+| Binary size         | **~11 MB** | ~140 MB | ~61 MB | ~77 MB |
 | Cold start          | **~5 ms**  | ~45 ms  | ~10 ms | ~17 ms |
 | Engine              | Ant Silver | V8      | JSC    | V8     |
 | JIT                 | ✓          | ✓       | ✓      | ✓      |

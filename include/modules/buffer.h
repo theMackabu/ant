@@ -25,6 +25,7 @@ typedef struct ArrayBufferData {
   uint8_t untransferable;
   uint8_t resizable;
   uint8_t views_slow;
+  uint8_t undetachable;
 } ArrayBufferData;
 
 #if UINTPTR_MAX == UINT64_MAX
@@ -115,6 +116,7 @@ TypedArrayData *buffer_get_typedarray_data(ant_value_t value);
 DataViewData *buffer_get_dataview_data(ant_value_t value);
 ArrayBufferData *create_external_array_buffer_data(uint8_t *data, size_t length);
 ArrayBufferData *buffer_storage_holder_new(void);
+ArrayBufferData *Ant_Buffer_BorrowStorage(ArrayBufferData *owner);
 
 bool buffer_is_dataview(ant_value_t obj);
 bool buffer_is_binary_source(ant_value_t value);
@@ -152,6 +154,11 @@ ant_value_t create_dataview_with_buffer(
 
 static inline bool Ant_Buffer_IsLive(const ArrayBufferData *buffer) {
   return buffer && !buffer->is_detached;
+}
+
+static inline bool Ant_Buffer_StoragePinned(const ArrayBufferData *buffer) {
+  const ArrayBufferData *owner = buffer->owner ? buffer->owner : buffer;
+  return owner->storage == ARRAY_BUFFER_STORAGE_EXTERNAL;
 }
 
 #define Ant_Buffer_ViewIsLive(view) ({               \

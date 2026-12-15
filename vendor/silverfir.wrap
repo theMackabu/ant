@@ -1,0 +1,7 @@
+[wrap-file]
+directory = sf-nano-core-0.7.0
+source_url = https://static.crates.io/crates/sf-nano-core/sf-nano-core-0.7.0.crate
+source_filename = sf-nano-core-0.7.0.tar.gz
+source_hash = b1408d9a8a08fd621c6714419d090a34648c28b2d8e6ab6b2c820cfe64e9022a
+patch_directory = sf-nano-core
+diff_files = patches/silverfir-host.patch

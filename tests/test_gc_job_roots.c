@@ -2,8 +2,13 @@
 #include "cfunc.h"
 #include "gc.h"
 #include "gc/objects.h"
+#include "modules/generator.h"
+#include "modules/iterator.h"
 #include "modules/microtasks.h"
+#include "modules/promise.h"
+#include "modules/symbol.h"
 #include "silver/engine.h"
+#include "sugar.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -51,6 +56,118 @@ static void hold_job(ant_t *js, int id, ant_value_t callback, bool tick) {
 static void run(ant_t *js, const char *source) {
   ant_value_t result = js_eval_bytecode(js, source, strlen(source));
   assert(!is_err(result));
+}
+
+static void check_abandoned_repl_await(ant_t *js) {
+  // The REPL retains the coroutine until interruption, even if the awaited
+  // promise becomes unreachable while the event loop is running.
+  const char *source =
+    "{ let x = 41, y = 0; globalThis.readCounter = () => ++x;"
+    "  const local = () => ++y; await new Promise(() => {}); local(); }";
+  js_eval_result_t evaluation = js_eval_bytecode_repl(js, source, strlen(source));
+  coroutine_t *coro = evaluation.async_coro;
+  assert(coro && coro->await_registered && coro->act && coro->act->open_upvalues);
+  GC_ROOT_SCOPE(mark, js);
+  GC_ROOT_PIN(js, evaluation.value);
+  gc_run(js);
+  assert(!coro->await_registered);
+  assert(!coro->act->open_upvalues && coro->act->frame_count == 0);
+  // Final release must leave the already closed variable alone.
+  run(js, "readCounter();");
+  gc_run_complete(js);
+  coroutine_release(coro);
+  run(js, "globalThis.counterResult = readCounter();");
+  assert(js_get(js, js->global, "counterResult") == Ant_Value_FromNumber(43));
+}
+
+static void check_cancelled_waiters(ant_t *js) {
+  run(js, "globalThis.source = new Promise(resolve => { globalThis.finish = resolve; });");
+  ant_value_t source = js_get(js, js->global, "source");
+  ant_object_t *obj = js_obj_ptr(js_as_obj(source));
+  ant_promise_state_t *pd = ant_object_promise_state(obj);
+  const char *code = "await source";
+
+  for (int i = 0; i < 64; i++) {
+    js_eval_result_t result = js_eval_bytecode_repl(js, code, strlen(code));
+    assert(result.async_coro && coroutine_cancel(result.async_coro));
+    coroutine_release(result.async_coro);
+  }
+  gc_run(js);
+  assert(!pd->gc_pending_rooted && !pd->has_inline_handler);
+  assert(!pd->handlers || !utarray_len(pd->handlers));
+
+  run(js, "globalThis.order = ''; source.then(() => { order += 'a'; });");
+  js_eval_result_t first = js_eval_bytecode_repl(js, code, strlen(code));
+  js_eval_result_t second = js_eval_bytecode_repl(js, code, strlen(code));
+  gc_run(js);
+  run(js, "source.then(() => { order += 'b'; });");
+  assert(coroutine_cancel(first.async_coro));
+  coroutine_release(first.async_coro);
+  assert(pd->gc_pending_weak && second.async_coro->await_registered);
+  assert(coroutine_cancel(second.async_coro));
+  coroutine_release(second.async_coro);
+  assert(!pd->gc_pending_rooted && utarray_len(pd->handlers) == 2);
+  gc_run_minor(js);
+
+  run(js, "globalThis.lone = new Promise(resolve => { globalThis.finishLone = resolve; });"
+          "globalThis.survivor = 0; lone.then(value => { survivor = value; });");
+  const char *lone_code = "await lone";
+  js_eval_result_t dropped = js_eval_bytecode_repl(js, lone_code, strlen(lone_code));
+  ant_promise_state_t *lone = ant_object_promise_state(js_obj_ptr(js_as_obj(js_get(js, js->global, "lone"))));
+  assert(coroutine_cancel(dropped.async_coro));
+  coroutine_release(dropped.async_coro);
+  assert(lone->has_inline_handler && !utarray_len(lone->handlers));
+  run(js, "finishLone(42);");
+  process_microtasks(js);
+  run(js, "if (survivor !== 42) throw Error('surviving handler did not run');");
+
+  gc_root_pending_promise(js, obj);
+  js_eval_result_t pinned = js_eval_bytecode_repl(js, code, strlen(code));
+  assert(coroutine_cancel(pinned.async_coro));
+  coroutine_release(pinned.async_coro);
+  assert(pd->gc_pending_rooted && !pd->gc_pending_weak);
+  gc_unpin_pending_promise(js, obj);
+  run(js, "finish(1);");
+  process_microtasks(js);
+  run(js, "if (order !== 'ab') throw Error('lost or reordered reactions');");
+}
+
+static ant_value_t collect_in_generator(ant_params_t) {
+  coroutine_t *coro = js->active_async_coro;
+  assert(coro && coro->is_generator && (coro->hold_bits & CORO_HOLD_ACTIVE));
+  assert(coro->act && coro->act->frame_count == 0);
+  gc_run(js);
+  assert(js->active_async_coro == coro);
+  return Ant_Value_Undefined;
+}
+
+static void check_generator_await(ant_t *js) {
+  init_symbol_module(js);
+  init_intrinsic_symbols(js);
+  init_iterator_module(js);
+  init_generator_module(js);
+  js_set(js, js->global, "collectInGenerator", Ant_Function_Create(collect_in_generator));
+  run(js, "globalThis.iter = (async function* () {"
+          "  let x = 40; globalThis.step = () => ++x;"
+          "  yield x; collectInGenerator(); step();"
+          "  await new Promise(() => {}); yield x;"
+          "})(); iter.next();");
+  process_microtasks(js);
+  run(js, "iter.next();");
+  process_microtasks(js);
+
+  // Only the generator keeps the suspended await reachable.
+  coroutine_t *coro = generator_get_coro_for_gc(js_get(js, js->global, "iter"));
+  assert(coro && (coro->hold_bits & CORO_HOLD_GENERATOR));
+  gc_run_minor(js);
+  gc_run(js);
+  assert(coro->await_registered && coro->act->frame_count > 0);
+  assert(coro->act->open_upvalues);
+
+  js_set(js, js->global, "iter", Ant_Value_Undefined);
+  gc_run_complete(js);
+  run(js, "globalThis.stepResult = step();");
+  assert(js_get(js, js->global, "stepResult") == Ant_Value_FromNumber(42));
 }
 
 static bool reaction_visited(ant_t *js, unsigned index) {
@@ -177,6 +294,9 @@ int main(void) {
   gc_run(js);
   assert(reaction_visited(js, 0) && reaction_visited(js, 3));
 
+  check_abandoned_repl_await(js);
+  check_cancelled_waiters(js);
+  check_generator_await(js);
   Ant_Destroy(js);
   puts("PASS pending jobs and reactions: minor collections scan what was queued since the last collection");
 }

@@ -39,6 +39,9 @@ extern napi_status napi_get_value_string_latin1(napi_env, napi_value, char *, si
 extern napi_status napi_get_value_string_utf8(napi_env, napi_value, char *, size_t, size_t *);
 extern napi_status napi_get_value_int32(napi_env, napi_value, int32_t *);
 extern napi_status napi_get_property_names(napi_env, napi_value, napi_value *);
+extern napi_status napi_get_named_property(napi_env, napi_value, const char *, napi_value *);
+extern napi_status napi_get_property(napi_env, napi_value, napi_value, napi_value *);
+extern napi_status napi_get_element(napi_env, napi_value, uint32_t, napi_value *);
 extern napi_status napi_has_element(napi_env, napi_value, uint32_t, bool *);
 extern napi_status napi_delete_property(napi_env, napi_value, napi_value, bool *);
 extern napi_status napi_create_external_buffer(napi_env, size_t, void *, napi_finalize, void *, napi_value *);
@@ -65,6 +68,7 @@ extern napi_status node_api_throw_syntax_error(napi_env, const char *, const cha
 extern napi_status napi_create_dataview(napi_env, size_t, napi_value, size_t, napi_value *);
 extern napi_status napi_get_dataview_info(napi_env, napi_value, size_t *, void **, napi_value *, size_t *);
 extern napi_status napi_detach_arraybuffer(napi_env, napi_value);
+extern napi_status napi_define_class(napi_env, const char *, size_t, napi_callback, void *, size_t, const void *, napi_value *);
 extern napi_status napi_is_detached_arraybuffer(napi_env, napi_value, bool *);
 extern napi_status node_api_create_buffer_from_arraybuffer(napi_env, napi_value, size_t, size_t, napi_value *);
 extern napi_status node_api_create_sharedarraybuffer(napi_env, size_t, void **, napi_value *);
@@ -202,6 +206,19 @@ static napi_value property_names(napi_env env, napi_callback_info info) {
   return result;
 }
 
+static napi_value read_primitive(napi_env env, napi_callback_info info) {
+  napi_value argv[2], slice, property, first, result;
+  args(env, info, argv, 2);
+  if (napi_get_named_property(env, argv[0], "slice", &slice) != 0 ||
+      napi_get_property(env, argv[0], argv[1], &property) != 0 ||
+      napi_get_element(env, argv[0], 0, &first) != 0 ||
+      napi_create_array(env, &result) != 0) return NULL;
+  napi_set_element(env, result, 0, slice);
+  napi_set_element(env, result, 1, property);
+  napi_set_element(env, result, 2, first);
+  return result;
+}
+
 static napi_value has_element(napi_env env, napi_callback_info info) {
   napi_value argv[2];
   bool result = false;
@@ -220,7 +237,15 @@ static napi_value delete_property(napi_env env, napi_callback_info info) {
 
 static uint8_t external_buffer_bytes[4] = { 1, 2, 3, 4 };
 
-static void external_buffer_finalize(napi_env env, void *data, void *hint) {}
+static int external_buffer_finalized = 0;
+
+static void external_buffer_finalize(napi_env env, void *data, void *hint) {
+  external_buffer_finalized++;
+}
+
+static napi_value external_buffer_finalized_count(napi_env env, napi_callback_info info) {
+  return number(env, external_buffer_finalized);
+}
 
 static napi_value external_buffer(napi_env env, napi_callback_info info) {
   napi_value result = NULL;
@@ -456,6 +481,18 @@ static napi_value add_remove_async_cleanup(napi_env env, napi_callback_info info
   return boolean(env, napi_remove_async_cleanup_hook(handle) == 0);
 }
 
+static napi_value widget_construct(napi_env env, napi_callback_info info) {
+  napi_value self = NULL;
+  napi_get_cb_info(env, info, NULL, NULL, &self, NULL);
+  return self;
+}
+
+static napi_value widget_class(napi_env env, napi_callback_info info) {
+  napi_value result = NULL;
+  if (napi_define_class(env, "Widget", AUTO_LENGTH, widget_construct, NULL, 0, NULL, &result) != 0) return NULL;
+  return result;
+}
+
 typedef struct {
   napi_async_work work;
   napi_deferred deferred;
@@ -505,10 +542,12 @@ napi_value napi_register_module_v1(napi_env env, napi_value exports) {
     { "readUtf8", read_utf8 },
     { "toInt32", to_int32 },
     { "propertyNames", property_names },
+    { "readPrimitive", read_primitive },
     { "hasElement", has_element },
     { "deleteProperty", delete_property },
     { "externalBuffer", external_buffer },
     { "externalBufferByte", external_buffer_byte },
+    { "externalBufferFinalized", external_buffer_finalized_count },
     { "escape", escape },
     { "tag", tag },
     { "checkTag", check_tag },
@@ -531,6 +570,7 @@ napi_value napi_register_module_v1(napi_env env, napi_value exports) {
     { "externalSharedBuffer", external_shared_buffer },
     { "isShared", is_shared },
     { "moduleFileName", module_file_name },
+    { "widgetClass", widget_class },
     { "postFinalizer", post_finalizer },
     { "posted", posted },
     { "installAsyncCleanup", install_async_cleanup },

@@ -1,3 +1,4 @@
+// @ant: compact_on_build
 const encoder = new TextEncoder();
 export const EMPTY = new Uint8Array(0);
 

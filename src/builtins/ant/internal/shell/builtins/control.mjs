@@ -1,3 +1,4 @@
+// @ant: compact_on_build
 import fs from 'node:fs';
 import { argString, define, defineSpecial } from 'ant:internal/shell/builtins/shared';
 import { decodeBytes } from 'ant:internal/shell/bytes';

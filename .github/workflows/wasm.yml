@@ -2,12 +2,13 @@ name: WebAssembly Package
 
 on:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: wasm-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -39,19 +40,36 @@ jobs:
           path: packages/wasm/.cache
           key: wasm-sdk-34-${{ runner.os }}-${{ runner.arch }}
 
-      - name: Build package
+      - name: Build and pack
         working-directory: packages/wasm
-        run: npm run build
+        run: npm run pack
 
       - name: Verify package contents
         working-directory: packages/wasm
-        run: npm pack --dry-run --ignore-scripts
+        run: |
+          source ../../meson/ant.version
+          expected="$major.$minor.$patch-g${GITHUB_SHA:0:8}"
+          mkdir "$RUNNER_TEMP/wasm-packages"
+          for scope in antjs.org ant; do
+            archive="$scope-wasm-$expected.tgz"
+            tar -xOf "$archive" package/package.json | jq -e --arg v "$expected" --arg n "@$scope/wasm" \
+              '.version == $v and .name == $n and (.private != true)'
+            tar -xOf "$archive" package/dist/ant.wasm | cmp - dist/ant.wasm
+            mv "$archive" "$RUNNER_TEMP/wasm-packages/"
+          done
 
       - name: Upload package build
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: wasm-dist
           path: packages/wasm/dist
+          if-no-files-found: error
+
+      - name: Upload verified packages
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: wasm-packages
+          path: ${{ runner.temp }}/wasm-packages
           if-no-files-found: error
 
   test:

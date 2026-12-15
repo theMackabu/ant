@@ -1,3 +1,4 @@
+// @ant: compact_on_build
 import { ArithError } from 'ant:internal/shell/errors';
 
 const TWO31 = 2147483648;

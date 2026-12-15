@@ -68,6 +68,7 @@ napi_env Ant_Napi_GetEnv(ant_t *js) {
   env->external_next_id = 1;
   env->wrap_next_id = 1;
   js->napi_env = env;
+  js->buffers.external_released = Ant_Napi_ExternalBufferReleased;
   Napi_Ok(env);
 
   return env;
@@ -337,6 +338,17 @@ node_api_post_finalizer(
 
   uv_idle_start(&posted->idle, napi_posted_finalizer_cb);
   return Napi_Ok(env);
+}
+
+static void External_SweepPosted(napi_env env, void *data, void *hint) {
+  env->external_sweep_posted = false;
+  Ant_Napi_SweepExternalBuffers(env, false);
+}
+
+void Ant_Napi_ExternalBufferReleased(ant_t *js) {
+  napi_env env = js->napi_env;
+  if (!env || env->external_sweep_posted) return;
+  env->external_sweep_posted = node_api_post_finalizer(env, External_SweepPosted, NULL, NULL) == napi_ok;
 }
 
 NAPI_EXTERN napi_status NAPI_CDECL

@@ -155,7 +155,43 @@ async function execBesideForeignWorkspaces(registry) {
   const before = fs.readdirSync(dir).sort();
   const ran = ok(await antIn(dir, 'x', 'exectool@1.0.0'), 'ant x beside a pnpm workspace lock');
   assert.match(ran.stdout, /exectool ran/);
+  assert.doesNotMatch(ran.stderr, /--trust/);
   assert.deepStrictEqual(fs.readdirSync(dir).sort(), before, 'ant x leaves the project alone');
+}
+
+async function execLifecycle(registry) {
+  const manifest = { name: 'exec-app', trustedDependencies: ['execdep'] };
+  const dir = project('exec-lifecycle', manifest, { '.npmrc': `registry=${registry}/\n` });
+  const spec = 'execpkg@1.0.0';
+  publish(registry, { name: 'execdep', version: '1.0.0', scripts: { install: 'exit 9' } });
+  publish(registry, {
+    name: 'execpkg', version: '1.0.0', bin: { tool: 'bin.sh' },
+    dependencies: { execdep: '1.0.0' },
+    scripts: { postinstall: 'echo built >> "$HOME/builds"; cp ready.sh bin.sh' },
+  }, {
+    'bin.sh': { text: '#!/bin/sh\necho stub "$@"\n', mode: 0o755 },
+    'ready.sh': { text: '#!/bin/sh\necho ready "$@"\n', mode: 0o755 },
+  });
+
+  const skipped = ok(await antIn(dir, 'x', '--ant', spec, '--trust'), 'trust passed to the bin');
+  assert.strictEqual(skipped.stdout, 'stub --trust\n');
+  assert.match(skipped.stderr, /lifecycle scripts not run for execpkg.*--trust/);
+  assert.strictEqual(fs.existsSync(path.join(home, 'builds')), false);
+
+  const built = ok(await antIn(dir, 'x', '--ant', '--trust', spec, 'ok'), 'trust a cached exec package');
+  assert.strictEqual(built.stdout, 'ready ok\n');
+  const again = ok(await antIn(dir, 'x', '--trust', '--ant', spec), 'reuse a trusted exec package');
+  assert.strictEqual(again.stdout, 'ready\n');
+  const cached = ok(await antIn(dir, 'x', spec), 'reuse a built package without trust');
+  assert.doesNotMatch(cached.stderr, /--trust/);
+  assert.strictEqual(cached.stdout, 'ready\n');
+  assert.strictEqual(fs.readFileSync(path.join(home, 'builds'), 'utf8'), 'built\n');
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')), manifest);
+
+  const failed = await antIn(dir, 'x', '-p', 'execdep@1.0.0', '--trust', '-c', 'echo launched');
+  assert.notStrictEqual(failed.status, 0);
+  assert.match(failed.stderr, /execdep: install script exited with code 9/);
+  assert.strictEqual(failed.stdout, '');
 }
 
 async function pnpmWorkspaces(registry) {
@@ -229,6 +265,7 @@ async function main() {
   await undeclaredImport(registry);
   await platformStrings(registry);
   await execBesideForeignWorkspaces(registry);
+  await execLifecycle(registry);
   await pnpmWorkspaces(registry);
   console.log('ok');
 }

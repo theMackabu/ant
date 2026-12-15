@@ -1,0 +1,26 @@
+{
+  args: {},
+  headers: {
+    Accept: [ 'application/json' ],
+    'Accept-Encoding': [ 'br, gzip, deflate' ],
+    'Accept-Language': [ '*' ],
+    'Content-Length': [ '16' ],
+    'Content-Type': [ 'application/json' ],
+    Host: [ 'httpbingo.org' ],
+    'Sec-Fetch-Mode': [ 'cors' ],
+    'User-Agent': [ 'ant/<version>' ],
+    Via: [ '<proxies>' ],
+    'X-Forwarded-For': [ '<addresses>' ],
+    'X-Forwarded-Port': [ '443' ],
+    'X-Forwarded-Proto': [ 'https' ],
+    'X-Forwarded-Ssl': [ 'on' ],
+    'X-Request-Start': [ 't=<timestamp>' ]
+  },
+  method: 'POST',
+  origin: '<address>',
+  url: 'https://httpbingo.org/post',
+  data: '{"kitty":"🐱"}',
+  files: {},
+  form: {},
+  json: { kitty: '🐱' }
+}

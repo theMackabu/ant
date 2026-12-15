@@ -23,8 +23,7 @@
 #include "process_plan.h"
 #include "ptr.h"
 
-#define SH_READ_LIMIT (1 << 20)
-
+static constexpr int SH_READ_LIMIT = 1 << 20;
 static constexpr uint32_t SH_PLAN_TAG = Ant_NativeTag("SHPL");
 
 typedef struct {
@@ -93,7 +92,7 @@ static void sh_plan_finalize(ant_t *js, ant_object_t *obj) {
 
   if (plan && plan->plan.has_spawned) {
     plan->plan.has_spawned = false;
-    gc_unroot_pending_promise(js, js_obj_ptr(plan->plan.spawned));
+    gc_unpin_pending_promise(js, js_obj_ptr(plan->plan.spawned));
   }
 
   sh_plan_dispose(plan);
@@ -410,10 +409,11 @@ static void sh_fs_request_settle(sh_fs_request_t *request, ant_value_t value) {
   GC_ROOT_SAVE(root_mark, js);
   GC_ROOT_PIN(js, request->promise);
   GC_ROOT_PIN(js, value);
+
   js_resolve_promise(js, request->promise, value);
   GC_ROOT_RESTORE(js, root_mark);
+  gc_unpin_pending_promise(js, js_obj_ptr(request->promise));
 
-  gc_unroot_pending_promise(js, js_obj_ptr(request->promise));
   free(request->path);
   free(request->data);
   free(request);

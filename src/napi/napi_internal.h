@@ -42,7 +42,7 @@ typedef union {
 } napi_external_buffer_finalizer_t;
 
 typedef struct napi_external_buffer {
-  ArrayBufferData *data;
+  ArrayBufferData storage;
   void *bytes;
   napi_external_buffer_finalizer_t finalizer;
   void *finalize_hint;
@@ -61,6 +61,7 @@ struct ant_napi_env__ {
   napi_cleanup_hook_entry_t *cleanup_hooks;
   struct napi_async_cleanup_hook_handle__ *async_cleanup_hooks;
   napi_external_buffer_t *external_buffers;
+  bool external_sweep_posted;
   const char *module_file_name;
   struct napi_ref__ *refs;
   struct napi_deferred__ *deferreds;
@@ -251,6 +252,7 @@ napi_status Ant_Napi_CreateFunction(
 bool Ant_Napi_IsExternal(ant_t *js, napi_value value);
 void Ant_Napi_CloseThreadsafeFunctions(napi_env env);
 void Ant_Napi_SweepExternalBuffers(napi_env env, bool teardown);
+void Ant_Napi_ExternalBufferReleased(ant_t *js);
 
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_create_reference(napi_env env, napi_value value, uint32_t initial_refcount, napi_ref *result);

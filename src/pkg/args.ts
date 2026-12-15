@@ -17,6 +17,22 @@ const SOURCE_PREFIXES: [string, Source][] = [
 
 export class UsageError extends Error {}
 
+export function takeFlags(args: string[], wanted: Set<string>): { taken: Set<string>; rest: string[] } {
+  const taken = new Set<string>();
+  const rest: string[] = [];
+  let i = 0;
+  for (; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === '--' || !arg.startsWith('-')) break;
+    if (wanted.has(arg)) taken.add(arg);
+    else {
+      rest.push(arg);
+      if (VALUED.has(arg) && i + 1 < args.length) rest.push(args[++i]!);
+    }
+  }
+  return { taken, rest: [...rest, ...args.slice(i)] };
+}
+
 export interface Spec {
   spec: string;
   source?: Source;

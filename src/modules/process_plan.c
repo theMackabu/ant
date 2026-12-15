@@ -191,7 +191,7 @@ static void process_plan_resolve_spawned(ant_t *js, ant_process_plan_t *plan, co
   }
 
   GC_ROOT_RESTORE(js, root_mark);
-  gc_unroot_pending_promise(js, js_obj_ptr(promise));
+  gc_unpin_pending_promise(js, js_obj_ptr(promise));
 }
 
 ant_value_t ant_process_plan_spawned(ant_t *js, ant_process_plan_t *plan) {
@@ -1187,7 +1187,7 @@ static void process_run_try_finish(ant_process_run_t *run) {
   } else js_resolve_promise(js, run->promise, result);
 
   GC_ROOT_RESTORE(js, root_mark);
-  gc_unroot_pending_promise(js, js_obj_ptr(run->promise));
+  gc_unpin_pending_promise(js, js_obj_ptr(run->promise));
   process_run_free(run);
 }
 

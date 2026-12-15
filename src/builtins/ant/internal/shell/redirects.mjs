@@ -1,3 +1,4 @@
+// @ant: compact_on_build
 import fs from 'node:fs';
 import ops from 'ant:internal/shell_ops';
 import { Sink, encodeOut, toBytes } from 'ant:internal/shell/bytes';

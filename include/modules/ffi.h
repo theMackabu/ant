@@ -4,6 +4,7 @@
 
 __attribute__((cold, minsize)) 
 ant_value_t ffi_library(ant_t *js);
+ant_value_t internal_ffi_library(ant_t *js);
 
 ant_value_t ffi_library_close(ant_params_t);
 ant_value_t ffi_library_define(ant_params_t);

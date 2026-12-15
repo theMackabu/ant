@@ -1,0 +1,27 @@
+diff --git a/src/api.ts b/src/api.ts
+--- a/src/api.ts
++++ b/src/api.ts
+@@ -1389,6 +1389,14 @@
+   if (!result.upToDate) ctx.log(`installed ${result.packages} packages`, "info");
+ }
+ 
++type ExecInstalled = (dir: string, specs: string[]) => Promise<number>;
++
++let execInstalled: ExecInstalled | undefined;
++
++export function setExecInstalled(hook: ExecInstalled | undefined): void {
++  execInstalled = hook;
++}
++
+ /**
+  * A package's bin, as npx runs one, from `dir` (default cwd). A name with no version that a
+  * `node_modules` above has, as a bin or a package, runs from there. Anything else installs into
+@@ -1429,6 +1437,8 @@
+   if (!installed.upToDate) log(`installed ${specs.join(", ")}`, "info");
+   const file = builtin.path.join(dir, "node_modules", own?.name ?? "", "package.json");
+   const bins = [builtin.path.join(dir, "node_modules", ".bin")];
++  const blocked = (await execInstalled?.(dir, specs)) ?? 0;
++  if (blocked !== 0) return { code: blocked, installed: dir };
+   if (call) return { code: await run(command, bins), installed: dir };
+   const bin = own ? pickBin(await readJson(file), own.fetchName) : command;
+   const code = await spawn([bin], bins);

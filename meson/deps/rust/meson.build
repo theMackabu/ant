@@ -13,10 +13,11 @@ rust_want_intl = intl_opt.allowed()
 rust_want_sandbox = sandbox_supported and (darwin_hvf_supported or host_machine.system() == 'linux')
 rust_want_sandbox_wire = sandbox_supported
 
-if rust_want_temporal or rust_want_encoding or rust_want_intl or rust_want_sandbox or rust_want_sandbox_wire
+rust_want_silverfir = host_machine.system() != 'wasi'
+if rust_want_silverfir or rust_want_temporal or rust_want_encoding or rust_want_intl or rust_want_sandbox or rust_want_sandbox_wire
   temporal_capi_project = subproject(
     'temporal_capi',
-    required: temporal_opt.enabled() or encoding_rs_opt.enabled() or intl_opt.enabled() or rust_want_sandbox,
+    required: rust_want_silverfir or temporal_opt.enabled() or encoding_rs_opt.enabled() or intl_opt.enabled() or rust_want_sandbox,
   )
   if temporal_capi_project.found()
     temporal_capi_source = temporal_capi_project.get_variable('temporal_capi_source_dir')
@@ -88,7 +89,11 @@ if rust_want_temporal or rust_want_encoding or rust_want_intl or rust_want_sandb
 
     rust_lib_name = rust_target.endswith('-windows-msvc') ? 'ant_rust.lib' : 'libant_rust.a'
     temporal_include = temporal_capi_source / 'bindings/c'
+    silverfir_project = subproject('silverfir')
     rust_features = []
+    if rust_want_silverfir
+      rust_features += 'silverfir'
+    endif
     if rust_want_temporal
       rust_features += ['windows', 'wasi'].contains(host_machine.system()) ? 'tzdb-embedded' : 'fs-tzdb'
     endif
@@ -116,20 +121,34 @@ if rust_want_temporal or rust_want_encoding or rust_want_intl or rust_want_sandb
       rust_sources += files(src_root / f)
     endforeach
 
+    rust_outputs = [rust_lib_name]
+    rust_header_args = []
+    if rust_want_silverfir
+      silverfir_header_index = rust_outputs.length()
+      rust_outputs += 'silverfir.h'
+      rust_header_args += ['--silverfir-header-out', '@OUTPUT@0@@'.format(silverfir_header_index)]
+    endif
+    if rust_want_sandbox
+      sandbox_header_index = rust_outputs.length()
+      rust_outputs += 'ant_sandbox_devices.h'
+      rust_header_args += ['--sandbox-header-out', '@OUTPUT@0@@'.format(sandbox_header_index)]
+    endif
+
     rust_lib = custom_target('rust_staticlib',
-      input: rust_sources + temporal_capi_inputs,
-      output: rust_want_sandbox ? [rust_lib_name, 'ant_sandbox_devices.h'] : [rust_lib_name],
+      input: rust_sources + temporal_capi_inputs + silverfir_project.get_variable('silverfir_inputs'),
+      output: rust_outputs,
       build_by_default: true,
       command: [
         node, files(src_root / 'meson/rust.mjs'),
         '--crate', src_root / 'src/rust',
         '--temporal-capi', temporal_capi_source,
+        '--silverfir', silverfir_project.get_variable('silverfir_source_dir'),
         '--cache', src_root / '.cache/rust',
         '--rustup-host', rust_rustup_host,
         '--target', rust_target,
         '--out', '@OUTPUT0@',
         '--features', ','.join(rust_features),
-      ] + (rust_want_sandbox ? ['--header-out', '@OUTPUT1@'] : []),
+      ] + rust_header_args,
     )
 
     if rust_want_temporal
@@ -146,8 +165,16 @@ if rust_want_temporal or rust_want_encoding or rust_want_intl or rust_want_sandb
       ant_deps += [declare_dependency(compile_args: ['-DANT_HAVE_INTL=1'])]
     endif
     rust_link_deps += [declare_dependency(link_with: rust_lib[0])]
+    if rust_want_silverfir
+      silverfir_headers = declare_dependency(
+        sources: rust_lib[silverfir_header_index],
+        include_directories: include_directories('.'),
+      )
+      ant_deps += [silverfir_headers]
+      ant_slim_deps += [silverfir_headers]
+    endif
     if rust_want_sandbox
-      rust_sandbox_header = [rust_lib[1]]
+      rust_sandbox_header = [rust_lib[sandbox_header_index]]
       rust_sandbox_include = [include_directories('.')]
     endif
   endif

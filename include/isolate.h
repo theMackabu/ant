@@ -178,7 +178,6 @@ struct ant_isolate_t {
   perf_eld_monitor_t *eld_monitors;
   ant_http_pool_t *http_pool;
   navigator_locks_t *navigator_locks;
-  wasm_import_func_env_t *wasm_import_envs;
   wasm_extern_handle_t *wasm_memory_views;
   ant_ptr_pair_map_t wasm_instance_owners;
   bool wasm_pending_import_throw;
@@ -189,6 +188,9 @@ struct ant_isolate_t {
   rl_interface_t *rl_interfaces;
   uint64_t rl_next_interface_id;
   // END TODO
+  
+  sf_store_t *wasm_store;
+  uint32_t wasm_call_depth;
   
   struct {
     double stream_high_water_mark;
@@ -413,6 +415,7 @@ struct ant_isolate_t {
     size_t bytes;
     size_t meta_bytes;
     struct buffer_view_set *views;
+    void (*external_released)(ant_t *js);
   } buffers;
 
   ant_offset_t max_size;
@@ -666,6 +669,11 @@ struct ant_isolate_t {
   ant_value_t construct_dirty_seed;
   bool construct_pending_used;
   ant_ptr_pair_map_t cfunc_named;
+
+  struct {
+    struct ant_cfunc_slab *slabs;
+    ant_ptr_pair_map_t free;
+  } cfunc_records;
 
   struct {
     ant_with_unscopables_cache_t with_unscopables_absent;

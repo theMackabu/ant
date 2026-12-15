@@ -92,14 +92,12 @@ napi_define_class(
 
   ant_t *js = env->js;
   ant_value_t ctor = Napi_Decode(*result);
+  
+  ant_value_t linked = setup_func_prototype_property(js, ctor, false);
+  if (Napi_Failed(env, linked)) return Ant_Napi_CapturePending(env, linked);
+
   ant_value_t proto = js_get(js, ctor, "prototype");
   if (Napi_Failed(env, proto)) return Ant_Napi_CapturePending(env, proto);
-
-  if (!is_object_type(proto)) {
-    proto = Ant_Object_Create(js);
-    js_set(js, ctor, "prototype", proto);
-    if (Ant_Exception_Pending(js)) return Ant_Napi_CheckPending(env);
-  }
 
   for (size_t i = 0; i < property_count; i++) {
     napi_property_descriptor property = properties[i];

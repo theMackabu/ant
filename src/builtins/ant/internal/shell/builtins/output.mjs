@@ -1,3 +1,4 @@
+// @ant: compact_on_build
 import { argString, define } from 'ant:internal/shell/builtins/shared';
 import { decodeFormat, decodePercentB } from 'ant:internal/shell/escapes';
 import { shellQuote, units } from 'ant:internal/shell/expansion';

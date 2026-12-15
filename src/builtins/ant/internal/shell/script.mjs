@@ -1,3 +1,4 @@
+// @ant: compact_on_build
 import { createRequire } from 'node:module';
 import ops from 'ant:internal/shell_ops';
 import { builtins, RESERVED_WORDS } from 'ant:internal/shell/builtins';

@@ -570,6 +570,7 @@ static ant_value_t wire_check_transfer(ant_t *js, ant_value_t list, ant_value_t 
     else if (data && (data->untransferable || ant_wire_is_untransferable(js, item))) error = wire_clone_error(js, "An ArrayBuffer is marked as untransferable");
     else if (data && data->is_shared) error = wire_clone_error(js, "SharedArrayBuffer cannot be transferred");
     else if (data && data->is_detached) error = wire_clone_error(js, "An ArrayBuffer is detached and could not be transferred.");
+    else if (data && Ant_Buffer_StoragePinned(data)) error = wire_clone_error(js, "Cannot transfer object of unsupported type.");
     else {
       ant_offset_t len = js_arr_len(js, items);
       for (ant_offset_t i = 0; i < len; i++)

@@ -1,3 +1,4 @@
+// @ant: compact_on_build
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import { toBytes } from 'ant:internal/shell/bytes';

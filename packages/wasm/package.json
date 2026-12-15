@@ -1,6 +1,7 @@
 {
-  "name": "@ant/wasm",
-  "version": "0.0.2",
+  "name": "@antjs.org/wasm",
+  "version": "0.0.0",
+  "private": true,
   "description": "Use the Ant Silver JavaScript engine through WebAssembly",
   "type": "module",
   "exports": {
@@ -26,7 +27,8 @@
     "example:limits": "node examples/limits-and-errors.mjs",
     "example:rules-engine": "node examples/rules-engine.mjs",
     "test": "npm run build && node --test test/*.test.js",
-    "prepack": "npm run build"
+    "pack": "npm run build && node scripts/release.mjs pack",
+    "release": "npm run build && node scripts/release.mjs publish"
   },
   "repository": {
     "type": "git",

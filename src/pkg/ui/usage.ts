@@ -15,8 +15,8 @@ Usage
   ant update [<name>...]    (also up)
   ant run [-w <workspace>... | --workspaces] [--if-present] [<script> [args...]]
   ant <script> [args...]
-  ant x [--ant] [-p <spec>...] <command> [args...]    (also exec)
-  ant x [-p <spec>...] -c '<command line>'
+  ant x [--ant] [--trust] [-p <spec>...] <command> [args...]    (also exec)
+  ant x [--trust] [-p <spec>...] -c '<command line>'
   ant trust [<name>... | --all]
   ant why <name>
   ant info <spec>
@@ -43,6 +43,8 @@ Options
   -E, --exact          add: save an exact version for names and tags
   -a, --all            trust: every package with pending lifecycle scripts
   --ant                x: run the command's node scripts with ant
+  --trust              x: run the lifecycle scripts of the packages it installs,
+                       but not those of their dependencies
   -p, --package <spec> x: install a package for the command (repeatable)
   -c, --call <line>    x: run a shell line with -p packages on PATH
   --dir <path>         project directory (default: nearest package.json or workspace

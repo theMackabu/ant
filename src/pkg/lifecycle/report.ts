@@ -1,3 +1,7 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { nameOfSpec } from '../args.ts';
 import { readManifest } from '../project.ts';
 import type { Session } from '../session.ts';
 import { note } from '../ui/output.ts';
@@ -19,4 +23,14 @@ export async function afterInstall(session: Session, flags: string[]): Promise<n
     note(`lifecycle scripts not run for ${untrusted.join(', ')} — run \`ant trust <name>\` or \`ant trust --all\``, 'warn');
   }
   return failed > 0 ? 1 : 0;
+}
+
+export async function afterExecInstall(root: string, specs: string[], trust: boolean, verbose: boolean): Promise<number> {
+  const requested = new Set(specs.map(spec => fs.realpathSync(path.join(root, 'node_modules', nameOfSpec(spec)))));
+  const pending = discover(root).filter(pkg => requested.has(fs.realpathSync(pkg.dir)));
+  if (pending.length === 0) return 0;
+  if (trust) return (await runLifecycle(root, pending, verbose)).failed > 0 ? 1 : 0;
+
+  note(`lifecycle scripts not run for ${pending.map(trustLabel).join(', ')} — pass \`--trust\` before the command to run them`, 'warn');
+  return 0;
 }

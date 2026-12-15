@@ -90,25 +90,25 @@ static ant_external_entry_t *external_find(size_t bucket, void *ptr) {
   return entry;
 }
 
-static ant_cfunc_entry_t *cfunc_alloc_locked(void) {
+static ant_cfunc_entry_t *cfunc_alloc(ant_cfunc_slab_t **slabs) {
   size_t align = _Alignof(ant_cfunc_entry_t);
-  size_t offset = cfunc_slabs
-    ? (cfunc_slabs->used + align - 1u) & ~(align - 1u)
+  size_t offset = *slabs
+    ? ((*slabs)->used + align - 1u) & ~(align - 1u)
     : CFUNC_SLAB_SIZE;
 
   if (offset > CFUNC_SLAB_SIZE - sizeof(ant_cfunc_entry_t)) {
     ant_cfunc_slab_t *slab = ant_cage_alloc(
       CFUNC_SLAB_SIZE, _Alignof(max_align_t));
     if (!slab) return NULL;
-    slab->next = cfunc_slabs;
+    slab->next = *slabs;
     slab->used = sizeof(*slab);
-    cfunc_slabs = slab;
+    *slabs = slab;
     offset = (slab->used + align - 1u) & ~(align - 1u);
   }
 
   ant_cfunc_entry_t *entry = (ant_cfunc_entry_t *)(
-    (unsigned char *)cfunc_slabs + offset);
-  cfunc_slabs->used = offset + sizeof(*entry);
+    (unsigned char *)*slabs + offset);
+  (*slabs)->used = offset + sizeof(*entry);
   return entry;
 }
 
@@ -134,8 +134,8 @@ static bool external_publish(uint64_t handle, void *ptr) {
   return true;
 }
 
-static ant_cfunc_entry_t *cfunc_create_locked(const ant_cfunc_meta_t *meta) {
-  ant_cfunc_entry_t *entry = cfunc_alloc_locked();
+static ant_cfunc_entry_t *cfunc_create(ant_cfunc_slab_t **slabs, const ant_cfunc_meta_t *meta) {
+  ant_cfunc_entry_t *entry = cfunc_alloc(slabs);
   if (!entry) return NULL;
 
   entry->meta = *meta;
@@ -154,21 +154,23 @@ enum {
 };
 
 _Thread_local ant_realm_t *ant_cfunc_intern_realm;
-static ant_ptr_pair_map_t cfunc_free_records;
 
 static bool cfunc_record_matches(const ant_cfunc_entry_t *entry, const ant_cfunc_meta_t *meta, const ant_cfunc_meta_t *source) {
-  return 
-    entry->meta.fn == meta->fn && entry->meta.name == meta->name &&
-    entry->meta.length == meta->length && entry->meta.flags == meta->flags && entry->source == source;
+  return entry->meta.fn == meta->fn 
+    && entry->meta.name == meta->name 
+    && entry->meta.length == meta->length 
+    && entry->meta.flags == meta->flags 
+    && entry->source == source;
 }
 
 static ant_cfunc_entry_t *cfunc_realm_alloc(const ant_cfunc_meta_t *meta, const ant_cfunc_meta_t *source, ant_realm_t *realm) {
   uintptr_t key_a = (uintptr_t)meta->fn, key_b = (uintptr_t)meta->name;
+  ant_ptr_pair_map_t *free_records = &realm->js->cfunc_records.free;
+  
   ant_cfunc_entry_t *entry = NULL;
   ant_value_t found;
 
-  handles_lock_acquire();
-  if (ant_ptr_pair_get(&cfunc_free_records, key_a, key_b, &found)) {
+  if (ant_ptr_pair_get(free_records, key_a, key_b, &found)) {
     ant_cfunc_entry_t *head = (ant_cfunc_entry_t *)(uintptr_t)found;
     ant_cfunc_entry_t **link = &head;
     
@@ -177,34 +179,43 @@ static ant_cfunc_entry_t *cfunc_realm_alloc(const ant_cfunc_meta_t *meta, const 
       *link = entry->entrypoint_next;
       entry->entrypoint_next = NULL;
       
-      if (!head) ant_ptr_pair_remove(&cfunc_free_records, key_a, key_b);
-      else ant_ptr_pair_put(&cfunc_free_records, key_a, key_b, (ant_value_t)(uintptr_t)head);
+      if (!head) ant_ptr_pair_remove(free_records, key_a, key_b);
+      else ant_ptr_pair_put(free_records, key_a, key_b, (ant_value_t)(uintptr_t)head);
     }
   }
 
-  if (!entry && (entry = cfunc_create_locked(meta))) entry->source = source;
-  
-  handles_lock_release();
+  if (!entry && (entry = cfunc_create(&realm->js->cfunc_records.slabs, meta))) entry->source = source;
   if (entry) entry->realm = realm;
   
   return entry;
 }
 
-static void cfunc_release_locked(const ant_cfunc_meta_t *meta) {
+static void cfunc_release(ant_ptr_pair_map_t *free_records, const ant_cfunc_meta_t *meta) {
   ant_cfunc_entry_t *entry = (ant_cfunc_entry_t *)meta;
   uintptr_t key_a = (uintptr_t)meta->fn, key_b = (uintptr_t)meta->name;
+  
   ant_value_t head = 0;
-  ant_ptr_pair_get(&cfunc_free_records, key_a, key_b, &head);
+  ant_ptr_pair_get(free_records, key_a, key_b, &head);
+  
   entry->entrypoint_next = (ant_cfunc_entry_t *)(uintptr_t)head;
-  ant_ptr_pair_put(&cfunc_free_records, key_a, key_b, (ant_value_t)(uintptr_t)entry);
+  ant_ptr_pair_put(free_records, key_a, key_b, (ant_value_t)(uintptr_t)entry);
 }
 
 void ant_cfunc_release_realm(ant_realm_t *realm) {
-  handles_lock_acquire();
+  ant_ptr_pair_map_t *free_records = &realm->js->cfunc_records.free;
   const ant_ptr_pair_map_t *records = &realm->builtin_records;
   if (records->entries) for (uint32_t i = 0; i <= records->mask; i++)
-    if (records->entries[i].key_a) cfunc_release_locked((const ant_cfunc_meta_t *)(uintptr_t)records->entries[i].value);
-  handles_lock_release();
+    if (records->entries[i].key_a) cfunc_release(free_records, (const ant_cfunc_meta_t *)(uintptr_t)records->entries[i].value);
+}
+
+void ant_cfunc_records_destroy(ant_t *js) {
+  for (ant_cfunc_slab_t *slab = js->cfunc_records.slabs, *next; slab; slab = next) {
+    next = slab->next;
+    ant_cage_free(slab, CFUNC_SLAB_SIZE);
+  }
+
+  js->cfunc_records.slabs = NULL;
+  ant_ptr_pair_free(&js->cfunc_records.free);
 }
 
 static const ant_cfunc_meta_t *cfunc_realm_record(
@@ -237,7 +248,7 @@ const ant_cfunc_meta_t *ant_cfunc_meta_intern(const ant_cfunc_meta_t *meta) {
   handles_lock_acquire();
   entry = cfunc_find_source(bucket, meta);
   
-  if (!entry && (entry = cfunc_create_locked(meta))) {
+  if (!entry && (entry = cfunc_create(&cfunc_slabs, meta))) {
     entry->source = meta;
     entry->source_next = atomic_load_explicit(&cfunc_source_buckets[bucket], memory_order_relaxed);
     atomic_store_explicit(&cfunc_source_buckets[bucket], entry, memory_order_release);
@@ -251,17 +262,15 @@ const ant_cfunc_meta_t *ant_cfunc_meta_source(const ant_cfunc_meta_t *stored) {
   return stored ? ((const ant_cfunc_entry_t *)stored)->source : NULL;
 }
 
-const ant_cfunc_meta_t *ant_cfunc_meta_derive(const ant_cfunc_meta_t *base, const ant_cfunc_meta_t *meta) {
+const ant_cfunc_meta_t *ant_cfunc_meta_derive(ant_t *js, const ant_cfunc_meta_t *base, const ant_cfunc_meta_t *meta) {
   if (!meta) return NULL;
+  
   ant_realm_t *realm = base ? ant_cfunc_meta_realm(base) : ant_cfunc_intern_realm;
-  
   if (realm) return cfunc_realm_record(realm, 0, CFUNC_RECORD_DERIVED, meta, ant_cfunc_meta_source(base));
-  handles_lock_acquire();
-  
-  ant_cfunc_entry_t *entry = cfunc_create_locked(meta);
+
+  ant_cfunc_entry_t *entry = cfunc_create(&js->cfunc_records.slabs, meta);
   if (entry) entry->source = ant_cfunc_meta_source(base);
-  handles_lock_release();
-  
+
   return entry ? &entry->meta : NULL;
 }
 
@@ -278,7 +287,7 @@ const ant_cfunc_meta_t *ant_cfunc_meta_for_entrypoint(ant_cfunc_t fn) {
   handles_lock_acquire();
   entry = cfunc_find_entrypoint(bucket, fn);
   
-  if (!entry && (entry = cfunc_create_locked(&(ant_cfunc_meta_t){ .fn = fn }))) {
+  if (!entry && (entry = cfunc_create(&cfunc_slabs, &(ant_cfunc_meta_t){ .fn = fn }))) {
     entry->entrypoint_next = atomic_load_explicit(&cfunc_entrypoint_buckets[bucket], memory_order_relaxed);
     atomic_store_explicit(&cfunc_entrypoint_buckets[bucket], entry, memory_order_release);
   }

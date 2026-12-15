@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       channel:
-        description: 'Manifest channel to publish this build to'
+        description: 'Release channel (stable also publishes to npm, ants.land and Docker Hub)'
         required: false
         type: choice
         default: stable
@@ -33,6 +33,10 @@ jobs:
     steps:
       - id: timestamp
         run: echo "value=$(date +%s)" >> $GITHUB_OUTPUT
+
+  wasm:
+    if: github.event_name == 'workflow_dispatch' && inputs.channel == 'stable'
+    uses: ./.github/workflows/wasm.yml
 
   build:
     needs: prepare
@@ -210,9 +214,13 @@ jobs:
 
   refresh-manifest:
     name: Refresh manifest
-    needs: [nanos-x64, nanos-aarch64, summary]
+    needs: [nanos-x64, nanos-aarch64, summary, wasm]
     runs-on: ubuntu-26.04
-    if: ${{ github.event_name != 'pull_request' && !cancelled() && needs.summary.result == 'success' && needs.summary.outputs.builds_succeeded == 'true' }}
+    if: >-
+      !cancelled() && github.event_name != 'pull_request' &&
+      needs.summary.result == 'success' && needs.summary.outputs.builds_succeeded == 'true' &&
+      (github.event_name == 'schedule' || inputs.channel == 'canary' ||
+       (needs.wasm.result == 'success' && needs.nanos-x64.result == 'success' && needs.nanos-aarch64.result == 'success'))
     steps:
       - name: Refresh manifest
         env:
@@ -226,3 +234,61 @@ jobs:
             --data-urlencode "revision=${GITHUB_SHA}" \
             --data-urlencode "channel=${CHANNEL}" \
             -H "Authorization: Bearer ${MANIFEST_REFRESH_TOKEN}"
+
+  publish-npm:
+    name: Publish @antjs.org/wasm to npm
+    needs: [refresh-manifest, wasm]
+    if: github.event_name == 'workflow_dispatch' && inputs.channel == 'stable'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: wasm-packages
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: npm publish ./antjs.org-wasm-*.tgz --access public --tag latest
+
+  publish-antland:
+    name: Publish @ant/wasm to ants.land
+    needs: [refresh-manifest, wasm]
+    if: github.event_name == 'workflow_dispatch' && inputs.channel == 'stable'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: wasm-packages
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: 24
+      - name: Publish verified package with antland
+        env:
+          ANTLAND_TOKEN: ${{ secrets.ANTLAND_TOKEN }}
+        run: |
+          : "${ANTLAND_TOKEN:?Missing ANTLAND_TOKEN secret}"
+          tar -xzf ant-wasm-*.tgz
+          cd package
+          export HOME="$RUNNER_TEMP/antland"
+          mkdir -m 700 "$HOME"
+          trap 'rm -f "$HOME/.npmrc"' EXIT
+          printf '//npm.ants.land/:_authToken=%s\n' "$ANTLAND_TOKEN" > "$HOME/.npmrc"
+          unset ANTLAND_TOKEN
+          npx --yes antland@0.0.8 publish --tag latest
+
+  publish-docker:
+    needs: [prepare, refresh-manifest, wasm]
+    if: github.event_name == 'workflow_dispatch' && inputs.channel == 'stable'
+    uses: ./.github/workflows/docker-publish.yml
+    with:
+      tag: latest
+      build_timestamp: ${{ needs.prepare.outputs.timestamp }}
+    secrets:
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}

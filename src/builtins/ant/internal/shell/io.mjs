@@ -1,3 +1,4 @@
+// @ant: compact_on_build
 import ops from 'ant:internal/shell_ops';
 import { encodeOut } from 'ant:internal/shell/bytes';
 import { ShellExit } from 'ant:internal/shell/errors';

@@ -2,3 +2,5 @@
 /.cache
 /build
 /dist
+/ant-wasm-*.tgz
+/antjs.org-wasm-*.tgz

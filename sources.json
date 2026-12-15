@@ -209,6 +209,7 @@
       "src/rust/Cargo.lock",
       "src/rust/build.rs",
       "src/rust/cbindgen.toml",
+      "src/rust/cbindgen-wasm.toml",
       "src/rust/rust-toolchain.toml"
     ],
     "patterns": [

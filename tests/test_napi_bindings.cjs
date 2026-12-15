@@ -4,6 +4,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { pathToFileURL } = require('node:url');
+const { MessageChannel } = require('node:worker_threads');
+
+const loopTurns = async () => { for (let i = 0; i < 3; i++) await new Promise(resolve => setImmediate(resolve)); };
 
 if (process.platform === 'win32') {
   console.log('skip: native addon fixture requires a Unix compiler');
@@ -46,6 +49,22 @@ async function main(addon) {
   Object.defineProperty(named, 'hidden', { value: 1, enumerable: false });
   named[Symbol('s')] = 1;
   assert.deepStrictEqual(b.propertyNames(named).sort(), ['2', 'inherited', 'own']);
+
+  assert.deepStrictEqual(b.readPrimitive('', 'length'), [String.prototype.slice, 0, undefined]);
+  assert.deepStrictEqual(b.readPrimitive('abc', Symbol.iterator), [String.prototype.slice, String.prototype[Symbol.iterator], 'a']);
+  assert.deepStrictEqual(b.readPrimitive(0, 'toFixed'), [undefined, Number.prototype.toFixed, undefined]);
+  const receiver = Symbol('receiver');
+  Object.defineProperty(String.prototype, receiver, {
+    configurable: true,
+    get() { 'use strict'; return this; },
+  });
+  try {
+    const boxed = b.readPrimitive('abc', receiver)[1];
+    assert.ok(boxed instanceof String);
+    assert.strictEqual(boxed.valueOf(), 'abc');
+  } finally {
+    delete String.prototype[receiver];
+  }
 
   assert.strictEqual(b.hasElement([1, 2], 1), true);
   assert.strictEqual(b.hasElement([1, 2], 2), false);
@@ -139,6 +158,51 @@ async function main(addon) {
   assert.strictEqual(b.isDetached({}), false);
   assert.strictEqual(b.detach({}), false);
 
+  const externalView = b.externalBuffer();
+  const externalBacking = externalView.buffer;
+  const finalizedBeforeDetach = b.externalBufferFinalized();
+  assert.strictEqual(b.detach(externalBacking), true);
+  assert.strictEqual(b.isDetached(externalBacking), true);
+  assert.strictEqual(externalBacking.byteLength, 0);
+  assert.strictEqual(externalView.length, 0);
+  assert.strictEqual(b.detach(externalBacking), true);
+  assert.strictEqual(b.externalBufferFinalized(), finalizedBeforeDetach);
+  await loopTurns();
+  assert.strictEqual(b.externalBufferFinalized(), finalizedBeforeDetach + 1);
+
+  const movedFrom = b.externalBuffer().buffer;
+  const finalizedBeforeMove = b.externalBufferFinalized();
+  const moved = movedFrom.transfer();
+  assert.strictEqual(movedFrom.byteLength, 0);
+  assert.strictEqual(b.isDetached(movedFrom), true);
+  assert.strictEqual(moved.byteLength, 4);
+  new Uint8Array(moved)[2] = 91;
+  assert.strictEqual(b.externalBufferByte(2), 91);
+  await loopTurns();
+  assert.strictEqual(b.externalBufferFinalized(), finalizedBeforeMove);
+
+  const grown = moved.transfer(8);
+  assert.strictEqual(moved.byteLength, 0);
+  assert.strictEqual(grown.byteLength, 8);
+  new Uint8Array(grown)[2] = 17;
+  assert.strictEqual(b.externalBufferByte(2), 91);
+  await loopTurns();
+  assert.strictEqual(b.externalBufferFinalized(), finalizedBeforeMove + 1);
+
+  const pinned = b.externalBuffer().buffer;
+  const { port1 } = new MessageChannel();
+  assert.throws(() => port1.postMessage(pinned, [pinned]), { name: 'DataCloneError' });
+  assert.throws(() => structuredClone(pinned, { transfer: [pinned] }), { name: 'DataCloneError' });
+  assert.strictEqual(pinned.byteLength, 4);
+  const wasmPinned = new WebAssembly.Memory({ initial: 1 }).buffer;
+  assert.throws(() => port1.postMessage(wasmPinned, [wasmPinned]), { name: 'DataCloneError' });
+  assert.strictEqual(wasmPinned.byteLength, 65536);
+  port1.close();
+
+  const wasmBacking = new WebAssembly.Memory({ initial: 1 }).buffer;
+  assert.strictEqual(b.detach(wasmBacking), false);
+  assert.strictEqual(wasmBacking.byteLength, 65536);
+
   const backing = new ArrayBuffer(8);
   const bytes = new Uint8Array(backing);
   for (let i = 0; i < 8; i++) bytes[i] = i;
@@ -165,6 +229,16 @@ async function main(addon) {
   assert.strictEqual(b.isShared(externalShared), true);
 
   assert.strictEqual(b.moduleFileName(), pathToFileURL(addon).href);
+
+  const Widget = b.widgetClass();
+  const widget = new Widget();
+  assert.strictEqual(Widget.name, 'Widget');
+  assert.strictEqual(widget.constructor, Widget);
+  assert.ok(widget instanceof Widget);
+  assert.deepStrictEqual(Object.getOwnPropertyDescriptor(Widget.prototype, 'constructor'), {
+    value: Widget, writable: true, enumerable: false, configurable: true,
+  });
+  assert.deepStrictEqual(Object.keys(Widget.prototype), []);
 
   assert.strictEqual(b.postFinalizer(), true);
   assert.strictEqual(b.posted(), false);

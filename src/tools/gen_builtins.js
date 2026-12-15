@@ -166,14 +166,22 @@ const upmInlineWorkers = {
   }
 };
 
-function wantsCompaction(entryPath, specifier) {
-  if (specifier === 'ant:shell' || specifier.startsWith('ant:internal/shell/')) return true;
-  const first = readFileSync(entryPath, 'utf8').split('\n', 1)[0];
-  return first.includes('@ant: compact_on_build');
+function readBuildDirectives(entryPath) {
+  const prefix = '// @ant: ';
+  const directives = new Set();
+  
+  for (const line of readFileSync(entryPath, 'utf8').split('\n')) {
+    if (!line.startsWith(prefix)) break;
+    directives.add(line.slice(prefix.length).trim());
+  }
+  
+  return {
+    compact: directives.has('compact_on_build'),
+    prefixOnly: directives.has('prefix_only')
+  };
 }
 
-async function bundleBuiltin(entryPath, format, workingDir, specifier) {
-  const compact = wantsCompaction(entryPath, specifier);
+async function bundleBuiltin(entryPath, format, workingDir, compact) {
   const output = await esbuild.build({
     entryPoints: [entryPath],
     absWorkingDir: workingDir,
@@ -252,7 +260,8 @@ function generateBuiltinHeader(rootDir, bundles) {
   lines.push('static const ant_builtin_bundle_alias_t ant_builtin_bundle_aliases[] = {');
   bundles.forEach((bundle, index) => {
     for (const specifier of bundle.specifiers) {
-      lines.push(`  { ${JSON.stringify(specifier)}, ${specifier.length}, ${JSON.stringify(bundle.specifier)}, ${index}, ${toNameKind(specifier)} },`);
+      const listed = bundle.prefixOnly ? specifier.startsWith('node:') : !specifier.includes(':');
+      lines.push(`  { ${JSON.stringify(specifier)}, ${specifier.length}, ${JSON.stringify(bundle.specifier)}, ${index}, ${toNameKind(specifier)}, ${listed} },`);
     }
   });
   lines.push('};');
@@ -319,9 +328,10 @@ async function main() {
       .map(async entryPath => {
         const specifier = toSpecifier(builtinsRoot, entryPath);
         const format = toFormat(entryPath);
-        const bytes = await bundleBuiltin(entryPath, format, workingDir, specifier);
-        const specifiers = [specifier, ...toAliasSpecifiers(specifier)];
-        return { entryPath, specifier, specifiers, format, bytes };
+        const { compact, prefixOnly } = readBuildDirectives(entryPath);
+        const bytes = await bundleBuiltin(entryPath, format, workingDir, compact);
+        const specifiers = prefixOnly ? [specifier] : [specifier, ...toAliasSpecifiers(specifier)];
+        return { entryPath, specifier, specifiers, prefixOnly, format, bytes };
       })
   );
 
