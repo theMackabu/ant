@@ -96,17 +96,8 @@ void io_set_sandbox_terminal(uint32_t capabilities) {
   io_no_color = (capabilities & ANT_SANDBOX_CAP_COLOR_STRIP) != 0;
 }
 
-// TODO: x-macro
-#define JSON_KEY      "\x1b[0m"
-#define JSON_STRING   "\x1b[32m"
-#define JSON_NUMBER   "\x1b[33m"
-#define JSON_BOOL     "\x1b[35m"
-#define JSON_NULL     "\x1b[90m"
-#define JSON_BRACE    "\x1b[37m"
-#define JSON_FUNC     "\x1b[36m"
-#define JSON_TAG      "\x1b[34m"
-#define JSON_REF      "\x1b[90m"
-#define JSON_PROPERTY "\x1b[35m"
+#define JSON_COLOR(name, code) static constexpr char JSON_##name[] = code;
+#include "modules/json_colors.h"
 
 static inline bool io_is_hex_byte(const char *p) {
   return
@@ -121,7 +112,7 @@ static const char *io_color_hex_bytes(const char *p, ant_output_stream_t *out) {
       ant_output_stream_append_cstr(out, JSON_NUMBER);
       ant_output_stream_putc(out, *p++);
       ant_output_stream_putc(out, *p++);
-      ant_output_stream_append_cstr(out, C_RESET);
+      ant_output_stream_append_cstr(out, C(RESET));
       continue;
     }
 
@@ -362,19 +353,19 @@ quote:
   ant_output_stream_append_cstr(out, quoted_key ? JSON_KEY : JSON_STRING);
   ant_output_stream_append(out, p, (size_t)(string_end - p));
   p = string_end;
-  ant_output_stream_append_cstr(out, C_RESET);
+  ant_output_stream_append_cstr(out, C(RESET));
   goto next;
 
 lbrace:
   ant_output_stream_append_cstr(out, JSON_BRACE);
   ant_output_stream_putc(out, *p++);
-  ant_output_stream_append_cstr(out, C_RESET);
+  ant_output_stream_append_cstr(out, C(RESET));
   brace_depth++; is_key = true; goto next;
 
 rbrace:
   ant_output_stream_append_cstr(out, JSON_BRACE);
   ant_output_stream_putc(out, *p++);
-  ant_output_stream_append_cstr(out, C_RESET);
+  ant_output_stream_append_cstr(out, C(RESET));
   brace_depth--; is_key = false; goto next;
 
 lbrack:
@@ -405,13 +396,13 @@ lbrack:
   }
   ant_output_stream_append_cstr(out, JSON_BRACE); 
   ant_output_stream_putc(out, *p++);
-  ant_output_stream_append_cstr(out, C_RESET);
+  ant_output_stream_append_cstr(out, C(RESET));
   array_depth++; is_key = false; goto next;
 
 rbrack:
   ant_output_stream_append_cstr(out, JSON_BRACE); 
   ant_output_stream_putc(out, *p++); 
-  ant_output_stream_append_cstr(out, C_RESET);
+  ant_output_stream_append_cstr(out, C(RESET));
   array_depth--; is_key = false; goto next;
 
 colon:
@@ -425,9 +416,9 @@ separator:
 number: {
     int iso_len = io_iso_utc_token_len(p);
     if (iso_len > 0) {
-      ant_output_stream_append_cstr(out, C_MAGENTA);
+      ant_output_stream_append_cstr(out, C(MAGENTA));
       for (int k = 0; k < iso_len; k++) ant_output_stream_putc(out, *p++);
-      ant_output_stream_append_cstr(out, C_RESET);
+      ant_output_stream_append_cstr(out, C(RESET));
       goto next;
     }
   }
@@ -436,22 +427,22 @@ number: {
     ant_output_stream_putc(out, *p++);
   if (*p == 'n' && !isalnum((unsigned char)p[1]) && p[1] != '_' && p[1] != '$')
     ant_output_stream_putc(out, *p++);
-  ant_output_stream_append_cstr(out, C_RESET);
+  ant_output_stream_append_cstr(out, C(RESET));
   goto next;
 
 minus: {
     int iso_len = io_iso_utc_token_len(p);
     if (iso_len > 0) {
-      ant_output_stream_append_cstr(out, C_MAGENTA);
+      ant_output_stream_append_cstr(out, C(MAGENTA));
       for (int k = 0; k < iso_len; k++) ant_output_stream_putc(out, *p++);
-      ant_output_stream_append_cstr(out, C_RESET);
+      ant_output_stream_append_cstr(out, C(RESET));
       goto next;
     }
   }
   if (memcmp(p + 1, "Infinity", 8) == 0 && !isalnum((unsigned char)p[9]) && p[9] != '_') {
     ant_output_stream_append_cstr(out, JSON_NUMBER); 
     ant_output_stream_append_cstr(out, "-Infinity"); 
-    ant_output_stream_append_cstr(out, C_RESET);
+    ant_output_stream_append_cstr(out, C(RESET));
     p += 9; goto next;
   }
   if (p[1] >= '0' && p[1] <= '9') {
@@ -460,20 +451,20 @@ minus: {
       ant_output_stream_putc(out, *p++);
     if (*p == 'n' && !isalnum((unsigned char)p[1]) && p[1] != '_' && p[1] != '$')
       ant_output_stream_putc(out, *p++);
-    ant_output_stream_append_cstr(out, C_RESET);
+    ant_output_stream_append_cstr(out, C(RESET));
     goto next;
   }
   ant_output_stream_putc(out, *p++); goto next;
 
 lt:
   if (memcmp(p, "<ref", 4) == 0) { EMIT_UNTIL('>', JSON_REF) }
-  if (memcmp(p, "<pen", 4) == 0) { is_key = false; EMIT_UNTIL('>', C_CYAN) }
-  if (memcmp(p, "<rej", 4) == 0) { is_key = false; EMIT_UNTIL('>', C_CYAN) }
+  if (memcmp(p, "<pen", 4) == 0) { is_key = false; EMIT_UNTIL('>', C(CYAN)) }
+  if (memcmp(p, "<rej", 4) == 0) { is_key = false; EMIT_UNTIL('>', C(CYAN)) }
 
   if (strncmp(p, "<Buffer", 7) == 0 && (p[7] == ' ' || p[7] == '>')) {
     ant_output_stream_append_cstr(out, JSON_BRACE);
     ant_output_stream_putc(out, *p++);
-    ant_output_stream_append_cstr(out, C_RESET);
+    ant_output_stream_append_cstr(out, C(RESET));
     ant_output_stream_append(out, p, 6);
     p += 6;
     p = io_color_hex_bytes(p, out);
@@ -486,20 +477,20 @@ lt:
     if (*p == '>') { 
       ant_output_stream_append_cstr(out, JSON_BRACE); 
       ant_output_stream_putc(out, *p++); 
-      ant_output_stream_append_cstr(out, C_RESET); 
+      ant_output_stream_append_cstr(out, C(RESET)); 
     }
     goto next;
   }
 
   ant_output_stream_append_cstr(out, JSON_BRACE); 
   ant_output_stream_putc(out, *p++); 
-  ant_output_stream_append_cstr(out, C_RESET);
+  ant_output_stream_append_cstr(out, C(RESET));
   goto next;
 
 gt:
   ant_output_stream_append_cstr(out, JSON_BRACE); 
   ant_output_stream_putc(out, *p++); 
-  ant_output_stream_append_cstr(out, C_RESET);
+  ant_output_stream_append_cstr(out, C(RESET));
   goto next;
 
 alpha:
@@ -521,7 +512,7 @@ alpha:
     } else if (*p != ')') { EMIT_UNTIL_BEFORE(')', JSON_KEY) }
     ant_output_stream_append_cstr(out, JSON_BRACE);
     if (*p == ')') ant_output_stream_putc(out, *p++);
-    ant_output_stream_append_cstr(out, C_RESET);
+    ant_output_stream_append_cstr(out, C(RESET));
     goto next;
   }
 
@@ -536,7 +527,7 @@ alpha:
   if (namespaced_len > 0 && p[namespaced_len] != ':') {
     ant_output_stream_append_cstr(out, JSON_STRING);
     ant_output_stream_append(out, p, namespaced_len);
-    ant_output_stream_append_cstr(out, C_RESET);
+    ant_output_stream_append_cstr(out, C(RESET));
     p += namespaced_len;
     goto next;
   }
@@ -557,7 +548,7 @@ ident:
   if (is_key && brace_depth > 0) {
     ant_output_stream_append_cstr(out, JSON_KEY);
     while (isalnum((unsigned char)*p) || *p == '_' || *p == '$') ant_output_stream_putc(out, *p++);
-    ant_output_stream_append_cstr(out, C_RESET);
+    ant_output_stream_append_cstr(out, C(RESET));
     goto next;
   }
   
@@ -569,9 +560,9 @@ other:
   if (*p == '+') {
     int iso_len = io_iso_utc_token_len(p);
     if (iso_len > 0) {
-      ant_output_stream_append_cstr(out, C_MAGENTA);
+      ant_output_stream_append_cstr(out, C(MAGENTA));
       for (int k = 0; k < iso_len; k++) ant_output_stream_putc(out, *p++);
-      ant_output_stream_append_cstr(out, C_RESET);
+      ant_output_stream_append_cstr(out, C(RESET));
       goto next;
     }
   }
@@ -596,9 +587,9 @@ void print_repl_value(ant_t *js, ant_value_t val, FILE *stream) {
     char cbuf[512];
     js_cstr_t quoted = js_inspect_cstr(js, val, cbuf, sizeof(cbuf));
     ant_output_stream_begin(out);
-    ant_output_stream_append_cstr(out, C(JSON_STRING));
+    ant_output_stream_append_cstr(out, io_no_color ? "" : JSON_STRING);
     ant_output_stream_append_cstr(out, quoted.ptr);
-    ant_output_stream_append_cstr(out, C(C_RESET));
+    ant_output_stream_append_cstr(out, C(RESET));
     ant_output_stream_putc(out, '\n');
     ant_output_stream_flush(out);
     if (quoted.needs_free) free((void *)quoted.ptr);
@@ -808,9 +799,9 @@ bool io_print_error_header(ant_t *js, ant_output_stream_t *out, ant_value_t err,
     name_text = js_getstr(js, display, &name_len);
   }
 
-  const char *red = plain ? "" : C_RED;
-  const char *bold = plain ? "" : C_BOLD;
-  const char *reset = plain ? "" : C_RESET;
+  const char *red = plain ? "" : C(RED);
+  const char *bold = plain ? "" : C(BOLD);
+  const char *reset = plain ? "" : C(RESET);
 
   bool ok = true;
   if (class_differs) {

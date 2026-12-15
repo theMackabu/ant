@@ -75,9 +75,8 @@ ant_value_t jit_helper_delete_strict(sv_vm_t *vm, ant_t *js, ant_value_t obj, an
 ant_value_t jit_helper_typeof(sv_vm_t *vm, ant_t *js, ant_value_t v);
 ant_value_t jit_helper_module_import(ant_t *js, sv_closure_t *closure);
 
-ant_value_t jit_helper_get_private(sv_vm_t *vm, ant_t *js, ant_value_t obj, ant_value_t token);
-ant_value_t jit_helper_get_private_opt(sv_vm_t *vm, ant_t *js, ant_value_t obj, ant_value_t token);
-ant_value_t jit_helper_has_private(sv_vm_t *vm, ant_t *js, ant_value_t obj, ant_value_t token);
+#define JIT_FORWARD(name, params, expr) ant_value_t jit_helper_##name params;
+#include "silver/glue_forwards.h"
 
 ant_value_t jit_helper_get_global(
   ant_t *js, const char *str,
@@ -424,16 +423,6 @@ ant_value_t jit_helper_get_elem(
   int32_t bc_off, sv_ic_entry_t *ic
 );
 
-ant_value_t jit_helper_put_private(
-  sv_vm_t *vm, ant_t *js,
-  ant_value_t obj, ant_value_t val, ant_value_t token
-);
-
-ant_value_t jit_helper_def_private(
-  sv_vm_t *vm, ant_t *js,
-  ant_value_t obj, ant_value_t token, ant_value_t val, int32_t kind
-);
-
 ant_value_t jit_helper_put_elem(
   sv_vm_t *vm, ant_t *js,
   ant_value_t obj, ant_value_t key, ant_value_t val
@@ -451,11 +440,6 @@ ant_value_t jit_helper_number_to_string(
 void jit_helper_elem_barrier(
   ant_t *js, ant_value_t arr,
   uint64_t idx, ant_value_t val
-);
-
-ant_value_t jit_helper_put_global(
-  sv_vm_t *vm, ant_t *js, ant_value_t val,
-  const char *str, uint32_t len, int is_strict
 );
 
 ant_value_t jit_helper_array(

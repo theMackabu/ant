@@ -495,8 +495,8 @@ int pkg_cmd_login(int argc, char **argv) {
   }
 
   printf("To authorize this device, visit:\n");
-  printf("  %s%s%s\n\n", C_CYAN, verify_url, C_RESET);
-  printf("%sOpening your browser... waiting for approval.%s\n", C_DIM, C_RESET);
+  printf("  %s%s%s\n\n", C(CYAN), verify_url, C(RESET));
+  printf("%sOpening your browser... waiting for approval.%s\n", C(DIM), C(RESET));
   open_browser(verify_url);
 
   char poll_body[512];
@@ -528,8 +528,8 @@ int pkg_cmd_login(int argc, char **argv) {
         fprintf(stderr, "Error: failed to save token to ~/.npmrc\n");
         exitcode = EXIT_FAILURE;
       } else {
-        if (email) printf("%sLogged in%s as %s. Token saved to ~/.npmrc\n", C_GREEN, C_RESET, email);
-        else printf("%sLogged in%s. Token saved to ~/.npmrc\n", C_GREEN, C_RESET);
+        if (email) printf("%sLogged in%s as %s. Token saved to ~/.npmrc\n", C(GREEN), C(RESET), email);
+        else printf("%sLogged in%s. Token saved to ~/.npmrc\n", C(GREEN), C(RESET));
       }
       yyjson_doc_free(poll_doc);
       free(poll_resp);

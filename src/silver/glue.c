@@ -1513,48 +1513,9 @@ ant_value_t jit_helper_get_elem(
   return jit_get_elem_value(js, obj, key, func, bc_off);
 }
 
-// TODO: x-macro?
-ant_value_t jit_helper_put_global(
-  sv_vm_t *vm, ant_t *js, ant_value_t val,
-  const char *str, uint32_t len, int is_strict
-) {
-  return sv_global_put(js, str, len, val, is_strict != 0);
-}
-
-ant_value_t jit_helper_put_private(
-  sv_vm_t *vm, ant_t *js,
-  ant_value_t obj, ant_value_t val, ant_value_t token
-) {
-  return sv_private_put_value(vm, js, obj, val, token);
-}
-
-ant_value_t jit_helper_def_private(
-  sv_vm_t *vm, ant_t *js,
-  ant_value_t obj, ant_value_t token, ant_value_t val, int32_t kind
-) {
-  return sv_private_define(js, obj, token, val, (uint8_t)kind);
-}
-
-ant_value_t jit_helper_get_private(
-  sv_vm_t *vm, ant_t *js, ant_value_t obj, ant_value_t token
-) {
-  return sv_private_get_value(vm, js, obj, token, false);
-}
-
-ant_value_t jit_helper_get_private_opt(
-  sv_vm_t *vm, ant_t *js, ant_value_t obj, ant_value_t token
-) {
-  return sv_private_get_value(vm, js, obj, token, true);
-}
-
-ant_value_t jit_helper_has_private(
-  sv_vm_t *vm, ant_t *js, ant_value_t obj, ant_value_t token
-) {
-  if (!is_object_type(obj))
-    return js_mkerr_typed(js, JS_ERR_TYPE, "Right operand of private brand check must be an object");
-  return Ant_Value_FromBool(sv_private_find_entry(obj, token) != NULL);
-}
-// END TODO
+#define JIT_FORWARD(name, params, expr) \
+  ant_value_t jit_helper_##name params { return expr; }
+#include "silver/glue_forwards.h"
 
 ant_value_t jit_helper_spread(sv_vm_t *vm, ant_t *js, ant_value_t arr, ant_value_t iterable) {
   GC_ROOT_SCOPE(root_mark, js);

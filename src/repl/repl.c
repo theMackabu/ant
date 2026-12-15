@@ -554,12 +554,12 @@ static const repl_command_t commands[] = {
 };
 
 static cmd_result_t cmd_help(ant_t *js, ant_history_t *history, const char *arg) {
-  printf("\n%sREPL Commands:%s\n", C_BOLD, C_RESET);
+  printf("\n%sREPL Commands:%s\n", C(BOLD), C(RESET));
   for (const repl_command_t *cmd = commands; cmd->name; cmd++) {
     const char *usage = repl_command_usage(cmd);
-    printf("  %s%-12s%s %s\n", C_CYAN, usage, C_RESET, cmd->description);
+    printf("  %s%-12s%s %s\n", C(CYAN), usage, C(RESET), cmd->description);
   }
-  printf("\n%sKeybindings:%s\n", C_BOLD, C_RESET);
+  printf("\n%sKeybindings:%s\n", C(BOLD), C(RESET));
   printf("  Ctrl+C       Abort current expression (press twice to exit)\n");
   printf("  Left/Right   Move backward/forward one character\n");
   printf("  Home/End     Jump to start/end of line\n");
@@ -567,9 +567,9 @@ static cmd_result_t cmd_help(ant_t *js, ant_history_t *history, const char *arg)
   printf("  Backspace    Delete character backward\n");
   printf("  Delete       Delete character under cursor\n");
   printf("  Enter        Submit input\n");
-  printf("\n%sSpecial Variables:%s\n", C_BOLD, C_RESET);
-  printf("  %s_%s           Last expression result\n", C_CYAN, C_RESET);
-  printf("  %s_error%s      Last error\n\n", C_CYAN, C_RESET);
+  printf("\n%sSpecial Variables:%s\n", C(BOLD), C(RESET));
+  printf("  %s_%s           Last expression result\n", C(CYAN), C(RESET));
+  printf("  %s_error%s      Last error\n\n", C(CYAN), C(RESET));
   return CMD_OK;
 }
 

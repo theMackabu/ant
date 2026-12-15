@@ -18,27 +18,12 @@ typedef struct {
   int capacity;
 } inspect_visited_t;
 
-// TODO: x-macro?
-#define C(color)  (io_no_color ? "" : (color))
-#define C_RESET   C("\x1b[0m")
-#define C_BOLD    C("\x1b[1m")
-#define C_DIM     C("\x1b[2m")
-#define C_GREEN   C("\x1b[32m")
-#define C_MAGENTA C("\x1b[35m")
-#define C_CYAN    C("\x1b[36m")
-#define C_RED     C("\x1b[31m")
+#define IO_COLOR(name, code) static constexpr char IO_COLOR_##name[] = code;
+#include "modules/io_colors.h"
+#define C(name) (io_no_color ? "" : IO_COLOR_##name)
 
 __attribute__((cold, minsize)) void init_console_module(ant_t *js);
 __attribute__((cold, minsize)) ant_value_t console_library(ant_t *js);
-
-void print_value_colored(const char *str, FILE *stream);
-void print_repl_value(ant_t *js, ant_value_t val, FILE *stream);
-void io_set_sandbox_terminal(uint32_t capabilities);
-
-bool print_uncaught_throw(ant_t *js);
-bool io_print_error_header(ant_t *js, ant_output_stream_t *out, ant_value_t err, bool plain);
-bool io_print_error_props(ant_t *js, ant_output_stream_t *out, ant_value_t err, bool plain);
-bool io_print_error_stack(ant_t *js, ant_output_stream_t *out, ant_value_t err, ant_value_t stack, bool plain);
 
 void inspect_object(
   ant_t *js, ant_value_t obj,
@@ -51,6 +36,15 @@ void inspect_value(
   FILE *stream, int depth,
   inspect_visited_t *visited
 );
+
+void print_value_colored(const char *str, FILE *stream);
+void print_repl_value(ant_t *js, ant_value_t val, FILE *stream);
+void io_set_sandbox_terminal(uint32_t capabilities);
+
+bool print_uncaught_throw(ant_t *js);
+bool io_print_error_header(ant_t *js, ant_output_stream_t *out, ant_value_t err, bool plain);
+bool io_print_error_props(ant_t *js, ant_output_stream_t *out, ant_value_t err, bool plain);
+bool io_print_error_stack(ant_t *js, ant_output_stream_t *out, ant_value_t err, ant_value_t stack, bool plain);
 
 ant_value_t console_emit(ant_t *js, bool use_stderr, const char *prefix, ant_args_t);
 ant_value_t console_emit_current(ant_t *js, ant_value_t call_this, bool use_stderr, const char *prefix, ant_args_t);

@@ -201,7 +201,7 @@ static int count_digits_int(int v) {
 
 static void append_error_caret(errbuf_t *eb, size_t *n, int error_col, int span_cols) {
   if (span_cols < 1) span_cols = 1;
-  const char *red = C_RED, *reset = C_RESET;
+  const char *red = C(RED), *reset = C(RESET);
   
   if (!ensure_errbuf_capacity(eb, *n + (size_t)error_col + (size_t)span_cols + strlen(red) + strlen(reset) + 2)) return;
   if (*n >= eb->size - 1) return;
