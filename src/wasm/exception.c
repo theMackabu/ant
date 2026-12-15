@@ -15,10 +15,29 @@ static bool wasm_is_tag(ant_value_t value) {
 ant_value_t wasm_make_tag(ant_t *js, ant_value_t proto, ant_value_t kinds, bool js_tag) {
   ant_value_t tag = Ant_Object_CreateBare(js);
   if (is_err(tag)) return tag;
+  
   js_set_proto_init(tag, proto);
   js_set_slot(tag, SLOT_BRAND, Ant_Value_FromNumber(BRAND_WASM_TAG));
   js_set_slot_wb(js, tag, SLOT_DATA, kinds);
   if (js_tag) js_set_slot(tag, SLOT_AUX, Ant_Value_True);
+
+  size_t count = js_arr_len(js, kinds);
+  wasm_valkind_t *params = count ? malloc(count * sizeof(*params)) : NULL;
+  if (count && !params) return Ant_Error_CreateOutOfMemory(js);
+
+  for (size_t i = 0; i < count; i++)
+    params[i] = (wasm_valkind_t)Ant_Value_AsNumberUnchecked(js_arr_get(js, kinds, (ant_offset_t)i));
+
+  sf_extern_t *external = sf_tag_new(params, count);
+  free(params);
+  if (!external) return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid WebAssembly.Tag parameters");
+
+  wasm_extern_handle_t *handle = wasm_extern_handle_new(WASM_EXTERN_TAG, external);
+  if (!handle) return Ant_Error_CreateOutOfMemory(js);
+
+  js_set_native(tag, handle, WASM_EXTERN_NATIVE_TAG);
+  js_set_finalizer(tag, wasm_extern_finalize);
+
   return tag;
 }
 
@@ -73,7 +92,7 @@ static ant_value_t wasm_exception_value(ant_t *js, wasm_valkind_t kind, ant_valu
         const char *str = is_err(text) ? NULL : js_getstr(js, text, &len);
         return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot convert %.*s to a BigInt", (int)len, str ? str : "value");
       }
-      return wasm_value_from_i64(js, out);
+      return bigint_from_int64(js, out);
     }
     case WASM_F32: return Ant_Value_FromNumber((double)(float)js_to_number(js, value));
     case WASM_F64: return Ant_Value_FromNumber(js_to_number(js, value));

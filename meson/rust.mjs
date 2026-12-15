@@ -7,13 +7,15 @@ import { parseArgs } from 'node:util';
 const { values: args } = parseArgs({
   options: {
     crate: { type: 'string' },
+    silverfir: { type: 'string' },
     'temporal-capi': { type: 'string' },
     cache: { type: 'string' },
     'rustup-host': { type: 'string', default: '' },
     target: { type: 'string' },
     out: { type: 'string' },
     features: { type: 'string', default: '' },
-    'header-out': { type: 'string', default: '' },
+    'silverfir-header-out': { type: 'string' },
+    'sandbox-header-out': { type: 'string' },
     test: { type: 'string' },
   },
 });
@@ -91,6 +93,7 @@ if (!providedCargo && !fs.existsSync(cargo)) {
 }
 
 const patch = ['--config', 'patch.crates-io.temporal_capi.path=' + JSON.stringify(path.resolve(args['temporal-capi']))];
+if (args.silverfir) patch.push('--config', 'patch.crates-io.sf-nano-core.path=' + JSON.stringify(path.resolve(args.silverfir)));
 
 if (testing) {
   const test = [...patch, 'test', '--locked'];
@@ -109,8 +112,14 @@ const build = [
   '-Zbuild-std=std,panic_abort', '-Zbuild-std-features=optimize_for_size',
 ];
 
-const header = path.join(targetDir, args.target, 'ant_sandbox_devices.h');
-if (args['header-out']) env.ANT_SANDBOX_HEADER = header;
+const headers = [
+  ['ANT_SILVERFIR_HEADER', args['silverfir-header-out']],
+  ['ANT_SANDBOX_HEADER', args['sandbox-header-out']],
+].filter(([, output]) => output);
+
+for (const [variable, output] of headers) {
+  env[variable] = path.join(targetDir, args.target, path.basename(output));
+}
 
 if (providedCargo) build.push('--offline');
 if (args.features) build.push('--features', args.features);
@@ -118,4 +127,4 @@ run(cargo, build, { cwd: args.crate, env });
 
 const libName = args.target.endsWith('-windows-msvc') ? 'ant_rust.lib' : 'libant_rust.a';
 copy(path.join(targetDir, args.target, 'release', libName), args.out);
-if (args['header-out']) copy(header, args['header-out']);
+for (const [variable, output] of headers) copy(env[variable], output);

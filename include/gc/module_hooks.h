@@ -53,6 +53,7 @@ GC_CORE_WEAK(descriptors)
 GC_NATIVE_MARK(abort_signal_object)
 GC_NATIVE_MARK(eventemitter_object)
 GC_NATIVE_MARK(stream_object)
+GC_NATIVE_MARK(wasm_object)
 #undef GC_NATIVE_MARK
 #endif
 

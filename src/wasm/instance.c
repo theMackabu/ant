@@ -1,91 +1,15 @@
+#include <stddefer.h>
+
 #include "wasm_internal.h"
-
-static void wasm_import_func_env_finalizer(void *env_ptr) {
-  wasm_import_func_env_t *env = (wasm_import_func_env_t *)env_ptr;
-  Ant_List_Remove(env);
-  free(env->result_kinds);
-  free(env);
-}
-
-static void wasm_delete_owned_globals(wasm_global_t **globals, size_t count) {
-  if (!globals) return;
-  for (size_t i = 0; i < count; i++)
-    if (globals[i]) wasm_global_delete(globals[i]);
-}
-
-static void wasm_delete_owned_imports(
-  wasm_func_t **funcs, size_t func_count, wasm_global_t **globals, size_t global_count
-) {
-  if (funcs) for (size_t i = 0; i < func_count; i++) 
-    if (funcs[i]) wasm_func_delete(funcs[i]);
-  
-  wasm_delete_owned_globals(globals, global_count);
-  free(funcs);
-  free(globals);
-}
-
-static ant_value_t wasm_wrap_instance(ant_t *js, wasm_instance_handle_t *handle, ant_value_t module_ref) {
-  ant_value_t obj = Ant_Object_CreateBare(js);
-  js_set_proto_init(obj, js->builtins.wasm_instance_proto);
-  js_set_slot(obj, SLOT_BRAND, Ant_Value_FromNumber(BRAND_WASM_INSTANCE));
-  js_set_native(obj, handle, WASM_INSTANCE_NATIVE_TAG);
-  js_set_slot_wb(js, obj, SLOT_CTOR, module_ref);
-  return obj;
-}
 
 static void wasm_instance_finalize(ant_t *js, ant_object_t *obj) {
   ant_value_t value = js_obj_from_ptr(obj);
-  wasm_instance_handle_t *handle = (wasm_instance_handle_t *)js_get_native(value, WASM_INSTANCE_NATIVE_TAG);
-  if (!handle) return;
-  
-  wasm_unregister_instance_owner(js, handle->instance);
-  for (size_t j = 0; j < handle->host_func_count; j++) 
-    if (handle->host_funcs[j]) wasm_func_delete(handle->host_funcs[j]);
-  
-  for (size_t j = 0; j < handle->host_global_count; j++)
-    if (handle->host_globals[j]) wasm_global_delete(handle->host_globals[j]);
-  
-  free(handle->host_funcs);
-  free(handle->host_globals);
-  wasm_extern_vec_delete(&handle->exports);
-  
-  free(handle);
-  js_clear_native(value, WASM_INSTANCE_NATIVE_TAG);
-}
+  sf_instance_t *instance = js_get_native(value, WASM_INSTANCE_NATIVE_TAG);
+  if (!instance) return;
 
-static ant_value_t wasm_wrap_export_value(ant_t *js, ant_value_t instance_obj, const wasm_exporttype_t *export_type, wasm_extern_t *external) {
-  switch (wasm_extern_kind(external)) {
-    case WASM_EXTERN_FUNC: {
-      return wasm_wrap_func(js, wasm_extern_as_func(external), instance_obj, false);
-    }
-    case WASM_EXTERN_GLOBAL: {
-      ant_value_t obj = wasm_wrap_extern_object(
-        js, WASM_EXTERN_WRAP_GLOBAL, js->builtins.wasm_global_proto, BRAND_WASM_GLOBAL,
-        NULL, false, wasm_extern_as_global(external), instance_obj
-      );
-      if (vtype(obj) == kTypeObject) js_set_finalizer(obj, wasm_extern_finalize);
-      return obj;
-    }
-    case WASM_EXTERN_MEMORY: {
-      ant_value_t obj = wasm_wrap_extern_object(
-        js, WASM_EXTERN_WRAP_MEMORY, js->builtins.wasm_memory_proto, BRAND_WASM_MEMORY,
-        NULL, false, wasm_extern_as_memory(external), instance_obj
-      );
-      if (vtype(obj) == kTypeObject) js_set_finalizer(obj, wasm_extern_finalize);
-      return obj;
-    }
-    case WASM_EXTERN_TABLE: {
-      ant_value_t obj = wasm_wrap_extern_object(
-        js, WASM_EXTERN_WRAP_TABLE, js->builtins.wasm_table_proto, BRAND_WASM_TABLE,
-        NULL, false, wasm_extern_as_table(external), instance_obj
-      );
-      if (vtype(obj) == kTypeObject) js_set_finalizer(obj, wasm_extern_finalize);
-      return obj;
-    }
-    default:
-      (void)export_type;
-      return Ant_Value_Undefined;
-  }
+  ant_ptr_pair_remove(&js->wasm_instance_owners, (uintptr_t)instance, 0);
+  sf_instance_free(instance);
+  js_clear_native(value, WASM_INSTANCE_NATIVE_TAG);
 }
 
 ant_value_t js_wasm_instance_exports_getter(ant_params_t) {
@@ -93,352 +17,217 @@ ant_value_t js_wasm_instance_exports_getter(ant_params_t) {
   return js_get_slot(call_this, SLOT_ENTRIES);
 }
 
-static ant_value_t wasm_property_get_nested(ant_t *js, ant_value_t base, const wasm_name_t *name) {
-  if (!is_object_type(base)) return Ant_Value_Undefined;
-  return js_getprop_fallback(js, base, name && name->data ? name->data : "");
-}
-
-static wasm_trap_t *wasm_import_trap(wasm_import_func_env_t *env, const char *message) {
-  wasm_message_t trap_msg = WASM_EMPTY_VEC;
-  wasm_name_new_from_string_nt(&trap_msg, message);
-  wasm_trap_t *trap = wasm_trap_new(env->store, &trap_msg);
-  wasm_byte_vec_delete(&trap_msg);
-  return trap;
-}
-
-static wasm_trap_t *wasm_import_func_callback(void *env_ptr, const wasm_val_vec_t *args, wasm_val_vec_t *results) {
-  wasm_import_func_env_t *env = (wasm_import_func_env_t *)env_ptr;
-  ant_t *js = env->js;
-  
-  ant_value_t *js_args = NULL;
-  ant_value_t result = Ant_Value_Undefined;
-  wasm_message_t trap_msg = WASM_EMPTY_VEC;
-
+static bool wasm_import_callback(
+  ant_t *js, ant_value_t fn,
+  const wasm_val_t *args, size_t count,
+  wasm_val_t *results, size_t nresults
+) {
   wasm_sync_memory_views(js);
-  if (args && args->size > 0) {
-    js_args = calloc(args->size, sizeof(*js_args));
-    if (!js_args) {
-      wasm_name_new_from_string_nt(&trap_msg, "Out of memory");
-      wasm_trap_t *trap = wasm_trap_new(env->store, &trap_msg);
-      wasm_byte_vec_delete(&trap_msg);
-      return trap;
-    }
-  }
 
-  for (size_t i = 0; args && i < args->size; i++) {
-    js_args[i] = wasm_value_to_js(js, &args->data[i]);
-  }
+  ant_value_t local[WASM_INLINE_VALUES];
+  gc_temp_root_scope_t roots;
+  gc_temp_root_scope_begin_with(js, &roots, local, WASM_INLINE_VALUES);
+  defer gc_temp_root_scope_end(&roots);
 
-  result = sv_vm_call(
-    js->vm, js, env->fn, Ant_Value_Undefined, 
-    js_args, args ? (int)args->size : 0, NULL, Ant_Value_Undefined
-  );
-  free(js_args);
+  ant_value_t *argv = gc_temp_root_slots(&roots, count);
+  if (count && !argv) return false;
+  for (size_t i = 0; i < count; i++) argv[i] = wasm_value_to_js(js, &args[i]);
 
+  ant_value_t result = sv_vm_call(js->vm, js, fn, Ant_Value_Undefined, argv, (int)count, NULL, Ant_Value_Undefined);
   if (is_err(result)) {
-    ant_value_t thrown = Ant_Exception_Value(js, result);
-    wasm_set_pending_import_throw(js, thrown);
-    
-    const char *msg = "WebAssembly import threw";
-    if (vtype(Ant_Exception_Value(js, Ant_Exception_Peek(js))) == kTypeObject) {
-      const char *message = get_str_prop(js, Ant_Exception_Value(js, Ant_Exception_Peek(js)), "message", 7, NULL);
-      if (message && *message) msg = message;
+    wasm_set_pending_import_throw(js, Ant_Exception_Value(js, result));
+    return false;
+  }
+
+  if (nresults > 1 && vtype(result) != kTypeArray) return false;
+  for (size_t i = 0; i < nresults; i++) {
+    ant_value_t item = nresults == 1 ? result : js_arr_get(js, result, (ant_offset_t)i);
+    if (!js_value_to_wasm(js, item, results[i].kind, &results[i])) return false;
+  }
+
+  return true;
+}
+
+static bool wasm_bind_function(sf_bindings_t *bindings, sf_module_t *module, size_t pos, ant_value_t value) {
+  ant_value_t state = js_get_slot(value, SLOT_DATA);
+  if (!is_object_type(state)) return false;
+
+  wasm_func_handle_t *func = js_get_native(state, WASM_FUNC_STATE_TAG);
+  if (!func) return false;
+
+  return sf_bind_function(bindings, module, pos, func->instance, func->module, func->index);
+}
+
+static ant_value_t wasm_lookup_import(ant_t *js, ant_value_t imports, const sf_descriptor_t *d) {
+  if (!is_object_type(imports)) return Ant_Value_Undefined;
+
+  ant_value_t ns = js_getprop_fallback_len(js, imports, d->module, d->module_len);
+  if (is_err(ns)) return ns;
+  if (!is_object_type(ns)) return Ant_Value_Undefined;
+
+  return js_getprop_fallback_len(js, ns, d->name, d->name_len);
+}
+
+static ant_value_t wasm_bind_func_import(
+  ant_t *js, sf_bindings_t *bindings,
+  sf_module_t *module, size_t pos,
+  ant_value_t value
+) {
+  if (!is_callable(value)) return wasm_make_link_error(js, "Missing function import");
+  if (wasm_bind_function(bindings, module, pos, value)) return Ant_Value_Undefined;
+
+  sf_bind_callback(bindings, wasm_store(js), module, pos, js, value, wasm_import_callback);
+  return Ant_Value_Undefined;
+}
+
+static ant_value_t wasm_bind_extern_import(
+  ant_t *js, sf_bindings_t *bindings,
+  sf_module_t *module, size_t pos,
+  const sf_descriptor_t *d, ant_value_t *value
+) {
+  wasm_extern_handle_t *handle = wasm_extern_handle(*value, d->kind);
+  bool coercible =
+    d->kind == WASM_EXTERN_GLOBAL && !d->is_mutable &&
+    (vtype(*value) != kTypeUndefined || d->global == WASM_EXTERNREF);
+
+  if (!handle && coercible) {
+    wasm_val_t initial;
+    if (!js_value_to_wasm(js, *value, d->global, &initial))
+      return wasm_make_link_error(js, "Invalid global import");
+
+    sf_extern_t *global = sf_global_new(wasm_store(js), initial, false);
+    if (!global) return wasm_make_link_error(js, "Unsupported global import");
+
+    *value = wasm_wrap_extern_object(js, WASM_EXTERN_GLOBAL, global, Ant_Value_Undefined);
+    if (is_err(*value)) return *value;
+    handle = wasm_extern_handle(*value, d->kind);
+  }
+
+  if (!handle) return wasm_make_link_error(js, "Missing or incompatible WebAssembly import");
+  sf_bind_extern(bindings, module, pos, handle->external);
+  return Ant_Value_Undefined;
+}
+
+static ant_value_t wasm_bind_imports(
+  ant_t *js, sf_module_t *module,
+  sf_bindings_t *bindings,
+  ant_value_t imports, ant_value_t retained
+) {
+  bool wasi;
+  ant_value_t err = wasm_configure_wasi(js, module, imports, bindings, &wasi);
+  if (is_err(err)) return err;
+
+  sf_descriptor_t d;
+  for (size_t i = 0; sf_descriptor(module, true, i, &d); i++) {
+    if (wasi && wasm_is_wasi_import(&d)) {
+      js_arr_push(js, retained, Ant_Value_Undefined);
+      continue;
     }
-    
-    wasm_name_new_from_string_nt(&trap_msg, msg);
-    wasm_trap_t *trap = wasm_trap_new(env->store, &trap_msg);
-    wasm_byte_vec_delete(&trap_msg);
-    
-    return trap;
+
+    ant_value_t value = wasm_lookup_import(js, imports, &d);
+    if (is_err(value)) return value;
+
+    err = d.kind == WASM_EXTERN_FUNC
+      ? wasm_bind_func_import(js, bindings, module, i, value)
+      : wasm_bind_extern_import(js, bindings, module, i, &d, &value);
+    if (vtype(err) != kTypeUndefined) return err;
+
+    js_arr_push(js, retained, value);
   }
 
-  if (!results || results->size == 0) return NULL;
+  return Ant_Value_Undefined;
+}
 
-  if (results->size != env->result_count)
-    return wasm_import_trap(env, "Mismatched import result arity");
+static ant_value_t wasm_export_value(
+  ant_t *js, ant_value_t owner,
+  sf_instance_t *instance, sf_module_t *module,
+  size_t pos, const sf_descriptor_t *d
+) {
+  if (d->kind == WASM_EXTERN_FUNC) return wasm_wrap_func(js, owner, d->index);
 
-  if (results->size == 1) {
-    if (!js_value_to_wasm(js, result, env->result_kinds[0], &results->data[0]))
-      return wasm_import_trap(env, "Unsupported import return value");
-    return NULL;
+  sf_descriptor_t import;
+  for (size_t i = 0; sf_descriptor(module, true, i, &import); i++) {
+    if (import.kind == d->kind && import.index == d->index)
+      return js_arr_get(js, js_get_slot(owner, SLOT_MAP), (ant_offset_t)i);
   }
 
-  if (vtype(result) != kTypeArray)
-    return wasm_import_trap(env, "Expected an array for multi-value return");
+  return wasm_wrap_extern_object(js, d->kind, sf_export(instance, module, pos), owner);
+}
 
-  for (size_t i = 0; i < results->size; i++) {
-    ant_value_t item = js_arr_get(js, result, (ant_offset_t)i);
-    if (!js_value_to_wasm(js, item, env->result_kinds[i], &results->data[i]))
-      return wasm_import_trap(env, "Unsupported import return value");
+static void wasm_register_table_owners(ant_t *js, sf_module_t *module, ant_value_t retained, ant_value_t instance) {
+  sf_descriptor_t d;
+  for (size_t i = 0; sf_descriptor(module, true, i, &d); i++) {
+    if (d.kind != WASM_EXTERN_TABLE) continue;
+
+    ant_value_t table = js_arr_get(js, retained, (ant_offset_t)i);
+    ant_value_t owners = js_get_slot(table, SLOT_MAP);
+    if (vtype(owners) != kTypeArray) {
+      owners = Ant_Array_Create(js);
+      js_set_slot_wb(js, table, SLOT_MAP, owners);
+    }
+
+    js_arr_push(js, owners, instance);
   }
-
-  return NULL;
 }
 
 ant_value_t wasm_instantiate_module(ant_t *js, ant_value_t module_obj, ant_value_t import_obj, ant_value_t *out_instance) {
-  wasm_module_handle_t *module_handle = wasm_module_handle(module_obj);
-  wasm_importtype_vec_t import_types = WASM_EMPTY_VEC;
-  wasm_exporttype_vec_t export_types = WASM_EMPTY_VEC;
-  
-  wasm_extern_t **imports = NULL;
-  wasm_func_t **owned_host_funcs = NULL;
-  wasm_global_t **owned_host_globals = NULL;
-  
-  size_t owned_host_func_count = 0;
-  size_t owned_host_global_count = 0;
-  wasm_extern_vec_t exports = WASM_EMPTY_VEC;
-  
-  wasm_trap_t *trap = NULL;
-  wasm_instance_t *instance = NULL;
-  ant_value_t import_error = Ant_Value_Undefined;
-  ant_value_t instance_obj = Ant_Value_Undefined;
-  ant_value_t exports_obj = Ant_Object_CreateBare(js);
   *out_instance = Ant_Value_Undefined;
+  wasm_module_handle_t *handle = wasm_module_handle(module_obj);
+  if (!handle) return js_mkerr_typed(js, JS_ERR_TYPE, "Expected a WebAssembly.Module");
 
-  if (!module_handle) 
-    return js_mkerr_typed(js, JS_ERR_TYPE, "Expected a WebAssembly.Module");
+  GC_ROOT_SCOPE(mark, js);
+  GC_ROOT_PIN(js, module_obj);
+  ant_value_t retained = Ant_Array_Create(js);
+  GC_ROOT_PIN(js, retained);
 
-  if (wasi_module_has_wasi_imports(module_handle->module)
-      && wasi_module_is_command_or_reactor(module_handle->module)) {
-    ant_value_t wasi_opts = is_object_type(import_obj) ? js_get(js, import_obj, "wasi") : Ant_Value_Undefined;
-    if (is_err(wasi_opts)) return wasi_opts;
+  sf_module_t *module = handle->module;
+  sf_bindings_t *bindings = sf_bindings_new();
+  defer sf_bindings_free(bindings);
 
-    if (!is_object_type(import_obj) || is_object_type(wasi_opts)) {
-      ant_value_t bytes_src = js_get_slot(module_obj, SLOT_MAP);
-      wasm_byte_vec_t binary = WASM_EMPTY_VEC;
-      char wasi_err[128] = {0};
-      if (!wasm_buffer_source_to_vec(js, bytes_src, &binary, wasi_err, sizeof(wasi_err)))
-        return js_mkerr(js, "WASI: cannot extract module bytes");
-      *out_instance = wasi_instantiate(js, (const uint8_t *)binary.data, binary.size, module_obj, wasi_opts);
-      wasm_byte_vec_delete(&binary);
-      return is_err(*out_instance) ? *out_instance : Ant_Value_Undefined;
-    }
-  }
+  js->wasm_call_depth++;
+  defer js->wasm_call_depth--;
 
-  wasm_module_imports(module_handle->module, &import_types);
-  if (import_types.size > 0) {
-    imports = calloc(import_types.size, sizeof(*imports));
-    owned_host_funcs = calloc(import_types.size, sizeof(*owned_host_funcs));
-    owned_host_globals = calloc(import_types.size, sizeof(*owned_host_globals));
-    if (!imports || !owned_host_funcs || !owned_host_globals) {
-      import_error = Ant_Error_CreateOutOfMemory(js);
-      goto import_setup_failed;
-    }
-  }
+  ant_value_t err = wasm_bind_imports(js, module, bindings, import_obj, retained);
+  if (vtype(err) != kTypeUndefined) return err;
 
-  for (size_t i = 0; i < import_types.size; i++) {
-    const wasm_importtype_t *import_type = import_types.data[i];
-    const wasm_name_t *module_name = wasm_importtype_module(import_type);
-    const wasm_name_t *field_name = wasm_importtype_name(import_type);
-    const wasm_externtype_t *extern_type = wasm_importtype_type(import_type);
-    
-    ant_value_t namespace_obj = wasm_property_get_nested(js, import_obj, module_name);
-    if (is_err(namespace_obj)) {
-      import_error = namespace_obj;
-      goto import_setup_failed;
-    }
-
-    ant_value_t value = wasm_property_get_nested(js, namespace_obj, field_name);
-    if (is_err(value)) {
-      import_error = value;
-      goto import_setup_failed;
-    }
-
-    wasm_externkind_t kind = wasm_externtype_kind(extern_type);
-    if (kind == WASM_EXTERN_FUNC) {
-      const wasm_functype_t *func_type = wasm_externtype_as_functype_const(extern_type);
-      const wasm_valtype_vec_t *result_types = wasm_functype_results(func_type);
-      wasm_import_func_env_t *env = NULL;
-
-      if (!is_callable(value)) {
-        import_error = wasm_make_link_error(js, "Missing function import");
-        goto import_setup_failed;
-      }
-
-      env = calloc(1, sizeof(*env));
-      if (!env) {
-        import_error = Ant_Error_CreateOutOfMemory(js);
-        goto import_setup_failed;
-      }
-
-      env->js = js;
-      env->store = module_handle->store;
-      env->owner = module_obj;
-      env->fn = value;
-      env->result_count = result_types ? result_types->size : 0;
-      if (env->result_count > 0) {
-        env->result_kinds = calloc(env->result_count, sizeof(*env->result_kinds));
-        if (!env->result_kinds) {
-          free(env);
-          import_error = Ant_Error_CreateOutOfMemory(js);
-          goto import_setup_failed;
-        }
-        for (size_t j = 0; j < env->result_count; j++)
-          env->result_kinds[j] = wasm_valtype_kind(result_types->data[j]);
-      }
-      
-      Ant_List_Insert(&env->js->wasm_import_envs, env);
-
-      owned_host_funcs[owned_host_func_count] = wasm_func_new_with_env(
-        module_handle->store, func_type,
-        wasm_import_func_callback, env,
-        wasm_import_func_env_finalizer
-      );
-
-      if (!owned_host_funcs[owned_host_func_count]) {
-        wasm_import_func_env_finalizer(env);
-        import_error = wasm_make_link_error(js, "Failed to create function import");
-        goto import_setup_failed;
-      }
-
-      imports[i] = wasm_func_as_extern(owned_host_funcs[owned_host_func_count]);
-      owned_host_func_count++;
-      continue;
-    }
-
-    if (kind == WASM_EXTERN_MEMORY) {
-      wasm_extern_handle_t *handle = wasm_extern_handle(value, WASM_EXTERN_WRAP_MEMORY);
-      if (!handle || !handle->as.memory) {
-        import_error = wasm_make_link_error(js, "Missing memory import");
-        goto import_setup_failed;
-      }
-      imports[i] = wasm_memory_as_extern(handle->as.memory);
-      continue;
-    }
-
-    if (kind == WASM_EXTERN_TABLE) {
-      wasm_extern_handle_t *handle = wasm_extern_handle(value, WASM_EXTERN_WRAP_TABLE);
-      if (!handle || !handle->as.table) {
-        import_error = wasm_make_link_error(js, "Missing table import");
-        goto import_setup_failed;
-      }
-      imports[i] = wasm_table_as_extern(handle->as.table);
-      continue;
-    }
-
-    if (kind == WASM_EXTERN_GLOBAL) {
-      wasm_extern_handle_t *handle = wasm_extern_handle(value, WASM_EXTERN_WRAP_GLOBAL);
-      if (!handle || !handle->as.global) {
-        const wasm_globaltype_t *global_type = wasm_externtype_as_globaltype_const(extern_type);
-        const wasm_valtype_t *content = global_type ? wasm_globaltype_content(global_type) : NULL;
-        wasm_val_t initial = WASM_INIT_VAL;
-        wasm_global_t *owned_global = NULL;
-        if (global_type && content
-            && wasm_globaltype_mutability(global_type) == WASM_CONST
-            && js_value_to_wasm(js, value, wasm_valtype_kind(content), &initial)) {
-          owned_global = wasm_global_new(module_handle->store, global_type, &initial);
-        }
-        if (owned_global) {
-          owned_host_globals[owned_host_global_count++] = owned_global;
-          imports[i] = wasm_global_as_extern(owned_global);
-          continue;
-        }
-        char msg[256];
-        snprintf(msg, sizeof(msg), "Missing global import %.*s.%.*s",
-          (int)wasm_name_len(module_name),
-          module_name && module_name->data ? module_name->data : "",
-          (int)wasm_name_len(field_name),
-          field_name && field_name->data ? field_name->data : "");
-        import_error = wasm_make_link_error(js, msg);
-        goto import_setup_failed;
-      }
-      imports[i] = wasm_global_as_extern(handle->as.global);
-      continue;
-    }
-  }
-
-  {
-    wasm_extern_vec_t import_vec = WASM_EMPTY_VEC;
-    if (imports && import_types.size > 0)
-      import_vec = (wasm_extern_vec_t){ import_types.size, imports, import_types.size, sizeof(*imports), NULL };
-
-    wasm_clear_pending_import_throw(js);
-    instance = wasm_instance_new_with_args(module_handle->store, module_handle->module, &import_vec, &trap, KILOBYTE(1024), 0);
-    wasm_sync_memory_views(js);
-  }
-
-  free(imports);
-  wasm_importtype_vec_delete(&import_types);
+  sf_error_t error = {0};
+  wasm_clear_pending_import_throw(js);
+  
+  sf_instance_t *instance = sf_instantiate(wasm_store(js), module, bindings, &error);
+  wasm_sync_memory_views(js);
 
   if (!instance) {
-    wasm_delete_owned_imports(
-      owned_host_funcs,
-      owned_host_func_count,
-      owned_host_globals,
-      owned_host_global_count
-    );
-    
-    if (trap) {
-      if (js->wasm_pending_import_throw) {
-        ant_value_t thrown = wasm_consume_pending_import_throw(js);
-        js_mark_errorlike_no_stack(js, thrown);
-        wasm_trap_delete(trap);
-        return js_throw(js, thrown);
-      }
-      return wasm_trap_to_error(js, trap);
-    }
-    
-    return wasm_make_link_error(js, "Failed to instantiate WebAssembly module");
+    if (js->wasm_pending_import_throw) return js_throw(js, wasm_consume_pending_import_throw(js));
+    return error.trap ? wasm_make_runtime_error(js, error.message) : wasm_make_link_error(js, error.message);
   }
-  
-  wasm_clear_pending_import_throw(js);
-  wasm_instance_exports(instance, &exports);
-  wasm_module_exports(module_handle->module, &export_types);
 
-  {
-    wasm_instance_handle_t *inst_handle = calloc(1, sizeof(*inst_handle));
-    if (!inst_handle) {
-      wasm_extern_vec_delete(&exports);
-      wasm_exporttype_vec_delete(&export_types);
-      wasm_delete_owned_globals(owned_host_globals, owned_host_global_count);
-      free(owned_host_globals);
-      return Ant_Error_CreateOutOfMemory(js);
-    }
-    inst_handle->instance = instance;
-    inst_handle->exports = exports;
-    inst_handle->host_funcs = owned_host_funcs;
-    inst_handle->host_func_count = owned_host_func_count;
-    inst_handle->host_globals = owned_host_globals;
-    inst_handle->host_global_count = owned_host_global_count;
+  ant_value_t obj = Ant_Object_CreateBare(js);
+  GC_ROOT_PIN(js, obj);
 
-    instance_obj = wasm_wrap_instance(js, inst_handle, module_obj);
-  }
-  
-  if (vtype(instance_obj) != kTypeObject) {
-    wasm_exporttype_vec_delete(&export_types);
-    return instance_obj;
-  }
-  
-  js_set_finalizer(instance_obj, wasm_instance_finalize);
-  if (!wasm_register_instance_owner(js, instance, instance_obj)) {
-    wasm_exporttype_vec_delete(&export_types);
+  js_set_proto_init(obj, js->builtins.wasm_instance_proto);
+  js_set_slot(obj, SLOT_BRAND, Ant_Value_FromNumber(BRAND_WASM_INSTANCE));
+  js_set_native(obj, instance, WASM_INSTANCE_NATIVE_TAG);
+  js_set_finalizer(obj, wasm_instance_finalize);
+  js_set_slot_wb(js, obj, SLOT_CTOR, module_obj);
+  js_set_slot_wb(js, obj, SLOT_MAP, retained);
+  js_set_slot_wb(js, obj, SLOT_AUX, Ant_Array_Create(js));
+
+  if (!ant_ptr_pair_put(&js->wasm_instance_owners, (uintptr_t)instance, 0, obj))
     return Ant_Error_CreateOutOfMemory(js);
+  wasm_register_table_owners(js, module, retained, obj);
+
+  ant_value_t exports = Ant_Object_CreateBare(js);
+  js_set_slot_wb(js, obj, SLOT_ENTRIES, exports);
+
+  sf_descriptor_t d;
+  for (size_t i = 0; sf_descriptor(module, false, i, &d); i++) {
+    ant_value_t value = wasm_export_value(js, obj, instance, module, i, &d);
+    if (is_err(value)) return value;
+    js_setprop(js, exports, js_mkstr(js, d.name, d.name_len), value);
   }
 
-  for (size_t i = 0; i < export_types.size && i < exports.size; i++) {
-    const wasm_exporttype_t *export_type = export_types.data[i];
-    const wasm_name_t *name = wasm_exporttype_name(export_type);
-    ant_value_t export_value = wasm_wrap_export_value(js, instance_obj, export_type, exports.data[i]);
-    js_setprop(js, exports_obj, js_mkstr(js, name->data, wasm_name_len(name)), export_value);
-  }
-  
-  wasm_exporttype_vec_delete(&export_types);
-  js_set_slot_wb(js, instance_obj, SLOT_ENTRIES, exports_obj);
-  if (is_object_type(import_obj)) js_set_slot_wb(js, instance_obj, SLOT_MAP, import_obj);
-
-  *out_instance = instance_obj;
+  *out_instance = obj;
   return Ant_Value_Undefined;
-
-import_setup_failed:
-  free(imports);
-  wasm_delete_owned_imports(
-    owned_host_funcs,
-    owned_host_func_count,
-    owned_host_globals,
-    owned_host_global_count
-  );
-  wasm_importtype_vec_delete(&import_types);
-  return import_error;
 }
 
 ant_value_t js_wasm_instance_ctor(ant_params_t) {
@@ -465,8 +254,10 @@ ant_value_t wasm_instantiate_result(ant_t *js, ant_value_t module, ant_value_t i
 
 ant_value_t js_wasm_instantiate(ant_params_t) {
   ant_value_t promise = js_mkpromise(js);
+  
   ant_value_t module = Ant_Value_Undefined;
   ant_value_t instance = Ant_Value_Undefined;
+  
   ant_value_t import_obj = (nargs >= 2 && is_object_type(args[1])) ? args[1] : Ant_Value_Undefined;
   ant_value_t err;
 

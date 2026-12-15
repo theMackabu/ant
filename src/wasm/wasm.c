@@ -1,6 +1,27 @@
 #include "wasm_internal.h"
 
+static bool wasm_traces_all_refs(ant_t *js) {
+  return js->gc.minor || js->wasm_call_depth;
+}
+
+void gc_mark_wasm(ant_t *js, gc_mark_fn mark) {
+  if (!js->wasm_store || !wasm_traces_all_refs(js)) return;
+  sf_trace_refs(js->wasm_store, NULL, NULL, js, mark);
+}
+
+void gc_mark_wasm_object(ant_t *js, ant_value_t value, gc_mark_fn mark) {
+  if (!js->wasm_store || wasm_traces_all_refs(js)) return;
+
+  sf_instance_t *instance = js_get_native(value, WASM_INSTANCE_NATIVE_TAG);
+  wasm_extern_handle_t *handle = js_get_native(value, WASM_EXTERN_NATIVE_TAG);
+  if (!instance && !handle) return;
+
+  sf_trace_refs(js->wasm_store, instance, handle ? handle->external : NULL, js, mark);
+}
+
 void gc_clear_wasm_weak_refs(ant_t *js, gc_weak_key_alive_fn alive) {
+  if (js->wasm_store) sf_sweep_refs(js->wasm_store);
+
   for (wasm_extern_handle_t *handle = js->wasm_memory_views, *next; handle; handle = next) {
     next = handle->next;
     if (is_object_type(handle->memory_buffer) && alive(js, handle->memory_buffer)) continue;
@@ -16,15 +37,14 @@ void gc_clear_wasm_weak_refs(ant_t *js, gc_weak_key_alive_fn alive) {
   }
 }
 
-void gc_mark_wasm(ant_t *js, gc_mark_fn mark) {
-  for (wasm_import_func_env_t *env = js->wasm_import_envs; env; env = env->next) {
-    mark(js, env->fn);
-    mark(js, env->owner);
-  }
+__attribute__((noinline, cold)) sf_store_t *wasm_store_create(ant_t *js) {
+  js->wasm_store = sf_store_new();
+  return js->wasm_store;
 }
 
 void wasm_isolate_destroy(ant_t *js) {
-  while (js->wasm_import_envs) Ant_List_Remove(js->wasm_import_envs);
+  sf_store_free(js->wasm_store);
+  js->wasm_store = NULL;
   while (js->wasm_memory_views) Ant_List_Remove(js->wasm_memory_views);
   ant_ptr_pair_free(&js->wasm_instance_owners);
 }
@@ -36,8 +56,6 @@ static ant_value_t wasm_make_proto(ant_t *js, const char *tag) {
 }
 
 void init_wasm_module(ant_t *js) {
-  if (!ensure_wasm_engine()) return;
-
   ant_value_t ns = Ant_Object_Create(js);
   js_set_tostringtag(js, ns, Ant_String_FromLiteral(js, "WebAssembly"));
 

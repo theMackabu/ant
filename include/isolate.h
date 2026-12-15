@@ -178,7 +178,6 @@ struct ant_isolate_t {
   perf_eld_monitor_t *eld_monitors;
   ant_http_pool_t *http_pool;
   navigator_locks_t *navigator_locks;
-  wasm_import_func_env_t *wasm_import_envs;
   wasm_extern_handle_t *wasm_memory_views;
   ant_ptr_pair_map_t wasm_instance_owners;
   bool wasm_pending_import_throw;
@@ -189,6 +188,9 @@ struct ant_isolate_t {
   rl_interface_t *rl_interfaces;
   uint64_t rl_next_interface_id;
   // END TODO
+  
+  sf_store_t *wasm_store;
+  uint32_t wasm_call_depth;
   
   struct {
     double stream_high_water_mark;

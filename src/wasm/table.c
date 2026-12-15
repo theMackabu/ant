@@ -4,7 +4,7 @@ static bool wasm_parse_table_descriptor(ant_t *js, ant_value_t descriptor, wasm_
   ant_value_t initial_val, maximum_val;
   const char *element_name;
   ant_offset_t element_len = 0;
-  uint32_t initial, maximum = wasm_limits_max_default;
+  uint32_t initial, maximum = UINT32_MAX;
 
   if (!is_object_type(descriptor)) {
     *err = js_mkerr_typed(js, JS_ERR_TYPE, "WebAssembly.Table requires a descriptor object");
@@ -51,259 +51,99 @@ static bool wasm_parse_table_descriptor(ant_t *js, ant_value_t descriptor, wasm_
   return true;
 }
 
-static bool wasm_table_value_ok(ant_t *js, wasm_valkind_t element, ant_value_t value, ant_value_t *err) {
-  if (element == WASM_EXTERNREF) return true;
-  if (vtype(value) == kTypeNull || vtype(value) == kTypeUndefined) return true;
-  if (is_callable(value)) {
-    ant_value_t state = js_get_slot(value, SLOT_DATA);
-    wasm_func_handle_t *func_handle = is_object_type(state)
-      ? (wasm_func_handle_t *)js_get_native(state, WASM_FUNC_STATE_TAG)
-      : NULL;
-    if (func_handle && func_handle->func) return true;
+static void wasm_table_retain(ant_t *js, ant_value_t table, uint32_t index, ant_value_t value) {
+  ant_value_t entries = js_get_slot(table, SLOT_AUX);
+  if (vtype(entries) != kTypeArray) {
+    entries = Ant_Array_Create(js);
+    js_set_slot_wb(js, table, SLOT_AUX, entries);
   }
-  *err = js_mkerr_typed(js, JS_ERR_TYPE, "WebAssembly.Table expects a WebAssembly function or null");
-  return false;
-}
 
-static ant_value_t wasm_table_entry_get(ant_t *js, ant_value_t entries, uint32_t index) {
-  char key[16];
-  snprintf(key, sizeof(key), "%u", index);
-  return js_get(js, entries, key);
-}
-
-static void wasm_table_entry_set(ant_t *js, ant_value_t entries, uint32_t index, ant_value_t value) {
-  char key[16];
-  snprintf(key, sizeof(key), "%u", index);
-  js_set(js, entries, key, value);
+  js_arr_set_index(js, entries, (ant_offset_t)index, value);
 }
 
 ant_value_t js_wasm_table_length_getter(ant_params_t) {
-  wasm_extern_handle_t *handle = wasm_extern_handle(call_this, WASM_EXTERN_WRAP_TABLE);
-  if (!handle || !handle->as.table)  return js_mkerr_typed(js, JS_ERR_TYPE, "Expected a WebAssembly.Table");
-  if (handle->standalone_table && handle->standalone_table_element != WASM_FUNCREF)
-    return Ant_Value_FromNumber((double)handle->standalone_table_size);
-  return Ant_Value_FromNumber((double)wasm_table_size(handle->as.table));
+  wasm_extern_handle_t *handle = wasm_extern_handle(call_this, WASM_EXTERN_TABLE);
+  if (!handle) return js_mkerr_typed(js, JS_ERR_TYPE, "Expected a WebAssembly.Table");
+
+  wasm_valkind_t element;
+  return Ant_Value_FromNumber((double)sf_table_size(handle->external, &element));
 }
 
 ant_value_t js_wasm_table_get(ant_params_t) {
-  wasm_extern_handle_t *handle = wasm_extern_handle(call_this, WASM_EXTERN_WRAP_TABLE);
-  
-  wasm_ref_t *ref;
-  wasm_func_t *func;
+  wasm_extern_handle_t *handle = wasm_extern_handle(call_this, WASM_EXTERN_TABLE);
+  if (!handle) return js_mkerr_typed(js, JS_ERR_TYPE, "Expected a WebAssembly.Table");
+
   uint32_t index;
+  wasm_val_t val = {0};
+  if (!nargs || !wasm_to_page_count(js, args[0], &index) || index >= sf_table_size(handle->external, &val.kind))
+    return js_mkerr_typed(js, JS_ERR_RANGE, "WebAssembly.Table index out of bounds");
 
-  if (!handle || !handle->as.table)
-    return js_mkerr_typed(js, JS_ERR_TYPE, "Expected a WebAssembly.Table");
-
-  if (!wasm_to_page_count(js, nargs > 0 ? args[0] : Ant_Value_FromNumber(0), &index))
-    return js_mkerr_typed(js, JS_ERR_TYPE, "WebAssembly.Table.get requires a valid index");
-
-  if (handle->standalone_table && handle->standalone_table_element != WASM_FUNCREF) {
-    ant_value_t entries;
-    if (index >= handle->standalone_table_size)
-      return js_mkerr_typed(js, JS_ERR_RANGE, "WebAssembly.Table index is out of bounds");
-    entries = js_get(js, call_this, "__wasmTableEntries");
-    return wasm_table_entry_get(js, entries, index);
-  }
-
-  ant_value_t entries = js_get(js, call_this, "__wasmTableEntries");
-  if (is_object_type(entries)) {
-    ant_value_t retained = wasm_table_entry_get(js, entries, index);
-    if (vtype(retained) != kTypeUndefined && vtype(retained) != kTypeNull) return retained;
-  }
-
-  ref = wasm_table_get(handle->as.table, index);
-
-  if (!ref) return Ant_Value_Null;
-  func = wasm_ref_as_func(ref);
-  
-  if (func) {
-    ant_value_t owner = wasm_find_instance_owner(js, func->inst_comm_rt);
-    if (!is_object_type(owner)) owner = js_get_slot(call_this, SLOT_ENTRIES);
-    ant_value_t wrapped = wasm_wrap_func(js, func, owner, true);
-    wasm_ref_delete(ref);
-    return wrapped;
-  }
-  
-  wasm_ref_delete(ref);
-  return Ant_Value_Null;
+  val.of.bits = sf_table_get(handle->external, index);
+  return wasm_value_to_js(js, &val);
 }
 
-ant_value_t js_wasm_table_set(ant_params_t) {
-  wasm_extern_handle_t *handle = wasm_extern_handle(call_this, WASM_EXTERN_WRAP_TABLE);
-  
-  wasm_ref_t *ref = NULL;
-  uint32_t index;
-  ant_value_t err;
+static ant_value_t wasm_table_write(ant_t *js, ant_value_t table, bool grow, uint32_t index, ant_value_t value) {
+  wasm_extern_handle_t *handle = wasm_extern_handle(table, WASM_EXTERN_TABLE);
+  if (!handle) return js_mkerr_typed(js, JS_ERR_TYPE, "Expected a WebAssembly.Table");
 
-  if (!handle || !handle->as.table) return js_mkerr_typed(js, JS_ERR_TYPE, "Expected a WebAssembly.Table");
-  if (nargs < 2) return js_mkerr_typed(js, JS_ERR_TYPE, "WebAssembly.Table.set requires 2 arguments");
+  wasm_val_t val = {0};
+  size_t old = sf_table_size(handle->external, &val.kind);
+  if (!grow && index >= old)
+    return js_mkerr_typed(js, JS_ERR_RANGE, "WebAssembly.Table index out of bounds");
 
-  if (!wasm_to_page_count(js, args[0], &index))
-    return js_mkerr_typed(js, JS_ERR_TYPE, "WebAssembly.Table.set requires a valid index");
+  if (!js_value_to_wasm(js, value, val.kind, &val))
+    return js_mkerr_typed(js, JS_ERR_TYPE, "WebAssembly.Table expects a WebAssembly function or null");
+  if (!sf_table_write(wasm_store(js), handle->external, grow, index, val))
+    return js_mkerr_typed(js, JS_ERR_RANGE, "WebAssembly.Table operation failed");
 
-  if (handle->standalone_table && handle->standalone_table_element != WASM_FUNCREF) {
-    ant_value_t entries;
-    if (index >= handle->standalone_table_size)
-      return js_mkerr_typed(js, JS_ERR_RANGE, "WebAssembly.Table index is out of bounds");
-    if (!wasm_table_value_ok(js, handle->standalone_table_element, args[1], &err))
-      return err;
-    entries = js_get(js, call_this, "__wasmTableEntries");
-    wasm_table_entry_set(js, entries, index, args[1]);
+  bool funcref = val.kind == WASM_FUNCREF;
+  if (!grow) {
+    if (funcref) wasm_table_retain(js, table, index, value);
     return Ant_Value_Undefined;
   }
 
-  if (!(vtype(args[1]) == kTypeNull || vtype(args[1]) == kTypeUndefined)) {
-    ant_value_t state;
-    wasm_func_handle_t *func_handle;
-    
-    if (!is_callable(args[1]))
-      return js_mkerr_typed(js, JS_ERR_TYPE, "WebAssembly.Table.set expects a WebAssembly function or null");
-    
-    state = js_get_slot(args[1], SLOT_DATA);
-    func_handle = is_object_type(state)
-      ? (wasm_func_handle_t *)js_get_native(state, WASM_FUNC_STATE_TAG)
-      : NULL;
-    if (!func_handle || !func_handle->func)
-      return js_mkerr_typed(js, JS_ERR_TYPE, "WebAssembly.Table.set expects a WebAssembly function or null");
-    
-    ref = wasm_func_as_ref(func_handle->func);
-    if (!ref) return js_mkerr_typed(js, JS_ERR_TYPE, "Failed to materialize WebAssembly function reference");
+  if (funcref && vtype(value) != kTypeNull) {
+    for (uint32_t i = 0; i < index; i++)
+      wasm_table_retain(js, table, (uint32_t)old + i, value);
   }
 
-  if (!wasm_table_set(handle->as.table, index, ref)) {
-    if (ref) wasm_ref_delete(ref);
-    return js_mkerr_typed(js, JS_ERR_TYPE, "Failed to update WebAssembly.Table");
-  }
+  return Ant_Value_FromNumber((double)old);
+}
 
-  ant_value_t entries = js_get(js, call_this, "__wasmTableEntries");
-  if (is_object_type(entries))
-    wasm_table_entry_set(js, entries, index, vtype(args[1]) == kTypeUndefined ? Ant_Value_Null : args[1]);
-  
-  return Ant_Value_Undefined;
+ant_value_t js_wasm_table_set(ant_params_t) {
+  uint32_t index;
+  if (nargs < 2 || !wasm_to_page_count(js, args[0], &index))
+    return js_mkerr_typed(js, JS_ERR_TYPE, "WebAssembly.Table.set requires an index and value");
+  return wasm_table_write(js, call_this, false, index, args[1]);
 }
 
 ant_value_t js_wasm_table_grow(ant_params_t) {
-  wasm_extern_handle_t *handle = wasm_extern_handle(call_this, WASM_EXTERN_WRAP_TABLE);
-  
-  uint32_t delta, old_size, needed;
-  ant_value_t init, err, entries;
-  wasm_ref_t *ref = NULL;
-
-  if (!handle || !handle->as.table)
-    return js_mkerr_typed(js, JS_ERR_TYPE, "Expected a WebAssembly.Table");
-  if (!wasm_to_page_count(js, nargs > 0 ? args[0] : Ant_Value_FromNumber(0), &delta))
-    return js_mkerr_typed(js, JS_ERR_TYPE, "WebAssembly.Table.grow requires a valid length");
-
-  if (!handle->standalone_table)
-    return js_mkerr_typed(js, JS_ERR_TYPE, "The current WAMR backend does not support host-side table.grow");
-
-  init = nargs > 1 ? args[1] : Ant_Value_Null;
-  if (!wasm_table_value_ok(js, handle->standalone_table_element, init, &err))
-    return err;
-
-  if (handle->standalone_table_element == WASM_FUNCREF) {
-    if (!(vtype(init) == kTypeNull || vtype(init) == kTypeUndefined)) {
-      ant_value_t state;
-      wasm_func_handle_t *func_handle;
-
-      state = js_get_slot(init, SLOT_DATA);
-      func_handle = is_object_type(state)
-        ? (wasm_func_handle_t *)js_get_native(state, WASM_FUNC_STATE_TAG)
-        : NULL;
-      if (!func_handle || !func_handle->func)
-        return js_mkerr_typed(js, JS_ERR_TYPE, "WebAssembly.Table.grow expects a WebAssembly function or null");
-
-      ref = wasm_func_as_ref(func_handle->func);
-      if (!ref) return js_mkerr_typed(js, JS_ERR_TYPE, "Failed to materialize WebAssembly function reference");
-    }
-
-    old_size = wasm_table_size(handle->as.table);
-    if (!wasm_table_grow(handle->as.table, delta, ref)) {
-      if (ref) wasm_ref_delete(ref);
-      return js_mkerr_typed(js, JS_ERR_RANGE, "Failed to grow WebAssembly.Table");
-    }
-    entries = js_get(js, call_this, "__wasmTableEntries");
-    if (is_object_type(entries)) {
-      for (uint32_t i = old_size; i < old_size + delta; i++)
-        wasm_table_entry_set(js, entries, i,
-                             vtype(init) == kTypeUndefined ? Ant_Value_Null : init);
-    }
-    handle->standalone_table_size = wasm_table_size(handle->as.table);
-    return Ant_Value_FromNumber((double)old_size);
-  }
-
-  old_size = handle->standalone_table_size;
-  if (delta == 0) return Ant_Value_FromNumber((double)old_size);
-  
-  if (delta > UINT32_MAX - old_size)
-    return js_mkerr_typed(js, JS_ERR_RANGE, "Failed to grow WebAssembly.Table");
-  
-  needed = old_size + delta;
-  if (needed > handle->standalone_table_max_size)
-    return js_mkerr_typed(js, JS_ERR_RANGE, "Failed to grow WebAssembly.Table");
-
-  entries = js_get(js, call_this, "__wasmTableEntries");
-  for (uint32_t i = old_size; i < needed; i++) wasm_table_entry_set(js, entries, i, init);
-  handle->standalone_table_size = needed;
-  
-  return Ant_Value_FromNumber((double)old_size);
+  uint32_t delta;
+  if (!nargs || !wasm_to_page_count(js, args[0], &delta))
+    return js_mkerr_typed(js, JS_ERR_TYPE, "WebAssembly.Table.grow requires a count");
+  return wasm_table_write(js, call_this, true, delta, nargs > 1 ? args[1] : Ant_Value_Null);
 }
 
 ant_value_t js_wasm_table_ctor(ant_params_t) {
   wasm_limits_t limits;
   wasm_valkind_t element;
-  
-  wasm_store_t *store = NULL;
-  wasm_valtype_t *valtype = NULL;
-  wasm_tabletype_t *tabletype = NULL;
-  wasm_table_t *table = NULL;
-  ant_value_t err, result;
+  ant_value_t err;
 
   if (vtype(call_new_target) == kTypeUndefined)
     return js_mkerr_typed(js, JS_ERR_TYPE, "WebAssembly.Table constructor requires 'new'");
-  if (!ensure_wasm_engine())
-    return js_mkerr(js, "Failed to initialize WebAssembly engine");
-  if (!wasm_parse_table_descriptor(js, nargs > 0 ? args[0] : Ant_Value_Undefined, &limits, &element, &err))
+  if (!wasm_parse_table_descriptor(js, nargs ? args[0] : Ant_Value_Undefined, &limits, &element, &err))
     return err;
 
-  store = wasm_store_new(g_wasm_engine);
-  if (!store) return js_mkerr(js, "Failed to create WebAssembly store");
+  sf_extern_t *external = sf_table_new(limits.min, limits.max, element);
+  if (!external) return js_mkerr_typed(js, JS_ERR_RANGE, "Invalid WebAssembly.Table size");
 
-  valtype = wasm_valtype_new(element);
-  tabletype = valtype ? wasm_tabletype_new(valtype, &limits) : NULL;
-  table = tabletype ? wasm_table_new(store, tabletype, NULL) : NULL;
-  wasm_tabletype_delete(tabletype);
+  ant_value_t table = wasm_wrap_extern_object(js, WASM_EXTERN_TABLE, external, Ant_Value_Undefined);
+  if (is_err(table) || nargs < 2) return table;
 
-  if (!table) {
-    wasm_store_delete(store);
-    return js_throw(js, wasm_make_runtime_error(js, "Failed to create WebAssembly.Table"));
+  for (uint32_t i = 0; i < limits.min; i++) {
+    err = wasm_table_write(js, table, false, i, args[1]);
+    if (is_err(err)) return err;
   }
 
-  result = wasm_wrap_extern_object(
-    js, WASM_EXTERN_WRAP_TABLE, js->builtins.wasm_table_proto, BRAND_WASM_TABLE,
-    store, true, table, Ant_Value_Undefined
-  );
-  if (vtype(result) == kTypeObject) {
-    ant_value_t entries = Ant_Object_CreateBare(js);
-    wasm_extern_handle_t *handle = wasm_extern_handle(result, WASM_EXTERN_WRAP_TABLE);
-    if (!handle || is_err(entries)) {
-      js_clear_native(result, WASM_EXTERN_NATIVE_TAG);
-      wasm_table_delete(table);
-      wasm_store_delete(store);
-      free(handle);
-      return is_err(entries) ? entries : Ant_Error_CreateOutOfMemory(js);
-    }
-
-    handle->standalone_table = true;
-    handle->standalone_table_element = element;
-    handle->standalone_table_size = limits.min;
-    handle->standalone_table_max_size = limits.max;
-    for (uint32_t i = 0; i < limits.min; i++) wasm_table_entry_set(js, entries, i, Ant_Value_Null);
-    js_set(js, result, "__wasmTableEntries", entries);
-    js_set_descriptor(js, result, "__wasmTableEntries", 18, 0);
-    js_set_finalizer(result, wasm_extern_finalize);
-  }
-
-  return result;
+  return table;
 }

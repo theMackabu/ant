@@ -34,6 +34,7 @@ dependencies = [
  "encoding_c",
  "fixed_decimal",
  "flate2",
+ "getrandom",
  "icu",
  "icu_calendar",
  "icu_casemap",
@@ -53,6 +54,7 @@ dependencies = [
  "icu_segmenter",
  "icu_time",
  "libc",
+ "sf-nano-core",
  "tar",
  "temporal_capi",
  "tinystr",
@@ -1244,6 +1246,20 @@ checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
 dependencies = [
  "serde_core",
 ]
+
+[[package]]
+name = "sf-nano-core"
+version = "0.7.0"
+dependencies = [
+ "filetime",
+ "sf-nano-tracked-alloc",
+]
+
+[[package]]
+name = "sf-nano-tracked-alloc"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ecac49145e9b4f4c27ee4377f54666cd874b84ac7b53f7b76a4b71158676252"
 
 [[package]]
 name = "simd-adler32"

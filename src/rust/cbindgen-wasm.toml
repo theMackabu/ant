@@ -1,0 +1,24 @@
+language = "C"
+pragma_once = true
+no_includes = true
+sys_includes = ["stdbool.h", "stddef.h", "stdint.h"]
+style = "type"
+usize_is_size_t = true
+documentation = false
+autogen_warning = "/* Generated from src/rust/src/wasm.rs by cbindgen. */"
+
+[export.rename]
+"AntIsolate" = "ant_isolate_t"
+"StoreHandle" = "sf_store_t"
+"Compiled" = "sf_module_t"
+"Instance" = "sf_instance_t"
+"External" = "sf_extern_t"
+"Bindings" = "sf_bindings_t"
+"Val" = "wasm_val_t"
+"Payload" = "wasm_payload_t"
+"ValKind" = "wasm_valkind_t"
+"ExternKind" = "wasm_externkind_t"
+"Error" = "sf_error_t"
+"Descriptor" = "sf_descriptor_t"
+"Callback" = "sf_callback_t"
+"Mark" = "sf_mark_t"
