@@ -119,11 +119,9 @@ static ant_offset_t to_length_offset(double d) {
   return d > 9007199254740991.0 ? (ant_offset_t)9007199254740991.0 : (ant_offset_t)d;
 }
 
-ant_value_t array_like_length_checked(ant_t *js, ant_value_t obj, ant_offset_t *out) {
-  ant_object_t *ptr = real_array_obj_ptr(obj);
-  *out = ptr ? (ant_offset_t)ptr->u.array.len : 0;
-  if (ptr) return Ant_Value_Undefined;
-
+__attribute__((noinline)) 
+static ant_value_t array_like_length_generic(ant_t *js, ant_value_t obj, ant_offset_t *out) {
+  *out = 0;
   ant_value_t val = js_getprop_fallback(js, obj, "length");
   if (is_err(val)) return val;
   val = js_to_numeric(js, val);
@@ -133,6 +131,14 @@ ant_value_t array_like_length_checked(ant_t *js, ant_value_t obj, ant_offset_t *
     return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot convert a BigInt value to a number");
   
   *out = to_length_offset(Ant_Value_AsNumberUnchecked(val));
+  return Ant_Value_Undefined;
+}
+
+ant_value_t array_like_length_checked(ant_t *js, ant_value_t obj, ant_offset_t *out) {
+  ant_object_t *ptr = real_array_obj_ptr(obj);
+  if (!ptr) return array_like_length_generic(js, obj, out);
+
+  *out = (ant_offset_t)ptr->u.array.len;
   return Ant_Value_Undefined;
 }
 

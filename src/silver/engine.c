@@ -1777,8 +1777,9 @@ static ant_value_t sv_async_settle_direct(ant_t *js, ant_value_t result, uint8_t
   GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, result);
   
-  ant_value_t promise = js_mkpromise(js);
-  if (!is_err(promise)) js_resolve_promise(js, promise, result);
+  ant_value_t promise;
+  [[clang::noinline]] promise = js_mkpromise(js);
+  if (!is_err(promise)) [[clang::noinline]] js_resolve_promise(js, promise, result);
   
   return promise;
 }

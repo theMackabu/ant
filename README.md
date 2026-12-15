@@ -14,7 +14,7 @@ console.log(`${(size / 2 ** 20).toFixed(2)} MB`);
 
 ```console
 $ ant size.js
-10.99 MB
+10.90 MB
 ```
 
 ## Table of contents

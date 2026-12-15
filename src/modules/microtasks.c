@@ -318,7 +318,7 @@ bool queue_await_defer_settle_job(coroutine_t *coro, ant_value_t value, bool is_
   return queue_coro_job(coro, value, is_error ? MT_AWAIT_DEFER_THROW : MT_AWAIT_DEFER);
 }
 
-static inline void process_job(ant_t *js, const microtask_job_t *job) {
+static void process_job(ant_t *js, const microtask_job_t *job) {
   switch (job->kind) {
   case MT_PROMISE_TRIGGER: {
     GC_ROOT_SAVE(root_mark, js);
@@ -448,8 +448,9 @@ static inline void process_job(ant_t *js, const microtask_job_t *job) {
   free(spilled);
   process_report_uncaught_exception_if_pending(js);
 }
-
-static inline bool drain_queue(ant_t *js, microtask_queue_t *q) {
+ 
+__attribute__((noinline)) 
+static bool drain_queue(ant_t *js, microtask_queue_t *q) {
   while (q->head != q->tail) {
     process_job(js, microtask_queue_shift(q));
     if (microtasks_interrupted(js)) return false;
@@ -457,6 +458,7 @@ static inline bool drain_queue(ant_t *js, microtask_queue_t *q) {
   return true;
 }
 
+__attribute__((noinline)) 
 static void process_microtasks_internal(ant_t *js, bool check_unhandled_rejections) {
   if (!js || js->microtasks_draining || js->destroying) return;
 
