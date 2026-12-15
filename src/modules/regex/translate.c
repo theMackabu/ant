@@ -48,7 +48,12 @@ typedef struct {
   bool plain_line_anchors;
   bool line_anchors;
   bool legacy_caseless;
+  bool unbounded_lookbehind;
+  bool lookbehind_callouts;
+  bool record_bodies;
   bool failed;
+  uint32_t body_count;
+  regexp_lookbehind_body_t *bodies;
 } regexp_pattern_builder_t;
 
 static const struct {
@@ -123,8 +128,95 @@ static uint32_t regexp_legacy_canonicalize(uint32_t cp) {
   return (uint32_t)upper[0];
 }
 
-int regexp_legacy_backref_callout(pcre2_callout_block *block, void *data) {
+enum {
+  REGEXP_LOOKBEHIND_POSITIVE = '=',
+  REGEXP_LOOKBEHIND_NEGATIVE = '!',
+  REGEXP_LOOKBEHIND_DOTALL   = 's',
+  REGEXP_LOOKBEHIND_LINE     = '-',
+  REGEXP_LOOKBEHIND_PATTERN  = '#',
+  REGEXP_LOOKBEHIND_END      = '$',
+  REGEXP_LOOKBEHIND_HEADER   = 2,
+};
+
+typedef struct {
+  const regexp_lookbehind_t *node;
+  PCRE2_SIZE end;
+} regexp_lookbehind_frame_t;
+
+static int regexp_lookbehind_body_callout(pcre2_callout_block *block, void *data);
+
+static inline bool regexp_callout_is_lookbehind(const pcre2_callout_block *block) {
+  if (!block->callout_string) return false;
+  uint8_t kind = block->callout_string[0];
+  return kind == REGEXP_LOOKBEHIND_POSITIVE || kind == REGEXP_LOOKBEHIND_NEGATIVE;
+}
+
+static inline bool regexp_line_terminator_ends_at(const uint8_t *subject, size_t at) {
+  uint8_t ch = subject[at];
+  if (ch == '\r' || ch == '\n') return true;
+  return (ch == 0xa8 || ch == 0xa9) && at >= 2 && subject[at - 1] == 0x80 && subject[at - 2] == 0xe2;
+}
+
+static bool regexp_lookbehind_scan(const pcre2_callout_block *block) {
+  const uint8_t *spec = block->callout_string;
+  const uint8_t *subject = block->subject;
+  const uint8_t *set = spec + REGEXP_LOOKBEHIND_HEADER;
+  size_t set_len = block->callout_string_length - REGEXP_LOOKBEHIND_HEADER;
+
+  bool dotall = spec[1] == REGEXP_LOOKBEHIND_DOTALL;
+  bool found = false;
+
+  for (size_t at = block->current_position; at > 0 && !found; ) {
+    at--;
+    if (!dotall && regexp_line_terminator_ends_at(subject, at)) break;
+    found = memchr(set, subject[at], set_len) != NULL;
+  }
+
+  return found;
+}
+
+static int regexp_lookbehind_run(const regexp_lookbehind_t *node, const pcre2_callout_block *block) {
+  regexp_lookbehind_frame_t frame = { node, block->current_position };
+  PCRE2_SIZE length = node->prefix_only ? block->current_position : block->subject_length;
+  pcre2_set_callout(node->match_ctx, regexp_lookbehind_body_callout, &frame);
+
+  uint32_t options = PCRE2_NO_UTF_CHECK;
+  int rc = pcre2_match(node->code, block->subject, length, 0, options, node->match_data, node->match_ctx);
+  if (rc == PCRE2_ERROR_JIT_STACKLIMIT)
+    rc = pcre2_match(node->code, block->subject, length, 0, options | PCRE2_NO_JIT, node->match_data, node->match_ctx);
+
+  return rc;
+}
+
+static int regexp_lookbehind_callout(const pcre2_callout_block *block, const regexp_lookbehind_t *nodes, uint32_t count) {
+  const uint8_t *spec = block->callout_string;
+  bool wanted = spec[0] == REGEXP_LOOKBEHIND_POSITIVE;
+  bool found;
+
+  if (spec[1] == REGEXP_LOOKBEHIND_PATTERN) {
+    uint32_t index = 0;
+    for (size_t i = REGEXP_LOOKBEHIND_HEADER; i < block->callout_string_length; i++) index = index * 10 + (uint32_t)(spec[i] - '0');
+    if (index >= count) return PCRE2_ERROR_INTERNAL;
+
+    int rc = regexp_lookbehind_run(&nodes[index], block);
+    if (rc < 0 && rc != PCRE2_ERROR_NOMATCH) return rc;
+    found = rc >= 0;
+  } else found = regexp_lookbehind_scan(block);
+
+  return found == wanted ? 0 : 1;
+}
+
+static int regexp_lookbehind_body_callout(pcre2_callout_block *block, void *data) {
+  const regexp_lookbehind_frame_t *frame = data;
+  if (regexp_callout_is_lookbehind(block)) return regexp_lookbehind_callout(block, frame->node->nested, frame->node->nested_count);
+  if (block->callout_string && block->callout_string[0] == REGEXP_LOOKBEHIND_END) return block->current_position == frame->end ? 0 : 1;
+  return 0;
+}
+
+int regexp_match_callout(pcre2_callout_block *block, void *data) {
   const compiled_regex_cache_entry_t *compiled = data;
+  if (regexp_callout_is_lookbehind(block))
+    return regexp_lookbehind_callout(block, compiled ? compiled->lookbehinds : NULL, compiled ? compiled->lookbehind_count : 0);
   uint32_t group = block->callout_number;
   if (block->callout_string) {
     group = 0;
@@ -373,6 +465,148 @@ static uint8_t regexp_group_flags(const char *src, size_t src_len, size_t open, 
   return flags;
 }
 
+typedef struct {
+  size_t start;
+  size_t length;
+  size_t close;
+} regexp_lookbehind_atom_t;
+
+static bool regexp_lookbehind_atom(const char *src, size_t len, size_t at, uint8_t flags, regexp_lookbehind_atom_t *atom) {
+  if (at >= len || (flags & (REGEXP_FLAG_IGNORE_CASE | REGEXP_FLAG_UNICODE_SET))) return false;
+
+  bool cls = src[at] == '[';
+  if (!cls && (at + 4 > len || memcmp(src + at + 1, ".*)", 3) != 0)) return false;
+
+  const char *special = cls ? "\\\"-^[" : "\\\"^$.*+?()[]{}|";
+  size_t start = at + cls, end = start;
+
+  while (end < len && (!cls || src[end] != ']')) {
+    unsigned char ch = (unsigned char)src[end];
+    if (ch < 32 || ch >= 127 || strchr(special, ch)) return false;
+    end++;
+    if (!cls) break;
+  }
+
+  size_t tail = end + cls;
+  if (end == start || tail + 3 > len || memcmp(src + tail, ".*)", 3) != 0) return false;
+
+  *atom = (regexp_lookbehind_atom_t){ start, end - start, tail + 2 };
+  return true;
+}
+
+typedef struct {
+  size_t at;
+  size_t end;
+  bool optional;
+} regexp_assertion_repeat_t;
+
+static size_t regexp_group_close(const char *src, size_t len, size_t open, bool v_flag) {
+  size_t depth = 0;
+  for (size_t i = open + 1; i < len; i++) {
+    if (src[i] == '\\') i++;
+    else if (src[i] == '[') i = regexp_class_end(src, len, i, v_flag);
+    else if (src[i] == '(') depth++;
+    else if (src[i] == ')' && depth-- == 0) return i;
+  }
+  return len;
+}
+
+static bool regexp_assertion_repeat(const char *src, size_t len, size_t at, regexp_assertion_repeat_t *repeat) {
+  if (at >= len) return false;
+  size_t end = at + 1;
+  bool optional = src[at] == '*' || src[at] == '?';
+
+  if (src[at] == '{') {
+    size_t digits = at + 1;
+    while (digits < len && src[digits] >= '0' && src[digits] <= '9') digits++;
+    if (digits == at + 1) return false;
+
+    optional = true;
+    for (size_t i = at + 1; i < digits; i++) optional &= src[i] == '0';
+
+    end = digits;
+    if (end < len && src[end] == ',') end++;
+    while (end < len && src[end] >= '0' && src[end] <= '9') end++;
+    if (end >= len || src[end] != '}') return false;
+    end++;
+  } else if (!optional && src[at] != '+') return false;
+
+  if (end < len && src[end] == '?') end++;
+  *repeat = (regexp_assertion_repeat_t){ at, end, optional };
+  return true;
+}
+
+typedef struct {
+  size_t close;
+  bool prefix_only;
+  bool variable;
+} regexp_lookbehind_span_t;
+
+static bool regexp_repeat_is_variable(const char *src, size_t len, size_t at) {
+  if (src[at] != '{') return src[at] == '*' || src[at] == '+' || src[at] == '?';
+
+  size_t comma = at + 1;
+  while (comma < len && src[comma] >= '0' && src[comma] <= '9') comma++;
+  if (comma == at + 1 || comma >= len || src[comma] != ',') return false;
+
+  size_t close = comma + 1;
+  while (close < len && src[close] >= '0' && src[close] <= '9') close++;
+  if (close >= len || src[close] != '}') return false;
+
+  size_t min_len = comma - at - 1, max_len = close - comma - 1;
+  return min_len != max_len || memcmp(src + at + 1, src + comma + 1, min_len) != 0;
+}
+
+static bool regexp_lookbehind_body_end(const char *src, size_t len, size_t open, bool v_flag, regexp_lookbehind_span_t *span) {
+  size_t depth = 0;
+  *span = (regexp_lookbehind_span_t){ .prefix_only = true };
+
+  for (size_t i = open + 4; i < len; i++) {
+    char ch = src[i];
+    if (ch == '\\') {
+      if (++i >= len) return false;
+      char escaped = src[i];
+      if ((escaped >= '1' && escaped <= '9') || escaped == 'k') return false;
+      if (escaped == 'b' || escaped == 'B') span->prefix_only = false;
+      continue;
+    }
+
+    if (ch == '[') { i = regexp_class_end(src, len, i, v_flag); continue; }
+    if (ch == '$') span->prefix_only = false;
+    if (ch == ')') {
+      if (depth-- == 0) { span->close = i; return true; }
+      continue;
+    }
+
+    if (ch != '(') {
+      span->variable |= ch == '|' || regexp_repeat_is_variable(src, len, i);
+      continue;
+    }
+
+    if (i + 2 >= len || src[i + 1] != '?') return false;
+    char kind = src[i + 2];
+    if (kind == '<' && (i + 3 >= len || (src[i + 3] != '=' && src[i + 3] != '!'))) return false;
+    if (kind == '=' || kind == '!') span->prefix_only = false;
+    i += kind == '<' ? 3 : 2;
+    depth++;
+  }
+
+  return false;
+}
+
+static bool regexp_builder_add_body(regexp_pattern_builder_t *builder, size_t start, size_t length, uint8_t flags, bool prefix_only) {
+  uint32_t index = builder->body_count++;
+  if (!builder->record_bodies) return true;
+  if (start > UINT32_MAX || length > UINT32_MAX) return false;
+
+  regexp_lookbehind_body_t *grown = realloc(builder->bodies, ((size_t)index + 1) * sizeof(*grown));
+  if (!grown) return false;
+
+  grown[index] = (regexp_lookbehind_body_t){ (uint32_t)start, (uint32_t)length, flags, prefix_only };
+  builder->bodies = grown;
+  return true;
+}
+
 static void js_to_pcre2_pattern_append(
   const char *src,
   size_t src_len,
@@ -402,10 +636,32 @@ static void js_to_pcre2_pattern_append(
 } while (0)
 
   regexp_modifier_scope_t *scopes = NULL;
+  regexp_assertion_repeat_t *repeats = NULL;
+  size_t repeat_count = 0, repeat_cap = 0;
   size_t scope_count = 0, scope_cap = 0, group_depth = 0;
   bool scoped = regexp_has_modifier_group(src, src_len);
 
   for (size_t si = 0; si < src_len; si++) {
+    if (__builtin_expect(repeat_count != 0, 0) && repeats[repeat_count - 1].at == si) {
+      regexp_assertion_repeat_t repeat = repeats[--repeat_count];
+      if (repeat.optional) OUTS("{0}");
+      si = repeat.end - 1;
+      continue;
+    }
+
+    bool lookahead = charclass_depth == 0 && src[si] == '(' && si + 2 < src_len && src[si + 1] == '?' && (src[si + 2] == '=' || src[si + 2] == '!');
+    regexp_assertion_repeat_t repeat;
+    if (lookahead && regexp_assertion_repeat(src, src_len, regexp_group_close(src, src_len, si, v_flag) + 1, &repeat)) {
+      if (repeat_count == repeat_cap) {
+        size_t grown = repeat_cap ? repeat_cap * 2 : 4;
+        regexp_assertion_repeat_t *moved = realloc(repeats, grown * sizeof(*repeats));
+        if (!moved) { builder->failed = true; break; }
+        repeats = moved;
+        repeat_cap = grown;
+      }
+      repeats[repeat_count++] = repeat;
+    }
+
     if (__builtin_expect(scoped, 0) && (src[si] | 1) == ')' && charclass_depth == 0) {
       uint8_t entered = flags;
       if (src[si] == '(') {
@@ -431,10 +687,40 @@ static void js_to_pcre2_pattern_append(
       }
     }
 
+    bool angle_group = charclass_depth == 0 && src[si] == '(' && si + 3 < src_len && src[si + 1] == '?' && src[si + 2] == '<';
+    bool lookbehind = angle_group && (src[si + 3] == '=' || src[si + 3] == '!');
+    regexp_lookbehind_atom_t atom;
+
+    if (lookbehind && regexp_lookbehind_atom(src, src_len, si + 4, flags, &atom)) {
+      builder->unbounded_lookbehind = true;
+      OUTS("(?:(?C\"");
+      OUT(src[si + 3] == '=' ? REGEXP_LOOKBEHIND_POSITIVE : REGEXP_LOOKBEHIND_NEGATIVE);
+      OUT(flags & REGEXP_FLAG_DOTALL ? REGEXP_LOOKBEHIND_DOTALL : REGEXP_LOOKBEHIND_LINE);
+      for (size_t k = 0; k < atom.length; k++) OUT(src[atom.start + k]);
+      OUTS("\")");
+      si = atom.close - 1;
+      continue;
+    }
+
+    regexp_lookbehind_span_t body;
     if (
-      charclass_depth == 0 && src[si] == '(' && si + 3 < src_len && src[si + 1] == '?' &&
-      src[si + 2] == '<' && src[si + 3] != '=' && src[si + 3] != '!'
+      lookbehind && regexp_lookbehind_body_end(src, src_len, si, v_flag, &body) &&
+      (builder->lookbehind_callouts || (body.variable && !body.prefix_only))
     ) {
+      char index[16];
+      int digits = snprintf(index, sizeof(index), "%u", builder->body_count);
+      if (!regexp_builder_add_body(builder, si + 4, body.close - si - 4, flags, body.prefix_only)) { builder->failed = true; break; }
+
+      OUTS("(?:(?C\"");
+      OUT(src[si + 3] == '=' ? REGEXP_LOOKBEHIND_POSITIVE : REGEXP_LOOKBEHIND_NEGATIVE);
+      OUT(REGEXP_LOOKBEHIND_PATTERN);
+      for (int k = 0; k < digits; k++) OUT(index[k]);
+      OUTS("\")");
+      si = body.close - 1;
+      continue;
+    }
+
+    if (angle_group && !lookbehind) {
       size_t name_end = regexp_group_name_end(src, src_len, si + 3);
       if (!names_ready) { regexp_name_spans_init(&names, src, src_len, v_flag); names_ready = true; }
       int ordinal = name_end < src_len ? regexp_name_spans_ordinal(src, &names, si + 3, name_end) : -1;
@@ -888,41 +1174,62 @@ static void js_to_pcre2_pattern_append(
 
 #undef OUTS
 #undef OUT
-  if (scopes) free(scopes);
+  free(scopes);
+  free(repeats);
   if (names_ready) regexp_name_spans_free(&names);
   builder->length = output_length;
+}
+
+static void regexp_builder_put(regexp_pattern_builder_t *builder, const char *text) {
+  for (; *text; text++) {
+    size_t offset = builder->length++;
+    if (offset < builder->capacity) builder->data[offset] = *text;
+  }
 }
 
 static size_t regexp_translate(
   const char *src, size_t src_len,
   char *dst, size_t dst_size,
-  uint8_t flags, bool plain_line_anchors, regexp_pattern_traits_t *traits
+  uint8_t flags, uint8_t mode, regexp_pattern_traits_t *traits
 ) {
+  bool span = mode & REGEXP_COMPILE_LOOKBEHIND_SPAN;
   regexp_pattern_builder_t builder = {
     .data = dst,
     .capacity = dst_size ? dst_size - 1 : 0,
-    .plain_line_anchors = plain_line_anchors,
+    .plain_line_anchors = mode & REGEXP_COMPILE_PLAIN_LINE_ANCHORS,
+    .lookbehind_callouts = mode & REGEXP_COMPILE_LOOKBEHIND_CALLOUTS,
+    .record_bodies = traits != NULL,
   };
+
+  if (span) regexp_builder_put(&builder, "(?:");
   js_to_pcre2_pattern_append(src, src_len, &builder, (flags & REGEXP_FLAG_UNICODE_SET) != 0, flags);
-  if (builder.failed) return SIZE_MAX;
+  if (span && !builder.failed) regexp_builder_put(&builder, ")(?C\"$\")");
+
+  if (builder.failed) {
+    free(builder.bodies);
+    return SIZE_MAX;
+  }
   if (dst_size) {
     size_t terminator = builder.length < dst_size
       ? builder.length
       : dst_size - 1;
     dst[terminator] = '\0';
   }
-  if (traits) *traits = (regexp_pattern_traits_t){ builder.line_anchors, builder.legacy_caseless };
+  if (traits) *traits = (regexp_pattern_traits_t){
+    builder.line_anchors, builder.legacy_caseless, builder.unbounded_lookbehind,
+    builder.lookbehind_callouts, builder.body_count, builder.bodies,
+  };
   return builder.length;
 }
 
 js_cstr_t regexp_translate_cstr(
   const char *src, size_t src_len,
   char *stack_buf, size_t stack_size,
-  uint8_t flags, bool plain_line_anchors, regexp_pattern_traits_t *traits
+  uint8_t flags, uint8_t mode, regexp_pattern_traits_t *traits
 ) {
   js_cstr_t result = {0};
   size_t required = regexp_translate(
-    src, src_len, stack_buf, stack_size, flags, plain_line_anchors, traits
+    src, src_len, stack_buf, stack_size, flags, mode, traits
   );
   if (required == SIZE_MAX) return result;
   if (required < stack_size) {
@@ -934,7 +1241,7 @@ js_cstr_t regexp_translate_cstr(
   char *allocated = malloc(required + 1);
   if (!allocated) return result;
   size_t translated = regexp_translate(
-    src, src_len, allocated, required + 1, flags, plain_line_anchors, NULL
+    src, src_len, allocated, required + 1, flags, mode, NULL
   );
   if (translated != required) {
     free(allocated);
@@ -950,5 +1257,5 @@ js_cstr_t regexp_translate_cstr(
 js_cstr_t js_to_pcre2_pattern_cstr(
   const char *src, size_t src_len, char *stack_buf, size_t stack_size, uint8_t flags
 ) {
-  return regexp_translate_cstr(src, src_len, stack_buf, stack_size, flags, false, NULL);
+  return regexp_translate_cstr(src, src_len, stack_buf, stack_size, flags, 0, NULL);
 }

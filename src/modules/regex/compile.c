@@ -115,7 +115,7 @@ __attribute__((noinline)) int regexp_match_deep(
   }
 
   state->deep_used = true;
-  pcre2_set_callout(state->deep_ctx, compiled->legacy_backrefs ? regexp_legacy_backref_callout : NULL, compiled);
+  pcre2_set_callout(state->deep_ctx, compiled->has_callouts ? regexp_match_callout : NULL, compiled);
   return pcre2_jit_match(
     code, (PCRE2_SPTR)str_ptr, str_len, start_offset, match_options, match_data, state->deep_ctx
   );
@@ -280,8 +280,19 @@ static bool compiled_regex_key_matches(
     memcmp(entry->pattern, pattern, pattern_len) == 0;
 }
 
+static void regexp_lookbehinds_free(regexp_lookbehind_t *nodes, uint32_t count) {
+  for (uint32_t i = 0; i < count; i++) {
+    regexp_lookbehinds_free(nodes[i].nested, nodes[i].nested_count);
+    pcre2_match_context_free(nodes[i].match_ctx);
+    pcre2_match_data_free(nodes[i].match_data);
+    pcre2_code_free(nodes[i].code);
+  }
+  free(nodes);
+}
+
 static void compiled_regex_entry_free(compiled_regex_cache_entry_t *entry) {
   if (!entry) return;
+  regexp_lookbehinds_free(entry->lookbehinds, entry->lookbehind_count);
   ant_shape_release(entry->lastindex_shape);
   pcre2_match_data_free(entry->scratch_match_data);
   free(entry->group_names);
@@ -585,19 +596,25 @@ static bool regexp_pattern_sees_code_units(const compiled_regex_cache_entry_t *e
 
 static pcre2_code *regexp_compile_code(
   const char *pattern, size_t pattern_len, uint8_t flags_mask,
-  bool plain_line_anchors, regexp_pattern_traits_t *traits
+  uint8_t mode, regexp_pattern_traits_t *traits
 ) {
   char pcre2_pattern_stack[4096];
   regexp_pattern_traits_t found = {0};
   
   js_cstr_t pcre2_pattern = regexp_translate_cstr(
     pattern, pattern_len, pcre2_pattern_stack, sizeof(pcre2_pattern_stack),
-    flags_mask, plain_line_anchors, &found
+    flags_mask, mode, &found
   );
-  if (!pcre2_pattern.ptr) return NULL;
+  
   if (traits) *traits = found;
+  else free(found.bodies);
+  if (!pcre2_pattern.ptr) return NULL;
 
   uint32_t options = PCRE2_UTF | PCRE2_MATCH_UNSET_BACKREF | PCRE2_DUPNAMES | PCRE2_DOLLAR_ENDONLY;
+  if (mode & REGEXP_COMPILE_LOOKBEHIND_PREFIX) options |= PCRE2_ENDANCHORED;
+  bool callouts = found.unbounded_lookbehind || found.body_count || (mode & REGEXP_COMPILE_LOOKBEHIND_SPAN);
+  
+  if (callouts) options |= PCRE2_NO_AUTO_POSSESS;
   if (flags_mask & REGEXP_FLAG_IGNORE_CASE) options |= PCRE2_CASELESS;
   if (flags_mask & REGEXP_FLAG_MULTILINE) options |= PCRE2_MULTILINE | PCRE2_ALT_CIRCUMFLEX;
   if (flags_mask & REGEXP_FLAG_DOTALL) options |= PCRE2_DOTALL;
@@ -624,6 +641,72 @@ static pcre2_code *regexp_compile_code(
   return re;
 }
 
+static pcre2_code *regexp_compile_program(
+  const char *pattern, size_t pattern_len, uint8_t flags_mask, uint8_t mode,
+  regexp_pattern_traits_t *traits, regexp_lookbehind_t **lookbehinds, uint32_t *lookbehind_count
+);
+
+static bool regexp_lookbehind_compile(regexp_lookbehind_t *node, const char *pattern, const regexp_lookbehind_body_t *body) {
+  regexp_pattern_traits_t traits;
+  uint8_t mode = body->prefix_only ? REGEXP_COMPILE_LOOKBEHIND_PREFIX : REGEXP_COMPILE_LOOKBEHIND_SPAN;
+
+  node->prefix_only = body->prefix_only;
+  node->code = regexp_compile_program(
+    pattern + body->start, body->length, body->flags, mode,
+    &traits, &node->nested, &node->nested_count
+  );
+  if (!node->code) return false;
+
+  node->match_data = pcre2_match_data_create(1, NULL);
+  node->match_ctx = pcre2_match_context_create(NULL);
+  if (!node->match_data || !node->match_ctx) return false;
+
+  pcre2_jit_compile(node->code, PCRE2_JIT_COMPLETE);
+  return true;
+}
+
+static bool regexp_has_lookbehind(const char *pattern, size_t pattern_len) {
+  for (size_t i = 0; i + 3 < pattern_len; i++) {
+    if (pattern[i] != '(' || pattern[i + 1] != '?' || pattern[i + 2] != '<') continue;
+    if (pattern[i + 3] == '=' || pattern[i + 3] == '!') return true;
+  }
+  return false;
+}
+
+static pcre2_code *regexp_compile_program(
+  const char *pattern, size_t pattern_len, uint8_t flags_mask, uint8_t mode,
+  regexp_pattern_traits_t *traits, regexp_lookbehind_t **lookbehinds, uint32_t *lookbehind_count
+) {
+  *lookbehinds = NULL;
+  *lookbehind_count = 0;
+
+  pcre2_code *code = regexp_compile_code(pattern, pattern_len, flags_mask, mode, traits);
+  if (!code && regexp_has_lookbehind(pattern, pattern_len)) {
+    free(traits->bodies);
+    code = regexp_compile_code(pattern, pattern_len, flags_mask, mode | REGEXP_COMPILE_LOOKBEHIND_CALLOUTS, traits);
+  }
+
+  regexp_lookbehind_body_t *bodies = traits->bodies;
+  uint32_t count = traits->body_count;
+  traits->bodies = NULL;
+  if (code && !count) return code;
+
+  regexp_lookbehind_t *nodes = code ? calloc(count, sizeof(*nodes)) : NULL;
+  bool ok = nodes != NULL;
+  for (uint32_t i = 0; ok && i < count; i++) ok = regexp_lookbehind_compile(&nodes[i], pattern, &bodies[i]);
+  free(bodies);
+
+  if (!ok) {
+    regexp_lookbehinds_free(nodes, nodes ? count : 0);
+    pcre2_code_free(code);
+    return NULL;
+  }
+
+  *lookbehinds = nodes;
+  *lookbehind_count = count;
+  return code;
+}
+
 __attribute__((noinline, cold)) bool regexp_jit_tier_up(compiled_regex_cache_entry_t *entry, size_t subject_len) {
   if (entry->interpreted_matches == 0 && subject_len < REGEXP_JIT_EAGER_SUBJECT) return false;
   entry->jit_pending = false;
@@ -636,7 +719,8 @@ __attribute__((noinline)) bool regexp_line_code_prepare(compiled_regex_cache_ent
   if (entry->line_state != REGEXP_LINE_PENDING) return false;
   
   uint32_t captures = 0, line_captures = 0;
-  pcre2_code *code = regexp_compile_code(entry->pattern, entry->pattern_len, entry->flags_mask, true, NULL);
+  uint8_t mode = REGEXP_COMPILE_PLAIN_LINE_ANCHORS | (entry->lookbehind_callouts ? REGEXP_COMPILE_LOOKBEHIND_CALLOUTS : 0);
+  pcre2_code *code = regexp_compile_code(entry->pattern, entry->pattern_len, entry->flags_mask, mode, NULL);
   pcre2_pattern_info(entry->code, PCRE2_INFO_CAPTURECOUNT, &captures);
   
   if (code) pcre2_pattern_info(code, PCRE2_INFO_CAPTURECOUNT, &line_captures);
@@ -675,17 +759,15 @@ static compiled_regex_cache_entry_t *compiled_regex_cache_get_or_compile(
   }
 
   regexp_pattern_traits_t traits = {0};
-  pcre2_code *re = regexp_compile_code(pattern, pattern_len, flags_mask, false, &traits);
+  regexp_lookbehind_t *lookbehinds;
+  uint32_t lookbehind_count;
+  pcre2_code *re = regexp_compile_program(pattern, pattern_len, flags_mask, 0, &traits, &lookbehinds, &lookbehind_count);
   if (re == NULL) return NULL;
 
   compiled_regex_cache_entry_t *entry = calloc(1, sizeof(compiled_regex_cache_entry_t));
-  if (!entry) {
-    pcre2_code_free(re);
-    return NULL;
-  }
-
-  char *pattern_copy = malloc(pattern_len ? pattern_len : 1);
+  char *pattern_copy = entry ? malloc(pattern_len ? pattern_len : 1) : NULL;
   if (!pattern_copy) {
+    regexp_lookbehinds_free(lookbehinds, lookbehind_count);
     pcre2_code_free(re);
     free(entry);
     return NULL;
@@ -715,7 +797,11 @@ static compiled_regex_cache_entry_t *compiled_regex_cache_get_or_compile(
   pcre2_pattern_info(re, PCRE2_INFO_NAMECOUNT, &entry->namecount);
   if (entry->namecount) entry->group_names = regexp_collect_group_names(entry);
   
-  if (traits.legacy_caseless) pcre2_callout_enumerate(re, regexp_callout_found, &entry->legacy_backrefs);
+  entry->lookbehinds = lookbehinds;
+  entry->lookbehind_count = lookbehind_count;
+  entry->lookbehind_callouts = traits.lookbehind_callouts;
+  entry->has_callouts = traits.unbounded_lookbehind || lookbehind_count;
+  if (traits.legacy_caseless) pcre2_callout_enumerate(re, regexp_callout_found, &entry->has_callouts);
   
   entry->jit_pending = true;
   regexp_find_required_literal(entry);

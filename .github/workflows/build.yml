@@ -253,8 +253,6 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
       - run: npm publish ./antjs.org-wasm-*.tgz --access public --tag latest
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   publish-antland:
     name: Publish @ant/wasm to ants.land

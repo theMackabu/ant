@@ -4,16 +4,17 @@
 
 #include "utf8.h"
 #include "utils.h"
+#include "modules/regex.h"
+
+// IWYU pragma: begin_exports
 #include "cfunc.h"
 #include "ascii.h"
 #include "index.h"
-
 #include "silver/call.h"
 #include "protectors.h"
-
-#include "modules/regex.h"
 #include "modules/symbol.h"
 #include "modules/iterator.h"
+// IWYU pragma: end_exports
 
 static constexpr size_t REGEXP_REQUIRED_LITERAL_MAX = 32;
 static constexpr ant_offset_t REGEXP_PLAIN_LITERAL_MAX = 32;
@@ -24,6 +25,15 @@ typedef struct {
   uint32_t length;
   uint32_t group;
 } regexp_group_name_t;
+
+typedef struct regexp_lookbehind {
+  pcre2_code *code;
+  pcre2_match_data *match_data;
+  pcre2_match_context *match_ctx;
+  struct regexp_lookbehind *nested;
+  uint32_t nested_count;
+  bool prefix_only;
+} regexp_lookbehind_t;
 
 typedef struct compiled_regex_cache_entry {
   char *pattern;
@@ -41,8 +51,9 @@ typedef struct compiled_regex_cache_entry {
   bool jit_pending;
   uint8_t interpreted_matches;
   bool line_jit_ready;
-  bool legacy_backrefs;
+  bool has_callouts;
   uint8_t line_state;
+  bool lookbehind_callouts;
   bool scratch_in_use;
   bool plain_literal;
   bool anchored_literal;
@@ -55,6 +66,8 @@ typedef struct compiled_regex_cache_entry {
   uint8_t required_literal_len;
   char required_literal[REGEXP_REQUIRED_LITERAL_MAX];
   uint32_t deep_subject_len;
+  uint32_t lookbehind_count;
+  regexp_lookbehind_t *lookbehinds;
 } compiled_regex_cache_entry_t;
 
 enum {
@@ -292,18 +305,36 @@ static inline ant_value_t regexp_subject_units(ant_t *js, ant_value_t str) {
   return regexp_subject_view(js, str);
 }
 
-int regexp_legacy_backref_callout(pcre2_callout_block *block, void *data);
+int regexp_match_callout(pcre2_callout_block *block, void *data);
 int regexp_callout_found(pcre2_callout_enumerate_block *block, void *data);
+
+enum {
+  REGEXP_COMPILE_PLAIN_LINE_ANCHORS  = 1 << 0,
+  REGEXP_COMPILE_LOOKBEHIND_CALLOUTS = 1 << 1,
+  REGEXP_COMPILE_LOOKBEHIND_PREFIX   = 1 << 2,
+  REGEXP_COMPILE_LOOKBEHIND_SPAN     = 1 << 3,
+};
+
+typedef struct {
+  uint32_t start;
+  uint32_t length;
+  uint8_t flags;
+  bool prefix_only;
+} regexp_lookbehind_body_t;
 
 typedef struct {
   bool line_anchors;
   bool legacy_caseless;
+  bool unbounded_lookbehind;
+  bool lookbehind_callouts;
+  uint32_t body_count;
+  regexp_lookbehind_body_t *bodies;
 } regexp_pattern_traits_t;
 
 js_cstr_t regexp_translate_cstr(
   const char *src, size_t src_len,
   char *stack_buf, size_t stack_size,
-  uint8_t flags, bool plain_line_anchors, regexp_pattern_traits_t *traits
+  uint8_t flags, uint8_t mode, regexp_pattern_traits_t *traits
 );
 typedef struct {
   size_t start, end;
@@ -646,8 +677,8 @@ static __attribute__((always_inline)) inline int regexp_match_code(
 
   if (!scope->match_data && !regex_match_scope_begin(compiled, scope)) return PCRE2_ERROR_NOMEMORY;
   pcre2_match_context *match_ctx = regexp_match_context(js);
-  if (__builtin_expect(compiled->legacy_backrefs, 0) && match_ctx)
-    pcre2_set_callout(match_ctx, regexp_legacy_backref_callout, compiled);
+  if (__builtin_expect(compiled->has_callouts, 0) && match_ctx)
+    pcre2_set_callout(match_ctx, regexp_match_callout, compiled);
   uint32_t match_options = sticky ? PCRE2_ANCHORED : 0;
   pcre2_code *code = compiled->code;
   bool jit_ready = compiled->jit_ready;
@@ -848,7 +879,7 @@ static __attribute__((always_inline)) inline pcre2_code *regexp_fast_scan_lean_c
   size_t deep = compiled->deep_subject_len;
   if (
     !compiled->jit_ready || scan->sticky || compiled->plain_literal || compiled->anchored_literal ||
-    compiled->legacy_backrefs || compiled->line_state != REGEXP_LINE_NONE ||
+    compiled->has_callouts || compiled->line_state != REGEXP_LINE_NONE ||
     ((size_t)scan->str_len >= REGEXP_DEEP_SUBJECT_MIN && deep && (size_t)scan->str_len >= deep)
   ) return NULL;
   scan->lean_ctx = regexp_match_context(js);
