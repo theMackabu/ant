@@ -116,7 +116,7 @@ typedef struct jit_compile {
   MIR_item_t throw_error_proto;
   MIR_item_t new_proto;
   MIR_item_t new_this_proto;
-  MIR_item_t special_obj_proto;
+  MIR_item_t module_import_proto;
   MIR_item_t strict_arguments_proto;
   MIR_item_t forward_arguments_proto;
   MIR_item_t imp_forward_arguments;
@@ -162,7 +162,7 @@ typedef struct jit_compile {
   MIR_item_t imp_call_call;
   MIR_item_t imp_call_call_slot;
   MIR_item_t imp_rest;
-  MIR_item_t imp_special_obj;
+  MIR_item_t imp_module_import;
   MIR_item_t imp_strict_arguments;
   MIR_item_t imp_for_of;
   MIR_item_t imp_iter_next;

@@ -696,12 +696,10 @@ void jit_setup_prototypes(jit_compile_t *c, MIR_type_t ret_type) {
                                       MIR_T_I32, "excluded_count");
 
   MIR_type_t special_obj_ret = MIR_JSVAL;
-  c->special_obj_proto = MIR_new_proto(c->ctx, "soj_proto",
-                                       1, &special_obj_ret, 4,
-                                       MIR_T_I64, "vm",
-                                       MIR_T_I64, "js",
-                                       MIR_T_I32, "which",
-                                       MIR_T_P, "closure");
+  c->module_import_proto = MIR_new_proto(c->ctx, "module_import_proto",
+                                         1, &special_obj_ret, 2,
+                                         MIR_T_I64, "js",
+                                         MIR_T_P, "closure");
 
   c->strict_arguments_proto = MIR_new_proto(
       c->ctx, "strict_arguments_proto",
@@ -793,7 +791,7 @@ void jit_setup_prototypes(jit_compile_t *c, MIR_type_t ret_type) {
   c->imp_call_call = MIR_new_import(c->ctx, "jit_helper_call_call");
   c->imp_call_call_slot = MIR_new_import(c->ctx, "jit_helper_call_call_slot");
   c->imp_rest = MIR_new_import(c->ctx, "jit_helper_rest");
-  c->imp_special_obj = MIR_new_import(c->ctx, "jit_helper_special_obj");
+  c->imp_module_import = MIR_new_import(c->ctx, "jit_helper_module_import");
   c->imp_strict_arguments =
       MIR_new_import(c->ctx, "jit_helper_strict_arguments");
   c->imp_for_of = MIR_new_import(c->ctx, "jit_helper_for_of");

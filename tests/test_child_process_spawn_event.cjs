@@ -1,5 +1,5 @@
 const assert = require('node:assert');
-const { spawn } = require('node:child_process');
+const { spawn, exec, execFile } = require('node:child_process');
 
 const watchdog = setTimeout(() => {
   console.error('child process events did not complete');
@@ -55,9 +55,44 @@ function testSpawnFailure() {
   });
 }
 
+function testSpawnOrder() {
+  return new Promise((resolve, reject) => {
+    setTimeout(() => {
+      const order = [];
+      const child = spawn(process.execPath, ['-e', '0']);
+      child.on('spawn', () => order.push('spawn'));
+      child.on('error', reject);
+      Promise.resolve().then(() => order.push('microtask'));
+      process.nextTick(() => order.push('tick'));
+      child.on('close', () => {
+        assert.deepStrictEqual(order, ['spawn', 'tick', 'microtask']);
+        resolve();
+      });
+    }, 0);
+  });
+}
+
+function testExecSpawn(start) {
+  return new Promise((resolve, reject) => {
+    let spawned = false;
+    const child = start(error => {
+      if (error) return reject(error);
+      assert.strictEqual(spawned, true);
+      resolve();
+    });
+    child.on('spawn', () => {
+      assert.strictEqual(typeof child.pid, 'number');
+      spawned = true;
+    });
+  });
+}
+
 (async () => {
   await testSpawn(0);
   await testSpawn(7);
+  await testSpawnOrder();
+  await testExecSpawn(done => exec('exit 0', done));
+  await testExecSpawn(done => execFile(process.execPath, ['-e', '0'], done));
   await testSpawnFailure();
   clearTimeout(watchdog);
   console.log('ok');

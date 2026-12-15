@@ -496,29 +496,41 @@ static napi_value widget_class(napi_env env, napi_callback_info info) {
 typedef struct {
   napi_async_work work;
   napi_deferred deferred;
-  int value;
+  int runs;
+  int requeues;
 } async_data;
 
 static void async_execute(napi_env env, void *data) {
-  ((async_data *)data)->value = 42;
+  ((async_data *)data)->runs++;
 }
 
 static void async_complete(napi_env env, napi_status status, void *data) {
   async_data *work = data;
+  if (status == 0 && work->requeues > 0) {
+    work->requeues--;
+    if (napi_queue_async_work(env, work->work) == 0) return;
+    status = 1;
+  }
+
   napi_delete_async_work(env, work->work);
-  // Reuse freed allocations so a stale work pointer cannot appear harmless.
   void *blocks[32];
   for (size_t i = 0; i < 32; i++) {
     blocks[i] = malloc((i + 1) * 16 + 8);
     memset(blocks[i], 1, (i + 1) * 16 + 8);
   }
-  napi_resolve_deferred(env, work->deferred, number(env, status == 0 ? work->value : -1));
+  napi_resolve_deferred(env, work->deferred, number(env, status == 0 ? work->runs : -1));
   for (size_t i = 0; i < 32; i++) free(blocks[i]);
   free(work);
 }
 
 static napi_value async_work(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value argv[1] = { NULL };
+  napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+
   async_data *work = calloc(1, sizeof(*work));
+  if (argc > 0) napi_get_value_int32(env, argv[0], &work->requeues);
+
   napi_value result = NULL, name = NULL;
   napi_create_string_utf8(env, "async-work", AUTO_LENGTH, &name);
   napi_create_promise(env, &work->deferred, &result);
