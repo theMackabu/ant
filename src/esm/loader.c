@@ -2868,10 +2868,6 @@ static ant_value_t esm_import_cstr_attrs(
   return ns;
 }
 
-ant_value_t js_esm_import_sync_cstr_from(ant_t *js, const char *specifier, size_t spec_len, const char *base_path) {
-  return esm_import_cstr_attrs(js, specifier, spec_len, base_path, Ant_Value_Undefined, 0);
-}
-
 static ant_value_t esm_coded_error(ant_t *js, const char *code, const char *message) {
   ant_value_t props = Ant_Object_CreateBare(js);
   js_set(js, props, "code", js_mkstr(js, code, strlen(code)));

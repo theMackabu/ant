@@ -96,6 +96,7 @@ void io_set_sandbox_terminal(uint32_t capabilities) {
   io_no_color = (capabilities & ANT_SANDBOX_CAP_COLOR_STRIP) != 0;
 }
 
+// TODO: x-macro
 #define JSON_KEY      "\x1b[0m"
 #define JSON_STRING   "\x1b[32m"
 #define JSON_NUMBER   "\x1b[33m"
@@ -105,7 +106,6 @@ void io_set_sandbox_terminal(uint32_t capabilities) {
 #define JSON_FUNC     "\x1b[36m"
 #define JSON_TAG      "\x1b[34m"
 #define JSON_REF      "\x1b[90m"
-#define JSON_WHITE    "\x1b[97m"
 #define JSON_PROPERTY "\x1b[35m"
 
 static inline bool io_is_hex_byte(const char *p) {

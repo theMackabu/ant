@@ -449,11 +449,9 @@ void jit_emit_control(jit_compile_t *c) {
 #include "jit/exit_ops.h"
       jit_emit_await_exit(c, sv_op_npop[c->op], sv_op_npush[c->op]);
       break;
-    case OP_JMP:
-    case OP_JMP8: {
+    case OP_JMP: {
       vstack_flush_to_boxed(&c->vs, c->ctx, c->jit_func, c->r_d_slot);
-      bool short_op = (c->op == OP_JMP8);
-      int target = c->bc_off + c->sz + (short_op ? (int8_t)sv_get_i8(c->ip + 1) : sv_get_i32(c->ip + 1));
+      int target = c->bc_off + c->sz + sv_get_i32(c->ip + 1);
       MIR_label_t lbl = label_for_offset(c->ctx, &c->lm, target);
       if (target <= c->bc_off) jit_emit_interrupt_poll(c);
       if (c->cold_tier && target <= c->bc_off && c->promote_sites && c->promote_sites[c->bc_off])
@@ -486,9 +484,7 @@ void jit_emit_control(jit_compile_t *c) {
     case OP_JMP_FALSE_PEEK:
     case OP_JMP_TRUE_PEEK:
     case OP_JMP_FALSE:
-    case OP_JMP_FALSE8:
-    case OP_JMP_TRUE:
-    case OP_JMP_TRUE8: {
+    case OP_JMP_TRUE: {
       bool cond_known_bool = c->vs.known_bool && c->vs.sp > 0 &&
                              c->vs.known_bool[c->vs.sp - 1];
       bool is_peek = (c->op == OP_JMP_FALSE_PEEK || c->op == OP_JMP_TRUE_PEEK);
@@ -497,9 +493,8 @@ void jit_emit_control(jit_compile_t *c) {
       c->cmp_value = 0;
       vstack_flush_to_boxed(&c->vs, c->ctx, c->jit_func, c->r_d_slot);
       MIR_reg_t cond = is_peek ? vstack_top(&c->vs) : vstack_pop(&c->vs);
-      bool short_op = (c->op == OP_JMP_FALSE8 || c->op == OP_JMP_TRUE8);
-      bool is_false_branch = (c->op == OP_JMP_FALSE || c->op == OP_JMP_FALSE8 || c->op == OP_JMP_FALSE_PEEK);
-      int target = c->bc_off + c->sz + (short_op ? (int8_t)sv_get_i8(c->ip + 1) : sv_get_i32(c->ip + 1));
+      bool is_false_branch = (c->op == OP_JMP_FALSE || c->op == OP_JMP_FALSE_PEEK);
+      int target = c->bc_off + c->sz + sv_get_i32(c->ip + 1);
       MIR_label_t lbl = label_for_offset(c->ctx, &c->lm, target);
       if (fused) {
         jit_emit_fused_compare_branch(c, is_false_branch, lbl);
@@ -545,8 +540,6 @@ void jit_emit_control(jit_compile_t *c) {
       break;
     }
 
-    case OP_NOP:
-    case OP_HALT:
     case OP_LINE_NUM:
     case OP_COL_NUM:
     case OP_LABEL:

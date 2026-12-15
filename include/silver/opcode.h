@@ -12,7 +12,6 @@ OP_FMT(atom)
 OP_FMT(atom_u8)
 OP_FMT(atom_label)
 OP_FMT(label)
-OP_FMT(label8)
 OP_FMT(loc)
 OP_FMT(loc8)
 OP_FMT(loc_atom)
@@ -167,9 +166,6 @@ OP_DEF(  JMP_TRUE,          5,   1,   0, label)     /* pop + branch if truthy */
 OP_DEF(  JMP_FALSE_PEEK,    5,   1,   1, label)     /* peek + branch if falsy */
 OP_DEF(  JMP_TRUE_PEEK,     5,   1,   1, label)     /* peek + branch if truthy */
 OP_DEF(  JMP_NOT_NULLISH,   5,   1,   1, label)     /* peek + branch if NOT null/undefined */
-OP_DEF(  JMP8,              2,   0,   0, label8)    /* short unconditional */
-OP_DEF(  JMP_FALSE8,        2,   1,   0, label8)    /* short conditional */
-OP_DEF(  JMP_TRUE8,         2,   1,   0, label8)    /* short conditional */
 
 OP_DEF(  CALL,              3,   1,   1, npop)      /* func args... -> result */
 OP_DEF(  CALL_METHOD,       3,   2,   1, npop)      /* this func args... -> result */
@@ -200,7 +196,6 @@ OP_DEF(  EVAL_INTACT,       1,   0,   1, none)      /* push true while global ev
 OP_DEF(  RETURN,            1,   1,   0, none)
 OP_DEF(  RETURN_UNDEF,      1,   0,   0, none)
 OP_DEF(  CHECK_CTOR,        1,   0,   0, none)      /* verify called with new */
-OP_DEF(  HALT,              1,   0,   0, none)      /* stop execution */
 
 OP_DEF(  THROW,             1,   1,   0, none)
 OP_DEF(  THROW_ERROR,       6,   0,   0, atom_u8)   /* throw built-in error */
@@ -243,8 +238,6 @@ OP_DEF(  YIELD,             1,   1,   1, none)      /* val -> received */
 OP_DEF(  ASYNC_YIELD,       1,   1,   1, none)      /* val -> awaited val, or yields a primitive and skips the next YIELD */
 OP_DEF(  YIELD_STAR_INIT,   3,   1,   1, loc)       /* iterable -> undefined (delegate locals) */
 OP_DEF(  YIELD_STAR_NEXT,   3,   1,   1, loc)       /* sent -> final value | suspend */
-OP_DEF(  YIELD_STAR_THROW,  3,   1,   1, loc)       /* thrown -> final value | suspend */
-OP_DEF(  YIELD_STAR_RETURN, 3,   1,   1, loc)       /* return value -> final value | suspend */
 
 OP_DEF(  YIELD_STAR_INIT_ASYNC,   3,   1,   1, loc) /* iterable -> undefined; sync iterables skip to YIELD_STAR_NEXT */
 OP_DEF(  YIELD_STAR_ASYNC_CALL,   3,   1,   1, loc) /* received -> next/throw/return result (resume target) */
@@ -280,7 +273,6 @@ OP_DEF(  WITH_TRY_DEL,      9,   1,   1, atom_label)
 
 OP_DEF(  SPECIAL_OBJ,       2,   0,   1, u8)        /* arguments, new.target, super, module import, arguments.length */
 OP_DEF(  EMPTY,             1,   0,   1, none)      /* push T_EMPTY (array hole) */
-OP_DEF(  NOP,               1,   0,   0, none)      /* no operation */
 OP_DEF(  PUT_CONST,         5,   1,   0, const)     /* constant pool[idx] = TOS */
 OP_DEF(  TO_STRING,         1,   1,   1, none)      /* val -> toString(val) */
 OP_DEF(  TO_STRING_DEFER_NUMBER, 1, 1, 1, none)     /* val -> number | toString(val) */
@@ -444,9 +436,6 @@ OP_FLAG(JMP_TRUE              , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_INLINEABLE | SV
 OP_FLAG(JMP_FALSE_PEEK        , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_INLINEABLE | SV_OPF_JIT_BRANCH32 | SV_OPF_JIT_OSR_BACKEDGE | SV_OPF_OPT_NATIVE | SV_OPF_OPT_INLINE_IN_TRY)
 OP_FLAG(JMP_TRUE_PEEK         , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_INLINEABLE | SV_OPF_JIT_BRANCH32 | SV_OPF_JIT_OSR_BACKEDGE | SV_OPF_OPT_NATIVE | SV_OPF_OPT_INLINE_IN_TRY)
 OP_FLAG(JMP_NOT_NULLISH       , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_INLINEABLE | SV_OPF_JIT_BRANCH32 | SV_OPF_JIT_OSR_BACKEDGE | SV_OPF_OPT_NATIVE | SV_OPF_OPT_INLINE_IN_TRY)
-OP_FLAG(JMP8                  , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_BRANCH8 | SV_OPF_JIT_OSR_BACKEDGE | SV_OPF_TERMINAL | SV_OPF_OPT_NATIVE | SV_OPF_OPT_INLINE_IN_TRY)
-OP_FLAG(JMP_FALSE8            , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_INLINEABLE | SV_OPF_JIT_BRANCH8 | SV_OPF_JIT_OSR_BACKEDGE | SV_OPF_OPT_NATIVE | SV_OPF_OPT_INLINE_IN_TRY)
-OP_FLAG(JMP_TRUE8             , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_INLINEABLE | SV_OPF_JIT_BRANCH8 | SV_OPF_JIT_OSR_BACKEDGE | SV_OPF_OPT_NATIVE | SV_OPF_OPT_INLINE_IN_TRY)
 
 OP_FLAG(CALL                  , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_INLINEABLE | SV_OPF_JIT_NEEDS_ARGS_BUF | SV_OPF_JIT_NEEDS_IC_EPOCH | SV_OPF_JIT_INLINE_ARGC | SV_OPF_OPT_NATIVE | SV_OPF_JIT_INLINE_SIDE_EFFECT)
 OP_FLAG(CALL_METHOD           , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_INLINEABLE | SV_OPF_JIT_NEEDS_ARGS_BUF | SV_OPF_JIT_NEEDS_IC_EPOCH | SV_OPF_JIT_INLINE_ARGC | SV_OPF_OPT_NATIVE | SV_OPF_JIT_INLINE_SIDE_EFFECT)
@@ -478,7 +467,6 @@ OP_FLAG(AWAIT                 , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_NEEDS_BAILOUT |
 OP_FLAG(AWAIT_ITER_NEXT       , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_NEEDS_BAILOUT | SV_OPF_JIT_NEEDS_ARGS_BUF | SV_OPF_OPT_NO_GENERIC)
 OP_FLAG(AWAIT_ITER_RESULT     , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_NEEDS_BAILOUT | SV_OPF_JIT_NEEDS_ARGS_BUF | SV_OPF_OPT_NO_GENERIC)
 OP_FLAG(CHECK_CTOR            , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_INLINEABLE | SV_OPF_JIT_INLINE_GUARD_RESTART)
-OP_FLAG(HALT                  , SV_OPF_JIT_ELIGIBLE | SV_OPF_TERMINAL)
 
 OP_FLAG(THROW                 , SV_OPF_JIT_ELIGIBLE | SV_OPF_TERMINAL | SV_OPF_OPT_NATIVE)
 OP_FLAG(THROW_ERROR           , SV_OPF_JIT_ELIGIBLE | SV_OPF_TERMINAL | SV_OPF_OPT_COLD)
@@ -511,7 +499,6 @@ OP_FLAG(TO_PROPKEY            , SV_OPF_JIT_ELIGIBLE)
 OP_FLAG(IS_UNDEF              , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_INLINEABLE | SV_OPF_OPT_NATIVE | SV_OPF_OPT_INLINE_IN_TRY | SV_OPF_JIT_INLINE_AFTER_EFFECT)
 
 OP_FLAG(SPECIAL_OBJ           , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_INLINEABLE)
-OP_FLAG(NOP                   , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_INLINEABLE | SV_OPF_MARKER | SV_OPF_OPT_NATIVE | SV_OPF_OPT_INLINE_IN_TRY | SV_OPF_JIT_INLINE_AFTER_EFFECT)
 OP_FLAG(LABEL                 , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_INLINEABLE | SV_OPF_MARKER | SV_OPF_OPT_NATIVE | SV_OPF_OPT_INLINE_IN_TRY | SV_OPF_JIT_INLINE_AFTER_EFFECT)
 OP_FLAG(LINE_NUM              , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_INLINEABLE | SV_OPF_MARKER | SV_OPF_OPT_NATIVE | SV_OPF_OPT_INLINE_IN_TRY | SV_OPF_JIT_INLINE_AFTER_EFFECT)
 OP_FLAG(COL_NUM               , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_INLINEABLE | SV_OPF_MARKER | SV_OPF_OPT_NATIVE | SV_OPF_OPT_INLINE_IN_TRY | SV_OPF_JIT_INLINE_AFTER_EFFECT)

@@ -599,14 +599,11 @@ static sv_jit_func_t jit_compile_tier(ant_t *js, sv_func_t *func, sv_closure_t *
         jit_emit_bitwise(c);
         break;
       case OP_JMP:
-      case OP_JMP8:
       case OP_JMP_NOT_NULLISH:
       case OP_JMP_FALSE_PEEK:
       case OP_JMP_TRUE_PEEK:
       case OP_JMP_FALSE:
-      case OP_JMP_FALSE8:
       case OP_JMP_TRUE:
-      case OP_JMP_TRUE8:
       case OP_RETURN:
       case OP_RETURN_UNDEF:
 #define JIT_EXIT_OP(name) case OP_##name:
@@ -621,8 +618,6 @@ static sv_jit_func_t jit_compile_tier(ant_t *js, sv_func_t *func, sv_closure_t *
       case OP_FINALLY_RET:
       case OP_FINALLY_DISCARD:
       case OP_UNWIND_JMP:
-      case OP_NOP:
-      case OP_HALT:
       case OP_LINE_NUM:
       case OP_COL_NUM:
       case OP_LABEL:

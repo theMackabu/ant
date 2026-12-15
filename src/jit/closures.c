@@ -242,8 +242,6 @@ void scan_osr_entries(sv_func_t *func, osr_entry_map_t *osr) {
     if ((flags & SV_OPF_JIT_OSR_BACKEDGE) != 0) {
       if ((flags & SV_OPF_JIT_BRANCH32) != 0)
         target = src + sz + sv_get_i32(ip + 1);
-      else if ((flags & SV_OPF_JIT_BRANCH8) != 0)
-        target = src + sz + (int8_t)sv_get_i8(ip + 1);
     }
     if (target >= 0 && target <= src) {
       bool found = false;

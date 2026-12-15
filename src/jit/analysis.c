@@ -15,8 +15,6 @@ int jit_back_edges(const sv_func_t *func, int (**out)[2]) {
     int64_t target = -1;
     if (flags & SV_OPF_JIT_BRANCH32)
       target = (int64_t)off + size + sv_get_i32(func->code + off + 1);
-    else if (flags & SV_OPF_JIT_BRANCH8)
-      target = (int64_t)off + size + (int8_t)sv_get_i8(func->code + off + 1);
     if (target >= 0 && target <= off) {
       if (n == cap) {
         cap = cap ? cap * 2 : 16;
@@ -194,7 +192,6 @@ static void jit_live_apply(const sv_func_t *func, int off, uint64_t *live, int w
 static int64_t jit_live_branch_target(const sv_func_t *func, int off, sv_op_t op, int sz) {
   uint32_t flags = sv_op_flags[op];
   if (flags & SV_OPF_JIT_BRANCH32) return (int64_t)off + sz + sv_get_i32(func->code + off + 1);
-  if (flags & SV_OPF_JIT_BRANCH8) return (int64_t)off + sz + sv_get_i8(func->code + off + 1);
   if (op == OP_TRY_PUSH || op == OP_TRY_PUSH_FINALLY || op == OP_CATCH || op == OP_UNWIND_JMP)
     return (int64_t)off + 5 + sv_get_i32(func->code + off + 1);
   return -1;
@@ -432,9 +429,6 @@ bool scan_branch_targets(sv_func_t *func, jit_label_map_t *lm, MIR_context_t ctx
     uint32_t flags = sv_op_flags[op];
     if ((flags & SV_OPF_JIT_BRANCH32) != 0) {
       int off = (int)(ip - func->code) + sv_get_i32(ip + 1) + sz;
-      if (!label_for_offset(ctx, lm, off)) return false;
-    } else if ((flags & SV_OPF_JIT_BRANCH8) != 0) {
-      int off = (int)(ip - func->code) + (int8_t)sv_get_i8(ip + 1) + sz;
       if (!label_for_offset(ctx, lm, off)) return false;
     }
     ip += sz;

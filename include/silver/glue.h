@@ -8,9 +8,7 @@ typedef struct {
   uint32_t *cell;
 } jit_add_cell_t;
 
-int64_t jit_helper_stack_overflow(ant_t *js);
 int64_t jit_helper_is_truthy(ant_t *js, ant_value_t v);
-
 uint64_t jit_helper_revalidate_add(ant_t *js, const jit_add_cell_t *add, const char *interned);
 bool jit_helper_get_elem_string(ant_t *js, ant_value_t obj, ant_value_t key, ant_value_t *out);
 
@@ -37,7 +35,6 @@ ant_value_t jit_helper_for_in(sv_vm_t *vm, ant_t *js, ant_value_t obj);
 ant_value_t jit_helper_interrupt(sv_vm_t *vm, ant_t *js, ant_value_t unused);
 ant_value_t jit_helper_throw(sv_vm_t *vm, ant_t *js, ant_value_t val);
 ant_value_t jit_helper_native_finish(ant_t *js, ant_value_t result);
-ant_value_t jit_helper_normalize_sloppy_this(ant_t *js, ant_value_t value);
 ant_value_t jit_helper_get_elem_inline(ant_t *js, ant_value_t obj, ant_value_t key);
 ant_value_t jit_helper_import_named(ant_t *js, ant_value_t ns, const char *str, uint32_t len);
 
@@ -59,7 +56,6 @@ ant_value_t jit_helper_uplus(sv_vm_t *vm, ant_t *js, ant_value_t v);
 ant_value_t jit_helper_shl(sv_vm_t *vm, ant_t *js, ant_value_t l, ant_value_t r);
 ant_value_t jit_helper_shr(sv_vm_t *vm, ant_t *js, ant_value_t l, ant_value_t r);
 ant_value_t jit_helper_ushr(sv_vm_t *vm, ant_t *js, ant_value_t l, ant_value_t r);
-ant_value_t jit_helper_not(sv_vm_t *vm, ant_t *js, ant_value_t v);
 
 ant_value_t jit_helper_to_propkey(sv_vm_t *vm, ant_t *js, ant_value_t v);
 ant_value_t jit_helper_stack_overflow_error(sv_vm_t *vm, ant_t *js);
@@ -106,8 +102,7 @@ ant_value_t jit_helper_delete_eval_var(
 );
 
 ant_value_t jit_helper_instanceof(
-  sv_vm_t *vm, ant_t *js,
-  ant_value_t l, ant_value_t r,
+  ant_t *js, ant_value_t l, ant_value_t r,
   sv_func_t *func, int32_t bc_off
 );
 
@@ -416,11 +411,6 @@ ant_value_t jit_helper_define_method_comp(
 void jit_helper_set_name(
   ant_t *js, ant_value_t fn,
   const char *str, uint32_t len
-);
-
-ant_value_t jit_helper_put_field(
-  sv_vm_t *vm, ant_t *js, ant_value_t obj,
-  ant_value_t val, const char *str, uint32_t len
 );
 
 ant_value_t jit_helper_put_field_ic(

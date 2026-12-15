@@ -4,7 +4,6 @@
 #include "utf8.h"
 #include "cfunc.h"
 #include "arrays.h"
-#include "convert.h"
 #include "props.h"
 #include "proto.h"
 #include "arguments.h"
@@ -523,16 +522,6 @@ static bool js_try_get_len(ant_t *js, ant_value_t obj, const char *key, size_t k
 
 ant_value_t js_get(ant_t *js, ant_value_t obj, const char *key) {
   return js_getprop_fallback_len(js, obj, key, strlen(key));
-}
-
-ant_value_t js_getprop_proto(ant_t *js, ant_value_t obj, const char *key) {
-  if (vtype(obj) == kTypeBuiltin) {
-    ant_value_t promoted = js_cfunc_lookup_promoted(js, obj);
-    if (vtype(promoted) == kTypeFunction) obj = promoted;
-  }
-  size_t key_len = strlen(key);
-  ant_prop_loc_t off = lkp_proto(js, obj, key, key_len);
-  return !off.obj ? Ant_Value_Undefined : js_prop_load(off);
 }
 
 static bool js_try_get(ant_t *js, ant_value_t obj, const char *key, ant_value_t *out) {

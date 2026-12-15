@@ -31,6 +31,7 @@ typedef enum {
   SV_DEFINE_METHOD_FIELD    = 1u << 4,
 } sv_define_method_flags_t;
 
+// TODO: x-macro
 typedef enum {
   SV_OPF_JIT_ELIGIBLE               = 1u << 0,
   SV_OPF_JIT_INLINEABLE             = 1u << 1,
@@ -43,7 +44,6 @@ typedef enum {
   SV_OPF_JIT_NEEDS_IC_EPOCH         = 1u << 8,
   SV_OPF_JIT_LOCAL_NUMERIC_BAILOUT  = 1u << 9,
   SV_OPF_JIT_BRANCH32               = 1u << 10,
-  SV_OPF_JIT_BRANCH8                = 1u << 11,
   SV_OPF_JIT_OSR_BACKEDGE           = 1u << 12,
   SV_OPF_BUILDER_TARGET             = 1u << 13,
   SV_OPF_JIT_INLINE_ARGC            = 1u << 14,
@@ -152,7 +152,7 @@ static inline bool sv_op_is_yield_star(sv_op_t op) {
 }
 
 static_assert(
-  OP_YIELD_STAR_ASYNC_RESULT - OP_YIELD_STAR_INIT == 6, 
+  OP_YIELD_STAR_ASYNC_RESULT - OP_YIELD_STAR_INIT == 4, 
   "yield* opcodes must stay contiguous"
 );
 
@@ -1579,11 +1579,6 @@ static inline bool sv_is_strict_context(ant_t *js) {
 
 static inline ant_value_t sv_vm_get_new_target(const sv_vm_t *vm) {
   if (vm && vm->fp >= 0) return vm->frames[vm->fp].new_target;
-  return Ant_Value_Undefined;
-}
-
-static inline ant_value_t sv_vm_get_super_val(const sv_vm_t *vm) {
-  if (vm && vm->fp >= 0) return vm->frames[vm->fp].super_val;
   return Ant_Value_Undefined;
 }
 

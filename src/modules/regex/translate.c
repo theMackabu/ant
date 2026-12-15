@@ -1254,8 +1254,3 @@ js_cstr_t regexp_translate_cstr(
   return result;
 }
 
-js_cstr_t js_to_pcre2_pattern_cstr(
-  const char *src, size_t src_len, char *stack_buf, size_t stack_size, uint8_t flags
-) {
-  return regexp_translate_cstr(src, src_len, stack_buf, stack_size, flags, 0, NULL);
-}

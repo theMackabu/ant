@@ -497,11 +497,11 @@ warm1(testJmpFalse);
 check('JMP_FALSE', testJmpFalse(false), 'no');
 check('JMP_TRUE', testJmpFalse(true), 'yes');
 
-function testJmp8(x) {
+function testTernary(x) {
   return x ? 1 : 0;
 }
-warm1(testJmp8);
-check('JMP8', testJmp8(true), 1);
+warm1(testTernary);
+check('TERNARY', testTernary(true), 1);
 
 function testLoop(n) {
   let s = 0;

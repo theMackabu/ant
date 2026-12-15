@@ -322,8 +322,6 @@ static int sv_func_stack_depths(const sv_func_t *func, int *depth) {
           VISIT(off + sz + sv_get_i32(ip + 1), after);
         else if (sv_op_fmts[op] == SVF_atom_label)
           VISIT(off + sz + sv_get_i32(ip + 5), after);
-        else if (sv_op_fmts[op] == SVF_label8)
-          VISIT(off + sz + (int8_t)sv_get_i8(ip + 1), after);
         break;
     }
     if (!ok) break;
@@ -450,7 +448,6 @@ int *sv_func_try_map(const sv_func_t *func) {
       default:
         if (sv_op_fmts[op] == SVF_label) TRY_VISIT(off + sz + sv_get_i32(code + off + 1), state);
         else if (sv_op_fmts[op] == SVF_atom_label) TRY_VISIT(off + sz + sv_get_i32(code + off + 5), state);
-        else if (sv_op_fmts[op] == SVF_label8) TRY_VISIT(off + sz + (int8_t)sv_get_i8(code + off + 1), state);
         break;
     }
     

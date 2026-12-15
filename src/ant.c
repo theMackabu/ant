@@ -375,17 +375,6 @@ void Ant_Destroy(ant_t *js) {
   if (js->owns_mem) free(js);
 }
 
-bool js_chkargs(ant_args_t, const char *spec) {
-  int i = 0, ok = 1;
-  for (; ok && i < nargs && spec[i]; i++) {
-    uint8_t t = vtype(args[i]), c = (uint8_t) spec[i];
-    ok = (c == 'b' && t == kTypeBool) || (c == 'd' && t == kTypeNumber) ||
-         (c == 's' && t == kTypeString) || (c == 'j');
-  }
-  if (spec[i] != '\0' || i != nargs) ok = 0;
-  return ok;
-}
-
 sv_func_t *js_compile_parsed_bytecode(
   ant_t *js, sv_ast_t *program, const char *buf,
   size_t len, int mode_value, uint16_t eval_shadows, ant_value_t eval_env
@@ -675,7 +664,6 @@ enum {
   EVAL_OP_BLOCKED = 0,
   EVAL_OP_PLAIN,
   EVAL_OP_FORWARD_JUMP,
-  EVAL_OP_FORWARD_JUMP8,
 };
 
 static const uint8_t eval_op_kind[OP__COUNT] = {
@@ -692,7 +680,6 @@ static bool Eval_BytecodeIsSideEffectFree(const sv_func_t *func) {
     switch (eval_op_kind[*ip]) {
       case EVAL_OP_PLAIN: break;
       case EVAL_OP_FORWARD_JUMP: if (sv_get_i32(ip + 1) < 0) return false; break;
-      case EVAL_OP_FORWARD_JUMP8: if (sv_get_i8(ip + 1) < 0) return false; break;
       default: return false;
     }
     

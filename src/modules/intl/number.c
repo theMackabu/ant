@@ -566,19 +566,6 @@ uint64_t intl_default_number_bits(void) {
   return nf_pack(&n);
 }
 
-ant_value_t intl_number_format_default(ant_t *js, ant_value_t locale, ant_value_t value, bool parts, ant_value_t unit) {
-  intl_number_t n = { .min_int = 1, .max_frac = 3, .min_sig = 1, .max_sig = 21, .rounding_mode = 6, .grouping = GROUPING_AUTO };
-  ant_value_t text = nf_text(js, value);
-  if (is_err(text)) return text;
-
-  size_t locale_len = 0, text_len = 0;
-  const char *locale_text = js_getstr(js, locale, &locale_len);
-  const char *value_text = js_getstr(js, text, &text_len);
-  ant_intl_out_t *out = ant_intl_number_format(locale_text, locale_len, nf_pack(&n), 0, NULL, 0, value_text, text_len);
-  if (!out) return js_mkerr(js, "number formatting failed");
-  return parts ? intl_out_parts(js, out, false, unit) : intl_out_take(js, out);
-}
-
 static ant_value_t numberformat_constructor(ant_params_t) {
   ant_value_t new_target = vtype(call_new_target) == kTypeUndefined ? call_func : call_new_target;
   ant_value_t obj = intl_new_object(js, js->builtins.intl_numberformat_proto, new_target, BRAND_INTL_NUMBERFORMAT);

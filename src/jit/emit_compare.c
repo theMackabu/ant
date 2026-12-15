@@ -849,11 +849,10 @@ void jit_emit_compare(jit_compile_t *c) {
       }
 
       MIR_append_insn(c->ctx, c->jit_func,
-                      MIR_new_call_insn(c->ctx, 9,
+                      MIR_new_call_insn(c->ctx, 8,
                                         MIR_new_ref_op(c->ctx, c->inst_proto),
                                         MIR_new_ref_op(c->ctx, c->imp_instanceof),
                                         MIR_new_reg_op(c->ctx, dst),
-                                        MIR_new_reg_op(c->ctx, c->r_vm),
                                         MIR_new_reg_op(c->ctx, c->r_js),
                                         MIR_new_reg_op(c->ctx, rl),
                                         MIR_new_reg_op(c->ctx, rr),

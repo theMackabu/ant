@@ -66,23 +66,6 @@ void print_error_value(ant_t *js, ant_value_t value, ant_value_t fallback_stack,
   ant_output_stream_flush(out);
 }
 
-bool js_mark_errorlike_no_stack(ant_t *js, ant_value_t value) {
-  if (vtype(value) != kTypeObject) return false;
-  if (js_get_slot(value, SLOT_ERROR_BRAND) == Ant_Value_True) return false;
-
-  const char *name = get_str_prop(js, value, "name", 4, NULL);
-  const char *message = get_str_prop(js, value, "message", 7, NULL);
-  if ((!name || !*name) && (!message || !*message)) return false;
-
-  ant_value_t err_type = js_get_slot(value, SLOT_ERR_TYPE);
-  int base_type = vtype(err_type) == kTypeNumber ? (int)Ant_Value_AsNumberUnchecked(err_type) : JS_ERR_GENERIC;
-
-  js_set(js, value, "stack", Ant_Value_Undefined);
-  js_set_slot(value, SLOT_ERR_TYPE, Ant_Value_FromNumber((double)(base_type | JS_ERR_NO_STACK)));
-  
-  return true;
-}
-
 static_assert(
   JS_ERR_TYPE_COUNT == sizeof(((ant_t *)0)->builtins.error_protos) / sizeof(ant_value_t),
   "resize error_protos in isolate_values.h"

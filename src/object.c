@@ -259,28 +259,6 @@ void obj_delete_prop_slot(ant_object_t *obj, uint32_t slot) {
   obj_overflow_fit(obj, old_count);
 }
 
-static ant_exotic_ops_t *obj_ensure_exotic_ops(ant_object_t *obj) {
-  if (!obj) return NULL;
-  
-  ant_exotic_ops_t *owned = ant_object_owned_exotic_ops(obj);
-  if (owned) return owned;
-  
-  ant_object_sidecar_t *sidecar = ant_object_ensure_sidecar(obj);
-  if (!sidecar) return NULL;
-  
-  ant_exotic_ops_t *ops = realloc(sidecar->owned_exotic_ops, sizeof(*ops));
-  if (!ops) return NULL;
-  
-  const ant_exotic_ops_t *current = ant_object_exotic_ops(obj);
-  *ops = current ? *current : (ant_exotic_ops_t){0};
-  
-  ops->keys = ANT_EXOTIC_KEYS_ANY;
-  sidecar->owned_exotic_ops = ops;
-  js_obj_set_exotic(obj, ops);
-  
-  return ops;
-}
-
 ant_object_t *obj_alloc(ant_t *js, uint8_t type_tag, uint8_t inobj_limit) {
   ant_shape_t *shape = ant_shape_new_with_inobj_limit(js, inobj_limit);
   return shape ? obj_alloc_shaped(js, type_tag, shape) : NULL;
@@ -397,10 +375,6 @@ ant_value_t js_obj_to_func_ex(ant_t *js, ant_value_t obj, uint8_t flags) {
 
 ant_value_t js_obj_to_func(ant_t *js, ant_value_t obj) {
   return js_obj_to_func_ex(js, obj, 0);
-}
-
-ant_value_t js_mktypedarray(void *data) {
-  return mkval(kTypeTypedArray, ant_external_handle_intern(data));
 }
 
 void *js_gettypedarray(ant_value_t val) {
@@ -693,78 +667,12 @@ bool js_is_constructor(ant_value_t value) {
   return obj && obj->flags.is_constructor;
 }
 
-void js_set_getter(ant_value_t obj, js_getter_fn getter) {
-  if (!is_object_type(obj)) return;
-  if (vtype(obj) != kTypeObject) obj = js_as_obj(obj);
-  
-  ant_object_t *ptr = js_obj_ptr(obj);
-  if (!ptr) return;
-  
-  ant_proto_watch_note_change(ptr);
-  js_obj_mark_exotic(ptr);
-  ant_exotic_ops_t *ops = obj_ensure_exotic_ops(ptr);
-  if (!ops) return;
-  
-  ops->getter = getter;
-}
-
 void js_set_exotic_ops(ant_value_t obj, const ant_exotic_ops_t *ops) {
   ant_object_t *ptr = is_object_type(obj) ? js_obj_ptr(js_as_obj(obj)) : NULL;
   if (!ptr) return;
   
-  ant_object_sidecar_t *sidecar = ant_object_owned_exotic_ops(ptr) ? ant_object_sidecar(ptr) : NULL;
-  if (sidecar) {
-    free(sidecar->owned_exotic_ops);
-    sidecar->owned_exotic_ops = NULL;
-  }
-  
   ant_proto_watch_note_change(ptr);
   js_obj_set_exotic(ptr, ops);
-}
-
-void js_set_definer(ant_value_t obj, js_definer_fn definer) {
-  if (!is_object_type(obj)) return;
-  if (vtype(obj) != kTypeObject) obj = js_as_obj(obj);
-  
-  ant_object_t *ptr = js_obj_ptr(obj);
-  if (!ptr) return;
-  
-  ant_proto_watch_note_change(ptr);
-  js_obj_mark_exotic(ptr);
-  ant_exotic_ops_t *ops = obj_ensure_exotic_ops(ptr);
-  if (!ops) return;
-  
-  ops->definer = definer;
-}
-
-void js_set_setter(ant_value_t obj, js_setter_fn setter) {
-  if (!is_object_type(obj)) return;
-  if (vtype(obj) != kTypeObject) obj = js_as_obj(obj);
-  
-  ant_object_t *ptr = js_obj_ptr(obj);
-  if (!ptr) return;
-  
-  ant_proto_watch_note_change(ptr);
-  js_obj_mark_exotic(ptr);
-  ant_exotic_ops_t *ops = obj_ensure_exotic_ops(ptr);
-  if (!ops) return;
-  
-  ops->setter = setter;
-}
-
-void js_set_deleter(ant_value_t obj, js_deleter_fn deleter) {
-  if (!is_object_type(obj)) return;
-  if (vtype(obj) != kTypeObject) obj = js_as_obj(obj);
-  
-  ant_object_t *ptr = js_obj_ptr(obj);
-  if (!ptr) return;
-  
-  ant_proto_watch_note_change(ptr);
-  js_obj_mark_exotic(ptr);
-  ant_exotic_ops_t *ops = obj_ensure_exotic_ops(ptr);
-  if (!ops) return;
-  
-  ops->deleter = deleter;
 }
 
 void js_set_finalizer(ant_value_t obj, js_finalizer_fn fn) {

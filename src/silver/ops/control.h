@@ -34,26 +34,3 @@ static inline uint8_t *sv_op_jmp_not_nullish(sv_vm_t *vm, uint8_t *ip) {
   }
   return ip + sv_op_size[OP_JMP_NOT_NULLISH];
 }
-
-static inline uint8_t *sv_op_jmp8(uint8_t *ip) {
-  int8_t off = sv_get_i8(ip + 1);
-  return ip + sv_op_size[OP_JMP8] + off;
-}
-
-static inline uint8_t *sv_op_jmp_false8(sv_vm_t *vm, ant_t *js, uint8_t *ip) {
-  ant_value_t v = vm->stack[--vm->sp];
-  if (!Ant_ToBooleanFast(js, v)) {
-    int8_t off = sv_get_i8(ip + 1);
-    return ip + sv_op_size[OP_JMP_FALSE8] + off;
-  }
-  return ip + sv_op_size[OP_JMP_FALSE8];
-}
-
-static inline uint8_t *sv_op_jmp_true8(sv_vm_t *vm, ant_t *js, uint8_t *ip) {
-  ant_value_t v = vm->stack[--vm->sp];
-  if (Ant_ToBooleanFast(js, v)) {
-    int8_t off = sv_get_i8(ip + 1);
-    return ip + sv_op_size[OP_JMP_TRUE8] + off;
-  }
-  return ip + sv_op_size[OP_JMP_TRUE8];
-}

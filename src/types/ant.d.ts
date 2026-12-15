@@ -75,7 +75,6 @@ interface AntAllocStats {
   extraSlots: number;
   promises: number;
   proxies: number;
-  exotic: number;
   arrays: number;
   shapes: number;
   closures: number;

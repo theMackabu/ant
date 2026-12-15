@@ -1,9 +1,11 @@
-#include "gc.h"
-#include "errors.h"
+#include "gc.h" // IWYU pragma: keep
 
+#include "errors.h"
+#include "silver/generic_step.h"
+
+// IWYU pragma: begin_exports
 #include "silver/call.h"
 #include "silver/feedback.h"
-#include "silver/generic_step.h"
 #include "silver/jit.h"
 #include "modules/regex.h"
 #include "silver/glue.h"
@@ -22,7 +24,6 @@
 #include "ops/unary.h"
 #include "ops/control.h"
 #include "ops/calls.h"
-#include "ops/returns.h"
 #include "ops/exceptions.h"
 #include "ops/async.h"
 #include "ops/iteration.h"
@@ -30,6 +31,7 @@
 #include "ops/using.h"
 #include "ops/objects.h"
 #include "ops/coercion.h"
+// IWYU pragma: end_exports
 
 static const bool sv_generic_step_table[OP__COUNT] = {
 #define SV_GENERIC_STEP_TABLE

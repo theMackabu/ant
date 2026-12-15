@@ -18,8 +18,7 @@
 #include "modules/intl.h"
 #include "modules/intl_icu.h"
 
-#define INTL_OPTION_UNSET (-1)
-#define intl_lit(s) (s), (sizeof(s) - 1)
+static constexpr int INTL_OPTION_UNSET = -1;
 
 typedef struct {
   ant_value_t locale;
@@ -66,7 +65,6 @@ ant_value_t intl_list_format(ant_t *js, ant_value_t locale, int type, int style,
 
 ant_value_t intl_resolve_numbering(ant_t *js, ant_value_t options, intl_resolved_t *resolved, ant_value_t *data_locale, ant_value_t *numbering);
 ant_value_t intl_out_parts(ant_t *js, ant_intl_out_t *out, bool with_source, ant_value_t unit);
-ant_value_t intl_number_format_default(ant_t *js, ant_value_t locale, ant_value_t value, bool parts, ant_value_t unit);
 uint64_t intl_default_number_bits(void);
 bool intl_is_numbering_system(const char *text, size_t len);
 const char *const *intl_sanctioned_units(size_t *count);

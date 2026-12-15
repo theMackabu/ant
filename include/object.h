@@ -131,7 +131,6 @@ typedef struct {
   ant_proxy_state_t *proxy_state;
   sv_eval_env_state_t *eval_env_state;
   gc_card_table_t *gc_cards;
-  ant_exotic_ops_t *owned_exotic_ops;
   ant_proto_watch_t *proto_watch;
   ant_shape_roots_t *shape_roots;
   
@@ -377,11 +376,6 @@ static inline ant_object_sidecar_t *ant_object_ensure_sidecar(ant_object_t *obj)
   if (!obj) return NULL;
   ant_object_sidecar_t *sidecar = ant_object_sidecar(obj);
   return sidecar ? sidecar : ant_object_create_sidecar(obj, false);
-}
-
-static inline ant_exotic_ops_t *ant_object_owned_exotic_ops(const ant_object_t *obj) {
-  ant_object_sidecar_t *sidecar = ant_object_sidecar(obj);
-  return sidecar && sidecar->owned_exotic_ops == ant_object_exotic_ops(obj) ? sidecar->owned_exotic_ops : NULL;
 }
 
 static inline ant_proxy_state_t *ant_object_proxy_state(const ant_object_t *obj) {

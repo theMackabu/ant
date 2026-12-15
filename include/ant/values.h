@@ -28,7 +28,6 @@ ant_value_t js_mkstr_wtf8_lossy(ant_t *, const void *, size_t);
 ant_value_t js_mkstr_utf8_valid(ant_t *, const void *, size_t, bool ascii);
 ant_value_t js_mkstr_utf8_try(ant_t *, const void *, size_t, size_t *out_valid);
 ant_value_t js_mkstr_utf8_reserve(ant_t *, size_t len, char **out_bytes);
-ant_value_t js_mkstr_utf8_commit(ant_t *, ant_value_t str);
 ant_value_t js_mkbigint(ant_t *, const char *digits, size_t len, bool negative);
 ant_value_t js_mkbigint_permanent(ant_t *, const char *digits, size_t len, bool negative);
 

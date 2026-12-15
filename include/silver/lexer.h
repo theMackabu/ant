@@ -87,6 +87,5 @@ extern const uint8_t char_type[256];
 
 #define IS_DIGIT(c)  (char_type[(uint8_t)(c)] & CHAR_DIGIT)
 #define IS_XDIGIT(c) (char_type[(uint8_t)(c)] & CHAR_XDIGIT)
-#define IS_IDENT(c)  (char_type[(uint8_t)(c)] & CHAR_IDENT)
 #define IS_IDENT1(c) (char_type[(uint8_t)(c)] & CHAR_IDENT1)
 #define IS_OCTAL(c)  (char_type[(uint8_t)(c)] & CHAR_OCTAL)

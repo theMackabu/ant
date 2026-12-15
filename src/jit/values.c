@@ -300,7 +300,7 @@ void jit_entry_integer_ranges(
     }
 
     uint32_t flags = sv_op_flags[op];
-    if (flags & (SV_OPF_JIT_BRANCH32 | SV_OPF_JIT_BRANCH8))
+    if (flags & SV_OPF_JIT_BRANCH32)
       before_branch = false;
 
     int index = -1;
@@ -425,7 +425,6 @@ void jit_induction_locals(sv_func_t *func, uint8_t *kinds, int n_locals, int par
     uint32_t flags = sv_op_flags[op];
     int64_t to = -1;
     if (flags & SV_OPF_JIT_BRANCH32) to = (ip - func->code) + size + sv_get_i32(ip + 1);
-    else if (flags & SV_OPF_JIT_BRANCH8) to = (ip - func->code) + size + sv_get_i8(ip + 1);
     if (to >= 0 && to <= func->code_len) target[to] = 1;
     ip += size;
   }
@@ -530,7 +529,6 @@ uint8_t jit_induction_params(sv_func_t *func, int param_count) {
     uint32_t flags = sv_op_flags[op];
     int64_t to = -1;
     if (flags & SV_OPF_JIT_BRANCH32) to = (ip - func->code) + size + sv_get_i32(ip + 1);
-    else if (flags & SV_OPF_JIT_BRANCH8) to = (ip - func->code) + size + sv_get_i8(ip + 1);
     if (to >= 0 && to <= func->code_len) target[to] = 1;
     if (op == OP_SPECIAL_OBJ && sv_get_u8(ip + 1) == SV_SPECIAL_ARGUMENTS) return 0;
     ip += size;

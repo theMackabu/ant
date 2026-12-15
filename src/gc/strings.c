@@ -688,17 +688,6 @@ ant_value_t js_mkstr_utf8(ant_t *js, const void *ptr, size_t len) {
   return mkstr_utf8_replaced(js, (const char *)ptr, len, valid);
 }
 
-ant_value_t js_mkstr_utf8_commit(ant_t *js, ant_value_t str) {
-  ant_flat_string_t *flat = ant_str_flat_ptr(str);
-  size_t len = (size_t)flat->len;
-  if (len == 0) return js_empty_string(js);
-
-  bool ascii;
-  size_t valid = utf8_valid_prefix(flat->bytes, len, &ascii);
-  if (valid < len) return mkstr_utf8_replaced(js, flat->bytes, len, valid);
-  return mkstr_utf8_finish(str, ascii);
-}
-
 ant_value_t js_mkstr_wtf8_lossy(ant_t *js, const void *ptr, size_t len) {
   size_t clean_len = 0;
   char *clean = wtf8_replace_invalid((const char *)ptr, len, &clean_len);

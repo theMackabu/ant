@@ -746,28 +746,6 @@ L_JMP_NOT_NULLISH: {
   DISPATCH();
 }
 
-L_JMP8: {
-  uint8_t *prev = ip; ip = sv_op_jmp8(ip);
-  if (ip <= prev) JIT_OSR_BACK_EDGE();
-  DISPATCH();
-}
-
-L_JMP_FALSE8: {
-  uint8_t *prev = ip; ip = sv_op_jmp_false8(vm, js, ip);
-  if (ip <= prev) {
-    JIT_OSR_BACK_EDGE();
-  }
-  DISPATCH();
-}
-
-L_JMP_TRUE8:  {
-  uint8_t *prev = ip; ip = sv_op_jmp_true8(vm, js, ip);
-  if (ip <= prev) {
-    JIT_OSR_BACK_EDGE();
-  }
-  DISPATCH();
-}
-
 L_CALL: {
   uint16_t call_argc = sv_get_u16(ip + 1);
   ant_value_t *call_args = &vm->stack[vm->sp - call_argc];
@@ -1471,7 +1449,6 @@ L_CHECK_CTOR: {
   NEXT(OP_CHECK_CTOR);
 }
 
-L_HALT: VM_LEAVE(sv_op_halt(vm));
 L_THROW: VM_THROW(sv_op_throw(vm));
 L_THROW_ERROR: VM_THROW(sv_op_throw_error(vm, js, func, ip));
 
@@ -1789,9 +1766,7 @@ L_YIELD_STAR_ASYNC_RESULT: {
   DISPATCH();
 }
 
-L_YIELD_STAR_NEXT:
-L_YIELD_STAR_THROW:
-L_YIELD_STAR_RETURN: {
+L_YIELD_STAR_NEXT: {
   coroutine_t *coro = js->active_async_coro;
   if (!coro || !coro->is_generator) VM_THROW(js_mkerr(js, "yield can only be used inside generator functions"));
 
@@ -1822,9 +1797,9 @@ L_YIELD_STAR_RETURN: {
   GC_ROOT_SAVE(ys_mark, js);
   GC_ROOT_PIN(js, resume_value);
 
-  if (*ip == OP_YIELD_STAR_THROW || resume_kind == SV_RESUME_THROW)
+  if (resume_kind == SV_RESUME_THROW)
     ys_status = sv_yield_star_throw(vm, js, lp, base, resume_value, &yielded, &done, &ys_raw);
-  else if (*ip == OP_YIELD_STAR_RETURN || resume_kind == SV_RESUME_RETURN) {
+  else if (resume_kind == SV_RESUME_RETURN) {
     ys_return = true;
     ys_status = sv_yield_star_return(vm, js, lp, base, resume_value, &yielded, &done, &ys_raw);
   }
@@ -1997,8 +1972,6 @@ L_PUT_CONST: {
   func->constants[idx] = cached;
   NEXT(OP_PUT_CONST);
 }
-
-L_NOP: NEXT(OP_NOP);
 
 L_LABEL:
 L_LINE_NUM:

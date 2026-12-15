@@ -225,7 +225,6 @@ ant_value_t setprop_interned(ant_t *js, ant_value_t obj, const char *key, size_t
 ant_value_t js_codegen_refused(ant_t *js);
 ant_value_t js_template_to_string(ant_t *js, ant_value_t v);
 ant_value_t js_to_numeric(ant_t *js, ant_value_t arg);
-ant_value_t js_define_own_prop(ant_t *js, ant_value_t obj, const char *key, size_t klen, ant_value_t v);
 ant_value_t js_instance_proto_from_new_target(ant_t *js, ant_value_t fallback_proto, ant_value_t new_target);
 
 ant_value_t js_builtin_import(ant_params_t);

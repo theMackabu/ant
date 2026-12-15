@@ -30,7 +30,7 @@ static bool jit_integer_consumer(jit_compile_t *c, uint8_t *ip, bool nonneg) {
   for (int steps = 0; ip < c->end && steps < 32; steps++) {
     sv_op_t op = (sv_op_t)*ip;
     int pops, pushes;
-    if ((sv_op_flags[op] & (SV_OPF_JIT_BRANCH32 | SV_OPF_JIT_BRANCH8)) ||
+    if ((sv_op_flags[op] & SV_OPF_JIT_BRANCH32) ||
         !sv_op_stack_effect(c->func, ip, &pops, &pushes)) return false;
     if (pops > above) {
       switch (op) {

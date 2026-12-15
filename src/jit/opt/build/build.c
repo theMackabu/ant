@@ -209,7 +209,6 @@ static int32_t opt_branch_target(const sv_func_t *func, uint32_t off) {
   uint32_t flags = sv_op_flags[op];
   if (flags & SV_OPF_LABEL_NOT_EDGE) return -1;
   if (flags & SV_OPF_JIT_BRANCH32) return (int32_t)off + size + sv_get_i32(func->code + off + 1);
-  if (flags & SV_OPF_JIT_BRANCH8) return (int32_t)off + size + sv_get_i8(func->code + off + 1);
   return -1;
 }
 
@@ -276,7 +275,7 @@ static int32_t opt_finally_of(const opt_builder_t *b, uint32_t push) {
   if (handler >= len || opt_op_at(b, handler) != OP_POP) return -1;
   uint32_t jump = handler + sv_op_size[OP_POP];
   if (jump < len && opt_op_at(b, jump) == OP_CLOSE_UPVAL) jump += sv_op_size[OP_CLOSE_UPVAL];
-  if (jump >= len || (opt_op_at(b, jump) != OP_JMP && opt_op_at(b, jump) != OP_JMP8)) return -1;
+  if (jump >= len || opt_op_at(b, jump) != OP_JMP) return -1;
   int32_t target = opt_branch_target(b->func, jump);
   return target >= 0 && (uint32_t)target < len && opt_op_at(b, (uint32_t)target) == OP_FINALLY ? target : -1;
 }
@@ -3179,9 +3178,9 @@ static uint32_t opt_successor_after(opt_builder_t *b) {
 
 static opt_flow_t opt_build_jump(opt_builder_t *b, sv_op_t op) {
   opt_bblock_t *bblock = &b->blocks[b->block_of_ins[b->ins]];
-  if (op == OP_JMP || op == OP_JMP8) return opt_end_with_jump(b, bblock->succ[0]) ? OPT_FLOW_ENDED : OPT_FLOW_FAILED;
+  if (op == OP_JMP) return opt_end_with_jump(b, bblock->succ[0]) ? OPT_FLOW_ENDED : OPT_FLOW_FAILED;
   bool peek = op == OP_JMP_FALSE_PEEK || op == OP_JMP_TRUE_PEEK;
-  bool on_false = op == OP_JMP_FALSE || op == OP_JMP_FALSE8 || op == OP_JMP_FALSE_PEEK;
+  bool on_false = op == OP_JMP_FALSE || op == OP_JMP_FALSE_PEEK;
   ir_node_id_t value = opt_peek(b, 0);
   if (!peek) opt_drop(b, 1);
   uint32_t target = bblock->succ[0], next = opt_successor_after(b);
@@ -5698,7 +5697,7 @@ static bool opt_finally_handler_plain(const opt_builder_t *b, uint32_t handler) 
   uint32_t at = handler + sv_op_size[OP_POP];
   if (opt_finally_handler_close(b, handler) >= 0) at += sv_op_size[OP_CLOSE_UPVAL];
   sv_op_t next = opt_op_at(b, at);
-  return next == OP_JMP || next == OP_JMP8;
+  return next == OP_JMP;
 }
 
 static bool opt_throw_edge(opt_builder_t *b, ir_node_id_t value, bool probe) {
@@ -6771,7 +6770,7 @@ static opt_flow_t opt_build_iteration_step(opt_builder_t *b, const uint8_t *ip, 
   bool fused = op == OP_ITER_NEXT && b->ins + 1 == bblock->last && bblock->succ_count == 2;
   if (fused) {
     sv_op_t jump = opt_op_at(b, b->ins_off[b->ins + 1]);
-    fused = jump == OP_JMP_TRUE || jump == OP_JMP_TRUE8;
+    fused = jump == OP_JMP_TRUE;
   }
   opt_frame_t base = opt_frame_clone(b, &b->frame);
   opt_iteration_paths_t paths = {0};
@@ -7049,7 +7048,7 @@ static opt_flow_t opt_build_instruction(opt_builder_t *b) {
       opt_poke(b, 0, opt_box_bool(b, opt_truthiness(b, opt_peek(b, 0), true)));
       return OPT_FLOW_CONTINUE;
 
-    case OP_JMP: case OP_JMP8: case OP_JMP_FALSE: case OP_JMP_FALSE8: case OP_JMP_TRUE: case OP_JMP_TRUE8:
+    case OP_JMP: case OP_JMP_FALSE: case OP_JMP_TRUE:
     case OP_JMP_FALSE_PEEK: case OP_JMP_TRUE_PEEK:
       return opt_build_jump(b, op);
     case OP_JMP_NOT_NULLISH:

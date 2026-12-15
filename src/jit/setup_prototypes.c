@@ -285,8 +285,7 @@ void jit_setup_prototypes(jit_compile_t *c, MIR_type_t ret_type) {
 
   MIR_type_t inst_ret = MIR_JSVAL;
   c->inst_proto = MIR_new_proto(c->ctx, "inst_proto",
-                                1, &inst_ret, 6,
-                                MIR_T_I64, "vm",
+                                1, &inst_ret, 5,
                                 MIR_T_I64, "js",
                                 MIR_JSVAL, "l",
                                 MIR_JSVAL, "r",
@@ -887,7 +886,6 @@ void jit_setup_prototypes(jit_compile_t *c, MIR_type_t ret_type) {
   c->imp_shl = MIR_new_import(c->ctx, "jit_helper_shl");
   c->imp_shr = MIR_new_import(c->ctx, "jit_helper_shr");
   c->imp_ushr = MIR_new_import(c->ctx, "jit_helper_ushr");
-  c->imp_not = MIR_new_import(c->ctx, "jit_helper_not");
   c->imp_is_truthy = MIR_new_import(c->ctx, "jit_helper_is_truthy");
   c->imp_typeof = MIR_new_import(c->ctx, "jit_helper_typeof");
   c->imp_new = MIR_new_import(c->ctx, "jit_helper_new");
@@ -898,7 +896,7 @@ void jit_setup_prototypes(jit_compile_t *c, MIR_type_t ret_type) {
   c->imp_set_name = MIR_new_import(c->ctx, "jit_helper_set_name");
   c->imp_stack_ovf_err = MIR_new_import(c->ctx, "jit_helper_stack_overflow_error");
   c->imp_tier_up = MIR_new_import(c->ctx, "jit_helper_tier_up");
-  c->imp_normalize_this = MIR_new_import(c->ctx, "jit_helper_normalize_sloppy_this");
+  c->imp_normalize_this = MIR_new_import(c->ctx, "js_normalize_sloppy_this");
 }
 
 #pragma clang attribute pop

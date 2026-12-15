@@ -64,21 +64,8 @@ ant_value_t Ant_Silver_InvokeNativeScoped(
   return result;
 }
 
-int64_t jit_helper_stack_overflow(ant_t *js) {
-  volatile char marker;
-  uintptr_t curr = (uintptr_t)&marker;
-  if (js->cstk.limit == 0 || js->cstk.base == NULL) return 0;
-  uintptr_t base = (uintptr_t)js->cstk.base;
-  size_t used = (base > curr) ? (base - curr) : (curr - base);
-  return used > js->cstk.limit ? 1 : 0;
-}
-
 ant_value_t jit_helper_stack_overflow_error(sv_vm_t *vm, ant_t *js) {
   return js_mkerr_typed(js, JS_ERR_RANGE | JS_ERR_NO_STACK, "Maximum call stack size exceeded");
-}
-
-ant_value_t jit_helper_normalize_sloppy_this(ant_t *js, ant_value_t value) {
-  return js_normalize_sloppy_this(js, value);
 }
 
 ant_value_t jit_helper_add(sv_vm_t *vm, ant_t *js, ant_value_t l, ant_value_t r) {
@@ -644,16 +631,9 @@ ant_value_t jit_helper_sne(sv_vm_t *vm, ant_t *js, ant_value_t l, ant_value_t r)
   return mkval(kTypeBool, !strict_eq_values(js, l, r));
 }
 
-ant_value_t jit_helper_not(sv_vm_t *vm, ant_t *js, ant_value_t v) {
-  return mkval(kTypeBool, !js_truthy(js, v));
-}
-
 ant_value_t jit_helper_instanceof(
-  sv_vm_t *vm, ant_t *js,
-  ant_value_t l, ant_value_t r,
-  sv_func_t *func, int32_t bc_off
+  ant_t *js, ant_value_t l, ant_value_t r, sv_func_t *func, int32_t bc_off
 ) {
-  (void)vm;
   uint8_t *ip = NULL;
   if (func && bc_off >= 0 && bc_off < func->code_len) ip = func->code + bc_off;
   return sv_instanceof_ic_eval(js, l, r, func, ip);
@@ -1451,14 +1431,6 @@ ant_value_t jit_helper_get_length_inline(ant_t *js, ant_value_t obj) {
       sv_try_get_data_prop_no_effect_interned(js, obj, js->intern.length, 6, &out))
     return out;
   return SV_JIT_BAILOUT;
-}
-
-ant_value_t jit_helper_put_field(
-  sv_vm_t *vm, ant_t *js, ant_value_t obj,
-  ant_value_t val, const char *str, uint32_t len
-) {
-  ant_value_t key = js_mkstr(js, str, len);
-  return js_setprop(js, obj, key, val);
 }
 
 typedef struct { int fp; bool strict; } jit_mode_t;

@@ -37,6 +37,7 @@ typedef struct {
 } js_error_site_t;
 
 const char *js_err_type_name(js_err_type_t err_type);
+char *js_error_render_pretty(ant_t *js, ant_value_t err, ant_value_t stack, size_t *out_len, size_t *header_at);
 
 ant_value_t js_mkerr_code(ant_t *js, js_err_type_t type, const char *code, const char *message);
 void js_describe_received(ant_t *js, ant_value_t value, char *out, size_t out_len);
@@ -54,10 +55,6 @@ ant_value_t Ant_Error_CreatePropertyOnPrimitive(ant_t *js, ant_value_t receiver,
 bool print_uncaught_throw(ant_t *js);
 bool print_unhandled_promise_rejection(ant_t *js, ant_value_t value);
 void print_error_value(ant_t *js, ant_value_t value, ant_value_t fallback_stack, const char *prefix);
-
-char *js_error_render_pretty(ant_t *js, ant_value_t err, ant_value_t stack, size_t *out_len, size_t *header_at);
-bool js_mark_errorlike_no_stack(ant_t *js, ant_value_t value);
-bool Ant_Error_IsInstance(ant_t *js, ant_value_t value);
 
 void js_print_stack_trace_vm(ant_t *js, FILE *stream);
 void js_capture_stack(ant_t *js, ant_value_t err_obj);
@@ -110,6 +107,8 @@ ant_value_t js_throw_unless(ant_t *js, ant_value_t value, js_throw_caught_fn cau
 ant_value_t js_take_thrown(ant_t *js, ant_value_t fallback);
 
 bool Ant_Exception_Pending(ant_t *js);
+bool Ant_Error_IsInstance(ant_t *js, ant_value_t value);
+
 ant_value_t Ant_Exception_Peek(ant_t *js);
 ant_value_t Ant_Exception_Current(ant_t *js);
 

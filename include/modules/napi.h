@@ -28,7 +28,6 @@
 typedef struct {
   ant_value_t bits;
 } napi_value;
-#define NAPI_MODULE_VERSION 1
 
 typedef struct ant_napi_env__* napi_env;
 typedef napi_env node_api_basic_env;

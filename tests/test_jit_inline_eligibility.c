@@ -13,7 +13,7 @@ static bool can_write_parameter(sv_op_t op, uint16_t param_count, uint16_t idx) 
 }
 
 static void check_branch_boundaries(void) {
-  const sv_op_t branches[] = {OP_JMP, OP_JMP_TRUE, OP_JMP_FALSE, OP_JMP_TRUE8, OP_JMP_FALSE8};
+  const sv_op_t branches[] = {OP_JMP, OP_JMP_TRUE, OP_JMP_FALSE};
   for (size_t i = 0; i < sizeof(branches) / sizeof(*branches); i++) {
     sv_op_t op = branches[i];
     int next = 3 + sv_op_size[op];

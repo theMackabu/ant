@@ -270,7 +270,6 @@ static void jit_clear_maybe_unassigned_dnum(
     uint32_t flags = sv_op_flags[op];
     int64_t target = -1;
     if (flags & SV_OPF_JIT_BRANCH32) target = (int64_t)off + sz + sv_get_i32(func->code + off + 1);
-    else if (flags & SV_OPF_JIT_BRANCH8) target = (int64_t)off + sz + sv_get_i8(func->code + off + 1);
     else if (op == OP_TRY_PUSH || op == OP_TRY_PUSH_FINALLY || op == OP_CATCH || op == OP_UNWIND_JMP)
       target = (int64_t)off + 5 + sv_get_i32(func->code + off + 1);
     if (target >= 0 && target <= len) leader[target] |= (op == OP_TRY_PUSH || op == OP_TRY_PUSH_FINALLY || op == OP_CATCH || op == OP_UNWIND_JMP) ? 3 : 1;
@@ -333,7 +332,6 @@ static void jit_clear_maybe_unassigned_dnum(
         }
         uint32_t flags = sv_op_flags[op];
         if (flags & SV_OPF_JIT_BRANCH32) target = (int64_t)off + sz + sv_get_i32(func->code + off + 1);
-        else if (flags & SV_OPF_JIT_BRANCH8) target = (int64_t)off + sz + sv_get_i8(func->code + off + 1);
         if (flags & SV_OPF_TERMINAL) falls = false;
         off += (uint32_t)sz;
       }

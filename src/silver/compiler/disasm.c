@@ -93,11 +93,6 @@ void sv_disasm(ant_t *js, sv_func_t *func, const char *label) {
       fprintf(stderr, " [%d] (%d)", off, pc + size + off);
       break;
     }
-    case SVF_label8: {
-      int8_t off = (int8_t)func->code[pc + 1];
-      fprintf(stderr, " [%d] (%d)", off, pc + size + off);
-      break;
-    }
     case SVF_loc:
       fprintf(stderr, " r%d", sv_get_u16(func->code + pc + 1));
       break;

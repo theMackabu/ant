@@ -250,7 +250,6 @@ typedef struct jit_compile {
   MIR_item_t imp_shl;
   MIR_item_t imp_shr;
   MIR_item_t imp_ushr;
-  MIR_item_t imp_not;
   MIR_item_t imp_is_truthy;
   MIR_item_t imp_typeof;
   MIR_item_t imp_new;

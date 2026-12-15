@@ -51,9 +51,6 @@ ant_value_t setup_func_prototype_property(ant_t *js, ant_value_t func, bool mark
 #define Ant_Function_CreateWithArity(fn, arity) \
   Ant_Function_CreateEx(fn, arity, 0)
 
-#define Ant_Function_CreateWithFlags(fn, flags) \
-  Ant_Function_CreateEx(fn, 0, flags)
-
 #define Ant_Function_CreateWithData(js, fn, name, arity, data) \
   js_heavy_mkfun_cfunc((js), Ant_Function_CreateWithMeta(fn, name, arity, 0), (data))
 

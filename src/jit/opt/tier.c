@@ -913,7 +913,7 @@ uint64_t opt_rt_string_length(sv_vm_t *vm, ant_value_t string, ant_value_t unuse
 }
 
 ant_value_t opt_rt_instanceof(sv_vm_t *vm, ant_value_t lhs, ant_value_t rhs, ant_value_t *args, int64_t argc, const opt_rt_site_t *site) {
-  return jit_helper_instanceof(vm, vm->js, lhs, rhs, site->func, (int32_t)site->bc_off);
+  return jit_helper_instanceof(vm->js, lhs, rhs, site->func, (int32_t)site->bc_off);
 }
 
 ant_value_t opt_rt_super_call(sv_vm_t *vm, ant_value_t this_val, ant_value_t func, ant_value_t *args, int64_t argc, int64_t forward) {
