@@ -468,7 +468,7 @@ void jit_emit_inline_body(
     MIR_item_t helper2_proto, MIR_item_t imp_seq,
     MIR_item_t imp_sne, MIR_item_t imp_eq, MIR_item_t imp_ne,
     MIR_item_t gf_proto, MIR_item_t imp_get_field_inline,
-    MIR_item_t special_obj_proto, MIR_item_t imp_special_obj,
+    MIR_item_t module_import_proto, MIR_item_t imp_module_import,
     const jit_inline_ext_t *ext
   ) {
   sv_code_depend(js, jit_compile_owner, callee);
@@ -2040,7 +2040,7 @@ void jit_emit_inline_body(
                 nc_dst, dv_generic, dv_done, r_bool, p_d_slot, reader_id, p_reg_site,
                 r_dv_cl, r_dv_this, inl_undef, r_dv_sup, r_vm, r_js, r_ic_epoch,
                 helper2_proto, imp_seq, imp_sne, imp_eq, imp_ne,
-                gf_proto, imp_get_field_inline, special_obj_proto, imp_special_obj, &reader_ext);
+                gf_proto, imp_get_field_inline, module_import_proto, imp_module_import, &reader_ext);
             MIR_append_insn(ctx, jit_func, dispatch);
           }
           MIR_append_insn(ctx, jit_func,
@@ -2170,13 +2170,12 @@ void jit_emit_inline_body(
           mir_load_imm(ctx, jit_func, dst, Ant_Value_FromNumber((double)caller_argc));
         } else if (which == SV_SPECIAL_MODULE_IMPORT) {
           MIR_append_insn(ctx, jit_func,
-                          MIR_new_call_insn(ctx, 6,
-                                            MIR_new_ref_op(ctx, special_obj_proto),
-                                            MIR_new_ref_op(ctx, imp_special_obj),
+                          MIR_new_call_insn(ctx, 5,
+                                            MIR_new_ref_op(ctx, module_import_proto),
+                                            MIR_new_ref_op(ctx, imp_module_import),
                                             MIR_new_reg_op(ctx, dst),
-                                            MIR_new_reg_op(ctx, r_vm),
                                             MIR_new_reg_op(ctx, r_js),
-                                            MIR_new_int_op(ctx, (int64_t)which)));
+                                            MIR_new_reg_op(ctx, r_inl_closure)));
         } else {
           mir_load_imm(ctx, jit_func, dst, mkval(kTypeUndefined, 0));
         }

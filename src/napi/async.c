@@ -7,7 +7,8 @@ struct napi_async_work__ {
   void *data;
   uv_work_t req;
   bool queued;
-  bool delete_after_complete;
+  bool completing;
+  bool deleted;
 };
 
 static void AsyncWork_Execute(uv_work_t *req) {
@@ -15,12 +16,19 @@ static void AsyncWork_Execute(uv_work_t *req) {
   work->execute(work->env, work->data);
 }
 
+static void AsyncWork_Release(napi_async_work work) {
+  if (work->deleted && !work->queued && !work->completing) free(work);
+}
+
 static void AsyncWork_Complete(uv_work_t *req, int status) {
   napi_async_work work = req->data;
   work->queued = false;
+  work->completing = true;
 
   if (work->complete) work->complete(work->env, status == UV_ECANCELED ? napi_cancelled : napi_ok, work->data);
-  if (work->delete_after_complete) free(work);
+
+  work->completing = false;
+  AsyncWork_Release(work);
 }
 
 NAPI_EXTERN napi_status NAPI_CDECL
@@ -48,8 +56,8 @@ NAPI_EXTERN napi_status NAPI_CDECL
 napi_delete_async_work(napi_env env, napi_async_work work) {
   if (!work) return Napi_InvalidArg(env);
 
-  if (work->queued) work->delete_after_complete = true;
-  else free(work);
+  work->deleted = true;
+  AsyncWork_Release(work);
   return Napi_Ok(env);
 }
 

@@ -1933,7 +1933,7 @@ L_IS_UNDEF: {
 }
 
 L_IMPORT: {
-  VM_CHECK(sv_op_import(vm, js, func));
+  VM_CHECK(sv_op_import(vm, js, frame, func));
   NEXT(OP_IMPORT);
 }
 

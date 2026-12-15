@@ -174,13 +174,12 @@ void jit_emit_literals(jit_compile_t *c) {
                                      MIR_new_reg_op(c->ctx, c->r_super_val)));
       } else if (which == SV_SPECIAL_MODULE_IMPORT) {
         MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_call_insn(c->ctx, 6,
-                                          MIR_new_ref_op(c->ctx, c->special_obj_proto),
-                                          MIR_new_ref_op(c->ctx, c->imp_special_obj),
+                        MIR_new_call_insn(c->ctx, 5,
+                                          MIR_new_ref_op(c->ctx, c->module_import_proto),
+                                          MIR_new_ref_op(c->ctx, c->imp_module_import),
                                           MIR_new_reg_op(c->ctx, dst),
-                                          MIR_new_reg_op(c->ctx, c->r_vm),
                                           MIR_new_reg_op(c->ctx, c->r_js),
-                                          MIR_new_int_op(c->ctx, (int64_t)which)));
+                                          MIR_new_reg_op(c->ctx, c->r_closure)));
       } else
         mir_load_imm(c->ctx, c->jit_func, dst, mkval(kTypeUndefined, 0));
       break;

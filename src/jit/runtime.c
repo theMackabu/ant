@@ -79,7 +79,7 @@ void jit_load_externals_once(sv_jit_ctx_t *jc) {
   LOAD_EXT(jit_helper_call_call);
   LOAD_EXT(jit_helper_call_call_slot);
   LOAD_EXT(jit_helper_rest);
-  LOAD_EXT(jit_helper_special_obj);
+  LOAD_EXT(jit_helper_module_import);
   LOAD_EXT(jit_helper_strict_arguments);
   LOAD_EXT(jit_helper_for_of);
   LOAD_EXT(jit_helper_iter_next);

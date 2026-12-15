@@ -91,7 +91,7 @@ static void jit_emit_new_inline(
       c->r_vm, c->r_js, c->r_ic_epoch_val,
       c->helper2_proto, c->imp_seq, c->imp_sne, c->imp_eq, c->imp_ne,
       c->gf_proto, c->imp_get_field_inline,
-      c->special_obj_proto, c->imp_special_obj,
+      c->module_import_proto, c->imp_module_import,
       &ext);
 
   MIR_append_insn(c->ctx, c->jit_func, body_done);
@@ -506,7 +506,7 @@ void jit_emit_calls(jit_compile_t *c) {
               c->r_vm, c->r_js, c->r_ic_epoch_val,
               c->helper2_proto, c->imp_seq, c->imp_sne, c->imp_eq, c->imp_ne,
               c->gf_proto, c->imp_get_field_inline,
-              c->special_obj_proto, c->imp_special_obj,
+              c->module_import_proto, c->imp_module_import,
               &c->inline_ext);
 
           MIR_append_insn(c->ctx, c->jit_func, inl_slow);

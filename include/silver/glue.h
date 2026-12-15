@@ -77,7 +77,7 @@ ant_value_t jit_helper_strict_arguments(sv_vm_t *vm, ant_t *js, ant_value_t *arg
 ant_value_t jit_helper_delete(sv_vm_t *vm, ant_t *js, ant_value_t obj, ant_value_t key);
 ant_value_t jit_helper_delete_strict(sv_vm_t *vm, ant_t *js, ant_value_t obj, ant_value_t key);
 ant_value_t jit_helper_typeof(sv_vm_t *vm, ant_t *js, ant_value_t v);
-ant_value_t jit_helper_special_obj(sv_vm_t *vm, ant_t *js, uint32_t which);
+ant_value_t jit_helper_module_import(ant_t *js, sv_closure_t *closure);
 
 ant_value_t jit_helper_get_private(sv_vm_t *vm, ant_t *js, ant_value_t obj, ant_value_t token);
 ant_value_t jit_helper_get_private_opt(sv_vm_t *vm, ant_t *js, ant_value_t obj, ant_value_t token);

@@ -327,11 +327,7 @@ static ant_value_t child_spawnargs_value(ant_t *js, char *const *argv) {
   return spawnargs;
 }
 
-static ant_value_t child_spawn_failure_cb(ant_params_t) {
-  ant_value_t child = js_func_data(call_func);
-  child_process_t *cp = get_child_process(child);
-  if (!cp) return Ant_Value_Undefined;
-
+static void child_emit_spawn_failure(ant_t *js, child_process_t *cp) {
   const char *file = cp->spawn_file ? cp->spawn_file : "";
 
   char syscall[224];
@@ -351,13 +347,20 @@ static ant_value_t child_spawn_failure_cb(ant_params_t) {
   cp->exit_code = cp->spawn_error;
   cp->term_signal = 0;
   check_completion(cp);
+}
+
+static ant_value_t child_spawn_result_cb(ant_params_t) {
+  child_process_t *cp = get_child_process(js_func_data(call_func));
+  if (!cp) return Ant_Value_Undefined;
+
+  if (cp->spawn_error < 0) child_emit_spawn_failure(js, cp);
+  else emit_event(cp, "spawn", NULL, 0);
 
   return Ant_Value_Undefined;
 }
 
-static void child_schedule_spawn_failure(ant_t *js, child_process_t *cp) {
-  ant_value_t callback = js_heavy_mkfun(js, child_spawn_failure_cb, cp->child_obj);
-  queue_microtask(js, callback);
+static void child_schedule_spawn_result(ant_t *js, child_process_t *cp) {
+  queue_next_tick(js, js_heavy_mkfun(js, child_spawn_result_cb, cp->child_obj));
 }
 
 static void on_handle_close(uv_handle_t *handle) {
@@ -1432,7 +1435,7 @@ static ant_value_t builtin_spawn(ant_params_t) {
     if (is_err(child_obj)) return child_obj;
     if (stdio_spec.count > 3) child_set_stdio_array(js, cp, stdio_spec.count, NULL);
     js_set(js, cp->child_obj, "pid", Ant_Value_Undefined);
-    child_schedule_spawn_failure(js, cp);
+    child_schedule_spawn_result(js, cp);
 
     return cp->child_obj;
   }
@@ -1456,7 +1459,8 @@ static ant_value_t builtin_spawn(ant_params_t) {
   }
 
   if (stdio_spec.count > 3) child_set_stdio_array(js, cp, stdio_spec.count, extra_parent);
-  
+  child_schedule_spawn_result(js, cp);
+
   return cp->child_obj;
 }
 
@@ -1580,11 +1584,11 @@ static ant_value_t builtin_exec(ant_params_t) {
 
     if (is_callable(callback)) {
       exec_attach_callback(js, cp, callback, args[0], true);
-      child_schedule_spawn_failure(js, cp);
+      child_schedule_spawn_result(js, cp);
       return cp->child_obj;
     }
 
-    child_schedule_spawn_failure(js, cp);
+    child_schedule_spawn_result(js, cp);
     return cp->promise;
   }
   
@@ -1595,6 +1599,7 @@ static ant_value_t builtin_exec(ant_params_t) {
   ant_value_t child_obj = create_child_object(js, cp);
   if (is_err(child_obj)) return child_obj;
 
+  child_schedule_spawn_result(js, cp);
   if (is_callable(callback)) {
     exec_attach_callback(js, cp, callback, args[0], false);
     return cp->child_obj;

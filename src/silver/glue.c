@@ -491,17 +491,13 @@ ant_value_t jit_helper_put_eval_global(
 }
 
 ant_value_t jit_helper_delete_eval_var(
-  ant_t *js, sv_closure_t *closure,
-  const char *str, uint32_t len
+  ant_t *js, sv_closure_t *closure, const char *str, uint32_t len
 ) {
   return sv_env_delete(js, jit_eval_env(js, closure), str, len);
 }
 
-ant_value_t jit_helper_special_obj(sv_vm_t *vm, ant_t *js, uint32_t which) {
-  if (which == SV_SPECIAL_NEW_TARGET) return sv_vm_get_new_target(vm);
-  if (which == SV_SPECIAL_SUPER) return sv_vm_get_super_val(vm);
-  if (which == SV_SPECIAL_MODULE_IMPORT) return js_get_module_import_binding(js);
-  return Ant_Value_Undefined;
+ant_value_t jit_helper_module_import(ant_t *js, sv_closure_t *closure) {
+  return js_get_module_import_binding(js, mkref(kTypeFunction, closure));
 }
 
 ant_value_t jit_helper_strict_arguments(
