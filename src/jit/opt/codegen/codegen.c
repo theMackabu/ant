@@ -139,6 +139,7 @@ typedef struct {
   opt_exit_table_t *exit_table;
   const ir_frame_layout_t *layout;
   opt_code_t *code;
+  uint32_t next_slow_path;
   opt_arena_t arena;
   opt_register_set_t registers;
   opt_pinned_registers_t pinned;
@@ -1534,7 +1535,9 @@ static void opt_cg_count_slow_path(opt_cg_t *cg, sv_func_t *func, uint32_t bc_of
     {.constant = true, .bits = bc_off},
   };
   asm_label_t hot = opt_cg_out_of_line(cg, counted, (uint64_t)(uintptr_t)opt_rt_slow_paths_hot, args, 3);
-  masm_move_imm64(m, cg->pinned.scratch, (uint64_t)(uintptr_t)&cg->code->slow_path_runs);
+  Ant_Assert(cg->next_slow_path < cg->code->slow_path_count, "slow path counter overflow");
+  uint64_t *runs = &cg->code->slow_path_runs[cg->next_slow_path++];
+  masm_move_imm64(m, cg->pinned.scratch, (uint64_t)(uintptr_t)runs);
   masm_add64_to_memory_imm(m, asm_addr(cg->pinned.scratch, 0), 1);
   masm_branch64_memory_imm(m, ASM_COND_EQUAL, asm_addr(cg->pinned.scratch, 0), (int64_t)OPT_SLOW_PATH_LIMIT, hot);
   masm_bind(m, counted);
@@ -4692,7 +4695,7 @@ static void *opt_cg_dup_array(const void *items, uint32_t len, size_t elem) {
   return copy;
 }
 
-opt_code_t *opt_cg_generate(ant_t *js, const ir_graph_t *graph, const ir_frame_layout_t *layout, asm_code_heap_t *heap, bool verify, opt_text_t *dump, const char **failure) {
+opt_code_t *opt_cg_generate(ant_t *js, const ir_graph_t *graph, const ir_frame_layout_t *layout, uint32_t slow_path_count, asm_code_heap_t *heap, bool verify, opt_text_t *dump, const char **failure) {
   opt_cg_t cg = {.graph = graph, .layout = layout, .js = js, .marks_wanted = dump != NULL};
   opt_arena_init(&cg.arena);
   opt_map_init(&cg.site_index, &cg.arena, 5);
@@ -4713,7 +4716,7 @@ opt_code_t *opt_cg_generate(ant_t *js, const ir_graph_t *graph, const ir_frame_l
     opt_text_free(&errors);
   }
 
-  cg.code = opt_code_new(graph->func);
+  cg.code = opt_code_new(graph->func, slow_path_count);
   cg.code->param_count = layout->number_of_arguments;
   cg.code->local_count = layout->registers_and_locals_count - layout->number_of_registers;
   cg.code->stack_count = layout->number_of_registers - 1;

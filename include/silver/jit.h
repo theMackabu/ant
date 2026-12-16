@@ -20,9 +20,10 @@ static constexpr int64_t SV_JIT_RESUME_DIRECT = (int64_t)1 << 34;
 static constexpr uint8_t SV_JIT_ASYNC_DIRECT_AWAIT_LIMIT = 32;
 
 typedef enum {
-  SV_JIT_TIER_AUTO, // hot context if the function looped, cheap otherwise
-  SV_JIT_TIER_COLD, // cheap context; marks jit_code_cold for later re-tier
-  SV_JIT_TIER_HOT,  // hot context regardless of history
+  SV_JIT_TIER_AUTO,   // hot context if the function looped, cheap otherwise
+  SV_JIT_TIER_COLD,   // cheap context; marks jit_code_cold for later re-tier
+  SV_JIT_TIER_HOT,    // hot context regardless of history
+  SV_JIT_TIER_CALLEE, // AUTO for a caller's warm callee; not a threshold crossing
 } sv_jit_tier_t;
 
 void sv_jit_init(ant_t *js);

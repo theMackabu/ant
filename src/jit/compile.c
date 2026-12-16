@@ -343,12 +343,22 @@ static void jit_note_module(sv_func_t *func, MIR_context_t ctx, MIR_module_t mod
   sidecar->jit_modules[sidecar->jit_module_count++] = (sv_jit_module_t){ctx, mod};
 }
 
+static bool jit_fallback_warm(sv_func_t *func, bool crossed) {
+  sv_func_sidecar_t *sidecar = sv_func_ensure_sidecar(func);
+  if (!sidecar) return true;
+  if (crossed && sidecar->jit_fallback_windows < JIT_FALLBACK_WARM_WINDOWS) sidecar->jit_fallback_windows++;
+  return sidecar->jit_fallback_windows >= JIT_FALLBACK_WARM_WINDOWS;
+}
+
 static sv_jit_func_t jit_compile_tier(ant_t *js, sv_func_t *func, sv_closure_t *hint_closure, sv_jit_tier_t tier) {
   if (sv_debug_unlikely(SV_DEBUG_JITLESS)) {
     func->jit_compile_failed = true;
     return NULL;
   }
   
+  bool crossed = tier != SV_JIT_TIER_CALLEE;
+  if (!crossed) tier = SV_JIT_TIER_AUTO;
+
   struct timespec compile_t0;
   clock_gettime(CLOCK_MONOTONIC, &compile_t0);
   jit_compile_t compile = {
@@ -403,16 +413,17 @@ static sv_jit_func_t jit_compile_tier(ant_t *js, sv_func_t *func, sv_closure_t *
       c->func->jit_code_retier = false;
       return opt;
     }
-    
-    if (tier == SV_JIT_TIER_COLD) {
-      tier = SV_JIT_TIER_HOT;
-      c->cold_tier = false;
-    }
   }
   
   if (opt_only) {
     c->func->jit_compiling = false;
     c->func->jit_compile_failed = true;
+    return NULL;
+  }
+
+  if (tier != SV_JIT_TIER_HOT && opt_tier_enabled() && !jit_fallback_warm(func, crossed)) {
+    if (crossed) c->func->back_edge_count = 0;
+    c->func->jit_compiling = false;
     return NULL;
   }
 

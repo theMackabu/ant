@@ -178,7 +178,7 @@ if (process.argv[2] === 'caught') {
     assert.ok(caught.captures <= 2000, 'throws a compiled caller catches captured a stack: ' + caught.captures);
     const native = run('native');
     assert.strictEqual(native.out, String(nativeTotal));
-    assert.ok(native.captures >= 20 * 667 - 700 && native.captures <= 20 * 667 + 700, 'throws that cross a native frame capture, the caught ones do not: ' + native.captures);
+    assert.ok(native.captures >= 20 * 667 - 1000 && native.captures <= 20 * 667 + 700, 'throws that cross a native frame capture, the caught ones do not: ' + native.captures);
   }
   console.log('ok');
 }

@@ -176,7 +176,7 @@ static descriptor_entry_t *get_or_create_sym_desc(ant_t *js, ant_value_t obj, an
   return entry;
 }
 
-static bool ensure_string_shape_slot(ant_t *js, ant_value_t obj, const char *key, size_t klen, uint32_t *out_slot) {
+static bool ensure_string_shape_slot(ant_t *js, ant_value_t obj, const char *key, size_t klen, uint32_t *out_slot, bool *fresh) {
   ant_object_t *ptr = js_obj_ptr(obj);
   if (!ptr || !ptr->shape) return false;
 
@@ -184,7 +184,8 @@ static bool ensure_string_shape_slot(ant_t *js, ant_value_t obj, const char *key
   if (!interned) return false;
 
   int32_t slot = ant_shape_lookup_interned(ptr->shape, interned);
-  if (slot < 0) {
+  *fresh = slot < 0;
+  if (*fresh) {
     uint32_t added_slot = 0;
     if (!js_obj_ensure_prop_capacity(js, ptr, ant_shape_count(ptr->shape) + 1)) return false;
     if (!ant_shape_add_interned_tr(js, &ptr->shape, interned, ANT_PROP_ATTR_DEFAULT, &added_slot)) return false;
@@ -193,16 +194,17 @@ static bool ensure_string_shape_slot(ant_t *js, ant_value_t obj, const char *key
     slot = (int32_t)added_slot;
   }
 
-  if (out_slot) *out_slot = (uint32_t)slot;
+  *out_slot = (uint32_t)slot;
   return true;
 }
 
-static bool ensure_symbol_shape_slot(ant_t *js, ant_value_t obj, ant_offset_t sym_off, uint32_t *out_slot) {
+static bool ensure_symbol_shape_slot(ant_t *js, ant_value_t obj, ant_offset_t sym_off, uint32_t *out_slot, bool *fresh) {
   ant_object_t *ptr = js_obj_ptr(obj);
   if (!ptr || !ptr->shape) return false;
 
   int32_t slot = ant_shape_lookup_symbol(ptr->shape, sym_off);
-  if (slot < 0) {
+  *fresh = slot < 0;
+  if (*fresh) {
     ant_value_t sym = mkval(kTypeSymbol, sym_off);
     if (!js_obj_ensure_prop_capacity(js, ptr, ant_shape_count(ptr->shape) + 1)) return false;
     if (is_err(mkprop(js, obj, sym, Ant_Value_Undefined, 0))) return false;
@@ -210,48 +212,42 @@ static bool ensure_symbol_shape_slot(ant_t *js, ant_value_t obj, ant_offset_t sy
     if (slot < 0) return false;
   }
 
-  if (out_slot) *out_slot = (uint32_t)slot;
+  *out_slot = (uint32_t)slot;
   return true;
 }
 
-static ant_shape_prop_t *ensure_string_shape_prop_at(
-  ant_t *js, ant_value_t obj, const char *key, size_t klen, uint32_t *slot_out
+static const ant_shape_prop_t *update_shape_desc(
+  ant_t *js, ant_value_t obj, uint32_t slot, bool fresh, int flags,
+  const ant_value_t *getter, const ant_value_t *setter, bool *changed
 ) {
-  uint32_t slot = 0;
-  if (!ensure_string_shape_slot(js, obj, key, klen, &slot)) return NULL;
-  if (slot_out) *slot_out = slot;
-  
   ant_object_t *ptr = js_obj_ptr(obj);
-  if (!ptr || !ptr->shape) return NULL;
+  *changed = false;
+  
+  const ant_shape_prop_t *old = ant_shape_prop_at(ptr->shape, slot);
+  uint8_t attrs = desc_attrs_from_flags(flags, !getter && !setter);
+  
+  if (old && old->attrs == attrs &&
+    (!getter || (old->has_getter && old->getter == *getter)) &&
+    (!setter || (old->has_setter && old->setter == *setter))) return old;
+
   if (!js_obj_ensure_unique_shape(ptr)) return NULL;
+  ant_shape_prop_t *prop = ant_shape_prop_mut_at(ptr->shape, slot);
+  if (!prop) return NULL;
   
-  return ant_shape_prop_mut_at(ptr->shape, slot);
-}
+  *changed = true;
+  prop->attrs = attrs;
+  if (getter) {
+    prop->has_getter = 1;
+    prop->getter = *getter;
+  }
 
-static ant_shape_prop_t *ensure_symbol_shape_prop_at(
-  ant_t *js, ant_value_t obj, ant_offset_t sym_off, uint32_t *slot_out
-) {
-  uint32_t slot = 0;
-  if (!ensure_symbol_shape_slot(js, obj, sym_off, &slot)) return NULL;
-  if (slot_out) *slot_out = slot;
-  
-  ant_object_t *ptr = js_obj_ptr(obj);
-  if (!ptr || !ptr->shape) return NULL;
-  if (!js_obj_ensure_unique_shape(ptr)) return NULL;
-  
-  return ant_shape_prop_mut_at(ptr->shape, slot);
-}
+  if (setter) {
+    prop->has_setter = 1;
+    prop->setter = *setter;
+  }
 
-static inline ant_shape_prop_t *ensure_string_shape_prop(
-  ant_t *js, ant_value_t obj, const char *key, size_t klen
-) {
-  return ensure_string_shape_prop_at(js, obj, key, klen, NULL);
-}
-
-static inline ant_shape_prop_t *ensure_symbol_shape_prop(
-  ant_t *js, ant_value_t obj, ant_offset_t sym_off
-) {
-  return ensure_symbol_shape_prop_at(js, obj, sym_off, NULL);
+  if (!fresh) ant_ic_epoch_bump(js);
+  return prop;
 }
 
 static void clear_accessor_slot(ant_value_t obj, uint32_t slot) {
@@ -259,29 +255,7 @@ static void clear_accessor_slot(ant_value_t obj, uint32_t slot) {
   if (ptr && slot < ptr->prop_count) ant_object_prop_set_unchecked(ptr, slot, Ant_Value_Undefined);
 }
 
-static void apply_shape_desc_update(
-  ant_shape_prop_t *prop,
-  int flags,
-  bool include_writable,
-  bool set_getter_flag,
-  bool has_getter,
-  ant_value_t getter,
-  bool set_setter_flag,
-  bool has_setter,
-  ant_value_t setter
-) {
-  if (!prop) return;
-  prop->attrs = desc_attrs_from_flags(flags, include_writable);
-  if (set_getter_flag) {
-    prop->has_getter = has_getter ? 1 : 0;
-    prop->getter = has_getter ? getter : Ant_Value_Undefined;
-  }
-  if (set_setter_flag) {
-    prop->has_setter = has_setter ? 1 : 0;
-    prop->setter = has_setter ? setter : Ant_Value_Undefined;
-  }
-}
-
+// TODO: struct
 static void apply_registry_desc_update(
   descriptor_entry_t *entry,
   int flags,
@@ -311,16 +285,10 @@ void js_set_descriptor(ant_t *js, ant_value_t obj, const char *key, size_t klen,
   assert(is_canonical_desc_obj(obj) && "js_set_descriptor expects js_as_obj(...)");
 
   if (!is_canonical_desc_obj(obj)) return;
-  ant_shape_prop_t *prop = ensure_string_shape_prop(js, obj, key, klen);
-
-  if (prop) {
-    apply_shape_desc_update(
-      prop, flags, true,
-      false, false, Ant_Value_Undefined,
-      false, false, Ant_Value_Undefined
-    );
-
-    ant_ic_epoch_bump(js);
+  uint32_t slot;
+  bool fresh, changed;
+  if (ensure_string_shape_slot(js, obj, key, klen, &slot, &fresh) &&
+      update_shape_desc(js, obj, slot, fresh, flags, NULL, NULL, &changed)) {
     return;
   }
 
@@ -339,17 +307,11 @@ void js_set_sym_descriptor(ant_t *js, ant_value_t obj, ant_value_t sym, int flag
 
   if (!is_canonical_desc_obj(obj) || vtype(sym) != kTypeSymbol) return;
   ant_offset_t sym_off = (ant_offset_t)vdata(sym);
-  ant_shape_prop_t *prop = ensure_symbol_shape_prop(js, obj, sym_off);
-
-  if (prop) {
-    apply_shape_desc_update(
-      prop, flags, true,
-      false, false, Ant_Value_Undefined,
-      false, false, Ant_Value_Undefined
-    );
-
-    ant_symbol_property_mutation_invalidate(js, js_obj_ptr(obj), sym_off);
-    ant_ic_epoch_bump(js);
+  uint32_t slot;
+  bool fresh, changed;
+  if (ensure_symbol_shape_slot(js, obj, sym_off, &slot, &fresh) &&
+      update_shape_desc(js, obj, slot, fresh, flags, NULL, NULL, &changed)) {
+    if (changed) ant_symbol_property_mutation_invalidate(js, js_obj_ptr(obj), sym_off);
     return;
   }
 
@@ -369,14 +331,11 @@ bool js_set_getter_desc(ant_t *js, ant_value_t obj, const char *key, size_t klen
 
   if (!is_canonical_desc_obj(obj)) return false;
   uint32_t slot = 0;
-  ant_shape_prop_t *prop = ensure_string_shape_prop_at(js, obj, key, klen, &slot);
-
+  bool fresh, changed;
+  const ant_shape_prop_t *prop = ensure_string_shape_slot(js, obj, key, klen, &slot, &fresh)
+    ? update_shape_desc(js, obj, slot, fresh, flags, &getter, NULL, &changed) : NULL;
+  if (prop && !changed) return true;
   if (prop) {
-    apply_shape_desc_update(
-      prop, flags, false,
-      true, true, getter,
-      false, false, Ant_Value_Undefined
-    );
     clear_accessor_slot(obj, slot);
 
     ant_property_mutation_invalidate(
@@ -384,7 +343,6 @@ bool js_set_getter_desc(ant_t *js, ant_value_t obj, const char *key, size_t klen
       prop->key.interned
     );
 
-    ant_ic_epoch_bump(js);
     gc_write_barrier(js, js_obj_ptr(js_as_obj(obj)), getter);
 
     return true;
@@ -409,15 +367,11 @@ bool js_set_setter_desc(ant_t *js, ant_value_t obj, const char *key, size_t klen
   if (!is_canonical_desc_obj(obj)) return false;
   
   uint32_t slot = 0;
-  ant_shape_prop_t *prop = ensure_string_shape_prop_at(js, obj, key, klen, &slot);
-
+  bool fresh, changed;
+  const ant_shape_prop_t *prop = ensure_string_shape_slot(js, obj, key, klen, &slot, &fresh)
+    ? update_shape_desc(js, obj, slot, fresh, flags, NULL, &setter, &changed) : NULL;
+  if (prop && !changed) return true;
   if (prop) {
-    apply_shape_desc_update(
-      prop, flags, false,
-      false, false, Ant_Value_Undefined,
-      true, true, setter
-    );
-    
     clear_accessor_slot(obj, slot);
     
     ant_property_mutation_invalidate(
@@ -425,7 +379,6 @@ bool js_set_setter_desc(ant_t *js, ant_value_t obj, const char *key, size_t klen
       prop->key.interned
     );
 
-    ant_ic_epoch_bump(js);
     gc_write_barrier(js, js_obj_ptr(js_as_obj(obj)), setter);
 
     return true;
@@ -476,14 +429,11 @@ bool js_set_accessor_desc(ant_t *js, ant_value_t obj, const char *key, size_t kl
 
   if (!is_canonical_desc_obj(obj)) return false;
   uint32_t slot = 0;
-  ant_shape_prop_t *prop = ensure_string_shape_prop_at(js, obj, key, klen, &slot);
-
+  bool fresh, changed;
+  const ant_shape_prop_t *prop = ensure_string_shape_slot(js, obj, key, klen, &slot, &fresh)
+    ? update_shape_desc(js, obj, slot, fresh, flags, &getter, &setter, &changed) : NULL;
+  if (prop && !changed) return true;
   if (prop) {
-    apply_shape_desc_update(
-      prop, flags, false,
-      true, true, getter,
-      true, true, setter
-    );
     clear_accessor_slot(obj, slot);
 
     ant_property_mutation_invalidate(
@@ -491,7 +441,6 @@ bool js_set_accessor_desc(ant_t *js, ant_value_t obj, const char *key, size_t kl
       prop->key.interned
     );
 
-    ant_ic_epoch_bump(js);
     gc_write_barrier(js, js_obj_ptr(js_as_obj(obj)), getter);
     gc_write_barrier(js, js_obj_ptr(js_as_obj(obj)), setter);
 
@@ -522,18 +471,13 @@ bool js_set_sym_getter_desc(ant_t *js, ant_value_t obj, ant_value_t sym, ant_val
 
   ant_offset_t sym_off = (ant_offset_t)vdata(sym);
   uint32_t slot = 0;
-  ant_shape_prop_t *prop = ensure_symbol_shape_prop_at(js, obj, sym_off, &slot);
-
-  if (prop) {
-    apply_shape_desc_update(
-      prop, flags, false,
-      true, true, getter,
-      false, false, Ant_Value_Undefined
-    );
+  bool fresh, changed;
+  if (ensure_symbol_shape_slot(js, obj, sym_off, &slot, &fresh) &&
+      update_shape_desc(js, obj, slot, fresh, flags, &getter, NULL, &changed)) {
+    if (!changed) return true;
     clear_accessor_slot(obj, slot);
 
     ant_symbol_property_mutation_invalidate(js, js_obj_ptr(obj), sym_off);
-    ant_ic_epoch_bump(js);
     gc_write_barrier(js, js_obj_ptr(js_as_obj(obj)), getter);
 
     return true;
@@ -562,18 +506,13 @@ bool js_set_sym_setter_desc(ant_t *js, ant_value_t obj, ant_value_t sym, ant_val
 
   ant_offset_t sym_off = (ant_offset_t)vdata(sym);
   uint32_t slot = 0;
-  ant_shape_prop_t *prop = ensure_symbol_shape_prop_at(js, obj, sym_off, &slot);
-
-  if (prop) {
-    apply_shape_desc_update(
-      prop, flags, false,
-      false, false, Ant_Value_Undefined,
-      true, true, setter
-    );
+  bool fresh, changed;
+  if (ensure_symbol_shape_slot(js, obj, sym_off, &slot, &fresh) &&
+      update_shape_desc(js, obj, slot, fresh, flags, NULL, &setter, &changed)) {
+    if (!changed) return true;
     clear_accessor_slot(obj, slot);
 
     ant_symbol_property_mutation_invalidate(js, js_obj_ptr(obj), sym_off);
-    ant_ic_epoch_bump(js);
     gc_write_barrier(js, js_obj_ptr(js_as_obj(obj)), setter);
 
     return true;

@@ -594,6 +594,7 @@ typedef struct {
   
   bool ctor_proto_shape_registered;
   uint8_t poly_recompiles;
+  uint16_t jit_fallback_windows;
   
   struct sv_jit_await_map *jit_await_map;
   const struct sv_try_table *try_table;

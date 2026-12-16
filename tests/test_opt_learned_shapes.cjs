@@ -30,6 +30,18 @@ function child() {
     for (let i = 0; i < 40; i++) grown += spin(many, 50);
   }
   console.log('megamorphic', grown);
+
+  // No one field reaches the 1,000-hit slow path threshold. Pooling hits
+  // across the eight sites used to discard the optimized function anyway.
+  function readWide(o) {
+    return o.a + o.b + o.c + o.d + o.e + o.f + o.g + o.h;
+  }
+  const wide = [];
+  for (let i = 0; i < 14; i++)
+    wide.push({ ['key' + i]: i, a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8 });
+  let sum = 0;
+  for (let i = 0; i < 400; i++) sum += readWide(wide[i % wide.length]);
+  assert.strictEqual(sum, 14400);
 }
 
 if (process.argv[2] === 'child') {
@@ -58,6 +70,8 @@ if (process.argv[2] === 'child') {
     assert.strictEqual(child.status, 0, `${name}: ${child.error || child.stdout + child.stderr.slice(-4000)}`);
     assert.strictEqual(child.stdout, interp.stdout, `${name}: output differs from --jitless`);
     if (tier && name !== 'off') {
+      assert.match(child.stderr, /jit: opt compiled func=readWide /, name);
+      assert.doesNotMatch(child.stderr, /jit: opt dropped func=readWide reason=slow-paths/, name);
       const shapeExits = (child.stderr.match(/func=readY .*kind=BadShape/g) || []).length;
       assert.ok(shapeExits <= 18, `${name}: shape exits must stop once the cache stops growing (${shapeExits})`);
       assert.doesNotMatch(child.stderr, /opt disabled func=readY /, `${name}: learning shapes must not disable the function`);

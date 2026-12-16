@@ -64,6 +64,67 @@ function run(source) {
   return lines;
 }
 
+// An optional field in the loop forces template fallback. Verify that
+// the first short invocation can finish without compiling the whole body,
+// and that sustained loop activity still triggers an OSR entry.
+if (['arm64', 'x64'].includes(process.arch) && ['darwin', 'linux'].includes(process.platform)) {
+  const fallback = `
+    function largeFallback(o, n) {
+      let s = 0;
+      if (n < 0) { ${'s += n;'.repeat(90)} }
+      for (let i = 0; i < n; i++) s += o?.x;
+      return s;
+    }
+    if (largeFallback({ x: 2 }, 4000) !== 8000) throw Error('short loop');
+    console.error('short loop finished');
+    if (largeFallback({ x: 3 }, 200000) !== 600000) throw Error('long loop');
+  `;
+  const result = spawnSync(process.execPath, ['-e', fallback], {
+    env: { ...process.env, ANT_DEBUG: 'dump/vm:op-warn' }, encoding: 'utf8',
+  });
+  if (result.status !== 0) throw Error(result.stderr);
+  const [short, long] = result.stderr.split('short loop finished');
+  if (/jit: compiled func=largeFallback /.test(short) || !/jit: osr compiled func=largeFallback /.test(long))
+    throw Error(`unexpected template fallback timing:\n${result.stderr}`);
+
+  const calls = `
+    function byCalls(o) { return o?.x; }
+    let s = 0;
+    for (let i = 0; i < 1615; i++) s += byCalls({ x: 1 });
+    console.error('before boundary');
+    s += byCalls({ x: 1 });
+    console.error('after boundary');
+    if (s !== 1616) throw Error('call total');
+  `;
+  const called = spawnSync(process.execPath, ['-e', calls], {
+    env: { ...process.env, ANT_DEBUG: 'dump/vm:op-warn' }, encoding: 'utf8',
+  });
+  if (called.status !== 0) throw Error(called.stderr);
+  const [few, rest] = called.stderr.split('before boundary');
+  const boundary = rest.split('after boundary')[0];
+  if (/jit: compiled func=byCalls /.test(few) || !/jit: compiled func=byCalls /.test(boundary))
+    throw Error(`unexpected template fallback timing by calls:\n${called.stderr}`);
+
+  const sites = `
+    function manySites(o) { return o?.x; }
+    function caller(o) {
+      let s = 0;
+      for (let i = 0; i < 3000; i++) {
+        if (i < 5) { ${'s += manySites(o);'.repeat(20)} }
+        s += i;
+      }
+      return s;
+    }
+    if (caller({ x: 1 }) !== 100 + 4498500) throw Error('call site total');
+  `;
+  const speculative = spawnSync(process.execPath, ['-e', sites], {
+    env: { ...process.env, ANT_DEBUG: 'dump/vm:op-warn' }, encoding: 'utf8',
+  });
+  if (speculative.status !== 0) throw Error(speculative.stderr);
+  if (/jit: compiled func=manySites /.test(speculative.stderr))
+    throw Error(`callee requests counted as warm-up windows:\n${speculative.stderr}`);
+}
+
 function expectTierUp(lines, label) {
   const osr = lines.find(line => line.startsWith('jit: osr compiled func=benchNbody'));
   if (!osr) throw new Error(`${label}: expected an OSR compile of benchNbody, got:\n${lines.join('\n')}`);

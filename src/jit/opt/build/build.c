@@ -108,6 +108,8 @@ typedef struct {
   bool closure_pinned;
   bool assumes_settled_receivers;
   ir_node_vec_t object_like;
+  ir_node_vec_t megamorphic;
+  ir_node_vec_t megamorphic_generic;
   ir_node_vec_t likely_nodes;
   OPT_VEC(ant_value_t) likely_values;
   ir_node_vec_t literal_nodes;
@@ -852,6 +854,16 @@ uint32_t opt_learned_shapes(const sv_func_t *func, uint32_t bc_off) {
   for (uint32_t i = 0; poly && i < SV_GF_POLY_WAYS; i++)
     count += poly->entries[i].shape && poly->entries[i].shape != SV_IC_SHAPE_SLOT_DEAD;
   return count;
+}
+
+static bool opt_field_site_saturated(const sv_func_t *func, uint32_t bc_off) {
+  if (bc_off >= (uint32_t)func->code_len || !func->ic_slots) return false;
+  sv_op_t op = (sv_op_t)func->code[bc_off];
+  if (op != OP_GET_FIELD && op != OP_GET_FIELD2 && op != OP_PUT_FIELD) return false;
+  uint16_t ic_index = sv_get_u16(func->code + bc_off + 5);
+  if (ic_index >= func->ic_count) return false;
+  if (func->ic_slots[ic_index].shape_ref_mask & SV_IC_POLY_MEGA) return true;
+  return opt_learned_shapes(func, bc_off) >= 1 + SV_GF_POLY_WAYS;
 }
 
 uint32_t opt_call_targets_seen(const sv_func_t *func, uint32_t bc_off) {
@@ -2621,11 +2633,11 @@ static void opt_drop_superseded_cases(opt_builder_t *b, opt_field_plan_t *plan) 
   plan->count = kept;
 }
 
-static bool opt_getter_plan(opt_builder_t *b, opt_field_plan_t *plan) {
+static bool opt_getter_plan(opt_builder_t *b, opt_field_plan_t *plan, bool speculate) {
   uint32_t getters = 0;
   for (uint32_t i = 0; i < plan->count; i++) getters += plan->cases[i].getter != 0;
   if (!getters) return false;
-  bool usable = getters == plan->count && opt_may_speculate(b, OPT_EXIT_BAD_SHAPE);
+  bool usable = getters == plan->count && speculate;
   for (uint32_t i = 0; usable && i < plan->count; i++)
     for (uint32_t j = 0; j < plan->count; j++)
       if (i != j && !plan->cases[i].depth && plan->cases[i].shape == plan->cases[j].shape) usable = false;
@@ -2650,7 +2662,14 @@ static opt_flow_t opt_build_field(opt_builder_t *b, const uint8_t *ip, sv_op_t o
   if (atom_index >= (uint32_t)func->atom_count || !func->ic_slots || ic_index >= func->ic_count) return OPT_FLOW_GENERIC;
   const sv_atom_t *atom = &func->atoms[atom_index];
   sv_ic_entry_t *ic = &func->ic_slots[ic_index];
-  if (!opt_may_speculate(b, OPT_EXIT_SLOW_PATH)) return opt_build_access_call(b, false);
+  ir_node_id_t receiver = opt_peek(b, store ? 1 : 0);
+  bool saturated = opt_field_site_saturated(func, b->pc);
+  bool megamorphic = saturated && ir_node_vec_contains(&b->ctx->megamorphic_generic, receiver);
+  if (megamorphic) return opt_build_access_call(b, false);
+  if (!opt_may_speculate(b, OPT_EXIT_SLOW_PATH)) {
+    if (saturated) opt_vec_push(&b->graph->arena, &b->ctx->megamorphic_generic, receiver);
+    return opt_build_access_call(b, false);
+  }
   if (!store && ic->get_kind == SV_GF_IC_PRIMITIVE_DATA) {
     opt_flow_t flow = opt_build_string_field(b, ic, atom, opcode);
     if (flow != OPT_FLOW_GENERIC) return flow;
@@ -2685,9 +2704,14 @@ static opt_flow_t opt_build_named_field(opt_builder_t *b, sv_op_t opcode, const 
 
 static opt_flow_t opt_build_planned_field(opt_builder_t *b, opt_field_plan_t *plan, const sv_atom_t *atom, sv_ic_entry_t *ic) {
   bool store = plan->store;
+  bool saturated = plan->count >= OPT_MAX_FIELD_SHAPES || opt_field_site_saturated(b->func, b->pc);
+  ir_node_id_t receiver = opt_peek(b, store ? 1 : 0);
   if (!store) opt_narrow_to_prototype(b, plan, opt_peek(b, 0));
   opt_drop_superseded_cases(b, plan);
-  bool getters = opt_getter_plan(b, plan);
+  bool speculate = opt_may_speculate(b, OPT_EXIT_BAD_SHAPE);
+  bool megamorphic = saturated && ir_node_vec_contains(&b->ctx->megamorphic, receiver);
+  if (saturated && !speculate && !megamorphic) opt_vec_push(&b->graph->arena, &b->ctx->megamorphic, receiver);
+  bool getters = opt_getter_plan(b, plan, speculate && !megamorphic);
   if (!plan->count && !plan->add_count) return opt_build_field_without_cases(b, ic, plan->ic_index, store, plan->opcode);
   if (!opt_retain_field_plan(b, plan)) return OPT_FLOW_GENERIC;
 
@@ -2698,7 +2722,7 @@ static opt_flow_t opt_build_planned_field(opt_builder_t *b, opt_field_plan_t *pl
   if (store && ant_property_key_breaks_protector(b->js, atom->str) && ir_node(b->graph, object)->op.code != IR_OP_ALLOCATE_OBJECT)
     opt_exit_unless(b, ir_cond(IR_COND_NO_SIDECAR), &address, 1, OPT_EXIT_SLOW_PATH);
   if (getters) return opt_build_getter_field(b, plan, object, address);
-  bool fallback = plan->add_count || !opt_may_speculate(b, OPT_EXIT_BAD_SHAPE);
+  bool fallback = plan->add_count || megamorphic || !speculate;
   if (!fallback) opt_vec_push(&b->graph->arena, &b->ctx->object_like, object);
   if (plan->count == 1 && !fallback) return opt_build_monomorphic_field(b, plan, object, address, value);
   if (!fallback && opt_field_cases_share_slot(plan)) return opt_build_shared_slot_field(b, plan, object, address, value);

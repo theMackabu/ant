@@ -1240,6 +1240,7 @@ ant_shape_prop_t *ant_shape_prop_mut_at(ant_shape_t *shape, uint32_t slot) {
 bool ant_shape_set_attrs_interned(ant_t *js, ant_shape_t *shape, const char *interned, uint8_t attrs) {
   int32_t slot = ant_shape_lookup_interned(shape, interned);
   if (slot < 0) return false;
+  if (shape->props[slot].attrs == attrs) return true;
   if (!shape_prepare_metadata_write(shape)) return false;
   shape->props[(uint32_t)slot].attrs = attrs;
   ant_ic_epoch_bump(js);
@@ -1249,6 +1250,7 @@ bool ant_shape_set_attrs_interned(ant_t *js, ant_shape_t *shape, const char *int
 bool ant_shape_set_attrs_symbol(ant_t *js, ant_shape_t *shape, ant_offset_t sym_off, uint8_t attrs) {
   int32_t slot = ant_shape_lookup_symbol(shape, sym_off);
   if (slot < 0) return false;
+  if (shape->props[slot].attrs == attrs) return true;
   if (!shape_prepare_metadata_write(shape)) return false;
   shape->props[(uint32_t)slot].attrs = attrs;
   ant_ic_epoch_bump(js);
@@ -1294,9 +1296,10 @@ uint8_t ant_shape_get_attrs(const ant_shape_t *shape, uint32_t slot) {
   return prop ? prop->attrs : ANT_PROP_ATTR_DEFAULT;
 }
 
-bool ant_shape_clear_accessor_slot(ant_t *js, ant_shape_t *shape, uint32_t slot) {
+bool ant_shape_set_data_slot(ant_t *js, ant_shape_t *shape, uint32_t slot, uint8_t attrs) {
   ant_shape_prop_t *prop = ant_shape_prop_mut_at(shape, slot);
   if (!prop) return false;
+  prop->attrs = attrs;
   prop->has_getter = 0;
   prop->has_setter = 0;
   prop->getter = 0;

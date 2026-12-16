@@ -730,8 +730,11 @@ static ant_value_t define_update_attrs(
   } else if (!t->sym_key)
     js_set_descriptor(js, t->as_obj, t->str, t->len, desc_flags);
   else if (e->loc.obj) {
+    uint8_t attrs = desc_attrs_from_flags(desc_flags, true);
+    const ant_shape_prop_t *prop = ant_shape_prop_at(e->loc.obj->shape, e->loc.slot);
+    if (prop && prop->attrs == attrs) return define_done(js, t);
     if (!js_obj_ensure_unique_shape(e->loc.obj)) return js_mkerr(js, "oom");
-    ant_shape_set_attrs_symbol(js, e->loc.obj->shape, t->sym_off, desc_attrs_from_flags(desc_flags, true));
+    ant_shape_set_attrs_symbol(js, e->loc.obj->shape, t->sym_off, attrs);
   }
 
   return define_done(js, t);
@@ -759,8 +762,10 @@ static ant_value_t define_data(
 
   if (nonconfig && d->configurable)
     return define_redefine_error(js, t->str, t->len, "cannot change configurable from false to true");
+
   if (nonconfig && readonly && d->has_writable && d->writable)
     return define_redefine_error(js, t->str, t->len, "cannot change writable from false to true");
+
   if (nonconfig && readonly && d->has_value && !same_value_values(js, js_prop_load(e->loc), d->value))
     return js_mkerr(js, "Cannot assign to read-only property '%.*s'", (int)t->len, t->str);
 
@@ -769,14 +774,16 @@ static ant_value_t define_data(
     if (t->sym_key) ant_symbol_property_mutation_invalidate(js, e->loc.obj, t->sym_off);
   }
   
-  if (!t->sym_key) js_set_descriptor(js, t->as_obj, t->str, t->len, desc_flags);
-  if (!js_obj_ensure_unique_shape(e->loc.obj)) return js_mkerr(js, "oom");
+  const ant_shape_prop_t *prop = ant_shape_prop_at(e->loc.obj->shape, e->loc.slot);
+  bool changed = prop && (prop->attrs != attrs || prop->has_getter || prop->has_setter);
   
-  ant_shape_t *shape = e->loc.obj->shape;
-  if (t->sym_key) ant_shape_set_attrs_symbol(js, shape, t->sym_off, attrs);
-  else ant_shape_set_attrs_interned(js, shape, intern_string(js, t->str, t->len), attrs);
-  ant_shape_clear_accessor_slot(js, shape, e->loc.slot);
+  bool updated =
+    !changed || (js_obj_ensure_unique_shape(e->loc.obj) &&
+    ant_shape_set_data_slot(js, e->loc.obj->shape, e->loc.slot, attrs));
 
+  if (!updated) return Ant_Error_CreateOutOfMemory(js);
+  if (changed) ant_proto_watch_note_change(e->loc.obj);
+  
   return define_done(js, t);
 }
 

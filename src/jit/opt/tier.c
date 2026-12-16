@@ -170,6 +170,7 @@ static uint32_t opt_func_line(const sv_func_t *func) {
 
 typedef struct {
   uint32_t total;
+  uint32_t counters;
   uint32_t primary;
   uint32_t in_loops;
   uint16_t first;
@@ -183,7 +184,9 @@ static opt_generic_counts_t opt_generic_counts(const ir_graph_t *graph) {
     
     for (uint32_t i = 0; i < data->body.len; i++) {
       const ir_op_t *op = &ir_node(graph, data->body.items[i])->op;
+      if (op->code == IR_OP_CALL_NATIVE && op->call.slow_path) counts.counters++;
       if (op->code != IR_OP_GENERIC) continue;
+      if (data->is_cold) counts.counters++;
       counts.total++;
       
       if (data->is_cold || (sv_op_flags[op->slow.opcode] & SV_OPF_OPT_COLD)) continue;
@@ -220,10 +223,11 @@ static opt_func_state_t *opt_func_state(ant_t *js, sv_func_t *func, bool create)
   return state;
 }
 
-opt_code_t *opt_code_new(sv_func_t *func) {
-  opt_code_t *code = calloc(1, sizeof *code);
+opt_code_t *opt_code_new(sv_func_t *func, uint32_t slow_path_count) {
+  opt_code_t *code = calloc(1, sizeof *code + slow_path_count * sizeof *code->slow_path_runs);
   if (!code) opt_out_of_memory();
   code->func = func;
+  code->slow_path_count = slow_path_count;
   return code;
 }
 
@@ -427,7 +431,7 @@ static void opt_weak_codes(ant_t *js, opt_func_state_t *func_state) {
       if (!keep) opt_drop_dead(func_state, code);
     }
     if (keep) {
-      code->slow_path_runs >>= 1;
+      for (uint32_t i = 0; i < code->slow_path_count; i++) code->slow_path_runs[i] >>= 1;
       link = &code->func_next;
       continue;
     }
@@ -1527,6 +1531,7 @@ ant_value_t opt_rt_stack_overflow(sv_vm_t *vm) {
 }
 
 void opt_rt_slow_paths_hot(sv_vm_t *vm, opt_code_t *code, sv_func_t *func, uint64_t bc_off) {
+  if (code->dropped) return;
   opt_func_state_t *state = func && bc_off < (uint64_t)func->code_len ? opt_func_state(vm->js, func, true) : NULL;
   bool learned = false;
   if (state) {
@@ -1537,12 +1542,13 @@ void opt_rt_slow_paths_hot(sv_vm_t *vm, opt_code_t *code, sv_func_t *func, uint6
       again = site->bc_off == bc_off && site->kind == OPT_EXIT_SLOW_PATH && site->slot == 1;
     }
     learned = opt_record_exit_site(state, (uint32_t)bc_off, OPT_EXIT_SLOW_PATH, again ? 0 : 1);
+    if (!learned) return;
   }
   opt_note_discard(opt_func_state(vm->js, code->func, true), code, learned);
   opt_drop_code(code);
   if (sv_debug_unlikely(SV_DEBUG_JIT_WARN))
     fprintf(stderr, "jit: opt dropped func=%s reason=slow-paths runs=%llu line=%u\n", opt_func_name(code->func),
-      (unsigned long long)code->slow_path_runs, opt_func_line(code->func));
+      (unsigned long long)OPT_SLOW_PATH_LIMIT, opt_func_line(code->func));
 }
 
 ant_value_t opt_rt_normalize_this(sv_vm_t *vm, sv_func_t *func, ant_value_t this_val) {
@@ -1683,7 +1689,7 @@ sv_jit_func_t opt_tier_compile(ant_t *js, sv_func_t *func, sv_closure_t *closure
   const char *codegen_failure = NULL;
   struct opt_state *codes = opt_state_of(jc);
   if (codes && !codes->heap) codes->heap = asm_code_heap_new();
-  opt_code_t *code = codes && codes->heap ? opt_cg_generate(js, &graph, &layout, codes->heap, opt_verify_enabled(), dump ? &text : NULL, &codegen_failure) : NULL;
+  opt_code_t *code = codes && codes->heap ? opt_cg_generate(js, &graph, &layout, counts.counters, codes->heap, opt_verify_enabled(), dump ? &text : NULL, &codegen_failure) : NULL;
   if (dump && text.data) {
     opt_print_text("allocation", &text);
     opt_text_free(&text);

@@ -118,4 +118,78 @@ console.log("\nTest 5: defining then redefining adjacent fresh slots");
 }
 console.log("PASS");
 
+console.log("\nTest 6: descriptor changes after cached prototype reads");
+{
+  const base = { field: 10 };
+  const middle = Object.create(base);
+  const child = Object.create(middle);
+  function read(obj) { return obj.field; }
+  for (let i = 0; i < 2000; i++) assertEq(read(child), 10, "warm inherited value");
+  Object.defineProperty(middle, "field", { configurable: true, get() { return 20; } });
+  for (let i = 0; i < 2000; i++) assertEq(read(child), 20, "new getter shadows the inherited field");
+  Object.defineProperty(middle, "field", { get() { return 30; } });
+  assertEq(read(child), 30, "replacement getter is visible");
+  Object.defineProperty(middle, "field", { value: 40, writable: true });
+  assertEq(read(child), 40, "getter converts to data");
+  Object.defineProperty(middle, "field", { value: 50 });
+  assertEq(read(child), 50, "value changes without a descriptor change");
+  Object.freeze(middle);
+  assertEq(Reflect.set(child, "field", 60), false, "frozen inherited field cannot be shadowed");
+  assertEq(read(child), 50, "readonly value is preserved");
+}
+console.log("PASS");
+
+console.log("\nTest 7: accessor converts to data without a value after cached reads");
+{
+  const proto = {};
+  Object.defineProperty(proto, "x", { get() { return 1; }, configurable: true });
+  const obj = Object.create(proto);
+  function read(o) { return o.x; }
+  for (let i = 0; i < 2000; i++) assertEq(read(obj), 1, "warm inherited getter");
+  Object.defineProperty(proto, "x", { writable: true });
+  assertEq(read(obj), undefined, "compiled read sees the data property");
+  assertEq(obj.x, undefined, "plain read sees the data property");
+}
+console.log("PASS");
+
+console.log("\nTest 8: redefining identical descriptors keeps compiled readers");
+if (typeof Ant !== "undefined" && ["arm64", "x64"].includes(process.arch) && ["darwin", "linux"].includes(process.platform)) {
+  const { spawnSync } = require("child_process");
+  const source = `
+    const sym = Symbol("k");
+    const getter = function () { return 1; };
+    const proto = { method() { return 2; } };
+    Object.defineProperty(proto, "x", { get: getter, configurable: true });
+    const obj = Object.create(proto);
+    obj[sym] = 3;
+    function readGetter(o) { return o.x; }
+    function callMethod(o) { return o.method(); }
+    function readSymbol(o) { return o[sym]; }
+    function warm() {
+      let s = 0;
+      for (let i = 0; i < 2000; i++) s += readGetter(obj) + callMethod(obj) + readSymbol(obj);
+      return s;
+    }
+    let total = warm() + warm();
+    console.error("warm finished");
+    for (let round = 0; round < 4; round++) {
+      Object.defineProperty(proto, "x", { get: getter, configurable: true });
+      Object.defineProperty(obj, sym, { enumerable: true });
+      total += warm();
+    }
+    if (total !== 6 * 2000 * 6) throw Error("wrong total " + total);
+  `;
+  const child = spawnSync(process.execPath, ["-e", source], {
+    env: { ...process.env, ANT_DEBUG: "dump/vm:op-warn" }, encoding: "utf8",
+  });
+  if (child.status !== 0) throw new Error(child.stderr);
+  const [before, after] = child.stderr.split("warm finished");
+  assert(after !== undefined, "child should finish warming");
+  for (const name of ["readGetter", "callMethod", "readSymbol"]) {
+    assert(before.includes("opt compiled func=" + name + " "), name + " should compile while warming:\n" + before);
+    assert(!after.includes("func=" + name + " "), name + " should stay compiled:\n" + after);
+  }
+}
+console.log("PASS");
+
 console.log("\nAll shape-slot regression tests passed");

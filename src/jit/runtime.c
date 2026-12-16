@@ -270,7 +270,7 @@ static void sv_jit_compile_callees(ant_t *js, sv_func_t *func) {
     if (callee->call_count < SV_JIT_WARM_CALLS) continue;
     if (!jit_is_eligible(callee)) continue;
     
-    sv_jit_func_t cjit = sv_jit_compile(js, callee, NULL);
+    sv_jit_func_t cjit = sv_jit_compile_tier(js, callee, NULL, SV_JIT_TIER_CALLEE);
     if (cjit) callee->jit_code = cjit;
   }
 }
@@ -414,7 +414,7 @@ __attribute__((noinline)) ant_value_t sv_jit_try_osr(
     
     if (sv_debug_unlikely(SV_DEBUG_JIT_WARN)) fprintf(
       stderr, "jit: osr %s func=%s code_len=%d threshold=%u tier=%s\n",
-      jit ? "compiled" : "compile-failed",
+      jit ? "compiled" : func->jit_compile_failed ? "compile-failed" : "deferred",
       func->name ? func->name : "<anonymous>",
       func->code_len, func->jit_osr_threshold,
       tier == SV_JIT_TIER_HOT ? "hot" : tier == SV_JIT_TIER_COLD ? "cold" : "auto"
