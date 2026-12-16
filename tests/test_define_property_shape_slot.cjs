@@ -118,4 +118,25 @@ console.log("\nTest 5: defining then redefining adjacent fresh slots");
 }
 console.log("PASS");
 
+console.log("\nTest 6: descriptor changes after cached prototype reads");
+{
+  const base = { field: 10 };
+  const middle = Object.create(base);
+  const child = Object.create(middle);
+  function read(obj) { return obj.field; }
+  for (let i = 0; i < 2000; i++) assertEq(read(child), 10, "warm inherited value");
+  Object.defineProperty(middle, "field", { configurable: true, get() { return 20; } });
+  for (let i = 0; i < 2000; i++) assertEq(read(child), 20, "new getter shadows the inherited field");
+  Object.defineProperty(middle, "field", { get() { return 30; } });
+  assertEq(read(child), 30, "replacement getter is visible");
+  Object.defineProperty(middle, "field", { value: 40, writable: true });
+  assertEq(read(child), 40, "getter converts to data");
+  Object.defineProperty(middle, "field", { value: 50 });
+  assertEq(read(child), 50, "value changes without a descriptor change");
+  Object.freeze(middle);
+  assertEq(Reflect.set(child, "field", 60), false, "frozen inherited field cannot be shadowed");
+  assertEq(read(child), 50, "readonly value is preserved");
+}
+console.log("PASS");
+
 console.log("\nAll shape-slot regression tests passed");

@@ -47,7 +47,7 @@ function benchNbody(n, steps) {
 
 const source = kernel + String.raw`
 if (benchNbody(300, 30) !== 209259.692) throw new Error('nbody checksum mismatch');
-for (let i = 0; i < 150; i++) benchNbody(4, 1);
+for (let i = 0; i < 300; i++) benchNbody(4, 1);
 if (benchNbody(300, 3) !== 209250.582) throw new Error('nbody checksum mismatch after tier-up');
 console.log('done');
 `;
@@ -62,6 +62,31 @@ function run(source) {
   const lines = result.stderr.split('\n');
   lines.stdout = result.stdout;
   return lines;
+}
+
+// A global write in the loop forces template fallback. Verify that
+// the first short invocation can finish without compiling the whole body,
+// and that sustained loop activity still triggers an OSR entry.
+if (['arm64', 'x64'].includes(process.arch) && ['darwin', 'linux'].includes(process.platform)) {
+  const fallback = `
+    var fallbackScratch = 0;
+    function largeFallback(o, n) {
+      let s = 0;
+      if (n < 0) { ${'s += n;'.repeat(90)} }
+      for (let i = 0; i < n; i++) { fallbackScratch = o.x; s += o.x; }
+      return s;
+    }
+    if (largeFallback({ x: 2 }, 4000) !== 8000) throw Error('short loop');
+    console.error('short loop finished');
+    if (largeFallback({ x: 3 }, 200000) !== 600000) throw Error('long loop');
+  `;
+  const result = spawnSync(process.execPath, ['-e', fallback], {
+    env: { ...process.env, ANT_DEBUG: 'dump/vm:op-warn' }, encoding: 'utf8',
+  });
+  if (result.status !== 0) throw Error(result.stderr);
+  const [short, long] = result.stderr.split('short loop finished');
+  if (/jit: compiled func=largeFallback /.test(short) || !/jit: osr compiled func=largeFallback /.test(long))
+    throw Error(`unexpected template fallback timing:\n${result.stderr}`);
 }
 
 function expectTierUp(lines, label) {
@@ -85,10 +110,10 @@ function compiledDriver() {
   var checksum = 0;
   for (var i = 0; i < 1000; i++) checksum += i;
   checksum += benchNbody(300, 30);
-  for (var j = 0; j < 200; j++) checksum += benchNbody(4, 1);
+  for (var j = 0; j < 300; j++) checksum += benchNbody(4, 1);
   return checksum;
 }
-if (Math.round(compiledDriver() * 1000) / 1000 !== 791187.692) throw new Error('compiled driver checksum mismatch');
+if (Math.round(compiledDriver() * 1000) / 1000 !== 832401.692) throw new Error('compiled driver checksum mismatch');
 console.log('done');
 `;
 expectTierUp(run(compiledCaller), 'compiled caller');

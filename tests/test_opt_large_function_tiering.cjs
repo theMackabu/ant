@@ -16,7 +16,7 @@ function child() {
   const largeHot = new Function('o', hot.join('\n'));
   const o = { a: 1, b: 'xy' };
   let total = 0;
-  for (let i = 0; i < 400; i++) total += largeHot(o);
+  for (let i = 0; i < 1300; i++) total += largeHot(o);
   out.push('hot ' + total);
   console.log(out.join('\n'));
 }

@@ -177,7 +177,8 @@ void mir_emit_drop_owner_code_once(
   STORE(MIR_T_P, offsetof(sv_func_t, jit_code), func, MIR_new_int_op(ctx, 0));
   STORE(MIR_T_U32, offsetof(sv_func_t, back_edge_count), func, MIR_new_int_op(ctx, 0));
   STORE(MIR_T_U32, offsetof(sv_func_t, jit_compiled_tfb_ver), func, MIR_new_int_op(ctx, 0));
-  STORE(MIR_T_U32, offsetof(sv_func_t, call_count), func, MIR_new_int_op(ctx, SV_JIT_THRESHOLD - SV_JIT_RECOMPILE_DELAY));
+  STORE(MIR_T_U32, offsetof(sv_func_t, call_count), func, MIR_new_int_op(ctx, SV_JIT_WARM_CALLS));
+  STORE(MIR_T_U16, offsetof(sv_func_t, jit_call_threshold), func, MIR_new_int_op(ctx, SV_JIT_WARM_CALLS + SV_JIT_RECOMPILE_DELAY));
   
   if (count_snapshot_reset) {
     LOAD(MIR_T_U8, offsetof(sv_func_t, jit_snapshot_resets), func);

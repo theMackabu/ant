@@ -45,6 +45,7 @@ void sv_func_init_code_and_map_templates(
     func->reads_this = c->reads_this;
     func->op_count = c->op_count > UINT16_MAX ? UINT16_MAX : (uint16_t)c->op_count;
   }
+  func->jit_call_threshold = sv_jit_call_threshold_for(func->code_len);
   func->jit_osr_threshold = sv_jit_osr_threshold_for(func->code_len);
 
   int max_stack = sv_func_compute_max_stack(func);

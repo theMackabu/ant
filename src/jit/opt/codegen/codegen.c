@@ -139,6 +139,7 @@ typedef struct {
   opt_exit_table_t *exit_table;
   const ir_frame_layout_t *layout;
   opt_code_t *code;
+  uint32_t next_slow_path;
   opt_arena_t arena;
   opt_register_set_t registers;
   opt_pinned_registers_t pinned;
@@ -151,6 +152,8 @@ typedef struct {
   asm_label_t leave;
   asm_label_t throw_label;
   asm_label_t overflow;
+  asm_label_t interrupt_entry;
+  asm_label_t interrupt_loop;
   asm_label_t save, restore;
   asm_label_t save_gprs, restore_gprs;
   asm_label_t osr_entry, copy_params, have_params;
@@ -158,6 +161,7 @@ typedef struct {
   bool saves;
   bool gpr_saves;
   bool has_frame;
+  bool has_interrupt_loop;
   ir_block_id_t block;
   ir_node_id_t fresh_object;
   bool epoch_loaded;
@@ -962,9 +966,19 @@ static void opt_cg_jump_to(opt_cg_t *cg, ir_block_id_t target) {
   if (target != opt_cg_next_block(cg)) masm_jump(&cg->masm, cg->labels[target]);
 }
 
+static bool opt_cg_needs_interrupt_poll(const opt_cg_t *cg, ir_block_id_t block) {
+  if (!cg->js->interrupts_armed) return false;
+  const ir_block_t *data = ir_block(cg->graph, block);
+  if (data->is_loop_header) return true;
+  for (uint32_t i = 0; i < data->predecessors.len; i++)
+    if (data->predecessors.items[i] >= block) return true;
+  return false;
+}
+
 static bool opt_cg_only_jumps(const opt_cg_t *cg, ir_block_id_t block) {
   const ir_block_t *data = ir_block(cg->graph, block);
-  return !data->phis.len && !data->body.len && ir_control(cg->graph, block)->op.code == IR_OP_JUMP &&
+  return !opt_cg_needs_interrupt_poll(cg, block) && !data->phis.len && !data->body.len &&
+    ir_control(cg->graph, block)->op.code == IR_OP_JUMP &&
     !cg->alloc->block_end_moves[block].len && !opt_cg_node(cg, data->control)->moves_before.len;
 }
 
@@ -1534,7 +1548,11 @@ static void opt_cg_count_slow_path(opt_cg_t *cg, sv_func_t *func, uint32_t bc_of
     {.constant = true, .bits = bc_off},
   };
   asm_label_t hot = opt_cg_out_of_line(cg, counted, (uint64_t)(uintptr_t)opt_rt_slow_paths_hot, args, 3);
-  masm_move_imm64(m, cg->pinned.scratch, (uint64_t)(uintptr_t)&cg->code->slow_path_runs);
+  // The site whose feedback gets updated must have reached the threshold
+  // itself. A shared counter blamed whichever operation happened to run last.
+  Ant_Assert(cg->next_slow_path < cg->code->slow_path_count, "slow path counter overflow");
+  uint64_t *runs = &cg->code->slow_path_runs[cg->next_slow_path++];
+  masm_move_imm64(m, cg->pinned.scratch, (uint64_t)(uintptr_t)runs);
   masm_add64_to_memory_imm(m, asm_addr(cg->pinned.scratch, 0), 1);
   masm_branch64_memory_imm(m, ASM_COND_EQUAL, asm_addr(cg->pinned.scratch, 0), (int64_t)OPT_SLOW_PATH_LIMIT, hot);
   masm_bind(m, counted);
@@ -3432,7 +3450,8 @@ static void opt_cg_call(opt_cg_t *cg, ir_node_id_t node_id) {
   const ir_op_t *op = &node->op;
   const asm_gpr_t *a = MASM_ARGUMENT_GPRS;
   asm_gpr_t scratch = cg->pinned.scratch;
-  if (op->code == IR_OP_CALL_NATIVE && op->call.slow_path) opt_cg_count_slow_path(cg, op->call.func, op->call.bc_off);
+  if (op->code == IR_OP_CALL_NATIVE && op->call.slow_path)
+    opt_cg_count_slow_path(cg, op->call.func, op->call.bc_off);
   if (op->code == IR_OP_CALL_DIRECT && op->call.construct_super) {
     opt_cg_call_super(cg, node_id);
     return;
@@ -3520,11 +3539,8 @@ static void opt_cg_probe_property(opt_cg_t *cg, ir_node_id_t node) {
   asm_gpr_t entry = opt_cg_temp(cg, node, 0), a = opt_cg_temp(cg, node, 1), limit = opt_cg_temp(cg, node, 2);
   asm_label_t miss = masm_new_label(m), overflow = masm_new_label(m), done = masm_new_label(m), absent = masm_new_label(m);
   masm_move_imm64(m, entry, (uint64_t)(uintptr_t)ic);
-  masm_load64(m, limit, asm_addr(cg->pinned.vm, (int32_t)offsetof(sv_vm_t, js)));
-  masm_load32(m, limit, asm_addr(limit, (int32_t)offsetof(ant_t, ic.epoch)));
-  masm_load32(m, a, asm_addr(entry, (int32_t)offsetof(sv_ic_entry_t, epoch)));
-  masm_branch32(m, ASM_COND_NOT_EQUAL, a, limit, miss);
   masm_load64(m, a, asm_addr(object, (int32_t)offsetof(ant_object_t, shape)));
+  masm_branch64_imm(m, ASM_COND_EQUAL, a, 0, miss);
   masm_branch64_memory(m, ASM_COND_NOT_EQUAL, asm_addr(entry, (int32_t)offsetof(sv_ic_entry_t, cached_shape)), a, miss);
   masm_load16(m, a, asm_addr(object, (int32_t)offsetof(ant_object_t, flags)));
   masm_branch_test32(m, ASM_COND_NON_ZERO, a, ANT_OBJECT_FLAG_EXOTIC, miss);
@@ -3546,6 +3562,10 @@ static void opt_cg_probe_property(opt_cg_t *cg, ir_node_id_t node) {
   masm_load64(m, output, asm_addr_indexed(limit, a, ASM_SCALE_8, 0));
   masm_jump(m, done);
   masm_bind(m, absent);
+  masm_load64(m, limit, asm_addr(cg->pinned.vm, (int32_t)offsetof(sv_vm_t, js)));
+  masm_load32(m, limit, asm_addr(limit, (int32_t)offsetof(ant_t, ic.epoch)));
+  masm_load32(m, a, asm_addr(entry, (int32_t)offsetof(sv_ic_entry_t, epoch)));
+  masm_branch32(m, ASM_COND_NOT_EQUAL, a, limit, miss);
   opt_cg_probe_absent(cg, node, entry, miss);
   masm_jump(m, done);
   masm_bind(m, miss);
@@ -3841,6 +3861,12 @@ static bool opt_cg_value_code(opt_cg_t *cg, ir_node_id_t node_id, const ir_node_
   return true;
 }
 
+static bool opt_cg_shape_rejects_exotic(const ant_shape_t *shape) {
+  if (!ant_shape_is_exotic(shape)) return false;
+  const ant_exotic_ops_t *ops = (const ant_exotic_ops_t *)ant_shape_exotic_ops(shape);
+  return !ops || ops->keys != ANT_EXOTIC_KEYS_NUMERIC;
+}
+
 static bool opt_cg_object_code(opt_cg_t *cg, ir_node_id_t node_id, const ir_node_t *node) {
   masm_t *m = &cg->masm;
   asm_gpr_t scratch = cg->pinned.scratch;
@@ -3869,7 +3895,7 @@ static bool opt_cg_object_code(opt_cg_t *cg, ir_node_id_t node_id, const ir_node
       masm_load64(m, scratch, asm_addr(object, (int32_t)offsetof(ant_object_t, shape)));
       bool exotic = false;
       for (uint32_t i = 0; i < node->op.shapes.len; i++)
-        exotic |= ant_shape_is_exotic((const ant_shape_t *)(uintptr_t)node->op.shapes.items[i].shape);
+        exotic |= opt_cg_shape_rejects_exotic((const ant_shape_t *)(uintptr_t)node->op.shapes.items[i].shape);
       if (node->op.shapes.len == 1) masm_branch64_imm(m, ASM_COND_NOT_EQUAL, scratch, (int64_t)node->op.shapes.items[0].shape, exit);
       else {
         asm_gpr_t hit = opt_cg_temp(cg, node_id, 0), next = opt_cg_temp(cg, node_id, 1);
@@ -4027,7 +4053,7 @@ static void opt_cg_shape_switch(opt_cg_t *cg, ir_node_id_t node_id, const ir_nod
   const ir_shape_case_t *last = &node->op.cases.items[node->op.cases.len - 1];
   bool exotic = false;
   for (uint32_t i = 0; i < node->op.cases.len; i++)
-    exotic |= ant_shape_is_exotic((const ant_shape_t *)(uintptr_t)node->op.cases.items[i].check.shape);
+    exotic |= opt_cg_shape_rejects_exotic((const ant_shape_t *)(uintptr_t)node->op.cases.items[i].check.shape);
   if (exotic) {
     masm_load16(m, scratch, asm_addr(object, (int32_t)offsetof(ant_object_t, flags)));
     masm_branch_test32(m, ASM_COND_NON_ZERO, scratch, ANT_OBJECT_FLAG_EXOTIC, last->check.shape ? exit : opt_cg_label(cg, last->block));
@@ -4104,6 +4130,12 @@ static void opt_cg_block(opt_cg_t *cg, ir_block_id_t block) {
   cg->fresh_object = IR_NONE;
   cg->epoch_loaded = false;
   masm_bind(&cg->masm, cg->labels[block]);
+  if (opt_cg_needs_interrupt_poll(cg, block)) {
+    cg->has_interrupt_loop = true;
+    masm_load64(&cg->masm, cg->pinned.scratch, asm_addr(cg->pinned.vm, (int32_t)offsetof(sv_vm_t, js)));
+    masm_load8(&cg->masm, cg->pinned.scratch, asm_addr(cg->pinned.scratch, (int32_t)offsetof(ant_t, interrupt_pending)));
+    masm_branch32_imm(&cg->masm, ASM_COND_NOT_EQUAL, cg->pinned.scratch, 0, cg->interrupt_loop);
+  }
   for (uint32_t i = 0; i < data->phis.len; i++) {
     uint32_t slot = ra_phi_spill_store(cg->graph, cg->alloc, data->phis.items[i]);
     if (slot != IR_NONE) opt_cg_move(cg, (ra_move_t){.from = opt_cg_node(cg, data->phis.items[i])->output, .to = ra_stack(slot)});
@@ -4138,6 +4170,10 @@ static void opt_cg_prologue(opt_cg_t *cg) {
   if (cg->pinned.cage != OPT_NO_PINNED) masm_move_imm64(m, (asm_gpr_t)cg->pinned.cage, ant_cage_base());
   masm_load64(m, scratch, asm_addr(args[0], (int32_t)offsetof(sv_vm_t, js)));
   masm_branch_if_stack_pointer_below(m, asm_addr(scratch, (int32_t)offsetof(ant_t, cstk.floor)), cg->overflow);
+  if (cg->js->interrupts_armed) {
+    masm_load8(m, scratch, asm_addr(scratch, (int32_t)offsetof(ant_t, interrupt_pending)));
+    masm_branch32_imm(m, ASM_COND_NOT_EQUAL, scratch, 0, cg->interrupt_entry);
+  }
   masm_store64(m, opt_cg_entry_field(cg, offsetof(opt_entry_t, this_val)), args[1]);
   masm_store64(m, opt_cg_entry_field(cg, offsetof(opt_entry_t, new_target)), args[2]);
   masm_store64(m, opt_cg_entry_field(cg, offsetof(opt_entry_t, super_val)), args[3]);
@@ -4622,6 +4658,18 @@ static void opt_cg_tails(opt_cg_t *cg, asm_label_t retry) {
   masm_move64(m, MASM_ARGUMENT_GPRS[0], cg->pinned.vm);
   masm_call_absolute(m, (uint64_t)(uintptr_t)opt_rt_stack_overflow);
   opt_cg_return(cg);
+  if (cg->js->interrupts_armed) {
+    masm_bind(m, cg->interrupt_entry);
+    masm_move64(m, MASM_ARGUMENT_GPRS[0], cg->pinned.vm);
+    masm_call_absolute(m, (uint64_t)(uintptr_t)opt_rt_interrupt);
+    opt_cg_return(cg);
+    if (cg->has_interrupt_loop) {
+      masm_bind(m, cg->interrupt_loop);
+      masm_move64(m, MASM_ARGUMENT_GPRS[0], cg->pinned.vm);
+      masm_call_absolute(m, (uint64_t)(uintptr_t)opt_rt_interrupt);
+      opt_cg_return_from_frame(cg);
+    }
+  }
 
   if (cg->has_frame) {
     masm_bind(m, cg->leave);
@@ -4692,7 +4740,7 @@ static void *opt_cg_dup_array(const void *items, uint32_t len, size_t elem) {
   return copy;
 }
 
-opt_code_t *opt_cg_generate(ant_t *js, const ir_graph_t *graph, const ir_frame_layout_t *layout, asm_code_heap_t *heap, bool verify, opt_text_t *dump, const char **failure) {
+opt_code_t *opt_cg_generate(ant_t *js, const ir_graph_t *graph, const ir_frame_layout_t *layout, uint32_t slow_path_count, asm_code_heap_t *heap, bool verify, opt_text_t *dump, const char **failure) {
   opt_cg_t cg = {.graph = graph, .layout = layout, .js = js, .marks_wanted = dump != NULL};
   opt_arena_init(&cg.arena);
   opt_map_init(&cg.site_index, &cg.arena, 5);
@@ -4713,7 +4761,7 @@ opt_code_t *opt_cg_generate(ant_t *js, const ir_graph_t *graph, const ir_frame_l
     opt_text_free(&errors);
   }
 
-  cg.code = opt_code_new(graph->func);
+  cg.code = opt_code_new(graph->func, slow_path_count);
   cg.code->param_count = layout->number_of_arguments;
   cg.code->local_count = layout->registers_and_locals_count - layout->number_of_registers;
   cg.code->stack_count = layout->number_of_registers - 1;
@@ -4725,6 +4773,10 @@ opt_code_t *opt_cg_generate(ant_t *js, const ir_graph_t *graph, const ir_frame_l
   cg.leave = masm_new_label(&cg.masm);
   cg.throw_label = masm_new_label(&cg.masm);
   cg.overflow = masm_new_label(&cg.masm);
+  if (cg.js->interrupts_armed) {
+    cg.interrupt_entry = masm_new_label(&cg.masm);
+    cg.interrupt_loop = masm_new_label(&cg.masm);
+  }
   cg.exit_ret_off = UINT32_MAX;
   cg.has_frame = graph->uses_frame;
   asm_label_t retry = masm_new_label(&cg.masm);

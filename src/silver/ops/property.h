@@ -266,11 +266,11 @@ static inline bool sv_ic_try_get_hit(
   sv_atom_t *a, ant_value_t *out, ant_value_t *getter_out
 ) {
   if (!ic || !receiver) return false;
-  if (ic->epoch != js->ic.epoch) return false;
   if (ic->cached_shape != receiver->shape) return false;
 
   ant_value_t receiver_proto = ant_object_proto(receiver);
   if (ic->get_kind == SV_GF_IC_MISSING) {
+    if (ic->epoch != js->ic.epoch) return false;
     if (!sv_absence_cacheable_receiver(obj, receiver, a) || receiver->flags.is_exotic ||
       !receiver->shape || receiver_proto != ic->guard.receiver_proto) return false;
     
@@ -285,8 +285,11 @@ static inline bool sv_ic_try_get_hit(
 
   ant_object_t *source;
   
-  if (sv_gf_kind_is_own(ic->get_kind)) source = receiver;
-  else if (sv_gf_kind_is_proto(ic->get_kind)) {
+  if (sv_gf_kind_is_own(ic->get_kind)) {
+    if (!(ic->shape_ref_mask & SV_IC_SHAPE_REF_CACHED) && ic->epoch != js->ic.epoch) return false;
+    source = receiver;
+  } else if (sv_gf_kind_is_proto(ic->get_kind)) {
+    if (ic->epoch != js->ic.epoch) return false;
     if (receiver_proto != ic->guard.receiver_proto) return false;
     if (!is_object_type(receiver_proto)) return false;
     
@@ -310,10 +313,11 @@ static inline int sv_gf_poly_find(
   if (!receiver->shape) return -1;
   for (unsigned i = 0; i < SV_GF_POLY_WAYS; i++) {
     const sv_gf_poly_entry_t *e = &poly->entries[i];
-    if (e->shape != receiver->shape || e->epoch != js->ic.epoch) continue;
+    if (e->shape != receiver->shape) continue;
 
     ant_object_t *source = receiver;
     if (sv_gf_kind_is_proto(e->kind)) {
+      if (e->epoch != js->ic.epoch) continue;
       ant_value_t receiver_proto = ant_object_proto(receiver);
       if (receiver_proto != e->receiver_proto || !is_object_type(receiver_proto)) continue;
       ant_object_t *proto = js_obj_ptr(js_as_obj(receiver_proto));
@@ -429,7 +433,8 @@ static inline void sv_gf_mega_store(
   sv_gf_mega_store_in(js, sv_gf_mega_ensure(js), receiver, key, holder, index, accessor);
 }
 
-static constexpr uint32_t SV_GF_POLY_MEGA_KEPT = 2 * SV_GF_POLY_WAYS;
+static constexpr uint32_t SV_GF_POLY_MEGA_KEPT = 3;
+static constexpr uint32_t SV_PF_POLY_MEGA_KEPT = SV_PF_POLY_WAYS;
 
 __attribute__((noinline, cold)) void sv_gf_poly_keep(
   ant_t *js, sv_ic_entry_t *ic, const sv_gf_poly_entry_t *keep
@@ -1058,10 +1063,11 @@ static inline __attribute__((always_inline)) bool sv_try_prop_get_ic_lookup(
       ant_value_t found = probe.value;
       bool accessor = probe.accessor;
       if (mega && holder && ptr->shape) sv_gf_mega_store(js, ptr, a->str, holder, prop_idx, accessor);
+      bool keep_own = sv_gf_kind_is_own(ic->get_kind) && ((ic->shape_ref_mask & SV_IC_SHAPE_REF_CACHED) || ic->epoch == js->ic.epoch);
+      bool keep_proto = sv_gf_kind_is_proto(ic->get_kind) && ic->epoch == js->ic.epoch;
       if (poly && holder && ic->cached_shape &&
           (ic->cached_shape != ptr->shape || ic->guard.receiver_proto != ant_object_proto(ptr)) &&
-          ic->epoch == js->ic.epoch &&
-          (sv_gf_kind_is_own(ic->get_kind) || sv_gf_kind_is_proto(ic->get_kind))) {
+          (keep_own || keep_proto)) {
         sv_gf_poly_entry_t keep = {
           .shape = ic->cached_shape, .receiver_proto = ic->guard.receiver_proto,
           .holder = ic->cached_holder, .index = ic->cached_index,
@@ -1345,14 +1351,14 @@ __attribute__((noinline, cold)) void sv_pf_poly_keep(
 
 static inline void sv_pf_poly_promote(sv_ic_entry_t *ic, sv_pf_poly_entry_t *e) {
   if (!e->add) {
-    if (!(ic->shape_ref_mask & SV_IC_SHAPE_REF_CACHED)) return;
+    if (!(ic->shape_ref_mask & SV_IC_SHAPE_REF_CACHED) || !ic->cached_shape || ic->cached_shape == e->shape) return;
     ant_shape_t *shape = ic->cached_shape; uint32_t index = ic->cached_index, epoch = ic->epoch;
     ic->cached_shape = e->shape; ic->cached_index = e->index; ic->epoch = e->epoch;
     e->shape = shape; e->index = index; e->epoch = epoch;
     return;
   }
   sv_ic_flags_t add_refs = SV_IC_SHAPE_REF_ADD_FROM | SV_IC_SHAPE_REF_ADD_TO;
-  if ((ic->shape_ref_mask & add_refs) != add_refs) return;
+  if ((ic->shape_ref_mask & add_refs) != add_refs || (ic->guard.add.from_shape == e->shape && ic->guard.add.to_shape == e->to_shape)) return;
   ant_shape_t *from = ic->guard.add.from_shape, *to = ic->guard.add.to_shape;
   uint32_t slot = ic->guard.add.slot, epoch = ic->guard.add.epoch;
   uintptr_t proto = ic->add_proto;
@@ -1391,9 +1397,9 @@ static inline int sv_pf_poly_try_store(
   ant_t *js, sv_ic_entry_t *ic, ant_object_t *ptr, const sv_atom_t *a, ant_value_t val
 ) {
   sv_pf_poly_t *poly = ic->put_poly;
-  for (unsigned i = 0; i < SV_GF_POLY_WAYS; i++) {
+  for (unsigned i = 0; i < SV_PF_POLY_WAYS; i++) {
     sv_pf_poly_entry_t *e = &poly->entries[i];
-    if (e->shape != ptr->shape || e->epoch != js->ic.epoch) continue;
+    if (e->shape != ptr->shape) continue;
 
     if (!e->add) {
       if (e->index >= ptr->prop_count) continue;
@@ -1405,6 +1411,7 @@ static inline int sv_pf_poly_try_store(
       return 1;
     }
 
+    if (e->epoch != js->ic.epoch) continue;
     if (
       ptr->flags.frozen || ptr->flags.sealed || !ptr->flags.extensible   ||
       ptr->type_tag == kTypeArray || sv_is_proto_atom(a) || !e->to_shape ||
@@ -1435,7 +1442,7 @@ static inline bool sv_put_field_try_cached(
   *out = val;
 
   if (ic && ptr && !ptr->flags.is_exotic && ptr->shape &&
-      ic->epoch == js->ic.epoch &&
+      ((ic->shape_ref_mask & SV_IC_SHAPE_REF_CACHED) || ic->epoch == js->ic.epoch) &&
       ic->cached_shape == ptr->shape &&
       ic->cached_index < ptr->prop_count) {
     if (sv_shape_prop_is_writable_data(ant_shape_prop_at(ptr->shape, ic->cached_index), a->str)) {
@@ -1456,9 +1463,11 @@ static inline bool sv_put_field_try_cached(
       *out = js_mkerr(js, "oom");
       return true;
     }
-    sv_ic_set_cached_shape(js, ic, ptr->shape);
-    ic->cached_index = ic->guard.add.slot;
-    ic->epoch = js->ic.epoch;
+    if (!ic->cached_shape) {
+      sv_ic_set_cached_shape(js, ic, ptr->shape);
+      ic->cached_index = ic->guard.add.slot;
+      ic->epoch = js->ic.epoch;
+    }
     if ((ic->add_proto & 1u) && js_obj_ptr(js_as_obj(ant_object_proto(ptr)))->flags.generation == 1)
       ic->add_proto = (uintptr_t)ant_object_proto(ptr);
     return true;
@@ -1491,13 +1500,19 @@ static inline void sv_put_field_miss_cache(
   if ((prop->attrs & ANT_PROP_ATTR_WRITABLE) == 0) return;
 
   bool adding = old_shape && old_shape != ptr->shape;
-  if (keep_existing && !adding && ic->cached_shape != ptr->shape)
-    sv_pf_poly_keep(js, ic, ic->cached_shape, NULL, ic->cached_index, ic->epoch, 0, false);
-
-  sv_ic_set_cached_shape(js, ic, ptr->shape);
-  ic->cached_index = prop_idx;
-  ic->epoch = js->ic.epoch;
-  if (!adding) return;
+  if (!adding) {
+    if (keep_existing && ic->cached_shape != ptr->shape)
+      sv_pf_poly_keep(js, ic, ic->cached_shape, NULL, ic->cached_index, ic->epoch, 0, false);
+    sv_ic_set_cached_shape(js, ic, ptr->shape);
+    ic->cached_index = prop_idx;
+    ic->epoch = js->ic.epoch;
+    return;
+  }
+  if (!ic->cached_shape) {
+    sv_ic_set_cached_shape(js, ic, ptr->shape);
+    ic->cached_index = prop_idx;
+    ic->epoch = js->ic.epoch;
+  }
 
   uintptr_t proto = sv_add_proto_key(js, ptr);
   if (keep_add && (ic->guard.add.from_shape != old_shape || ic->add_proto != proto))
@@ -1540,7 +1555,7 @@ static inline bool sv_init_field_try_cached(
   const sv_atom_t *a, sv_ic_entry_t *ic, ant_value_t *out
 ) {
   if (
-    ic->epoch == js->ic.epoch &&
+    ((ic->shape_ref_mask & SV_IC_SHAPE_REF_CACHED) || ic->epoch == js->ic.epoch) &&
     ic->cached_shape == ptr->shape &&
     ic->cached_index < ptr->prop_count &&
     sv_shape_prop_is_plain_data(ant_shape_prop_at(ptr->shape, ic->cached_index), a->str)
@@ -2015,12 +2030,26 @@ __attribute__((noinline, cold)) void sv_gf_poly_keep(
   if (ic->shape_ref_mask & SV_IC_POLY_MEGA) return;
   if (ant_shape_is_dictionary(keep->shape)) return;
   sv_gf_poly_t *poly = ic->guard.get.poly;
-  
-  if (poly && poly->kept_epoch != js->ic.epoch) {
-    poly->kept = 0;
-    poly->kept_epoch = js->ic.epoch;
+
+  for (unsigned i = 0; poly && i < SV_GF_POLY_WAYS; i++) {
+    sv_gf_poly_entry_t *e = &poly->entries[i];
+    if (e->shape != keep->shape) continue;
+    if (sv_gf_kind_is_own(e->kind) && sv_gf_kind_is_own(keep->kind)) {
+      e->index = keep->index;
+      e->epoch = keep->epoch;
+      e->kind = keep->kind;
+      return;
+    }
+    if (sv_gf_kind_is_proto(e->kind) && sv_gf_kind_is_proto(keep->kind) &&
+        e->receiver_proto == keep->receiver_proto && e->holder == keep->holder) {
+      e->index = keep->index;
+      e->proto_id = keep->proto_id;
+      e->epoch = keep->epoch;
+      e->kind = keep->kind;
+      return;
+    }
   }
-  
+
   if (poly && ++poly->kept > SV_GF_POLY_MEGA_KEPT) {
     ic->shape_ref_mask |= SV_IC_POLY_MEGA;
     sv_gf_poly_free(js, ic);
@@ -2028,6 +2057,8 @@ __attribute__((noinline, cold)) void sv_gf_poly_keep(
   }
   
   if (!poly && !(poly = sv_gf_poly_new(js, ic))) return;
+  if (poly->kept == 0) poly->kept = 1;
+  poly->kept_epoch = js->ic.epoch;
   sv_gf_poly_entry_t *e = &poly->entries[poly->next];
   poly->next = (uint8_t)((poly->next + 1u) % SV_GF_POLY_WAYS);
 
@@ -2164,29 +2195,35 @@ __attribute__((noinline, cold)) void sv_pf_poly_keep(
   if (ant_shape_is_dictionary(shape) || (add && ant_shape_is_dictionary(to_shape))) return;
   sv_pf_poly_t *poly = ic->put_poly;
   
-  for (unsigned i = 0; poly && i < SV_GF_POLY_WAYS; i++) {
-    const sv_pf_poly_entry_t *e = &poly->entries[i];
+  for (unsigned i = 0; poly && i < SV_PF_POLY_WAYS; i++) {
+    sv_pf_poly_entry_t *e = &poly->entries[i];
+    bool same_proto = !add || e->proto == proto ||
+      ((e->proto & 1u) && !(proto & 1u) && is_object_type((ant_value_t)proto) &&
+       js_obj_ptr(js_as_obj((ant_value_t)proto))->ic_identity == (uint32_t)(e->proto >> 1)) ||
+      (!(e->proto & 1u) && (proto & 1u) && is_object_type((ant_value_t)e->proto) &&
+       js_obj_ptr(js_as_obj((ant_value_t)e->proto))->ic_identity == (uint32_t)(proto >> 1));
     if (
-      e->shape == shape && e->add == add && e->epoch == epoch && 
-      e->index == index && (!add || (e->to_shape == to_shape && e->proto == proto))
-    ) return;
+      e->shape == shape && e->add == add && e->index == index &&
+      (!add || e->to_shape == to_shape) && same_proto
+    ) {
+      e->epoch = epoch;
+      if (add && (e->proto & 1u) && !(proto & 1u)) e->proto = proto;
+      return;
+    }
   }
   
-  if (poly && poly->kept_epoch != js->ic.epoch) {
-    poly->kept = 0;
-    poly->kept_epoch = js->ic.epoch;
-  }
-  
-  if (poly && ++poly->kept > SV_GF_POLY_MEGA_KEPT) {
+  if (poly && ++poly->kept > SV_PF_POLY_MEGA_KEPT) {
     ic->shape_ref_mask |= SV_IC_POLY_MEGA;
     sv_pf_poly_free(js, ic);
     return;
   }
   
   if (!poly && !(poly = sv_pf_poly_new(js, ic))) return;
+  if (poly->kept == 0) poly->kept = 1;
+  poly->kept_epoch = js->ic.epoch;
   sv_pf_poly_entry_t *e = &poly->entries[poly->next];
   
-  poly->next = (uint8_t)((poly->next + 1u) % SV_GF_POLY_WAYS);
+  poly->next = (uint8_t)((poly->next + 1u) % SV_PF_POLY_WAYS);
   ant_shape_retain(shape);
   
   if (add) ant_shape_retain(to_shape);
@@ -2204,7 +2241,9 @@ ant_value_t sv_put_field_miss(
   ant_object_t *ptr = is_object_type(obj) ? js_obj_ptr(js_as_obj(obj)) : NULL;
   bool live = ic && ptr;
 
-  bool keep_existing = live && ic->cached_shape && ic->epoch == js->ic.epoch && ic->cached_shape != ptr->shape;
+  bool keep_existing = live && ic->cached_shape &&
+    ((ic->shape_ref_mask & SV_IC_SHAPE_REF_CACHED) || ic->epoch == js->ic.epoch) &&
+    ic->cached_shape != ptr->shape;
   bool keep_add = live && ic->guard.add.from_shape && ic->guard.add.to_shape && ic->guard.add.epoch == js->ic.epoch;
 
   uint32_t fast_idx = 0;

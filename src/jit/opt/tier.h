@@ -124,7 +124,7 @@ typedef struct opt_code {
   uint32_t catch_leaves;
   uint64_t catch_leave_stamp;
   size_t code_bytes;
-  uint64_t slow_path_runs;
+  uint32_t slow_path_count;
   ant_value_t *roots;
   uint32_t root_count;
   struct opt_code *func_next;
@@ -139,6 +139,7 @@ typedef struct opt_code {
   bool invalidated;
   bool closure_pinned;
   bool assumes_settled_receivers;
+  uint64_t slow_path_runs[];
 } opt_code_t;
 
 static constexpr uint64_t OPT_SLOW_PATH_LIMIT = 1000;
@@ -206,7 +207,7 @@ uintptr_t opt_tier_access_helper(sv_op_t op, bool adding);
 sv_jit_func_t opt_tier_compile(ant_t *js, sv_func_t *func, sv_closure_t *closure, bool sole_tier);
 void opt_tier_drop_closure_pinned(sv_func_t *func);
 
-opt_code_t *opt_code_new(sv_func_t *func);
+opt_code_t *opt_code_new(sv_func_t *func, uint32_t slow_path_count);
 void opt_code_invalidate(opt_code_t *code);
 void opt_code_free(opt_code_t *code);
 
@@ -237,6 +238,7 @@ static inline bool opt_closure_constructs_plainly(const sv_closure_t *closure) {
   return closure && closure->func && !closure->func->is_async && !closure->func->is_generator && (closure->call_flags & ~SV_CALL_HAS_SUPER) == 0;
 }
 ant_value_t opt_rt_stack_overflow(sv_vm_t *vm);
+ant_value_t opt_rt_interrupt(sv_vm_t *vm);
 ant_value_t opt_rt_char_code_at(sv_vm_t *vm, ant_value_t callee, ant_value_t this_val, ant_value_t *args, int64_t argc, int64_t kind);
 ant_value_t opt_rt_array_includes(sv_vm_t *vm, ant_value_t callee, ant_value_t this_val, ant_value_t *args, int64_t argc, int64_t kind);
 ant_value_t opt_rt_string_intrinsic(sv_vm_t *vm, ant_value_t callee, ant_value_t this_val, ant_value_t *args, int64_t argc, int64_t kind);
@@ -305,6 +307,10 @@ ant_value_t opt_rt_put_super_field(sv_vm_t *vm, ant_value_t receiver, ant_value_
 ant_value_t opt_rt_array_init(sv_vm_t *vm, ant_value_t arr, ant_value_t value, ant_value_t *args, int64_t argc, int64_t index);
 ant_value_t opt_rt_init_field(sv_vm_t *vm, ant_value_t object, ant_value_t value, ant_value_t *args, int64_t argc, const opt_rt_site_t *site);
 ant_value_t opt_rt_define_computed(sv_vm_t *vm, ant_value_t object, ant_value_t key, ant_value_t *args, int64_t argc, int64_t flags);
+ant_value_t opt_rt_define_field(sv_vm_t *vm, ant_value_t object, ant_value_t value, ant_value_t *args, int64_t argc, const sv_atom_t *atom);
+ant_value_t opt_rt_define_slot(sv_vm_t *vm, ant_value_t object, ant_value_t value, ant_value_t *args, int64_t argc, const opt_rt_site_t *site);
+ant_value_t opt_rt_copy_data_props(sv_vm_t *vm, ant_value_t dst, ant_value_t src, ant_value_t *args, int64_t argc, int64_t unused);
+ant_value_t opt_rt_delete(sv_vm_t *vm, ant_value_t object, ant_value_t key, ant_value_t *args, int64_t argc, int64_t strict);
 
 typedef struct {
   sv_func_t *func;

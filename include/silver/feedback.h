@@ -2,6 +2,7 @@
 
 #include "debug.h"
 #include "silver/engine.h"
+#include "silver/jit.h"
 #include "jit/entry_stub.h"
 #include "modules/buffer.h"
 
@@ -37,11 +38,7 @@ static constexpr int SV_CALL_FB_MAX_SLOTS = 32;
 static constexpr uint8_t SV_JIT_BAILOUT_LIMIT = 5;
 static constexpr uint8_t SV_CALL_FB_MISS_DISABLE = 4;
 
-static constexpr uint32_t SV_JIT_THRESHOLD = 100;
-static constexpr uint32_t SV_JIT_RECOMPILE_DELAY = 50;
-
 static constexpr uint32_t SV_TFB_ALLOC_THRESHOLD = 2;
-static constexpr uint32_t SV_JIT_WARM_CALLS = SV_JIT_THRESHOLD / 2;
 
 static constexpr uint8_t SV_TFB_CLASS_MASK = SV_TFB_NUM | SV_TFB_STR | SV_TFB_BOOL | SV_TFB_OTHER;
 static constexpr ant_value_t SV_JIT_RETRY_INTERP = NANBOX_TAG(kTypeError) | 1;
@@ -150,7 +147,7 @@ static inline void sv_jit_on_bailout_at(sv_func_t *fn, const char *reason, int b
     return;
   }
 
-  fn->call_count = SV_JIT_THRESHOLD - SV_JIT_RECOMPILE_DELAY;
+  sv_jit_schedule_recompile(fn, fn->jit_bailout_count);
 }
 
 static inline void sv_jit_on_bailout(sv_func_t *fn) { 
@@ -178,7 +175,12 @@ static_assert(
 
 static inline sv_tfb_length_class_t sv_tfb_length_class(ant_value_t object) {
   switch (vtype(object)) {
-    case kTypeArray: return SV_TFB_LENGTH_ARRAY;
+    case kTypeArray: {
+      const ant_object_t *arr = (const ant_object_t *)vptr(object);
+      static constexpr uint16_t mask = ANT_OBJECT_FLAG_EXOTIC | ANT_OBJECT_FLAG_FAST_ARRAY | ANT_OBJECT_FLAG_DENSE_LENGTH_FITS | ANT_OBJECT_FLAG_ARGUMENTS;
+      return (arr->flags.raw & mask) == (ANT_OBJECT_FLAG_FAST_ARRAY | ANT_OBJECT_FLAG_DENSE_LENGTH_FITS)
+        ? SV_TFB_LENGTH_ARRAY : SV_TFB_LENGTH_OTHER;
+    }
     case kTypeString: return SV_TFB_LENGTH_STRING;
     case kTypeObject: return ((ant_object_t *)vptr(object))->native_tag == BUFFER_TYPEDARRAY_NATIVE_TAG ? SV_TFB_LENGTH_TYPED : SV_TFB_LENGTH_OTHER;
     default: return SV_TFB_LENGTH_OTHER;
@@ -224,11 +226,14 @@ static inline sv_func_sidecar_t *sv_func_ensure_sidecar(sv_func_t *func) {
   return sidecar;
 }
 
-static inline bool sv_tfb_is_double(ant_value_t v) {
-  if (vtype(v) != kTypeNumber) return false;
-  double d = Ant_Value_AsNumberUnchecked(v);
+static inline bool sv_tfb_double_value(double d) {
   if (!(d >= (double)INT32_MIN && d <= (double)INT32_MAX)) return true;
   return (double)(int32_t)d != d || (d == 0 && signbit(d));
+}
+
+static inline bool sv_tfb_is_double(ant_value_t v) {
+  if (vtype(v) != kTypeNumber) return false;
+  return sv_tfb_double_value(Ant_Value_AsNumberUnchecked(v));
 }
 
 static inline uint8_t *sv_tfb_site(sv_func_t *func, uint8_t *ip) {
@@ -238,6 +243,15 @@ static inline uint8_t *sv_tfb_site(sv_func_t *func, uint8_t *ip) {
 
 static inline void sv_tfb_site_update(sv_func_t *func, uint8_t *site, uint8_t old, uint8_t neu) {
   if (neu != old) { *site = neu; func->tfb_version++; }
+}
+
+__attribute__((always_inline))
+static inline void sv_tfb_record_num_double(sv_func_t *func, uint8_t *ip, double d) {
+  uint8_t *site = sv_tfb_site(func, ip);
+  if (!site) return;
+  uint8_t old = *site;
+  if (!(old & SV_TFB_DOUBLE) && sv_tfb_double_value(d))
+    sv_tfb_site_update(func, site, old, old | SV_TFB_NUM | SV_TFB_DOUBLE);
 }
 
 __attribute__((always_inline)) 
@@ -517,7 +531,7 @@ static inline void sv_tfb_record_dense_numeric_put(
   bool tagged_old = false;
   bool matches = sv_tfb_dense_numeric_put(object, key, value, &tagged_old);
 
-  uint8_t neu = tagged_old ? (uint8_t)(old | SV_TFB_ELEM_TAGGED_OLD) : old;
+  uint8_t neu = (uint8_t)(old | SV_TFB_ELEM_DENSE | (tagged_old ? SV_TFB_ELEM_TAGGED_OLD : 0));
   sv_tfb_site_update(func, site, old, sv_tfb_add_specialization_sample(old, neu, matches));
 }
 
@@ -550,13 +564,21 @@ static inline void sv_tfb_record_call_target(sv_func_t *func, int bc_off, sv_fun
   for (int i = 0; i < count; i++) {
     if (fb[i].bc_off != (uint16_t)bc_off) continue;
     if (fb[i].disabled) return;
-    if (fb[i].target == callee) return;
-    if (fb[i].target == NULL) { fb[i].target = callee; return; }
-    fb[i].miss_count++;
-    if (fb[i].miss_count >= SV_CALL_FB_MISS_DISABLE) {
+    if (fb[i].count > 0 && fb[i].targets[fb[i].last] == callee) return;
+    for (uint8_t j = 0; j < fb[i].count; j++) {
+      if (fb[i].targets[j] != callee) continue;
+      fb[i].last = j;
       fb[i].disabled = 1;
-      fb[i].target = NULL;
-    } else fb[i].target = callee;
+      func->tfb_version++;
+      return;
+    }
+    if (fb[i].count >= SV_CALL_FB_POLY_WAYS) {
+      fb[i].disabled = 1;
+      func->tfb_version++;
+      return;
+    }
+    fb[i].last = fb[i].count;
+    fb[i].targets[fb[i].count++] = callee;
     func->tfb_version++;
     return;
   }
@@ -569,8 +591,9 @@ static inline void sv_tfb_record_call_target(sv_func_t *func, int bc_off, sv_fun
   }
   
   fb[count].bc_off = (uint16_t)bc_off;
-  fb[count].target = callee;
-  fb[count].miss_count = 0;
+  fb[count].targets[0] = callee;
+  fb[count].count = 1;
+  fb[count].last = 0;
   fb[count].disabled = 0;
   func->call_target_fb_count = (uint8_t)(count + 1);
 }
@@ -619,8 +642,8 @@ static inline sv_func_t *sv_tfb_get_call_target(sv_func_t *func, int bc_off) {
   sv_call_target_fb_t *fb = func->call_target_fb;
   int count = func->call_target_fb_count;
   for (int i = 0; i < count; i++) {
-    if (fb[i].bc_off == (uint16_t)bc_off && !fb[i].disabled)
-      return fb[i].target;
+    if (fb[i].bc_off == (uint16_t)bc_off && !fb[i].disabled && fb[i].count > 0)
+      return fb[i].targets[fb[i].last];
   }
   return NULL;
 }

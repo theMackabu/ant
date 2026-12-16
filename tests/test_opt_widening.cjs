@@ -25,7 +25,7 @@ function driveBranches() {
   let s = 0;
   for (let i = 0; i < 3000; i++) s += branchy(o, 0);
   for (let k = 1; k < 13; k++) {
-    for (let i = 0; i < 400; i++) s += branchy(o, i % 20 === 0 ? k : 0);
+    for (let i = 0; i < 1200; i++) s += branchy(o, i % 20 === 0 ? k : 0);
   }
   return s;
 }

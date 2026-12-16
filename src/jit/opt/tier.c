@@ -6,6 +6,7 @@
 #include "codegen/codegen.h"
 #include "passes/passes.h"
 #include "internal.h"
+#include "interrupt.h"
 #include "protectors.h"
 #include "proto_watch.h"
 #include "silver/call.h"
@@ -23,6 +24,7 @@
 #include "../jit_internal.h"
 
 #include "debug.h"
+#include <stdatomic.h>
 #include <time.h>
 
 #if defined(__x86_64__)
@@ -170,6 +172,7 @@ static uint32_t opt_func_line(const sv_func_t *func) {
 
 typedef struct {
   uint32_t total;
+  uint32_t counters;
   uint32_t primary;
   uint32_t in_loops;
   uint16_t first;
@@ -183,7 +186,9 @@ static opt_generic_counts_t opt_generic_counts(const ir_graph_t *graph) {
     
     for (uint32_t i = 0; i < data->body.len; i++) {
       const ir_op_t *op = &ir_node(graph, data->body.items[i])->op;
+      if (op->code == IR_OP_CALL_NATIVE && op->call.slow_path) counts.counters++;
       if (op->code != IR_OP_GENERIC) continue;
+      if (data->is_cold) counts.counters++;
       counts.total++;
       
       if (data->is_cold || (sv_op_flags[op->slow.opcode] & SV_OPF_OPT_COLD)) continue;
@@ -197,8 +202,7 @@ static opt_generic_counts_t opt_generic_counts(const ir_graph_t *graph) {
 
 static const char *opt_unprofitable(const opt_generic_counts_t *counts, bool sole_tier) {
   if (sole_tier || sv_debug_enabled(SV_DEBUG_OPT_FORCE)) return NULL;
-  if (counts->in_loops) return "generic-in-hot-path";
-  return counts->primary ? "generic" : NULL;
+  return counts->in_loops ? "generic-in-hot-path" : NULL;
 }
 
 static struct opt_state *opt_state_of(sv_jit_ctx_t *jc) {
@@ -220,10 +224,11 @@ static opt_func_state_t *opt_func_state(ant_t *js, sv_func_t *func, bool create)
   return state;
 }
 
-opt_code_t *opt_code_new(sv_func_t *func) {
-  opt_code_t *code = calloc(1, sizeof *code);
+opt_code_t *opt_code_new(sv_func_t *func, uint32_t slow_path_count) {
+  opt_code_t *code = calloc(1, sizeof *code + slow_path_count * sizeof *code->slow_path_runs);
   if (!code) opt_out_of_memory();
   code->func = func;
+  code->slow_path_count = slow_path_count;
   return code;
 }
 
@@ -408,13 +413,13 @@ static bool opt_code_roots_live(ant_t *js, const opt_code_t *code) {
   return true;
 }
 
-static void opt_drop_code(opt_code_t *code);
+static void opt_drop_code(opt_code_t *code, uint32_t backoff_tier);
 
 static void opt_drop_dead(opt_func_state_t *state, opt_code_t *code) {
   if (code->func->jit_code != code->entry) return;
   if (state) state->fruitless++;
   if (sv_debug_unlikely(SV_DEBUG_JIT_WARN)) fprintf(stderr, "jit: opt dropped func=%s reason=dead-value\n", opt_func_name(code->func));
-  opt_drop_code(code);
+  opt_drop_code(code, 1);
 }
 
 static void opt_weak_codes(ant_t *js, opt_func_state_t *func_state) {
@@ -427,7 +432,7 @@ static void opt_weak_codes(ant_t *js, opt_func_state_t *func_state) {
       if (!keep) opt_drop_dead(func_state, code);
     }
     if (keep) {
-      code->slow_path_runs >>= 1;
+      for (uint32_t i = 0; i < code->slow_path_count; i++) code->slow_path_runs[i] -= code->slow_path_runs[i] >> 3;
       link = &code->func_next;
       continue;
     }
@@ -559,24 +564,27 @@ static void opt_print_stats(void) {
     (unsigned long long)sv_jit_throw_captures, (unsigned long long)opt_stats.unwinds);
 }
 
-static void opt_drop_code(opt_code_t *code) {
+static void opt_drop_code(opt_code_t *code, uint32_t backoff_tier) {
   sv_func_t *func = code->func;
-  if (!code->dropped) opt_stats.drops++;
+  bool was_dropped = code->dropped;
+  if (!was_dropped) opt_stats.drops++;
   code->dropped = true;
   if (func->jit_code == code->entry) {
     func->jit_code = NULL;
     func->jit_code_cold = false;
     func->jit_code_retier = false;
   }
-  func->back_edge_count = 0;
-  func->call_count = SV_JIT_THRESHOLD - SV_JIT_RECOMPILE_DELAY;
+  if (!was_dropped) {
+    func->back_edge_count = 0;
+    sv_jit_schedule_recompile(func, backoff_tier);
+  }
 }
 
 void opt_tier_drop_closure_pinned(sv_func_t *func) {
   sv_func_sidecar_t *sidecar = sv_func_sidecar(func);
   opt_func_state_t *state = sidecar ? sidecar->opt_state : NULL;
   for (opt_code_t *code = state ? state->codes : NULL; code; code = code->func_next)
-    if (code->closure_pinned && !code->dropped) opt_drop_code(code);
+    if (code->closure_pinned && !code->dropped) opt_drop_code(code, 1);
 }
 
 void opt_tier_drop_unsettled_receivers(ant_t *js) {
@@ -584,7 +592,7 @@ void opt_tier_drop_unsettled_receivers(ant_t *js) {
   struct opt_state *state = jc ? jc->opt : NULL;
   for (opt_func_state_t *func_state = state ? state->states : NULL; func_state; func_state = func_state->next)
     for (opt_code_t *code = func_state->codes; code; code = code->func_next)
-      if (code->assumes_settled_receivers && !code->dropped) opt_drop_code(code);
+      if (code->assumes_settled_receivers && !code->dropped) opt_drop_code(code, 1);
 }
 
 void opt_code_invalidate(opt_code_t *code) {
@@ -594,7 +602,7 @@ void opt_code_invalidate(opt_code_t *code) {
     const opt_patch_t *patch = &code->patches[i];
     if (!asm_executable_patch(&code->executable, patch->offset, patch->bytes, patch->len)) opt_out_of_memory();
   }
-  opt_drop_code(code);
+  opt_drop_code(code, 1);
 }
 
 static void opt_warn_exit(const opt_func_state_t *state, sv_func_t *func, uint32_t bc_off, opt_exit_kind_t kind, uint32_t slot, const opt_code_t *code, uint32_t depth) {
@@ -710,7 +718,7 @@ ant_value_t opt_rt_exit(
     state->exits++;
   }
   opt_stats.exits++;
-  opt_drop_code(code);
+  opt_drop_code(code, state ? state->compiles : 1);
   if (sv_debug_unlikely(SV_DEBUG_JIT_WARN)) opt_warn_exit(state, func, site->site_off, site->kind, site->slot, code, 0);
   return opt_rt_resume(vm, code, entry, site->bc_off, site->depth, params, locals, stack, finally);
 }
@@ -785,7 +793,7 @@ ant_value_t opt_rt_exit_frames(sv_vm_t *vm, opt_code_t *code, const opt_site_t *
   if (root_state) root_state->exits++;
   opt_stats.exits++;
   opt_stats.inline_exits++;
-  opt_drop_code(code);
+  opt_drop_code(code, root_state ? root_state->compiles : 1);
   if (sv_debug_unlikely(SV_DEBUG_JIT_WARN)) opt_warn_exit(state, frames[0].func, site->site_off, site->kind, site->slot, code, count - 1);
 
   opt_exit_frame_t *root = &frames[count - 1];
@@ -1329,6 +1337,12 @@ ant_value_t opt_rt_get_field(sv_vm_t *vm, ant_value_t object, ant_value_t unused
   return jit_helper_slow_get_field(vm->js, object, site->func, site->func->code + site->bc_off);
 }
 
+static ant_value_t opt_rt_get_field_opt(sv_vm_t *vm, ant_value_t object, ant_value_t unused, ant_value_t *args, int64_t argc, const opt_rt_site_t *site) {
+  uint8_t t = vtype(object);
+  if (t == kTypeNull || t == kTypeUndefined) return Ant_Value_Undefined;
+  return jit_helper_slow_get_field(vm->js, object, site->func, site->func->code + site->bc_off);
+}
+
 ant_value_t opt_rt_put_field(sv_vm_t *vm, ant_value_t object, ant_value_t value, ant_value_t *args, int64_t argc, const opt_rt_site_t *site) {
   return jit_helper_slow_put_field(vm->js, object, value, site->func, site->func->code + site->bc_off);
 }
@@ -1352,7 +1366,33 @@ ant_value_t opt_rt_define_computed(sv_vm_t *vm, ant_value_t object, ant_value_t 
   return is_err(defined) ? defined : object;
 }
 
+ant_value_t opt_rt_define_field(sv_vm_t *vm, ant_value_t object, ant_value_t value, ant_value_t *args, int64_t argc, const sv_atom_t *atom) {
+  jit_helper_define_field(vm, vm->js, object, value, atom->str, atom->len);
+  return object;
+}
+
+ant_value_t opt_rt_define_slot(sv_vm_t *vm, ant_value_t object, ant_value_t value, ant_value_t *args, int64_t argc, const opt_rt_site_t *site) {
+  const uint8_t *ip = site->func->code + site->bc_off;
+  const sv_atom_t *atom = &site->func->atoms[sv_get_u32(ip + 1)];
+  jit_helper_define_slot(vm, vm->js, object, value, atom->str, atom->len, sv_get_u16(ip + 5));
+  return object;
+}
+
+ant_value_t opt_rt_copy_data_props(sv_vm_t *vm, ant_value_t dst, ant_value_t src, ant_value_t *args, int64_t argc, int64_t unused) {
+  return js_copy_data_props(vm->js, dst, src, args, (int)argc);
+}
+
+ant_value_t opt_rt_delete(sv_vm_t *vm, ant_value_t object, ant_value_t key, ant_value_t *args, int64_t argc, int64_t strict) {
+  return strict ? jit_helper_delete_strict(vm, vm->js, object, key) : jit_helper_delete(vm, vm->js, object, key);
+}
+
 ant_value_t opt_rt_get_elem(sv_vm_t *vm, ant_value_t object, ant_value_t key, ant_value_t *args, int64_t argc, const opt_rt_site_t *site) {
+  return jit_helper_slow_get_elem(vm->js, object, key, site->func, site->func->code + site->bc_off);
+}
+
+static ant_value_t opt_rt_get_elem_opt(sv_vm_t *vm, ant_value_t object, ant_value_t key, ant_value_t *args, int64_t argc, const opt_rt_site_t *site) {
+  uint8_t t = vtype(object);
+  if (t == kTypeNull || t == kTypeUndefined) return Ant_Value_Undefined;
   return jit_helper_slow_get_elem(vm->js, object, key, site->func, site->func->code + site->bc_off);
 }
 
@@ -1404,9 +1444,11 @@ static opt_rt_access_fn opt_access_helper_of(sv_op_t op) {
   switch (op) {
     case OP_GET_FIELD:
     case OP_GET_FIELD2: return opt_rt_get_field;
+    case OP_GET_FIELD_OPT: return opt_rt_get_field_opt;
     case OP_PUT_FIELD: return opt_rt_put_field;
     case OP_INIT_FIELD: return opt_rt_init_field;
     case OP_GET_ELEM: return opt_rt_get_elem;
+    case OP_GET_ELEM_OPT: return opt_rt_get_elem_opt;
     case OP_PUT_ELEM: return opt_rt_put_elem;
     case OP_GET_LENGTH: return opt_rt_get_length;
     default: return NULL;
@@ -1450,7 +1492,7 @@ static void opt_catch_missed(ant_t *js, opt_code_t *code, const opt_handler_t *h
   uint32_t catch_off = handler->catch_off;
   if ((++code->catch_misses < OPT_CATCH_MISS_LIMIT && !handler->raised) || code->dropped) return;
   opt_note_discard(opt_func_state(js, code->func, true), code, true);
-  opt_drop_code(code);
+  opt_drop_code(code, 1);
   if (sv_debug_unlikely(SV_DEBUG_JIT_WARN))
     fprintf(stderr, "jit: opt dropped func=%s reason=catch-without-entry catch=%u line=%u\n", opt_func_name(code->func), catch_off,
       opt_func_line(code->func));
@@ -1468,7 +1510,7 @@ static void opt_catch_left(sv_vm_t *vm, opt_code_t *code, uint32_t catch_off, co
   opt_note_discard(state, code, false);
   bool disable = state && ++state->leave_drops >= OPT_CATCH_LEAVE_DROPS;
   if (disable) state->disabled = true;
-  opt_drop_code(code);
+  opt_drop_code(code, state ? state->compiles : 1);
   if (sv_debug_unlikely(SV_DEBUG_JIT_WARN))
     fprintf(stderr, "jit: opt %s func=%s reason=hot-catch-leaves catch=%u line=%u\n", disable ? "disabled" : "dropped",
       opt_func_name(code->func), catch_off, opt_func_line(code->func));
@@ -1526,23 +1568,24 @@ ant_value_t opt_rt_stack_overflow(sv_vm_t *vm) {
   return Ant_Error_CreateStackOverflow(vm->js);
 }
 
+ant_value_t opt_rt_interrupt(sv_vm_t *vm) {
+  return js_interrupt_raise(vm->js);
+}
+
 void opt_rt_slow_paths_hot(sv_vm_t *vm, opt_code_t *code, sv_func_t *func, uint64_t bc_off) {
+  if (code->dropped) return;
   opt_func_state_t *state = func && bc_off < (uint64_t)func->code_len ? opt_func_state(vm->js, func, true) : NULL;
   bool learned = false;
   if (state) {
-    sv_op_t op = (sv_op_t)func->code[bc_off];
-    bool again = op == OP_GET_ELEM || op == OP_PUT_ELEM || op == OP_CHECK_CTOR;
-    for (uint32_t i = 0; i < state->exit_site_count && !again; i++) {
-      const ir_exit_site_t *site = &state->exit_sites[i];
-      again = site->bc_off == bc_off && site->kind == OPT_EXIT_SLOW_PATH && site->slot == 1;
-    }
-    learned = opt_record_exit_site(state, (uint32_t)bc_off, OPT_EXIT_SLOW_PATH, again ? 0 : 1);
+    learned = opt_record_exit_site(state, (uint32_t)bc_off, OPT_EXIT_SLOW_PATH, 0);
+    if (!learned) return;
   }
-  opt_note_discard(opt_func_state(vm->js, code->func, true), code, learned);
-  opt_drop_code(code);
+  opt_func_state_t *root_state = opt_func_state(vm->js, code->func, true);
+  opt_note_discard(root_state, code, learned);
+  opt_drop_code(code, root_state ? root_state->compiles : 1);
   if (sv_debug_unlikely(SV_DEBUG_JIT_WARN))
     fprintf(stderr, "jit: opt dropped func=%s reason=slow-paths runs=%llu line=%u\n", opt_func_name(code->func),
-      (unsigned long long)code->slow_path_runs, opt_func_line(code->func));
+      (unsigned long long)OPT_SLOW_PATH_LIMIT, opt_func_line(code->func));
 }
 
 ant_value_t opt_rt_normalize_this(sv_vm_t *vm, sv_func_t *func, ant_value_t this_val) {
@@ -1599,9 +1642,15 @@ static uint64_t opt_ns_since(const struct timespec *t0) {
   return (uint64_t)((int64_t)(t1.tv_sec - t0->tv_sec) * 1000000000 + (t1.tv_nsec - t0->tv_nsec));
 }
 
+static atomic_flag opt_stats_atexit = ATOMIC_FLAG_INIT;
+
+static void opt_register_stats_atexit(void) {
+  if (!atomic_flag_test_and_set(&opt_stats_atexit)) atexit(opt_print_stats);
+}
+
 static void opt_note_rejected(const struct timespec *t0) {
   if (!opt_stats_enabled()) return;
-  if (!opt_stats.compiled && !opt_stats.rejected) atexit(opt_print_stats);
+  if (!opt_stats.compiled && !opt_stats.rejected) opt_register_stats_atexit();
   opt_stats.rejected++;
   opt_stats.rejected_ns += opt_ns_since(t0);
 }
@@ -1683,7 +1732,7 @@ sv_jit_func_t opt_tier_compile(ant_t *js, sv_func_t *func, sv_closure_t *closure
   const char *codegen_failure = NULL;
   struct opt_state *codes = opt_state_of(jc);
   if (codes && !codes->heap) codes->heap = asm_code_heap_new();
-  opt_code_t *code = codes && codes->heap ? opt_cg_generate(js, &graph, &layout, codes->heap, opt_verify_enabled(), dump ? &text : NULL, &codegen_failure) : NULL;
+  opt_code_t *code = codes && codes->heap ? opt_cg_generate(js, &graph, &layout, counts.counters, codes->heap, opt_verify_enabled(), dump ? &text : NULL, &codegen_failure) : NULL;
   if (dump && text.data) {
     opt_print_text("allocation", &text);
     opt_text_free(&text);
@@ -1714,7 +1763,7 @@ sv_jit_func_t opt_tier_compile(ant_t *js, sv_func_t *func, sv_closure_t *closure
   state->compiles++;
   clock_gettime(CLOCK_MONOTONIC, &t1);
   if (opt_stats_enabled()) {
-    if (!opt_stats.compiled++ && !opt_stats.rejected) atexit(opt_print_stats);
+    if (!opt_stats.compiled++ && !opt_stats.rejected) opt_register_stats_atexit();
     opt_stats.compiled_ns += opt_ns_since(&t0);
     opt_stats.inlined_calls += build_stats.inlined_calls;
     opt_stats.code_bytes += code->code_bytes;

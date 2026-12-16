@@ -16,7 +16,7 @@ for (const count of [255, 256, 257]) {
       expected = 1000 * count + count * (count - 1) / 2;
     }
     const source = `function ${name}(){${body}}
-      for(let i=0;i<200;i++) {
+      for(let i=0;i<1300;i++) {
         if(${name}()!==${expected}) throw new Error('wrong result');
       }`;
     const child = spawnSync(process.execPath, ['-e', source], {

@@ -279,7 +279,8 @@ typedef struct {
   sv_get_field_ic_kind_t kind;
 } sv_gf_poly_entry_t;
 
-static constexpr unsigned SV_GF_POLY_WAYS = 8;
+static constexpr unsigned SV_GF_POLY_WAYS = 4;
+static constexpr unsigned SV_PF_POLY_WAYS = 8;
 static constexpr unsigned SV_GF_MEGA_PRIMARY = 4096;
 static constexpr unsigned SV_GF_MEGA_SECONDARY = 1024;
 
@@ -332,7 +333,7 @@ typedef struct {
 } sv_pf_poly_entry_t;
 
 struct sv_pf_poly {
-  sv_pf_poly_entry_t entries[SV_GF_POLY_WAYS];
+  sv_pf_poly_entry_t entries[SV_PF_POLY_WAYS];
   uint8_t next;
   uint32_t kept;
   uint32_t kept_epoch;
@@ -564,11 +565,14 @@ const sv_srcpos_t *sv_srcpos_at(sv_func_t *func, int bc_offset);
 bool sv_lookup_srcpos(sv_func_t *func, int bc_offset, uint32_t *line, uint32_t *col);
 ant_value_t Ant_Value_LooseEquals(ant_t *js, ant_value_t l, ant_value_t r);
 
+static constexpr uint8_t SV_CALL_FB_POLY_WAYS = 4;
+
 typedef struct {
   uint16_t bc_off;
-  uint8_t miss_count;
+  uint8_t count;
+  uint8_t last;
   uint8_t disabled;
-  sv_func_t *target;
+  sv_func_t *targets[SV_CALL_FB_POLY_WAYS];
 } sv_call_target_fb_t;
 
 typedef struct {
@@ -594,6 +598,7 @@ typedef struct {
   
   bool ctor_proto_shape_registered;
   uint8_t poly_recompiles;
+  uint16_t jit_fallback_windows;
   
   struct sv_jit_await_map *jit_await_map;
   const struct sv_try_table *try_table;
@@ -766,6 +771,7 @@ struct sv_func {
   uint16_t param_count;
   uint16_t function_length;
   uint16_t op_count;
+  uint16_t jit_call_threshold;
 
   bool is_strict: 1;
   bool is_arrow: 1;

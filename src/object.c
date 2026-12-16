@@ -479,6 +479,7 @@ ant_value_t Ant_Object_Create(ant_t *js) {
 
 __attribute__((noinline, cold)) 
 static void js_set_slot_proto_wb(ant_t *js, ant_object_t *ptr, ant_value_t val) {
+  if (ant_object_proto(ptr) == val) return;
   ant_proto_watch_note_change(ptr);
   ant_iterator_holder_proto_changed(js, ptr);
   ant_object_set_proto(js, ptr, val);
@@ -584,7 +585,7 @@ void js_set_proto(ant_t *js, ant_value_t obj, ant_value_t proto) {
 
   ant_value_t as_obj = js_as_obj(obj);
   ant_object_t *ptr = js_obj_ptr(as_obj);
-  if (!ptr) return;
+  if (!ptr || ant_object_proto(ptr) == proto) return;
 
   ant_proto_watch_note_change(ptr);
   ant_iterator_holder_proto_changed(js, ptr);

@@ -55,6 +55,8 @@ void jit_emit_entry_counter(jit_compile_t *c, const char *site, MIR_insn_t befor
   MIR_reg_t r_res = MIR_new_func_reg(c->ctx, c->jit_func->u.func, MIR_JSVAL, res_name);
   MIR_op_t call_count = MIR_new_mem_op(c->ctx, MIR_T_U32,
                                        (MIR_disp_t)offsetof(sv_func_t, call_count), r_fn, 0, 1);
+  MIR_op_t call_thresh = MIR_new_mem_op(c->ctx, MIR_T_U16,
+                                        (MIR_disp_t)offsetof(sv_func_t, jit_call_threshold), r_fn, 0, 1);
   MIR_insn_t insns[] = {
     MIR_new_insn(c->ctx, MIR_MOV, MIR_new_reg_op(c->ctx, r_fn),
                  MIR_new_uint_op(c->ctx, (uint64_t)(uintptr_t)c->func)),
@@ -62,8 +64,9 @@ void jit_emit_entry_counter(jit_compile_t *c, const char *site, MIR_insn_t befor
     MIR_new_insn(c->ctx, MIR_ADD, MIR_new_reg_op(c->ctx, r_calls),
                  MIR_new_reg_op(c->ctx, r_calls), MIR_new_int_op(c->ctx, 1)),
     MIR_new_insn(c->ctx, MIR_MOV, call_count, MIR_new_reg_op(c->ctx, r_calls)),
+    MIR_new_insn(c->ctx, MIR_MOV, MIR_new_reg_op(c->ctx, r_hot), call_thresh),
     MIR_new_insn(c->ctx, MIR_UBLE, MIR_new_label_op(c->ctx, body),
-                 MIR_new_reg_op(c->ctx, r_calls), MIR_new_int_op(c->ctx, SV_JIT_THRESHOLD)),
+                 MIR_new_reg_op(c->ctx, r_calls), MIR_new_reg_op(c->ctx, r_hot)),
     MIR_new_call_insn(c->ctx, 6,
                       MIR_new_ref_op(c->ctx, c->tier_up_proto),
                       MIR_new_ref_op(c->ctx, c->imp_tier_up),

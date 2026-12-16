@@ -572,7 +572,7 @@ static inline ant_value_t sv_call_closure_after_jit(
   uint32_t cc = ++fn->call_count;
   if (__builtin_expect(cc == SV_TFB_ALLOC_THRESHOLD, 0)) sv_tfb_ensure(fn);
 
-  if (!fn->jit_compile_failed && cc > SV_JIT_THRESHOLD) {
+  if (!fn->jit_compile_failed && cc > fn->jit_call_threshold) {
     ant_value_t result = sv_jit_try_compile_and_call(vm, js, closure, callee_func, ctx, out_this);
     if (result != SV_JIT_RETRY_INTERP) return result;
   }

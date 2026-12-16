@@ -23,7 +23,7 @@ static void check_prefix_copy(ant_t *js) {
   prop->getter = Ant_Value_FromNumber(42);
   ant_shape_t *with_accessor = ant_shape_clone(copy);
   assert(with_accessor && ant_shape_may_have_gc_refs(with_accessor));
-  assert(ant_shape_clear_accessor_slot(js, with_accessor, 0));
+  assert(ant_shape_set_data_slot(js, with_accessor, 0, ANT_PROP_ATTR_DEFAULT));
   ant_shape_t *cleared = ant_shape_clone(with_accessor);
   assert(cleared && !ant_shape_may_have_gc_refs(cleared));
   ant_shape_release(cleared);

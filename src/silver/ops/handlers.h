@@ -410,7 +410,9 @@ L_ADD: {
 L_ADD_NUM: {
   ant_value_t r = vm->stack[--vm->sp];
   ant_value_t l = vm->stack[vm->sp - 1];
-  vm->stack[vm->sp - 1] = Ant_Value_FromNumber(Ant_Value_AsNumberUnchecked(l) + Ant_Value_AsNumberUnchecked(r));
+  double d = Ant_Value_AsNumberUnchecked(l) + Ant_Value_AsNumberUnchecked(r);
+  sv_tfb_record_num_double(func, ip, d);
+  vm->stack[vm->sp - 1] = Ant_Value_FromNumber(d);
   NEXT(OP_ADD_NUM);
 }
 
@@ -426,14 +428,18 @@ L_SUB: {
 L_SUB_NUM: {
   ant_value_t r = vm->stack[--vm->sp];
   ant_value_t l = vm->stack[vm->sp - 1];
-  vm->stack[vm->sp - 1] = Ant_Value_FromNumber(Ant_Value_AsNumberUnchecked(l) - Ant_Value_AsNumberUnchecked(r));
+  double d = Ant_Value_AsNumberUnchecked(l) - Ant_Value_AsNumberUnchecked(r);
+  sv_tfb_record_num_double(func, ip, d);
+  vm->stack[vm->sp - 1] = Ant_Value_FromNumber(d);
   NEXT(OP_SUB_NUM);
 }
 
 L_MUL_NUM: {
   ant_value_t r = vm->stack[--vm->sp];
   ant_value_t l = vm->stack[vm->sp - 1];
-  vm->stack[vm->sp - 1] = Ant_Value_FromNumber(Ant_Value_AsNumberUnchecked(l) * Ant_Value_AsNumberUnchecked(r));
+  double d = Ant_Value_AsNumberUnchecked(l) * Ant_Value_AsNumberUnchecked(r);
+  sv_tfb_record_num_double(func, ip, d);
+  vm->stack[vm->sp - 1] = Ant_Value_FromNumber(d);
   NEXT(OP_MUL_NUM);
 }
 
@@ -1305,7 +1311,7 @@ L_NEW: {
     )) &&
     !new_callee->is_async && !new_callee->is_generator && !new_callee->is_derived_ctor &&
     new_callee->realm == js->realm &&
-    (new_callee->jit_compile_failed || new_callee->call_count < SV_JIT_THRESHOLD) &&
+    (new_callee->jit_compile_failed || new_callee->call_count < new_callee->jit_call_threshold) &&
     js_is_constructor(new_func)
   ) {
     ant_value_t new_target = vm->stack[vm->sp - new_argc - 1];

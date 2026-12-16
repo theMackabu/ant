@@ -769,13 +769,14 @@ static ant_value_t define_data(
     if (t->sym_key) ant_symbol_property_mutation_invalidate(js, e->loc.obj, t->sym_off);
   }
   
-  if (!t->sym_key) js_set_descriptor(js, t->as_obj, t->str, t->len, desc_flags);
-  if (!js_obj_ensure_unique_shape(e->loc.obj)) return js_mkerr(js, "oom");
-  
-  ant_shape_t *shape = e->loc.obj->shape;
-  if (t->sym_key) ant_shape_set_attrs_symbol(js, shape, t->sym_off, attrs);
-  else ant_shape_set_attrs_interned(js, shape, intern_string(js, t->str, t->len), attrs);
-  ant_shape_clear_accessor_slot(js, shape, e->loc.slot);
+  // The value store above already ran its barriers. Only detach the shape
+  // when the descriptor changes, and commit a data conversion in one step.
+  const ant_shape_prop_t *prop = ant_shape_prop_at(e->loc.obj->shape, e->loc.slot);
+  if (prop && (prop->attrs != attrs || prop->has_getter || prop->has_setter)) {
+    if (!js_obj_ensure_unique_shape(e->loc.obj) ||
+        !ant_shape_set_data_slot(js, e->loc.obj->shape, e->loc.slot, attrs))
+      return Ant_Error_CreateOutOfMemory(js);
+  }
 
   return define_done(js, t);
 }

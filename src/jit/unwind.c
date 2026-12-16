@@ -520,7 +520,7 @@ void jit_drop_all_code(sv_jit_ctx_t *jc) {
     func->jit_code_cold = false;
     func->back_edge_count = 0;
     func->jit_compiled_tfb_ver = 0;
-    func->call_count = SV_JIT_THRESHOLD - SV_JIT_RECOMPILE_DELAY;
+    sv_jit_schedule_recompile(func, 1);
   }
 }
 

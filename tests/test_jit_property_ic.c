@@ -185,7 +185,7 @@ static void check_shape_metadata_writes_need_one_owner(ant_t *js) {
     if (operation == 0) assert(ant_shape_set_attrs_interned(js, copy, key, 0));
     if (operation == 1) assert(ant_shape_prop_mut_at(copy, 0));
     if (operation == 2) assert(ant_shape_remove_slot(js, copy, 0));
-    if (operation == 3) assert(ant_shape_clear_accessor_slot(js, copy, 0));
+    if (operation == 3) assert(ant_shape_set_data_slot(js, copy, 0, ANT_PROP_ATTR_WRITABLE));
 
     // the retained shape keeps the metadata compiled code saw
     const ant_shape_prop_t *prop = ant_shape_prop_at(shape, 0);
@@ -198,12 +198,36 @@ static void check_shape_metadata_writes_need_one_owner(ant_t *js) {
   }
 }
 
+static void check_unchanged_metadata(ant_t *js) {
+  GC_ROOT_SCOPE(mark, js);
+  ant_value_t value = Ant_Object_Create(js);
+  GC_ROOT_PIN(js, value);
+  ant_value_t proto = js_get_proto(js, value);
+  const char *key = intern_string(js, "stable", 6);
+  assert(!is_err(mkprop_interned_exact(js, value, key, Ant_Value_True, ANT_PROP_ATTR_DEFAULT)));
+  ant_shape_t *shape = js_obj_ptr(value)->shape;
+  ant_shape_retain(shape);
+  uint32_t epoch = js->ic.epoch;
+  js_set_proto(js, value, proto);
+  assert(!is_err(mkprop_interned_exact(js, value, key, Ant_Value_False, ANT_PROP_ATTR_DEFAULT)));
+  js_set_descriptor(js, value, key, 6, JS_DESC_W | JS_DESC_C | JS_DESC_E);
+  assert(js_obj_ptr(value)->shape == shape);
+  assert(js_get(js, value, key) == Ant_Value_False);
+  assert(js->ic.epoch == epoch);
+  js_set_descriptor(js, value, key, 6, JS_DESC_C | JS_DESC_E);
+  assert(js->ic.epoch != epoch);
+  assert(ant_shape_get_attrs(shape, 0) == ANT_PROP_ATTR_DEFAULT);
+  assert(!(ant_shape_get_attrs(js_obj_ptr(value)->shape, 0) & ANT_PROP_ATTR_WRITABLE));
+  ant_shape_release(shape);
+}
+
 int main(void) {
   char stack_base;
   ant_t *js = Ant_Create(nullptr);
   assert(js);
   js_setstackbase(js, &stack_base);
   check_shape_metadata_writes_need_one_owner(js);
+  check_unchanged_metadata(js);
   GC_ROOT_SAVE(roots, js);
   ant_value_t old = Ant_Object_CreateBare(js);
   GC_ROOT_PIN(js, old);

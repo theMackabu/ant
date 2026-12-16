@@ -33,14 +33,14 @@ function inTry(a) { try { return sink(${argList(n)}); } catch (e) { return -1; }
 function deadDeep(a) { return 1; return ${deadNested}; }
 function callsDeadDeep(a) { return deadDeep(a) + 1; }
 var r = 0;
-for (var i = 0; i < 300; i++)
+for (var i = 0; i < 1300; i++)
   r += manyArgs(i) + wideCall(i) + deepExpr(i) + bigArr(i) + bigObj(i) + inTry(i) + callsDeadDeep(i);
 console.log('result ' + r);
 `;
 
 const expectedDeep = (a) => { let s = a; for (let i = 0; i < n; i++) s += a + i; return s; };
 let expected = 0;
-for (let i = 0; i < 300; i++) expected += n + wide + expectedDeep(i) + n + n + n + 2;
+for (let i = 0; i < 1300; i++) expected += n + wide + expectedDeep(i) + n + n + n + 2;
 
 const result = spawnSync(process.execPath, ['-e', source], {
   env: { ...process.env, ANT_DEBUG: 'dump/vm:op-warn opt:off' },

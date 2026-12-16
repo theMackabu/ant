@@ -230,7 +230,7 @@ static void sv_gf_poly_release(sv_gf_poly_t *poly) {
 }
 
 static void sv_pf_poly_release(sv_pf_poly_t *poly) {
-  for (unsigned i = 0; i < SV_GF_POLY_WAYS; i++) {
+  for (unsigned i = 0; i < SV_PF_POLY_WAYS; i++) {
     sv_pf_poly_entry_t *e = &poly->entries[i];
     if (e->shape) ant_shape_release(e->shape);
     if (e->to_shape) ant_shape_release(e->to_shape);
@@ -1298,8 +1298,8 @@ static sv_jit_func_t sv_direct_closure_jit_compile(
 ) {
   sv_jit_func_t jit_fn = sv_jit_compile(js, callee, closure);
   if (!jit_fn) {
-    callee->call_count = 0;
     callee->back_edge_count = 0;
+    sv_jit_schedule_recompile(callee, 0);
     return NULL;
   }
 
@@ -1315,7 +1315,7 @@ static inline __attribute__((always_inline)) sv_jit_func_t sv_direct_closure_jit
   uint32_t cc = ++callee->call_count;
   if (__builtin_expect(cc == SV_TFB_ALLOC_THRESHOLD, 0))
     sv_tfb_ensure(callee);
-  if (__builtin_expect(cc <= SV_JIT_THRESHOLD, 1)) return NULL;
+  if (__builtin_expect(cc <= callee->jit_call_threshold, 1)) return NULL;
 
   return sv_direct_closure_jit_compile(js, callee, closure);
 }

@@ -13,7 +13,7 @@
 void *jit_helper_tier_up(ant_t *js, sv_func_t *func, sv_closure_t *closure) {
   bool due = func->jit_code_cold || func->jit_code_retier;
   sv_jit_func_t hot = due ? sv_jit_tier_up(js, func, closure) : NULL;
-  if (!hot) func->call_count = 0;
+  if (!hot) sv_jit_schedule_recompile(func, 0);
   return (void *)hot;
 }
 
@@ -263,11 +263,12 @@ static void sv_jit_compile_callees(ant_t *js, sv_func_t *func) {
   int count = func->call_target_fb_count;
   
   for (int i = 0; i < count; i++) {
-    if (fb[i].disabled || !fb[i].target) continue;
-    sv_func_t *callee = fb[i].target;
+    if (fb[i].disabled || !fb[i].count) continue;
+    sv_func_t *callee = fb[i].targets[fb[i].last];
+    if (!callee) continue;
     
     if (callee->jit_code || callee->jit_compile_failed || callee->jit_compiling) continue;
-    if (callee->call_count < SV_JIT_WARM_CALLS) continue;
+    if (callee->call_count < callee->jit_call_threshold / 2) continue;
     if (!jit_is_eligible(callee)) continue;
     
     sv_jit_func_t cjit = sv_jit_compile(js, callee, NULL);
@@ -284,8 +285,8 @@ ant_value_t sv_jit_try_compile_and_call(
 
   sv_jit_func_t jit = sv_jit_compile(js, fn, closure);
   if (!jit) {
-    fn->call_count = 0;
     fn->back_edge_count = 0;
+    sv_jit_schedule_recompile(fn, 0);
     return SV_JIT_RETRY_INTERP;
   }
 
@@ -414,7 +415,7 @@ __attribute__((noinline)) ant_value_t sv_jit_try_osr(
     
     if (sv_debug_unlikely(SV_DEBUG_JIT_WARN)) fprintf(
       stderr, "jit: osr %s func=%s code_len=%d threshold=%u tier=%s\n",
-      jit ? "compiled" : "compile-failed",
+      jit ? "compiled" : func->jit_compile_failed ? "compile-failed" : "deferred",
       func->name ? func->name : "<anonymous>",
       func->code_len, func->jit_osr_threshold,
       tier == SV_JIT_TIER_HOT ? "hot" : tier == SV_JIT_TIER_COLD ? "cold" : "auto"
@@ -598,7 +599,7 @@ void sv_jit_drop_func_code(sv_func_t *func) {
   func->jit_self_guarded = false;
   func->back_edge_count = 0;
   func->jit_compiled_tfb_ver = 0;
-  func->call_count = SV_JIT_THRESHOLD - SV_JIT_RECOMPILE_DELAY;
+  sv_jit_schedule_recompile(func, 1);
 }
 
 void sv_jit_drop_unsettled_receiver_code(ant_t *js) {

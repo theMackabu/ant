@@ -5,6 +5,13 @@
 static constexpr int SV_JIT_MAX_CODE_BYTES = 64 * 1024;
 static constexpr int SV_OPT_MAX_CODE_BYTES = 512 * 1024;
 
+static constexpr uint32_t SV_JIT_THRESHOLD = 100;
+static constexpr uint32_t SV_JIT_RECOMPILE_DELAY = 50;
+static constexpr uint32_t SV_JIT_WARM_CALLS = SV_JIT_THRESHOLD / 2;
+static constexpr uint32_t SV_JIT_CALL_THRESHOLD_SCALE_BYTES = 256;
+static constexpr uint32_t SV_JIT_CALL_THRESHOLD_MAX = 1200;
+static constexpr uint32_t SV_JIT_RECOMPILE_DELAY_MAX = 1000;
+
 static constexpr uint32_t SV_JIT_OSR_THRESHOLD = 500;
 static constexpr uint32_t SV_JIT_OSR_THRESHOLD_SCALE_BYTES = 512;
 
@@ -104,4 +111,40 @@ static inline uint32_t sv_jit_osr_threshold_for(int code_len) {
   if (t > UINT32_MAX / 2) t = UINT32_MAX / 2;
   
   return (uint32_t)t;
+}
+
+static inline uint16_t sv_jit_call_threshold_for(int code_len) {
+  if (code_len <= (int)SV_JIT_CALL_THRESHOLD_SCALE_BYTES) return (uint16_t)SV_JIT_THRESHOLD;
+
+  uint64_t t =
+    (uint64_t)SV_JIT_THRESHOLD * (uint64_t)code_len /
+    (uint64_t)SV_JIT_CALL_THRESHOLD_SCALE_BYTES;
+
+  if (t < SV_JIT_THRESHOLD) t = SV_JIT_THRESHOLD;
+  if (t > SV_JIT_CALL_THRESHOLD_MAX) t = SV_JIT_CALL_THRESHOLD_MAX;
+
+  return (uint16_t)t;
+}
+
+static inline void sv_jit_schedule_recompile(sv_func_t *func, uint32_t tier) {
+  if (!func) return;
+  uint32_t base = sv_jit_call_threshold_for(func->code_len);
+  uint32_t delay = tier == 0 ? base : base / 2;
+  if (tier > 1) {
+    uint32_t shift = tier - 1;
+    if (shift > 3) shift = 3;
+    delay <<= shift;
+  }
+  if (delay < SV_JIT_RECOMPILE_DELAY) delay = SV_JIT_RECOMPILE_DELAY;
+  if (delay > SV_JIT_RECOMPILE_DELAY_MAX) delay = SV_JIT_RECOMPILE_DELAY_MAX;
+  uint32_t target = SV_JIT_WARM_CALLS + delay;
+  if (target > UINT16_MAX) target = UINT16_MAX;
+  func->call_count = SV_JIT_WARM_CALLS;
+  func->jit_call_threshold = (uint16_t)target;
+
+  uint32_t base_osr = sv_jit_osr_threshold_for(func->code_len);
+  uint32_t osr_shift = tier > 2 ? 2 : tier;
+  uint64_t osr_next = (uint64_t)base_osr << osr_shift;
+  if (osr_next > UINT32_MAX / 2) osr_next = UINT32_MAX / 2;
+  func->jit_osr_threshold = (uint32_t)osr_next;
 }

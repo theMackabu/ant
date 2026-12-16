@@ -26,6 +26,7 @@ extern _Thread_local sv_func_t *jit_compile_owner;
 static constexpr int JIT_VSTACK_SLACK = 4;
 static constexpr int JIT_PARAM_HOIST_CAP = 8;
 static constexpr int JIT_OSR_COLD_COMPILE_MIN_BYTES = 512;
+static constexpr uint16_t JIT_FALLBACK_WARM_WINDOWS = 16;
 
 static constexpr int64_t JIT_HOT_COMPILE_COLD_RATIO = 3;
 static constexpr int64_t JIT_COLD_PROMOTE_COMPILE_MULTIPLE = 20;

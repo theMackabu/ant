@@ -596,16 +596,27 @@ static void gc_func_trace(ant_t *js, sv_func_t *func) {
   }
 
   for (int i = 0; i < func->call_target_fb_count; i++)
-    gc_func_enqueue(js, func->call_target_fb[i].target);
+    for (uint8_t j = 0; j < func->call_target_fb[i].count; j++)
+      gc_func_enqueue(js, func->call_target_fb[i].targets[j]);
 }
 
 static void gc_func_clear_dead_targets(ant_t *js, sv_func_t *func) {
   bool unit_target = false;
   for (int i = 0; i < func->call_target_fb_count; i++) {
-    sv_func_t *target = func->call_target_fb[i].target;
-    if (!target || !target->unit) continue;
-    if (sv_code_unit_dying(target->unit, js->gc.epoch)) func->call_target_fb[i].target = NULL;
-    else unit_target = true;
+    sv_call_target_fb_t *slot = &func->call_target_fb[i];
+    uint8_t kept = 0;
+    uint8_t new_last = 0;
+    for (uint8_t j = 0; j < slot->count; j++) {
+      sv_func_t *target = slot->targets[j];
+      if (!target) continue;
+      if (target->unit && sv_code_unit_dying(target->unit, js->gc.epoch)) continue;
+      if (target->unit) unit_target = true;
+      if (j == slot->last) new_last = kept;
+      slot->targets[kept++] = target;
+    }
+    for (uint8_t j = kept; j < slot->count; j++) slot->targets[j] = NULL;
+    slot->count = kept;
+    slot->last = kept ? new_last : 0;
   }
   func->fb_unit_target = unit_target;
 }

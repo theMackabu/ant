@@ -21,8 +21,10 @@ static void run(ant_t *js, const char *source) {
 static int unit_targets(const sv_func_t *func) {
   int n = 0;
   for (int i = 0; i < func->call_target_fb_count; i++) {
-    const sv_func_t *target = func->call_target_fb[i].target;
-    if (target && target->unit) n++;
+    for (uint8_t j = 0; j < func->call_target_fb[i].count; j++) {
+      const sv_func_t *target = func->call_target_fb[i].targets[j];
+      if (target && target->unit) n++;
+    }
   }
   return n;
 }

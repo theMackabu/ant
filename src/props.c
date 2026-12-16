@@ -88,8 +88,10 @@ ant_value_t mkprop_interned_attrs_impl(
   if (found >= 0) {
     slot = (uint32_t)found;
     if ((mode & MKPROP_DATA_DEFINE) && !mkprop_data_redefinable(ptr->shape, slot)) return T_EMPTY;
-    if (!js_obj_ensure_unique_shape(ptr)) return js_mkerr(js, "oom");
-    ant_shape_set_attrs_interned(js, ptr->shape, interned_key, attrs);
+    if (ant_shape_get_attrs(ptr->shape, slot) != attrs) {
+      if (!js_obj_ensure_unique_shape(ptr)) return js_mkerr(js, "oom");
+      if (!ant_shape_set_attrs_interned(js, ptr->shape, interned_key, attrs)) return js_mkerr(js, "oom");
+    }
   } else {
     bool transitioned = (mode & MKPROP_KEYED_STORE)
       ? ant_shape_add_interned_keyed_tr(js, &ptr->shape, interned_key, attrs, &slot)
@@ -160,8 +162,10 @@ ant_value_t mkprop_symbol_attrs_impl(
   if (found >= 0) {
     slot = (uint32_t)found;
     if ((mode & MKPROP_DATA_DEFINE) && !mkprop_data_redefinable(ptr->shape, slot)) return T_EMPTY;
-    if (!js_obj_ensure_unique_shape(ptr)) return js_mkerr(js, "oom");
-    ant_shape_set_attrs_symbol(js, ptr->shape, sym_off, attrs);
+    if (ant_shape_get_attrs(ptr->shape, slot) != attrs) {
+      if (!js_obj_ensure_unique_shape(ptr)) return js_mkerr(js, "oom");
+      if (!ant_shape_set_attrs_symbol(js, ptr->shape, sym_off, attrs)) return js_mkerr(js, "oom");
+    }
   } else {
     bool transitioned = (mode & MKPROP_KEYED_STORE)
       ? ant_shape_add_symbol_keyed_tr(js, &ptr->shape, sym_off, attrs, &slot)
