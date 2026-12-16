@@ -27,5 +27,6 @@ REGEXP_SYNTAX_ERROR(OUT_OF_ORDER_CHARACTER_CLASS, "Range out of order in charact
 REGEXP_SYNTAX_ERROR(INVALID_CLASS_SET_OPERATION, "Invalid set operation in character class")
 REGEXP_SYNTAX_ERROR(INVALID_CHARACTER_IN_CLASS,  "Invalid character in character class")
 REGEXP_SYNTAX_ERROR(NEGATED_CLASS_WITH_STRINGS,  "Negated character class may contain strings")
+REGEXP_SYNTAX_ERROR(TOO_LARGE,                   "Regular expression too large")
 #undef REGEXP_SYNTAX_ERROR
 #endif

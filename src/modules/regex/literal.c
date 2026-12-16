@@ -50,14 +50,14 @@ bool regexp_literal_init_fast(
 
   uint8_t mask;
   if (!compiled) compiled = regexp_literal_compiled(js, pattern, flags);
-  else if (!regexp_canonical_flags_mask(js, flags, &mask) || compiled->flags_mask != mask) return false;
+  else if (!regexp_canonical_flags_mask(js, flags, &mask) || compiled->re.tag != mask) return false;
   if (!compiled) return false;
   obj->u.data.value = pattern;
 
-  if (compiled->namecount) {
+  if (compiled->re.name_count) {
     if (!regexp_attach_compiled(js, regexp_obj, compiled)) return false;
   } else {
-    compiled->object_refs++;
+    compiled->re.refs++;
     obj->native_ptr = compiled;
     obj->native_tag = REGEXP_NATIVE_TAG;
     obj->finalizer = regexp_object_finalize;
@@ -90,7 +90,7 @@ ant_value_t regexp_flags_value(ant_t *js, ant_value_t rx) {
   ant_value_t flags = js_get_slot(rx, SLOT_REGEXP_FLAGS_STRING);
   if (vtype(flags) == kTypeString) return flags;
   compiled_regex_cache_entry_t *compiled = js_get_native(rx, REGEXP_NATIVE_TAG);
-  return compiled ? regexp_flags_string_for_mask(js, compiled->flags_mask) : Ant_Value_Undefined;
+  return compiled ? regexp_flags_string_for_mask(js, compiled->re.tag) : Ant_Value_Undefined;
 }
 
 ant_value_t regexp_create_literal(ant_t *js, ant_value_t pattern, ant_value_t flags) {
@@ -116,10 +116,10 @@ ant_value_t regexp_literal_exec_call(
     vtype(arg) == kTypeString && regexp_literal_exec_builtin_guard(js) &&
     (compiled = regexp_literal_compiled(js, pattern, flags))
   ) {
-    regexp_fast_t fast = { .compiled = compiled, .flags = compiled->flags_mask };
-    compiled->active_refs++;
+    regexp_fast_t fast = { .compiled = compiled, .flags = compiled->re.tag };
+    compiled->re.refs++;
     ant_value_t result = regexp_exec_run(js, Ant_Value_Undefined, &fast, 0, arg, false);
-    compiled_regex_cache_release(compiled);
+    Ant_RegExp_Release(&compiled->re);
     return result;
   }
 
@@ -174,10 +174,10 @@ ant_value_t regexp_literal_replace_call(
     direct && (func_replace || vtype(replacement) == kTypeString) &&
     (compiled = regexp_literal_compiled(js, pattern, flags))
   ) {
-    regexp_fast_t fast = { .compiled = compiled, .flags = compiled->flags_mask };
-    compiled->active_refs++;
+    regexp_fast_t fast = { .compiled = compiled, .flags = compiled->re.tag };
+    compiled->re.refs++;
     ant_value_t result = regexp_replace_fast(js, &fast, str, replacement, func_replace);
-    compiled_regex_cache_release(compiled);
+    Ant_RegExp_Release(&compiled->re);
     return result;
   }
 
@@ -206,10 +206,10 @@ ant_value_t regexp_string_pattern_call(ant_t *js, ant_value_t str, ant_value_t p
     ant_value_t result = search
       ? regexp_search_fast(js, &fast, str)
       : regexp_match_fast(js, Ant_Value_Undefined, &fast, str);
-    compiled_regex_cache_release(compiled);
+    Ant_RegExp_Release(&compiled->re);
     return result;
   }
-  compiled_regex_cache_release(compiled);
+  Ant_RegExp_Release(&compiled->re);
 
   ant_value_t rx = regexp_create_literal(js, pattern, js_mkstr(js, "", 0));
   if (is_err(rx)) return rx;

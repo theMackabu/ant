@@ -1,7 +1,7 @@
 #include "ant/values.h"
 #include "regex_internal.h"
 
-static_assert(sizeof(PCRE2_SIZE) == sizeof(size_t), "realm ovector element");
+static_assert(sizeof(size_t) == sizeof(size_t), "realm ovector element");
 static_assert(
   sizeof(((ant_t *)0)->mutable_roots.regexp_static_values) / sizeof(ant_value_t) == REGEXP_STATIC_VALUE_COUNT,
   "regexp_static_values must hold every RegExp legacy static"
@@ -61,13 +61,14 @@ void init_regex_module(ant_t *js) {
 #include "modules/regex_statics.h"
   };
   for (size_t i = 0; i < sizeof(statics) / sizeof(statics[0]); i++) {
+    bool writable = i == REGEXP_STATIC_INDEX_INPUT;
     js_set_accessor_desc(
       js, regexp_ctor, statics[i].name, strlen(statics[i].name),
-      js_mkfun_meta(&statics[i].get), js_mkfun_meta(&statics[i].set), JS_DESC_C
+      js_mkfun_meta(&statics[i].get), writable ? js_mkfun_meta(&statics[i].set) : Ant_Value_Undefined, JS_DESC_C
     );
     if (statics[i].alias[0]) js_set_accessor_desc(
       js, regexp_ctor, statics[i].alias, strlen(statics[i].alias),
-      js_mkfun_meta(&statics[i].alias_get), js_mkfun_meta(&statics[i].alias_set), JS_DESC_C
+      js_mkfun_meta(&statics[i].alias_get), writable ? js_mkfun_meta(&statics[i].alias_set) : Ant_Value_Undefined, JS_DESC_C
     );
   }
   defmethod(js, regexp_ctor, "escape", 6, Ant_Function_CreateWithArity(builtin_regexp_escape, 1));
@@ -97,9 +98,8 @@ void gc_age_regex_cache(ant_t *js, bool minor) {
   if (!state || minor) return;
   ant_gc_shapes_mark(js, state->instance_shape.base);
   regexp_sites_clear(state);
-  compiled_regex_cache_rotate(state);
-  if (!state->deep_used) regexp_deep_stack_release(state);
-  state->deep_used = false;
+  Ant_RegExp_CacheAge(state->cache);
+  if (state->context) Ant_RegExp_ContextTrim(state->context);
 }
 
 void cleanup_regex_module(ant_t *js) {
@@ -107,17 +107,14 @@ void cleanup_regex_module(ant_t *js) {
   if (!state) return;
 
   regexp_sites_clear(state);
-  compiled_regex_table_clear(&state->compiled[0]);
-  compiled_regex_table_clear(&state->compiled[1]);
+  Ant_RegExp_CacheDestroy(state->cache);
 
   ant_shape_release(state->instance_shape.base);
   ant_shape_release(state->instance_shape.shape);
   ant_shape_release(state->result_shape.shape);
   ant_shape_release(state->result_indices_shape.shape);
   free(state->out_buf);
-  pcre2_jit_stack_free(state->jit_stack);
-  pcre2_match_context_free(state->match_ctx);
-  regexp_deep_stack_release(state);
+  Ant_RegExp_ContextDestroy(state->context);
   free(state);
   js->regex_state = NULL;
 }

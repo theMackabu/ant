@@ -17,8 +17,9 @@ check('names', Object.getOwnPropertyNames(RegExp).filter(k => k !== 'length' && 
 
 for (const key of ['input', '$_', 'lastMatch', '$&', 'lastParen', '$+', 'leftContext', '$`', 'rightContext', "$'", '$1', '$9']) {
   const d = Object.getOwnPropertyDescriptor(RegExp, key);
-  check(`descriptor ${key}`, [typeof d.get, typeof d.set, d.enumerable, d.configurable, d.get.name, d.set.name, d.set.length],
-    ['function', 'function', false, true, 'get ' + key, 'set ' + key, 1]);
+  const writable = key === 'input' || key === '$_';
+  check(`descriptor ${key}`, [typeof d.get, typeof d.set, d.enumerable, d.configurable, d.get.name, writable && d.set.name, writable && d.set.length],
+    ['function', writable ? 'function' : 'undefined', false, true, 'get ' + key, writable && 'set ' + key, writable && 1]);
 }
 
 /(a)(b)?/.exec('xxaby');
@@ -77,6 +78,15 @@ check('test', [RegExp.$1, RegExp.leftContext, RegExp.rightContext], ['12', 'ab '
 /nomatch/.exec('abc');
 check('failed match keeps statics', [RegExp.$1, RegExp.lastMatch], ['12', '12']);
 
-check('getter receiver', Object.getOwnPropertyDescriptor(RegExp, 'lastMatch').get.call({}), '12');
+function throwsTypeError(fn) {
+  try { fn(); } catch (error) { return error instanceof TypeError; }
+  return false;
+}
+
+class Derived extends RegExp {}
+const lastMatch = Object.getOwnPropertyDescriptor(RegExp, 'lastMatch').get;
+const input = Object.getOwnPropertyDescriptor(RegExp, 'input');
+check('getter receiver', [lastMatch.call(RegExp), throwsTypeError(() => lastMatch.call({})), throwsTypeError(() => Derived.lastMatch)], ['12', true, true]);
+check('setter receiver', [throwsTypeError(() => input.set.call({}, 'x')), throwsTypeError(() => { Derived.input = 'x'; })], [true, true]);
 
 console.log('ok');

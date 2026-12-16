@@ -10,7 +10,7 @@ static __attribute__((always_inline)) inline ant_value_t regexp_match_fast_globa
   regexp_fast_scan_begin(js, &scan, fast, subject);
   ant_value_t error = Ant_Value_Undefined;
   for (;;) {
-    PCRE2_SIZE *ovector;
+    size_t *ovector;
     uint32_t ovcount;
     int rc = regexp_fast_scan_next(js, &scan, &ovector, &ovcount);
     if (rc < 0) { error = regexp_scan_error(js, rc); break; }
@@ -47,10 +47,11 @@ static ant_value_t regexp_symbol_match_impl(ant_t *js, ant_value_t rx, ant_value
 
   if (!global) return regexp_exec_abstract(js, rx, str);
 
-  if (regexp_fast_get(js, rx, REGEXP_FAST_BUILTIN_EXEC, &fast) && (fast.flags & REGEXP_FLAG_GLOBAL))
+  if (regexp_fast_get(js, rx, REGEXP_FAST_BUILTIN_EXEC, &fast) && regexp_fast_matches_flags(&fast, true, full_unicode))
     return regexp_match_fast_global(js, &fast, str);
 
-  js_setprop(js, rx, js_mkstr(js, "lastIndex", 9), Ant_Value_FromNumber(0));
+  ant_value_t reset = regexp_last_index_put(js, rx, 0);
+  if (is_err(reset)) return reset;
 
   ant_value_t A = Ant_Array_Create(js);
   if (is_err(A)) return A;
@@ -61,7 +62,9 @@ static ant_value_t regexp_symbol_match_impl(ant_t *js, ant_value_t rx, ant_value
     if (is_err(result)) return result;
     if (vtype(result) == kTypeNull) return n == 0 ? Ant_Value_Null : mkval(kTypeArray, vdata(A));
 
-    ant_value_t match_str = js_tostring_val(js, js_arr_get(js, result, 0));
+    ant_value_t matched = regexp_result_get(js, result, 0);
+    if (is_err(matched)) return matched;
+    ant_value_t match_str = js_tostring_val(js, matched);
     if (is_err(match_str)) return match_str;
     js_arr_push(js, A, match_str);
     n++;
@@ -79,7 +82,7 @@ ant_value_t builtin_regexp_symbol_match(ant_params_t) {
   if (!is_object_type(call_this))
     return js_mkerr_typed(js, JS_ERR_TYPE, "RegExp.prototype[@@match] called on non-object");
 
-  ant_value_t str = nargs > 0 ? js_tostring_val(js, args[0]) : js_mkstr(js, "undefined", 9);
+  ant_value_t str = nargs > 0 ? js_template_to_string(js, args[0]) : js_mkstr(js, "undefined", 9);
   if (is_err(str)) return str;
   return regexp_symbol_match_impl(js, call_this, str);
 }
@@ -133,7 +136,9 @@ ant_value_t regexp_matchall_next(ant_params_t) {
   }
 
   if (state & MATCHALL_GLOBAL) {
-    ant_value_t match_str = js_tostring_val(js, js_arr_get(js, result, 0));
+    ant_value_t matched = regexp_result_get(js, result, 0);
+    if (is_err(matched)) return matched;
+    ant_value_t match_str = js_tostring_val(js, matched);
     if (is_err(match_str)) return match_str;
     ant_offset_t mlen;
     vstr(js, match_str, &mlen);
@@ -177,7 +182,7 @@ ant_value_t builtin_regexp_symbol_matchAll(ant_params_t) {
   if (!is_object_type(call_this))
     return js_mkerr_typed(js, JS_ERR_TYPE, "RegExp.prototype[@@matchAll] called on non-object");
 
-  ant_value_t str = nargs > 0 ? js_tostring_val(js, args[0]) : js_mkstr(js, "undefined", 9);
+  ant_value_t str = nargs > 0 ? js_template_to_string(js, args[0]) : js_mkstr(js, "undefined", 9);
   if (is_err(str)) return str;
 
   regexp_fast_t fast;
@@ -186,16 +191,8 @@ ant_value_t builtin_regexp_symbol_matchAll(ant_params_t) {
     if (vtype(iter) != kTypeUndefined) return iter;
   }
 
-  ant_value_t C = regexp_species_ctor(js, call_this, "RegExp.prototype[@@matchAll]");
-  if (is_err(C)) return C;
-
-  ant_value_t flags_val = js_getprop_fallback(js, call_this, "flags");
-  if (is_err(flags_val)) return flags_val;
-  ant_value_t flags_str = js_tostring_val(js, flags_val);
-  if (is_err(flags_str)) return flags_str;
-
-  ant_value_t ctor_args[2] = { call_this, flags_str };
-  ant_value_t new_rx = regexp_species_construct(js, call_this, C, ctor_args, 2);
+  ant_value_t flags_str;
+  ant_value_t new_rx = regexp_species_copy(js, call_this, "RegExp.prototype[@@matchAll]", false, &flags_str);
   if (is_err(new_rx)) return new_rx;
 
   ant_value_t li_val = js_getprop_fallback(js, call_this, "lastIndex");
@@ -203,14 +200,12 @@ ant_value_t builtin_regexp_symbol_matchAll(ant_params_t) {
   size_t last_index = 0;
   ant_value_t status = js_to_length_fast(js, li_val, &last_index);
   if (is_err(status)) return status;
-  status = js_setprop(js, new_rx, js_mkstr(js, "lastIndex", 9), Ant_Value_FromNumber((double)last_index));
+  status = regexp_last_index_put(js, new_rx, (double)last_index);
   if (is_err(status)) return status;
 
   uint32_t state = 0;
-  ant_offset_t flags_len, flags_off = vstr(js, flags_str, &flags_len);
-  const char *flags = (const char *)(uintptr_t)flags_off;
-  if (memchr(flags, 'g', flags_len)) state |= MATCHALL_GLOBAL;
-  if (memchr(flags, 'u', flags_len) || memchr(flags, 'v', flags_len)) state |= MATCHALL_UNICODE;
+  if (regexp_flags_have(js, flags_str, 'g')) state |= MATCHALL_GLOBAL;
+  if (regexp_flags_have(js, flags_str, 'u') || regexp_flags_have(js, flags_str, 'v')) state |= MATCHALL_UNICODE;
 
   return regexp_matchall_iterator(js, new_rx, str, state);
 }
@@ -258,8 +253,11 @@ ant_value_t builtin_string_matchAll(ant_params_t) {
   ant_value_t rx = sv_vm_call(js->vm, js, regexp_ctor, Ant_Value_Undefined, ctor_args, 2, NULL, regexp_ctor);
   if (is_err(rx)) return rx;
 
+  bool called = false;
   ant_value_t ma_args[1] = { str };
-  return sv_call_native_this(js, builtin_regexp_symbol_matchAll, rx, ma_args, 1);
+  ant_value_t iterator = maybe_call_symbol_method(js, rx, js->sym.matchAll_sym, rx, ma_args, 1, &called);
+  if (is_err(iterator) || called) return iterator;
+  return js_mkerr_typed(js, JS_ERR_TYPE, "RegExp.prototype[Symbol.matchAll] is not a function");
 }
 
 static ant_value_t regexp_symbol_search_impl(ant_t *js, ant_value_t rx, ant_value_t str);
@@ -268,7 +266,7 @@ ant_value_t builtin_regexp_symbol_search(ant_params_t) {
   if (!is_object_type(call_this))
     return js_mkerr_typed(js, JS_ERR_TYPE, "RegExp.prototype[@@search] called on non-object");
 
-  ant_value_t str = nargs > 0 ? js_tostring_val(js, args[0]) : js_mkstr(js, "undefined", 9);
+  ant_value_t str = nargs > 0 ? js_template_to_string(js, args[0]) : js_mkstr(js, "undefined", 9);
   if (is_err(str)) return str;
   return regexp_symbol_search_impl(js, call_this, str);
 }
@@ -285,7 +283,7 @@ ant_value_t regexp_search_fast_on(ant_t *js, const regexp_fast_t *fast, ant_valu
   const char *str_ptr = (const char *)(uintptr_t)str_off;
   regex_match_scope_t scope = {0};
   
-  PCRE2_SIZE *ovector;
+  size_t *ovector;
   uint32_t ovcount;
   
   int rc = regexp_match(
@@ -294,14 +292,14 @@ ant_value_t regexp_search_fast_on(ant_t *js, const regexp_fast_t *fast, ant_valu
   );
   
   if (rc < 0) {
-    regex_match_scope_end(&scope);
+    Ant_RegExp_ScopeEnd(&scope);
     ant_value_t error = regexp_scan_error(js, rc);
     return is_err(error) ? error : Ant_Value_FromNumber(-1);
   }
 
   update_regexp_statics(js, subject, ovector, ovcount);
   ant_value_t index = Ant_Value_FromNumber((double)byte_offset_to_utf16(str_ptr, ovector[0]));
-  regex_match_scope_end(&scope);
+  Ant_RegExp_ScopeEnd(&scope);
   return index;
 }
 
@@ -319,7 +317,7 @@ static ant_value_t regexp_symbol_search_impl(ant_t *js, ant_value_t rx, ant_valu
   ant_value_t prev_li = js_getprop_fallback(js, rx, "lastIndex");
   if (is_err(prev_li)) return prev_li;
   if (!same_value_values(js, prev_li, Ant_Value_FromNumber(0))) {
-    ant_value_t stored = js_setprop(js, rx, js_mkstr(js, "lastIndex", 9), Ant_Value_FromNumber(0));
+    ant_value_t stored = regexp_last_index_put(js, rx, 0);
     if (is_err(stored)) return stored;
   }
 
@@ -329,67 +327,44 @@ static ant_value_t regexp_symbol_search_impl(ant_t *js, ant_value_t rx, ant_valu
   ant_value_t cur_li = js_getprop_fallback(js, rx, "lastIndex");
   if (is_err(cur_li)) return cur_li;
   if (!same_value_values(js, cur_li, prev_li)) {
-    ant_value_t stored = js_setprop(js, rx, js_mkstr(js, "lastIndex", 9), prev_li);
+    ant_value_t stored = js_setprop_throw(js, rx, js_mkstr(js, "lastIndex", 9), false, 0, prev_li);
     if (is_err(stored)) return stored;
   }
 
   if (vtype(result) == kTypeNull) return Ant_Value_FromNumber(-1);
+  return regexp_result_index(js, result);
+}
 
-  ant_value_t idx = js_getprop_fallback(js, result, "index");
-  if (is_err(idx)) return idx;
-  return vtype(idx) == kTypeNumber ? idx : Ant_Value_FromNumber(-1);
+static __attribute__((always_inline)) inline ant_value_t string_match_or_search(
+  ant_native_params_t, ant_value_t call_this, bool search
+) {
+  const char *name = search ? "search" : "match";
+  uint8_t this_type = vtype(call_this);
+  if (this_type == kTypeUndefined || this_type == kTypeNull) return Ant_String_CoerceThis(js, call_this, name);
+  ant_value_t pattern = nargs > 0 ? args[0] : Ant_Value_Undefined;
+
+  if (is_object_type(pattern)) {
+    regexp_fast_t fast;
+    if (this_type == kTypeString && regexp_fast_get(js, pattern, REGEXP_FAST_PRISTINE, &fast))
+      return search ? regexp_search_fast(js, &fast, call_this) : regexp_match_fast(js, pattern, &fast, call_this);
+
+    bool called = false;
+    ant_value_t call_args[1] = { call_this };
+    ant_value_t dispatched = maybe_call_symbol_method(
+      js, pattern, search ? js->sym.search_sym : js->sym.match_sym, pattern, call_args, 1, &called
+    );
+    if (is_err(dispatched) || called) return dispatched;
+  }
+
+  ant_value_t str = Ant_String_CoerceThis(js, call_this, name);
+  if (is_err(str)) return str;
+  return regexp_string_pattern_call(js, str, pattern, search);
 }
 
 ant_value_t builtin_string_search(ant_params_t) {
-  uint8_t this_type = vtype(call_this);
-  if (this_type == kTypeUndefined || this_type == kTypeNull)
-    return Ant_String_CoerceThis(js, call_this, "search");
-  ant_value_t pattern = nargs > 0 ? args[0] : Ant_Value_Undefined;
-
-  if (is_object_type(pattern)) {
-    regexp_fast_t fast;
-    if (this_type == kTypeString && regexp_fast_get(js, pattern, REGEXP_FAST_PRISTINE, &fast))
-      return regexp_search_fast(js, &fast, call_this);
-    bool called = false;
-    ant_value_t call_args[1] = { call_this };
-    
-    ant_value_t dispatched = maybe_call_symbol_method(
-      js, pattern, js->sym.search_sym, pattern, call_args, 1, &called
-    );
-    
-    if (is_err(dispatched)) return dispatched;
-    if (called) return dispatched;
-  }
-
-  ant_value_t str = Ant_String_CoerceThis(js, call_this, "search");
-  if (is_err(str)) return str;
-
-  return regexp_string_pattern_call(js, str, pattern, true);
+  return string_match_or_search(js, args, nargs, call_this, true);
 }
 
 ant_value_t builtin_string_match(ant_params_t) {
-  uint8_t this_type = vtype(call_this);
-  if (this_type == kTypeUndefined || this_type == kTypeNull)
-    return Ant_String_CoerceThis(js, call_this, "match");
-  ant_value_t pattern = nargs > 0 ? args[0] : Ant_Value_Undefined;
-
-  if (is_object_type(pattern)) {
-    regexp_fast_t fast;
-    if (this_type == kTypeString && regexp_fast_get(js, pattern, REGEXP_FAST_PRISTINE, &fast))
-      return regexp_match_fast(js, pattern, &fast, call_this);
-    bool called = false;
-    ant_value_t call_args[1] = { call_this };
-    
-    ant_value_t dispatched = maybe_call_symbol_method(
-      js, pattern, js->sym.match_sym, pattern, call_args, 1, &called
-    );
-    
-    if (is_err(dispatched)) return dispatched;
-    if (called) return dispatched;
-  }
-
-  ant_value_t str = Ant_String_CoerceThis(js, call_this, "match");
-  if (is_err(str)) return str;
-
-  return regexp_string_pattern_call(js, str, pattern, false);
+  return string_match_or_search(js, args, nargs, call_this, false);
 }

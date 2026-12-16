@@ -2,14 +2,14 @@
 
 static ant_value_t regexp_static_compute(
   ant_t *js, size_t idx, ant_value_t subject,
-  const PCRE2_SIZE *ovector, uint32_t last_group, const PCRE2_SIZE *paren
+  const size_t *ovector, uint32_t last_group, const size_t *paren
 ) {
   if (idx == REGEXP_STATIC_INDEX_INPUT) return regexp_subject_input(js, subject);
 
   ant_offset_t subject_len;
   const char *subject_ptr = (const char *)(uintptr_t)vstr(js, subject, &subject_len);
-  PCRE2_SIZE start = PCRE2_UNSET, end = PCRE2_UNSET;
-  bool matched = ovector[0] != PCRE2_UNSET;
+  size_t start = ANT_REGEXP_UNSET, end = ANT_REGEXP_UNSET;
+  bool matched = ovector[0] != ANT_REGEXP_UNSET;
 
   switch (idx) {
     case REGEXP_STATIC_INDEX_LAST_MATCH: if (matched) start = ovector[0], end = ovector[1]; break;
@@ -18,15 +18,15 @@ static ant_value_t regexp_static_compute(
       else if (last_group) start = ovector[2 * last_group], end = ovector[2 * last_group + 1];
       break;
     case REGEXP_STATIC_INDEX_LEFT_CONTEXT: if (matched) start = 0, end = ovector[0]; break;
-    case REGEXP_STATIC_INDEX_RIGHT_CONTEXT: if (matched) start = ovector[1], end = (PCRE2_SIZE)subject_len; break;
+    case REGEXP_STATIC_INDEX_RIGHT_CONTEXT: if (matched) start = ovector[1], end = (size_t)subject_len; break;
     default: {
       size_t capture = idx - REGEXP_STATIC_INDEX_D1 + 1;
       if (capture <= last_group) start = ovector[2 * capture], end = ovector[2 * capture + 1];
     }
   }
 
-  if (start == PCRE2_UNSET) return regexp_static_empty(js);
-  if (end < start || end > (PCRE2_SIZE)subject_len)
+  if (start == ANT_REGEXP_UNSET) return regexp_static_empty(js);
+  if (end < start || end > (size_t)subject_len)
     return js_mkerr(js, "invalid regexp static snapshot");
   return js_mkstr_byte_range(js, subject_ptr, start, end - start);
 }
@@ -63,20 +63,28 @@ static ant_value_t regexp_static_store(ant_t *js, size_t idx, ant_value_t value)
   js->regexp.static_materialized_mask |= (uint16_t)(1u << idx);
   return Ant_Value_Undefined;
 }
+static ant_value_t regexp_static_receiver(ant_t *js, ant_value_t receiver) {
+  if (receiver == js->builtins.regexp_ctor_value) return Ant_Value_Undefined;
+  return js_mkerr_typed(js, JS_ERR_TYPE, "RegExp legacy static property accessed on an incompatible receiver");
+}
+
 #define REGEXP_STATIC(id, name, alias) \
   ant_value_t regexp_static_get_##id(ant_params_t) { \
-    return regexp_static_value(js, REGEXP_STATIC_INDEX_##id); \
+    ant_value_t status = regexp_static_receiver(js, call_this); \
+    return is_err(status) ? status : regexp_static_value(js, REGEXP_STATIC_INDEX_##id); \
   } \
   ant_value_t regexp_static_set_##id(ant_params_t) { \
+    ant_value_t status = regexp_static_receiver(js, call_this); \
+    if (is_err(status)) return status; \
     return regexp_static_store(js, REGEXP_STATIC_INDEX_##id, nargs > 0 ? args[0] : Ant_Value_Undefined); \
   }
 #include "modules/regex_statics.h"
 
 __attribute__((noinline, cold)) void update_regexp_statics_eager(
   ant_t *js, ant_value_t subject,
-  PCRE2_SIZE *ovector, uint32_t ovcount
+  size_t *ovector, uint32_t ovcount
 ) {
-  PCRE2_SIZE paren[2] = { PCRE2_UNSET, PCRE2_UNSET };
+  size_t paren[2] = { ANT_REGEXP_UNSET, ANT_REGEXP_UNSET };
   if (ovcount > ANT_REGEXP_STATIC_OVECTOR_COUNT) {
     paren[0] = ovector[2 * (ovcount - 1)];
     paren[1] = ovector[2 * (ovcount - 1) + 1];

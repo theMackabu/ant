@@ -53,6 +53,7 @@ pcre2_dep = subproject('pcre2', default_options: [
 ]).get_variable('libpcre2_8')
 
 ucd_derived_core_properties = subproject('ucd').get_variable('derived_core_properties')
+ucd_root = subproject('ucd').get_variable('root')
 
 ant_deps = [
   base64_dep,

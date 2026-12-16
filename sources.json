@@ -3,6 +3,7 @@
     "patterns": [
       "src/*.c",
       "src/*.cc",
+      "src/regexp/**/*.cc",
       "src/gc/*.c",
       "src/repl/*.c",
       "src/readline/*.c",
@@ -44,6 +45,7 @@
     "patterns": [
       "src/*.c",
       "src/*.cc",
+      "src/regexp/**/*.cc",
       "src/gc/*.c",
       "src/repl/*.c",
       "src/readline/*.c",
@@ -85,6 +87,7 @@
     "patterns": [
       "src/*.c",
       "src/*.cc",
+      "src/regexp/**/*.cc",
       "src/gc/*.c",
       "src/readline/*.c",
       "src/highlight/*.c",
@@ -172,6 +175,7 @@
     "patterns": [
       "src/*.c",
       "src/*.cc",
+      "src/regexp/**/*.cc",
       "src/gc/*.c",
       "src/silver/*.c",
       "src/silver/parser/*.c",

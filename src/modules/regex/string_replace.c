@@ -15,93 +15,144 @@ bool str_buf_append(char **buf, size_t *len, size_t *cap, const char *data, size
   return true;
 }
 
-static void regexp_wtf8_surrogate_halves(const char *bytes, char out[6]) {
-  const unsigned char *b = (const unsigned char *)bytes;
-  uint32_t cp = ((uint32_t)(b[0] & 0x07) << 18) | ((uint32_t)(b[1] & 0x3F) << 12) |
-    ((uint32_t)(b[2] & 0x3F) << 6) | (uint32_t)(b[3] & 0x3F);
-  uint32_t units[2] = { 0xD800 + ((cp - 0x10000) >> 10), 0xDC00 + ((cp - 0x10000) & 0x3FF) };
-  for (int i = 0; i < 2; i++) {
-    out[3 * i] = (char)0xED;
-    out[3 * i + 1] = (char)(0x80 | ((units[i] >> 6) & 0x3F));
-    out[3 * i + 2] = (char)(0x80 | (units[i] & 0x3F));
-  }
-}
+typedef struct {
+  ant_value_t value;
+  const char *ptr;
+  ant_offset_t len;
+  bool is_func;
+  bool is_template;
+} string_replacement_t;
 
-static inline ant_value_t emit_str_replacement(
-  ant_t *js, ant_value_t replacement, bool is_func,
-  const char *repl_ptr, ant_offset_t repl_len, bool repl_template_needed,
-  const char *str_ptr, ant_offset_t str_len, ant_value_t str, bool detached,
-  ant_offset_t pos, size_t position, ant_offset_t match_len,
+typedef struct {
+  ant_value_t str;
+  const char *ptr;
+  size_t len;
+  bool detached;
+} string_subject_t;
+
+static __attribute__((always_inline)) inline ant_value_t emit_str_replacement(
+  ant_t *js, const string_replacement_t *repl, const string_subject_t *subject,
+  size_t pos, size_t position, size_t match_len,
   char **buf, size_t *buf_len, size_t *buf_cap
 ) {
-  if (!is_func && repl_template_needed) {
-    if (!repl_template(&(repl_template_t){
-      .repl = repl_ptr, .repl_len = (size_t)repl_len,
-      .matched = str_ptr + pos, .matched_len = (size_t)match_len,
-      .str = str_ptr, .str_len = (size_t)str_len,
-      .position = (size_t)pos, .tail = (size_t)(pos + match_len),
-      .buf = buf, .buf_len = buf_len, .buf_cap = buf_cap,
-    })) return js_mkerr(js, "oom");
-  } else if (is_func) {
-    ant_value_t matched = detached
-      ? js_mkstr(js, str_ptr + pos, (size_t)match_len)
-      : js_mkstr_byte_range(js, str_ptr, pos, match_len);
-    ant_value_t cb_args[3] = { matched, Ant_Value_FromNumber((double)position), str };
-    ant_value_t r = sv_vm_call(js->vm, js, replacement, Ant_Value_Undefined, cb_args, 3, NULL, Ant_Value_Undefined);
-    
+  if (__builtin_expect(!repl->is_func && !repl->is_template, 1))
+    return str_buf_append(buf, buf_len, buf_cap, repl->ptr, (size_t)repl->len) ? Ant_Value_Undefined : js_mkerr(js, "oom");
+
+  if (repl->is_func) {
+    ant_value_t matched = subject->detached
+      ? js_mkstr(js, subject->ptr + pos, match_len)
+      : js_mkstr_byte_range(js, subject->ptr, (ant_offset_t)pos, (ant_offset_t)match_len);
+    ant_value_t cb_args[3] = { matched, Ant_Value_FromNumber((double)position), subject->str };
+    ant_value_t r = sv_vm_call(js->vm, js, repl->value, Ant_Value_Undefined, cb_args, 3, NULL, Ant_Value_Undefined);
     if (vtype(r) == kTypeError) return r;
+
     ant_value_t r_str = js_template_to_string(js, r);
-    
     if (is_err(r_str)) return r_str;
+
     ant_offset_t rlen, roff = vstr(js, r_str, &rlen);
-    
     if (!str_buf_append(buf, buf_len, buf_cap, (const char *)(uintptr_t)roff, rlen)) return js_mkerr(js, "oom");
-  } else if (!str_buf_append(buf, buf_len, buf_cap, repl_ptr, repl_len)) return js_mkerr(js, "oom");
-  
-  return Ant_Value_Undefined;
+    return Ant_Value_Undefined;
+  }
+
+  bool ok = repl_template(&(repl_template_t){
+    .repl = repl->ptr, .repl_len = (size_t)repl->len,
+    .matched = subject->ptr + pos, .matched_len = match_len,
+    .str = subject->ptr, .str_len = subject->len,
+    .position = pos, .tail = pos + match_len,
+    .buf = buf, .buf_len = buf_len, .buf_cap = buf_cap,
+  });
+  return ok ? Ant_Value_Undefined : js_mkerr(js, "oom");
 }
 
-static __attribute__((noinline, cold)) ant_value_t string_replace_split_pairs(
-  ant_t *js, ant_value_t str, const char *str_ptr, ant_offset_t str_len,
-  const char *search_ptr, ant_offset_t search_len, ant_value_t replacement,
-  bool is_func, const char *repl_ptr, ant_offset_t repl_len,
-  bool repl_template_needed, bool replace_all
+typedef struct {
+  utf16_pos_t cursor;
+  size_t units;
+  size_t at;
+} string_position_t;
+
+static inline size_t string_position_at(string_position_t *position, const string_subject_t *subject, size_t pos) {
+  if (!subject->detached) return utf16_pos_units(&position->cursor, pos);
+  position->units += utf16_strlen(subject->ptr + position->at, pos - position->at);
+  position->at = pos;
+  return position->units;
+}
+
+static __attribute__((always_inline)) inline ant_value_t string_replace_needle(
+  ant_t *js, const string_replacement_t *replacement, const string_subject_t *source,
+  const char *needle, size_t needle_len, bool replace_all
 ) {
-  size_t view_len = 0, needle_len = 0;
-  char *view = wtf8_split_pairs_dup(str_ptr, (size_t)str_len, &view_len);
-  char *needle = view ? wtf8_split_pairs_dup(search_ptr, (size_t)search_len, &needle_len) : NULL;
-  size_t cap = view_len + (size_t)repl_len + 256, len = 0;
-  char *buf = needle ? malloc(cap) : NULL;
-  defer {
-    free(buf);
-    free(needle);
-    free(view);
-  }
+  const string_replacement_t repl = *replacement;
+  const string_subject_t subject = *source;
+  const char *match = Ant_RegExp_Find(subject.ptr, subject.len, needle, needle_len);
+  if (!match) return subject.str;
+
+  size_t cap = subject.len + (size_t)repl.len + 256, len = 0, pos = 0;
+  char *buf = malloc(cap);
+  defer { free(buf); }
   if (!buf) return js_mkerr(js, "oom");
 
-  size_t pos = 0, position = 0;
-  bool replaced = false;
-  for (;;) {
-    const char *match = find_bytes(view + pos, (ant_offset_t)(view_len - pos), needle, (ant_offset_t)needle_len);
-    if (!match) break;
-    size_t match_pos = (size_t)(match - view);
-    position += utf16_strlen(view + pos, match_pos - pos);
-    if (!str_buf_append(&buf, &len, &cap, view + pos, match_pos - pos)) return js_mkerr(js, "oom");
-    replaced = true;
+  string_position_t position = {0};
+  if (repl.is_func && !subject.detached) utf16_pos_init(&position.cursor, subject.ptr, (ant_offset_t)subject.len);
+
+  for (; match; match = Ant_RegExp_Find(subject.ptr + pos, subject.len - pos, needle, needle_len)) {
+    size_t match_pos = (size_t)(match - subject.ptr);
+    if (!str_buf_append(&buf, &len, &cap, subject.ptr + pos, match_pos - pos)) return js_mkerr(js, "oom");
     ant_value_t err = emit_str_replacement(
-      js, replacement, is_func, repl_ptr, repl_len, repl_template_needed,
-      view, (ant_offset_t)view_len, str, true, (ant_offset_t)match_pos, position,
-      (ant_offset_t)needle_len, &buf, &len, &cap
+      js, &repl, &subject, match_pos,
+      repl.is_func ? string_position_at(&position, &subject, match_pos) : 0, needle_len, &buf, &len, &cap
     );
     if (is_err(err)) return err;
-    position += utf16_strlen(match, needle_len);
+
     pos = match_pos + needle_len;
     if (!replace_all) break;
   }
 
-  if (!replaced) return str;
-  if (!str_buf_append(&buf, &len, &cap, view + pos, view_len - pos)) return js_mkerr(js, "oom");
+  if (!str_buf_append(&buf, &len, &cap, subject.ptr + pos, subject.len - pos)) return js_mkerr(js, "oom");
   return js_mkstr(js, buf, len);
+}
+
+static ant_value_t string_replace_between_units(
+  ant_t *js, const string_replacement_t *repl, const string_subject_t *subject, bool replace_all
+) {
+  size_t cap = subject->len + (size_t)repl->len + 256, len = 0, pos = 0, position = 0;
+  char *buf = malloc(cap);
+  defer { free(buf); }
+  if (!buf) return js_mkerr(js, "oom");
+
+  for (;;) {
+    ant_value_t err = emit_str_replacement(js, repl, subject, pos, position, 0, &buf, &len, &cap);
+    if (is_err(err)) return err;
+    if (pos >= subject->len || !replace_all) break;
+
+    size_t width = (size_t)utf8_char_len_at(subject->ptr, subject->len, pos);
+    if (!str_buf_append(&buf, &len, &cap, subject->ptr + pos, width)) return js_mkerr(js, "oom");
+    pos += width;
+    position++;
+  }
+
+  if (!str_buf_append(&buf, &len, &cap, subject->ptr + pos, subject->len - pos)) return js_mkerr(js, "oom");
+  return js_mkstr(js, buf, len);
+}
+
+static __attribute__((noinline, cold)) ant_value_t string_replace_on_units(
+  ant_t *js, const string_replacement_t *repl, const string_subject_t *subject,
+  const char *needle, size_t needle_len, bool replace_all
+) {
+  string_subject_t view = { .str = subject->str, .detached = true };
+  char *units = wtf8_split_pairs_dup(subject->ptr, subject->len, &view.len);
+  size_t split_len = 0;
+  char *split_needle = units ? wtf8_split_pairs_dup(needle, needle_len, &split_len) : NULL;
+  defer {
+    free(split_needle);
+    free(units);
+  }
+  if (!split_needle) return js_mkerr(js, "oom");
+
+  view.ptr = units;
+  ant_value_t result = needle_len
+    ? string_replace_needle(js, repl, &view, split_needle, split_len, replace_all)
+    : string_replace_between_units(js, repl, &view, replace_all);
+  return result;
 }
 
 static ant_value_t string_replace_impl(ant_native_params_t, ant_value_t call_this, bool replace_all) {
@@ -145,176 +196,27 @@ static ant_value_t string_replace_impl(ant_native_params_t, ant_value_t call_thi
   search = js_template_to_string(js, search);
   if (is_err(search)) return search;
 
-  bool is_func = is_callable(replacement);
-  ant_offset_t repl_len = 0;
-  const char *repl_ptr = NULL;
-  bool repl_template_needed = false;
-  
-  if (!is_func) {
-    replacement = js_template_to_string(js, replacement);
-    if (is_err(replacement)) return replacement;
-    ant_offset_t repl_off = vstr(js, replacement, &repl_len);
-    repl_ptr = (char *)(uintptr_t)(repl_off);
-    repl_template_needed = repl_len && memchr(repl_ptr, '$', repl_len) != NULL;
+  string_replacement_t repl = { .value = replacement, .is_func = is_callable(replacement) };
+  if (!repl.is_func) {
+    repl.value = js_template_to_string(js, replacement);
+    if (is_err(repl.value)) return repl.value;
+    repl.ptr = (const char *)(uintptr_t)vstr(js, repl.value, &repl.len);
+    repl.is_template = repl.len && memchr(repl.ptr, '$', (size_t)repl.len) != NULL;
   }
-  bool repl_plain = !is_func && !repl_template_needed;
 
-  ant_offset_t str_len, str_off = vstr(js, str, &str_len);
-  const char *str_ptr = (char *)(uintptr_t)(str_off);
-  ant_offset_t search_len, search_off = vstr(js, search, &search_len);
-  const char *search_ptr = (char *)(uintptr_t)(search_off);
+  ant_offset_t str_len, search_len;
+  string_subject_t subject = { .str = str, .ptr = (const char *)(uintptr_t)vstr(js, str, &str_len) };
+  const char *needle = (const char *)(uintptr_t)vstr(js, search, &search_len);
+  subject.len = (size_t)str_len;
 
-  if (
-    search_len > 0 && !str_is_ascii(str_ptr) &&
-    wtf8_needle_splits_pairs(search_ptr, (size_t)search_len) &&
-    wtf8_has_supplementary(str_ptr, (size_t)str_len)
-  ) return string_replace_split_pairs(
-    js, str, str_ptr, str_len, search_ptr, search_len, replacement,
-    is_func, repl_ptr, repl_len, repl_template_needed, replace_all
-  );
+  bool astral = !str_is_ascii(subject.ptr) && wtf8_has_supplementary(subject.ptr, subject.len);
+  if (astral && (search_len == 0 ? replace_all : wtf8_needle_splits_pairs(needle, (size_t)search_len)))
+    return string_replace_on_units(js, &repl, &subject, needle, (size_t)search_len, replace_all);
 
-  if (!replace_all) {
-    if (search_len > str_len) return str;
-    ant_offset_t match_pos = 0;
-    bool found = search_len == 0;
-    if (!found) {
-      const char *match = find_bytes(
-        str_ptr, str_len, search_ptr, search_len
-      );
-      if (match) {
-        match_pos = (ant_offset_t)(match - str_ptr);
-        found = true;
-      }
-    }
-      
-    if (!found) return str;
-
-    size_t cap = str_len + repl_len + 256, len = 0;
-    char *buf = (char *)malloc(cap);
-    if (!buf) return js_mkerr(js, "oom");
-    
-    if (!str_buf_append(&buf, &len, &cap, str_ptr, match_pos)) { 
-      free(buf);
-      return js_mkerr(js, "oom");
-    }
-    
-    ant_value_t err = emit_str_replacement(
-      js, replacement, is_func, repl_ptr, 
-      repl_len, repl_template_needed, str_ptr, str_len, str, false, match_pos,
-      is_func ? byte_offset_to_utf16(str_ptr, (size_t)match_pos) : 0,
-      search_len, &buf, &len, &cap
-    );
-    
-    if (vtype(err) == kTypeError) {
-      free(buf);
-      return err;
-    }
-    
-    if (!str_buf_append(
-      &buf, &len, &cap, str_ptr + match_pos + search_len, 
-      str_len - match_pos - search_len)
-    ) { 
-      free(buf);
-      return js_mkerr(js, "oom");
-    }
-    
-    ant_value_t ret = js_mkstr(js, buf, len);
-    free(buf);
-    
-    return ret;
-  } else {
-    size_t cap = str_len + repl_len + 256, len = 0;
-    char *buf = (char *)malloc(cap);
-    if (!buf) return js_mkerr(js, "oom");
-    
-    ant_offset_t pos = 0;
-    bool replaced = false;
-    utf16_pos_t units;
-    utf16_pos_init(&units, str_ptr, str_len);
-
-    if (search_len != 0) {
-      for (;;) {
-        const char *match = find_bytes(
-          str_ptr + pos, str_len - pos, search_ptr, search_len
-        );
-        if (!match) break;
-        ant_offset_t match_pos = (ant_offset_t)(match - str_ptr);
-        if (!str_buf_append(
-          &buf, &len, &cap, str_ptr + pos, match_pos - pos
-        )) {
-          free(buf);
-          return js_mkerr(js, "oom");
-        }
-        replaced = true;
-        if (repl_plain) {
-          if (!str_buf_append(&buf, &len, &cap, repl_ptr, repl_len)) { free(buf); return js_mkerr(js, "oom"); }
-        } else {
-          ant_value_t err = emit_str_replacement(
-            js, replacement, is_func, repl_ptr, repl_len, repl_template_needed, str_ptr, str_len, str, false, match_pos,
-            is_func ? utf16_pos_units(&units, (PCRE2_SIZE)match_pos) : 0,
-            search_len, &buf, &len, &cap
-          );
-          if (vtype(err) == kTypeError) { free(buf); return err; }
-        }
-        pos = match_pos + search_len;
-      }
-    } else {
-      size_t position = 0;
-      for (;;) {
-        replaced = true;
-        ant_value_t err = emit_str_replacement(
-          js, replacement, is_func, repl_ptr, repl_len, repl_template_needed,
-          str_ptr, str_len, str, false, pos, position, 0, &buf, &len, &cap
-        );
-        if (vtype(err) == kTypeError) { free(buf); return err; }
-        if (pos >= str_len) break;
-        size_t width = utf8_char_len_at(str_ptr, (size_t)str_len, (size_t)pos);
-        bool split = width == 4;
-        char halves[6];
-        if (split) {
-          regexp_wtf8_surrogate_halves(str_ptr + pos, halves);
-          if (!str_buf_append(&buf, &len, &cap, halves, 3)) { free(buf); return js_mkerr(js, "oom"); }
-          char *split_str = !is_func && repl_template_needed ? malloc((size_t)str_len + 2) : NULL;
-          if (split_str) {
-            memcpy(split_str, str_ptr, (size_t)pos);
-            memcpy(split_str + pos, halves, 6);
-            memcpy(split_str + pos + 6, str_ptr + pos + 4, (size_t)(str_len - pos - 4));
-          } else if (!is_func && repl_template_needed) { free(buf); return js_mkerr(js, "oom"); }
-          err = emit_str_replacement(
-            js, replacement, is_func, repl_ptr, repl_len, repl_template_needed,
-            split_str ? split_str : str_ptr, split_str ? str_len + 2 : str_len, str, split_str != NULL,
-            split_str ? pos + 3 : pos, position + 1, 0, &buf, &len, &cap
-          );
-          free(split_str);
-          if (vtype(err) == kTypeError) { free(buf); return err; }
-        }
-        if (!str_buf_append(&buf, &len, &cap, split ? halves + 3 : str_ptr + pos, split ? 3 : width)) {
-          free(buf);
-          return js_mkerr(js, "oom");
-        }
-        pos += (ant_offset_t)width;
-        position += split ? 2 : 1;
-      }
-    }
-    
-    if (!str_buf_append(
-      &buf, &len, &cap, str_ptr + pos, 
-      str_len - pos)
-    ) {
-      free(buf);
-      return js_mkerr(js, "oom");
-    }
-    
-    if (!replaced) { 
-      free(buf);
-      return str;
-    }
-    
-    ant_value_t ret = js_mkstr(js, buf, len);
-    free(buf);
-    
-    return ret;
-  }
+  if (search_len == 0) return string_replace_between_units(js, &repl, &subject, replace_all);
+  return replace_all
+    ? string_replace_needle(js, &repl, &subject, needle, (size_t)search_len, true)
+    : string_replace_needle(js, &repl, &subject, needle, (size_t)search_len, false);
 }
 
 ant_value_t builtin_string_replace(ant_params_t) {

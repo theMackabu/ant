@@ -41,23 +41,16 @@ static bool regexp_result_shape_init(
   return true;
 }
 
-static __attribute__((noinline)) bool regexp_result_apply_shape(
-  ant_t *js,
-  ant_value_t array_value,
-  ant_value_t index,
-  ant_value_t input,
-  ant_value_t groups,
-  ant_value_t indices,
-  bool with_indices
-) {
+static __attribute__((noinline)) bool regexp_result_apply_shape(ant_t *js, const regexp_exec_result_ctx_t *ctx) {
   ant_regex_state_t *state = js->regex_state;
-  ant_object_t *array = js_obj_ptr(array_value);
-  if (!state || !array || array->type_tag != kTypeArray) goto fallback;
+  ant_object_t *array = js_obj_ptr(ctx->array);
+  bool with_indices = ctx->with_indices;
+  if (!state || !array || array->type_tag != kTypeArray) return false;
 
   regexp_result_shape_t *cache = with_indices
     ? &state->result_indices_shape
     : &state->result_shape;
-  if (!regexp_result_shape_init(js, cache, array, with_indices)) goto fallback;
+  if (!regexp_result_shape_init(js, cache, array, with_indices)) return false;
 
   if (array->shape != cache->shape) {
     ant_shape_retain(cache->shape);
@@ -65,24 +58,19 @@ static __attribute__((noinline)) bool regexp_result_apply_shape(
     array->shape = cache->shape;
   }
   
-  if (!js_obj_ensure_prop_capacity(js, array, with_indices ? 4 : 3)) goto fallback;
+  if (!js_obj_ensure_prop_capacity(js, array, with_indices ? 4 : 3)) return false;
 
-  ant_object_prop_set_unchecked(array, cache->index_slot, index);
-  ant_object_prop_set_unchecked(array, cache->input_slot, input);
-  ant_object_prop_set_unchecked(array, cache->groups_slot, groups);
-  
-  gc_write_barrier(js, array, input);
-  gc_write_barrier(js, array, groups);
-  
+  ant_object_prop_set_unchecked(array, cache->index_slot, ctx->index);
+  ant_object_prop_set_unchecked(array, cache->input_slot, ctx->input);
+  ant_object_prop_set_unchecked(array, cache->groups_slot, ctx->groups);
+  gc_write_barrier(js, array, ctx->input);
+  gc_write_barrier(js, array, ctx->groups);
+
   if (with_indices) {
-    ant_object_prop_set_unchecked(array, cache->indices_slot, indices);
-    gc_write_barrier(js, array, indices);
+    ant_object_prop_set_unchecked(array, cache->indices_slot, ctx->indices);
+    gc_write_barrier(js, array, ctx->indices);
   }
-  
   return true;
-
-fallback:
-  return false;
 }
 
 void regexp_note_replace_property_write(ant_t *js) {
@@ -93,37 +81,7 @@ void regexp_note_replace_property_write(ant_t *js) {
     if (realm != js->realm && realm->regexp.write_guard_armed) realm->regexp.replace_written = true;
 }
 
-static ant_value_t builtin_regexp_groups_getter(ant_params_t) {
-  if (!is_object_type(call_this)) return Ant_Value_Undefined;
-
-  ant_value_t cached = js_get_slot(call_this, SLOT_REGEXP_GROUPS_CACHE);
-  if (is_object_type(cached)) return cached;
-
-  ant_value_t meta = js_get_slot(call_this, SLOT_REGEXP_RESULT_GROUPS);
-  if (!is_object_type(meta)) return Ant_Value_Undefined;
-
-  ant_value_t groups = Ant_Object_CreateBare(js);
-  if (is_err(groups)) return groups;
-  js_set_proto_init(groups, Ant_Value_Null);
-
-  for (ant_offset_t i = 0; ; i += 2) {
-    ant_value_t name = js_arr_get(js, meta, i);
-    if (vtype(name) == kTypeUndefined) break;
-    ant_value_t index_val = js_arr_get(js, meta, i + 1);
-    ant_offset_t index = (vtype(index_val) == kTypeNumber) ? (ant_offset_t)Ant_Value_AsNumberUnchecked(index_val) : 0;
-    char idxstr[16];
-    (void)uint_to_str(idxstr, sizeof(idxstr), (uint64_t)index);
-    ant_value_t value = js_getprop_fallback(js, call_this, idxstr);
-    ant_offset_t name_len, name_off = vstr(js, name, &name_len);
-    ant_value_t status = setprop_cstr(js, groups, (const char *)(uintptr_t)name_off, (size_t)name_len, value);
-    if (is_err(status)) return status;
-  }
-
-  js_set_slot_wb(js, call_this, SLOT_REGEXP_GROUPS_CACHE, groups);
-  return groups;
-}
-
-bool regexp_pos_last_index(utf16_pos_t *pos, double index, uint8_t flags, PCRE2_SIZE *start) {
+bool regexp_pos_last_index(utf16_pos_t *pos, double index, uint8_t flags, size_t *start) {
   if (!(index > 0)) index = 0;
   if (index >= (double)pos->len + 1) return false;
   size_t units = (size_t)index;
@@ -146,13 +104,13 @@ double regexp_advance_string_index(
   utf16_pos_t pos;
   utf16_pos_init(&pos, str, len);
   if (pos.ascii) return index + 1;
-  PCRE2_SIZE byte = utf16_pos_seek(&pos, (size_t)index);
+  size_t byte = utf16_pos_seek(&pos, (size_t)index);
   bool pair = pos.units == (size_t)index && byte < pos.len && (unsigned char)str[byte] >= 0xF0;
   return index + (pair ? 2 : 1);
 }
 
-static ant_value_t regexp_build_indices_pair(ant_t *js, utf16_pos_t *pos, PCRE2_SIZE start, PCRE2_SIZE end) {
-  if (start == PCRE2_UNSET) return Ant_Value_Undefined;
+static ant_value_t regexp_build_indices_pair(ant_t *js, utf16_pos_t *pos, size_t start, size_t end) {
+  if (start == ANT_REGEXP_UNSET) return Ant_Value_Undefined;
 
   ant_value_t pair = Ant_Array_Create(js);
   if (is_err(pair)) return pair;
@@ -162,38 +120,103 @@ static ant_value_t regexp_build_indices_pair(ant_t *js, utf16_pos_t *pos, PCRE2_
   return pair;
 }
 
-static ant_value_t regexp_build_indices_groups(
-  ant_t *js,
-  ant_value_t groups_meta,
-  ant_value_t indices_arr
+static bool regexp_group_name_repeats(const compiled_regex_cache_entry_t *compiled, uint32_t index, uint32_t *first) {
+  const regexp_group_name_t *entry = &compiled->re.names[index];
+  for (uint32_t i = 0; i < index; i++) {
+    const regexp_group_name_t *other = &compiled->re.names[i];
+    if (other->length != entry->length || memcmp(other->name, entry->name, entry->length) != 0) continue;
+    *first = i;
+    return true;
+  }
+  return false;
+}
+
+static bool regexp_groups_shape_prepare(ant_t *js, compiled_regex_cache_entry_t *compiled, ant_object_t *groups) {
+  if (compiled->groups_shape) return true;
+  ant_shape_t *shape = groups->shape ? ant_shape_clone(groups->shape) : NULL;
+  uint32_t *slot = shape ? malloc(sizeof(*slot) * compiled->re.name_count) : NULL;
+  uint32_t slots = 0;
+  bool ok = slot != NULL;
+
+  for (uint32_t i = 0; ok && i < compiled->re.name_count; i++) {
+    const regexp_group_name_t *entry = &compiled->re.names[i];
+    uint32_t first;
+    if (regexp_group_name_repeats(compiled, i, &first)) {
+      slot[i] = slot[first];
+      continue;
+    }
+    const char *key = intern_string(js, entry->name, entry->length);
+    ok = key && ant_shape_add_interned(js, shape, key, ANT_PROP_ATTR_DEFAULT, &slot[i]);
+    slots++;
+  }
+
+  if (!ok) {
+    ant_shape_release(shape);
+    free(slot);
+    return false;
+  }
+
+  compiled->groups_shape = shape;
+  compiled->groups_slot = slot;
+  compiled->groups_slots = slots;
+  return true;
+}
+
+__attribute__((noinline)) ant_value_t regexp_groups_from(
+  ant_t *js, compiled_regex_cache_entry_t *compiled, const ant_value_t *values, uint32_t count
 ) {
   ant_value_t groups = Ant_Object_CreateBare(js);
   if (is_err(groups)) return groups;
   js_set_proto_init(groups, Ant_Value_Null);
 
-  for (ant_offset_t i = 0; ; i += 2) {
-    ant_value_t name = js_arr_get(js, groups_meta, i);
-    if (vtype(name) == kTypeUndefined) break;
-    
-    ant_value_t index_val = js_arr_get(js, groups_meta, i + 1);
-    ant_offset_t index = (vtype(index_val) == kTypeNumber) ? (ant_offset_t)Ant_Value_AsNumberUnchecked(index_val) : 0;
-    char idxstr[16];
-    (void)uint_to_str(idxstr, sizeof(idxstr), (uint64_t)index);
-    
-    ant_value_t value = js_getprop_fallback(js, indices_arr, idxstr);
-    ant_offset_t name_len, name_off = vstr(js, name, &name_len);
-    ant_value_t status = setprop_cstr(js, groups, (const char *)(uintptr_t)name_off, (size_t)name_len, value);
+  ant_object_t *object = js_obj_ptr(groups);
+  bool shaped = object->prop_count == 0 && regexp_groups_shape_prepare(js, compiled, object) &&
+    js_obj_ensure_prop_capacity(js, object, compiled->groups_slots);
+  if (shaped) {
+    ant_shape_retain(compiled->groups_shape);
+    ant_shape_release(object->shape);
+    object->shape = compiled->groups_shape;
+    for (uint32_t i = 0; i < compiled->re.name_count; i++)
+      ant_object_prop_set_unchecked(object, compiled->groups_slot[i], Ant_Value_Undefined);
+  }
+
+  for (uint32_t i = 0; i < compiled->re.name_count; i++) {
+    const regexp_group_name_t *entry = &compiled->re.names[i];
+    ant_value_t value = entry->group < count ? values[entry->group] : Ant_Value_Undefined;
+    bool unset = vtype(value) == kTypeUndefined;
+    if (shaped) {
+      if (unset) continue;
+      ant_object_prop_set_unchecked(object, compiled->groups_slot[i], value);
+      gc_write_barrier(js, object, value);
+      continue;
+    }
+    uint32_t first;
+    if (unset && regexp_group_name_repeats(compiled, i, &first)) continue;
+    ant_value_t status = setprop_cstr(js, groups, entry->name, entry->length, value);
     if (is_err(status)) return status;
   }
 
   return groups;
 }
 
+static ant_value_t regexp_groups_from_array(
+  ant_t *js, compiled_regex_cache_entry_t *compiled, ant_value_t array, uint32_t count
+) {
+  ant_value_t inline_values[REGEXP_INLINE_CAPTURES];
+  ant_value_t *values = count <= REGEXP_INLINE_CAPTURES ? inline_values : malloc(sizeof(*values) * count);
+  if (!values) return js_mkerr(js, "oom");
+
+  for (uint32_t i = 0; i < count; i++) values[i] = js_arr_get(js, array, (ant_offset_t)i);
+  ant_value_t groups = regexp_groups_from(js, compiled, values, count);
+  if (values != inline_values) free(values);
+  return groups;
+}
+
 static ant_value_t regexp_build_indices_result(
   ant_t *js,
-  ant_value_t groups_meta,
+  compiled_regex_cache_entry_t *compiled,
   utf16_pos_t *pos,
-  const PCRE2_SIZE *ovector,
+  const size_t *ovector,
   uint32_t ovcount
 ) {
   ant_value_t indices_arr = Ant_Array_Create(js);
@@ -205,45 +228,22 @@ static ant_value_t regexp_build_indices_result(
     js_arr_push(js, indices_arr, pair);
   }
 
-  if (is_object_type(groups_meta)) {
-    ant_value_t groups = regexp_build_indices_groups(js, groups_meta, indices_arr);
-    if (is_err(groups)) return groups;
-    if (is_err(setprop_cstr(js, indices_arr, "groups", 6, groups))) return js_mkerr(js, "oom");
-  } else if (is_err(setprop_cstr(js, indices_arr, "groups", 6, Ant_Value_Undefined))) return js_mkerr(js, "oom");
-
+  ant_value_t groups = Ant_Value_Undefined;
+  if (compiled->re.name_count) groups = regexp_groups_from_array(js, compiled, indices_arr, ovcount);
+  if (is_err(groups)) return groups;
+  if (is_err(setprop_cstr(js, indices_arr, "groups", 6, groups))) return js_mkerr(js, "oom");
   return indices_arr;
 }
 
 static ant_value_t regexp_attach_exec_result(ant_t *js,const regexp_exec_result_ctx_t *ctx) {
-  bool has_named_groups = is_object_type(ctx->groups_meta);
-  
-  if (!has_named_groups && regexp_result_apply_shape(
-    js, ctx->array, ctx->index, ctx->input, Ant_Value_Undefined,
-    ctx->indices, ctx->with_indices
-  )) return ctx->array;
+  if (regexp_result_apply_shape(js, ctx)) return ctx->array;
 
-  if (
+  bool failed =
     is_err(setprop_cstr(js, ctx->array, "index", 5, ctx->index)) ||
-    is_err(setprop_cstr(js, ctx->array, "input", 5, ctx->input))
-  ) return js_mkerr(js, "oom");
-
-  if (has_named_groups) {
-    js_set_slot(ctx->array, SLOT_REGEXP_RESULT_GROUPS, ctx->groups_meta);
-    js_set_slot(ctx->array, SLOT_REGEXP_GROUPS_CACHE, Ant_Value_Undefined);
-    js_set_getter_desc(
-      js, js_as_obj(ctx->array), "groups", 6,
-      Ant_Function_Create(builtin_regexp_groups_getter), JS_DESC_E | JS_DESC_C
-    );
-  }
-  else if (is_err(setprop_cstr(js, ctx->array, "groups", 6, Ant_Value_Undefined))) 
-    return js_mkerr(js, "oom");
-
-  if (
-    ctx->with_indices &&
-    is_err(setprop_cstr(js, ctx->array, "indices", 7, ctx->indices))
-  ) return js_mkerr(js, "oom");
-
-  return ctx->array;
+    is_err(setprop_cstr(js, ctx->array, "input", 5, ctx->input)) ||
+    is_err(setprop_cstr(js, ctx->array, "groups", 6, ctx->groups)) ||
+    (ctx->with_indices && is_err(setprop_cstr(js, ctx->array, "indices", 7, ctx->indices)));
+  return failed ? js_mkerr(js, "oom") : ctx->array;
 }
 
 __attribute__((noinline)) bool regexp_subject_has_js_line_breaks(const char *str, size_t len) {
@@ -275,39 +275,36 @@ __attribute__((noinline)) bool regexp_subject_has_js_line_breaks(const char *str
 
 ant_value_t regexp_exec_result(
   ant_t *js, ant_value_t regexp, const compiled_regex_cache_entry_t *compiled, ant_value_t str_arg,
-  utf16_pos_t *pos, double index, const PCRE2_SIZE *ovector, uint32_t ovcount
+  utf16_pos_t *pos, double index, const size_t *ovector, uint32_t ovcount
 ) {
   const char *str_ptr = pos->str;
-  bool has_indices = (compiled->flags_mask & REGEXP_FLAG_HAS_INDICES) != 0;
-  ant_value_t groups_meta = vtype(regexp) != kTypeUndefined
-    ? js_get_slot(regexp, SLOT_REGEXP_NAMED_GROUPS)
-    : regexp_build_named_groups_meta(js, compiled);
-  if (is_err(groups_meta)) return groups_meta;
+  bool has_indices = (compiled->re.tag & REGEXP_FLAG_HAS_INDICES) != 0;
+  compiled_regex_cache_entry_t *named = (compiled_regex_cache_entry_t *)compiled;
   ant_value_t result_arr = Ant_Array_Create(js);
   if (is_err(result_arr)) return result_arr;
   for (uint32_t i = 0; i < ovcount; i++) {
-    PCRE2_SIZE start = ovector[2*i];
-    PCRE2_SIZE end = ovector[2*i+1];
-    if (start == PCRE2_UNSET) {
-      js_arr_push(js, result_arr, Ant_Value_Undefined);
-    } else {
-      ant_value_t match_str = js_mkstr_byte_range(js, str_ptr, start, end - start);
-      if (is_err(match_str)) return match_str;
-      js_arr_push(js, result_arr, match_str);
-    }
+    ant_value_t capture = regexp_capture_value(js, str_ptr, ovector, i);
+    if (is_err(capture)) return capture;
+    js_arr_push(js, result_arr, capture);
   }
 
   ant_value_t indices = Ant_Value_Undefined;
   if (has_indices) {
-    indices = regexp_build_indices_result(js, groups_meta, pos, ovector, ovcount);
+    indices = regexp_build_indices_result(js, named, pos, ovector, ovcount);
     if (is_err(indices)) return indices;
+  }
+
+  ant_value_t groups = Ant_Value_Undefined;
+  if (compiled->re.name_count && compiled->re.names) {
+    groups = regexp_groups_from_array(js, named, result_arr, ovcount);
+    if (is_err(groups)) return groups;
   }
 
   return regexp_attach_exec_result(js, &(regexp_exec_result_ctx_t) {
     .array = result_arr,
     .index = Ant_Value_FromNumber(index),
     .input = str_arg,
-    .groups_meta = groups_meta,
+    .groups = groups,
     .indices = indices,
     .with_indices = has_indices,
   });
@@ -315,6 +312,9 @@ ant_value_t regexp_exec_result(
 
 static __attribute__((noinline))
 ant_value_t regexp_exec_general(ant_t *js, ant_value_t regexp, ant_value_t str_arg, bool truthy_only) {
+  if (!regexp_has_internal_slots(js, regexp))
+    return js_mkerr_typed(js, JS_ERR_TYPE, "RegExp.prototype.exec called on incompatible receiver");
+
   compiled_regex_cache_entry_t *compiled_hint;
   uint8_t flags_mask = regexp_flags_mask(js, regexp, &compiled_hint);
 
@@ -362,17 +362,19 @@ ant_value_t regexp_exec_internal(ant_t *js, ant_value_t regexp, ant_value_t str_
 
   regexp_fast_t fast = {
     .obj = obj, .compiled = compiled,
-    .li_slot = REGEXP_LAST_INDEX_SLOT, .flags = compiled->flags_mask,
+    .li_slot = REGEXP_LAST_INDEX_SLOT, .flags = compiled->re.tag,
   };
   return regexp_exec_run(js, regexp, &fast, Ant_Value_AsNumberUnchecked(li_val), str_arg, truthy_only);
 }
 
 ant_value_t builtin_regexp_exec(ant_params_t) {
-  if (!regexp_has_internal_slots(js, call_this))
-    return js_mkerr_typed(js, JS_ERR_TYPE, "RegExp.prototype.exec called on incompatible receiver");
-
-  ant_value_t str_arg = nargs > 0 ? coerce_to_str(js, args[0]) : js_mkstr(js, "undefined", 9);
-  if (is_err(str_arg)) return str_arg;
+  ant_value_t str_arg = nargs > 0 ? args[0] : js_mkstr(js, "undefined", 9);
+  if (vtype(str_arg) != kTypeString) {
+    if (!regexp_has_internal_slots(js, call_this))
+      return js_mkerr_typed(js, JS_ERR_TYPE, "RegExp.prototype.exec called on incompatible receiver");
+    str_arg = js_template_to_string(js, str_arg);
+    if (is_err(str_arg)) return str_arg;
+  }
 
   return regexp_exec_internal(js, call_this, str_arg, false);
 }
@@ -380,39 +382,16 @@ ant_value_t builtin_regexp_exec(ant_params_t) {
 bool regexp_named_capture(void *ctx, const char *name, size_t len, repl_capture_t *out) {
   const regexp_named_ctx_t *named = ctx;
   const compiled_regex_cache_entry_t *compiled = named->compiled;
-  for (uint32_t i = 0; i < compiled->namecount; i++) {
-    const regexp_group_name_t *entry = &compiled->group_names[i];
+  for (uint32_t i = 0; i < compiled->re.name_count; i++) {
+    const regexp_group_name_t *entry = &compiled->re.names[i];
     if (entry->length != len || memcmp(entry->name, name, len) != 0) continue;
     if (entry->group >= named->ovcount) continue;
-    PCRE2_SIZE start = named->ovector[2 * entry->group];
-    if (start == PCRE2_UNSET) continue;
+    size_t start = named->ovector[2 * entry->group];
+    if (start == ANT_REGEXP_UNSET) continue;
     *out = (repl_capture_t){ named->str + start, (size_t)(named->ovector[2 * entry->group + 1] - start) };
     return true;
   }
   return true;
-}
-
-ant_value_t regexp_build_groups_object(
-  ant_t *js, const compiled_regex_cache_entry_t *compiled,
-  const char *str_ptr, const PCRE2_SIZE *ovector, uint32_t ovcount
-) {
-  ant_value_t groups = Ant_Object_CreateBare(js);
-  if (is_err(groups)) return groups;
-  js_set_proto_init(groups, Ant_Value_Null);
-
-  for (uint32_t i = 0; i < compiled->namecount; i++) {
-    const regexp_group_name_t *entry = &compiled->group_names[i];
-    PCRE2_SIZE start = entry->group < ovcount ? ovector[2 * entry->group] : PCRE2_UNSET;
-    ant_value_t value = Ant_Value_Undefined;
-    if (start != PCRE2_UNSET) {
-      value = js_mkstr_byte_range(js, str_ptr, start, ovector[2 * entry->group + 1] - start);
-      if (is_err(value)) return value;
-    } else if (lkp(js, groups, entry->name, entry->length).obj) continue;
-    ant_value_t status = setprop_cstr(js, groups, entry->name, entry->length, value);
-    if (is_err(status)) return status;
-  }
-
-  return groups;
 }
 
 static ant_value_t regexp_exec_with_exec_fn(ant_t *js, ant_value_t rx, ant_value_t str, ant_value_t exec_fn) {
@@ -438,22 +417,92 @@ ant_value_t regexp_exec_abstract(ant_t *js, ant_value_t rx, ant_value_t str) {
 ant_value_t regexp_read_flags(ant_t *js, ant_value_t rx, bool *global, bool *full_unicode) {
   ant_value_t flags_val = js_getprop_fallback(js, rx, "flags");
   if (is_err(flags_val)) return flags_val;
-  ant_value_t flags_str = js_tostring_val(js, flags_val);
+  ant_value_t flags_str = js_template_to_string(js, flags_val);
   if (is_err(flags_str)) return flags_str;
-  ant_offset_t len, off = vstr(js, flags_str, &len);
-  const char *flags = (const char *)(uintptr_t)off;
-  if (global) *global = memchr(flags, 'g', (size_t)len) != NULL;
-  if (full_unicode) *full_unicode = memchr(flags, 'u', (size_t)len) || memchr(flags, 'v', (size_t)len);
+  if (global) *global = regexp_flags_have(js, flags_str, 'g');
+  if (full_unicode) *full_unicode = regexp_flags_have(js, flags_str, 'u') || regexp_flags_have(js, flags_str, 'v');
+  return flags_str;
+}
+
+static inline const regexp_result_shape_t *regexp_result_plain(ant_t *js, ant_value_t result, ant_object_t **array) {
+  if (vtype(result) != kTypeArray) return NULL;
+  ant_regex_state_t *state = js->regex_state;
+  const ant_shape_t *shape = (*array = js_obj_ptr(result))->shape;
+  if (shape == state->result_shape.shape) return &state->result_shape;
+  return shape == state->result_indices_shape.shape ? &state->result_indices_shape : NULL;
+}
+
+bool regexp_result_strings(ant_t *js, ant_value_t result, ant_offset_t ncaptures) {
+  ant_object_t *array;
+  if (!regexp_result_plain(js, result, &array) || js_arr_len(js, result) != ncaptures + 1) return false;
+  for (ant_offset_t i = 0; i <= ncaptures; i++) {
+    uint8_t type = vtype(js_arr_get(js, result, i));
+    if (type != kTypeString && (i == 0 || type != kTypeUndefined)) return false;
+  }
+  return true;
+}
+
+ant_value_t regexp_result_get(ant_t *js, ant_value_t result, size_t index) {
+  ant_object_t *array;
+  if (regexp_result_plain(js, result, &array)) {
+    ant_value_t value = js_arr_get(js, result, (ant_offset_t)index);
+    if (vtype(value) != kTypeUndefined) return value;
+  }
+
+  char key[24];
+  size_t at = sizeof(key);
+  do key[--at] = (char)('0' + index % 10); while ((index /= 10) != 0);
+  return js_getprop_fallback_len(js, result, key + at, sizeof(key) - at);
+}
+
+ant_value_t regexp_result_length(ant_t *js, ant_value_t result, size_t *out) {
+  ant_object_t *array;
+  if (regexp_result_plain(js, result, &array)) {
+    *out = (size_t)js_arr_len(js, result);
+    return Ant_Value_Undefined;
+  }
+  ant_value_t length = js_getprop_fallback(js, result, "length");
+  if (is_err(length)) return length;
+  return js_to_length_fast(js, length, out);
+}
+
+ant_value_t regexp_result_index(ant_t *js, ant_value_t result) {
+  ant_object_t *array;
+  const regexp_result_shape_t *plain = regexp_result_plain(js, result, &array);
+  return plain ? ant_object_prop_get_unchecked(array, plain->index_slot) : js_getprop_fallback(js, result, "index");
+}
+
+ant_value_t regexp_result_groups(ant_t *js, ant_value_t result) {
+  ant_object_t *array;
+  const regexp_result_shape_t *plain = regexp_result_plain(js, result, &array);
+  return plain ? ant_object_prop_get_unchecked(array, plain->groups_slot) : js_getprop_fallback(js, result, "groups");
+}
+
+ant_value_t regexp_last_index_get(ant_t *js, ant_value_t rx, double *out) {
+  ant_value_t value = js_getprop_fallback(js, rx, "lastIndex");
+  if (is_err(value)) return value;
+
+  size_t length = 0;
+  ant_value_t status = js_to_length_fast(js, value, &length);
+  if (is_err(status)) return status;
+
+  *out = (double)length;
   return Ant_Value_Undefined;
 }
 
+ant_value_t regexp_last_index_put(ant_t *js, ant_value_t rx, double value) {
+  ant_value_t stored = js_setprop_throw(js, rx, js_mkstr(js, "lastIndex", 9), false, 0, Ant_Value_FromNumber(value));
+  return is_err(stored) ? stored : Ant_Value_Undefined;
+}
+
 ant_value_t regexp_advance_last_index(ant_t *js, ant_value_t rx, ant_value_t str, bool full_unicode) {
-  ant_value_t li_val = js_getprop_fallback(js, rx, "lastIndex");
-  if (is_err(li_val)) return li_val;
-  double li = vtype(li_val) == kTypeNumber ? Ant_Value_AsNumberUnchecked(li_val) : 0;
+  double index;
+  ant_value_t status = regexp_last_index_get(js, rx, &index);
+  if (is_err(status)) return status;
+
   ant_offset_t len, off = vstr(js, str, &len);
-  double next = regexp_advance_string_index(js, (const char *)(uintptr_t)off, len, li, full_unicode);
-  return js_setprop(js, rx, js_mkstr(js, "lastIndex", 9), Ant_Value_FromNumber(next));
+  double next = regexp_advance_string_index(js, (const char *)(uintptr_t)off, len, index, full_unicode);
+  return regexp_last_index_put(js, rx, next);
 }
 
 bool regexp_exec_truthy_try_fast(
@@ -480,7 +529,8 @@ bool regexp_exec_truthy_try_fast(
 ant_value_t builtin_regexp_test(ant_params_t) {
   if (!is_object_type(call_this))
     return js_mkerr_typed(js, JS_ERR_TYPE, "test called on non-object");
-  ant_value_t str_arg = nargs > 0 ? js_tostring_val(js, args[0]) : js_mkstr(js, "undefined", 9);
+  ant_value_t str_arg = nargs > 0 ? args[0] : js_mkstr(js, "undefined", 9);
+  if (vtype(str_arg) != kTypeString) str_arg = js_template_to_string(js, str_arg);
   if (is_err(str_arg)) return str_arg;
   regexp_fast_t fast;
   if (regexp_fast_get(js, call_this, REGEXP_FAST_PRISTINE, &fast)) {

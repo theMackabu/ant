@@ -43,15 +43,13 @@ void regexp_init_flags(ant_t *js, ant_value_t obj, ant_value_t flags, bool is_ne
 
   ant_value_t flags_value = flen == (ant_offset_t)si && memcmp(fstr, sorted, si) == 0
     ? flags : js_mkstr(js, sorted, si);
-  if (!is_new) setprop_cstr(js, obj, "lastIndex", 9, Ant_Value_FromNumber(0));
-  else if (!regexp_init_last_index(js, obj)) mkprop_exact_attrs(js, obj, Ant_String_FromLiteral(js, "lastIndex"), Ant_Value_FromNumber(0), ANT_PROP_ATTR_WRITABLE);
+  if (is_new && !regexp_init_last_index(js, obj)) mkprop_exact_attrs(js, obj, Ant_String_FromLiteral(js, "lastIndex"), Ant_Value_FromNumber(0), ANT_PROP_ATTR_WRITABLE);
   if (is_new) {
     unsigned count = ant_object_extra_count(js_obj_ptr(obj));
-    if (count <= UINT8_MAX - 3) (void)js_reserve_slots(obj, (uint8_t)(count + 3));
+    if (count <= UINT8_MAX - 2) (void)js_reserve_slots(obj, (uint8_t)(count + 2));
   }
   js_set_slot(obj, SLOT_REGEXP_FLAGS_MASK, Ant_Value_FromNumber((double)mask));
   js_set_slot_wb(js, obj, SLOT_REGEXP_FLAGS_STRING, flags_value);
-  js_set_slot(obj, SLOT_REGEXP_NAMED_GROUPS, Ant_Value_Undefined);
 }
 
 ant_value_t is_regexp_like(ant_t *js, ant_value_t value) {
@@ -112,6 +110,26 @@ ant_value_t regexp_species_construct(ant_t *js, ant_value_t rx, ant_value_t ctor
   return sv_construct_result(result, ctor_this, seed);
 }
 
+ant_value_t regexp_species_copy(ant_t *js, ant_value_t rx, const char *method, bool sticky, ant_value_t *flags) {
+  ant_value_t ctor = regexp_species_ctor(js, rx, method);
+  if (is_err(ctor)) return ctor;
+
+  *flags = regexp_read_flags(js, rx, NULL, NULL);
+  if (is_err(*flags)) return *flags;
+
+  ant_value_t ctor_args[2] = { rx, *flags };
+  if (sticky && !regexp_flags_have(js, *flags, 'y')) {
+    char with_sticky[16];
+    ant_offset_t len;
+    const char *text = (const char *)(uintptr_t)vstr(js, *flags, &len);
+    if (len > 14) len = 14;
+    memcpy(with_sticky, text, (size_t)len);
+    with_sticky[len] = 'y';
+    ctor_args[1] = js_mkstr(js, with_sticky, (size_t)len + 1);
+  }
+  return regexp_species_construct(js, rx, ctor, ctor_args, 2);
+}
+
 bool regexp_has_internal_slots(ant_t *js, ant_value_t value) {
   if (!is_object_type(value)) return false;
   ant_object_t *obj = js_obj_ptr(value);
@@ -148,13 +166,13 @@ static ant_value_t regexp_check_pattern(ant_t *js, ant_value_t pattern, ant_valu
   regexp_validated_entry_t *validated = NULL;
   if (state && vtype(pattern) == kTypeString) {
     const regexp_site_entry_t *site = regexp_site_for(state, pattern);
-    if (site->pattern == pattern && site->epoch == epoch && site->entry->flags_mask == mask) return Ant_Value_Undefined;
+    if (site->pattern == pattern && site->epoch == epoch && site->entry->re.tag == mask) return Ant_Value_Undefined;
     validated = &state->validated[(vdata(pattern) >> 4) % REGEXP_SITE_CACHE_SIZE];
     if (validated->pattern == pattern && validated->epoch == epoch && validated->flags_mask == mask) return Ant_Value_Undefined;
   }
 
   const char *src = (const char *)(uintptr_t)vstr(js, pattern, &plen);
-  const char *error = regexp_pattern_syntax_error(src, (size_t)plen, mask);
+  const char *error = Ant_RegExp_SyntaxError(src, (size_t)plen, regexp_engine_flags(mask));
   if (error) return regexp_syntax_error_value(js, src, (size_t)plen, mask, error);
   if (validated) *validated = (regexp_validated_entry_t){ .pattern = pattern, .epoch = epoch, .flags_mask = mask };
   return Ant_Value_Undefined;
@@ -180,6 +198,13 @@ static ant_value_t regexp_escape_source(ant_t *js, ant_value_t pattern) {
 
   for (size_t i = 0; i < len; i++) {
     unsigned char c = (unsigned char)src[i];
+    bool terminator = i + 1 < len && (
+      src[i + 1] == '\n' || src[i + 1] == '\r' || (
+        i + 3 < len && (unsigned char)src[i + 1] == 0xe2 && (unsigned char)src[i + 2] == 0x80 &&
+        ((unsigned char)src[i + 3] == 0xa8 || (unsigned char)src[i + 3] == 0xa9)
+      )
+    );
+    if (c == '\\' && terminator) continue;
     if (c == '\\' && i + 1 < len) {
       out[n++] = src[i++];
       out[n++] = src[i];
@@ -235,14 +260,6 @@ ant_value_t builtin_RegExp(ant_params_t) {
     if (is_err(regexp_obj)) return regexp_obj;
   }
 
-  ant_value_t regexp_proto = js->builtins.regexp_proto;
-  ant_value_t instance_proto = js_instance_proto_from_new_target(js, regexp_proto, call_new_target);
-
-  if (is_object_type(instance_proto)) js_set_proto_init(regexp_obj, instance_proto);
-  if (vtype(call_new_target) == kTypeFunction || vtype(call_new_target) == kTypeBuiltin) {
-    js_set_slot(regexp_obj, SLOT_CTOR, call_new_target);
-  }
-
   ant_value_t source = nargs > 0 ? args[0] : Ant_Value_Undefined;
   ant_value_t requested_flags = nargs > 1 ? args[1] : Ant_Value_Undefined;
   bool inherit_flags = vtype(requested_flags) == kTypeUndefined;
@@ -256,6 +273,14 @@ ant_value_t builtin_RegExp(ant_params_t) {
     if (inherit_flags) requested_flags = js_getprop_fallback(js, args[0], "flags");
   }
   if (is_err(requested_flags)) return requested_flags;
+
+  ant_value_t regexp_proto = js->builtins.regexp_proto;
+  ant_value_t instance_proto = js_instance_proto_from_new_target(js, regexp_proto, call_new_target);
+
+  if (is_object_type(instance_proto)) js_set_proto_init(regexp_obj, instance_proto);
+  if (vtype(call_new_target) == kTypeFunction || vtype(call_new_target) == kTypeBuiltin) {
+    js_set_slot(regexp_obj, SLOT_CTOR, call_new_target);
+  }
 
   ant_value_t pattern = regexp_text(js, source);
   if (is_err(pattern)) return pattern;
@@ -330,8 +355,12 @@ ant_value_t builtin_regexp_toString(ant_params_t) {
 }
 
 ant_value_t builtin_regexp_compile(ant_params_t) {
-  if (!is_object_type(call_this))
-    return js_mkerr_typed(js, JS_ERR_TYPE, "compile called on non-object");
+  if (!regexp_has_internal_slots(js, call_this))
+    return js_mkerr_typed(js, JS_ERR_TYPE, "RegExp.prototype.compile called on incompatible receiver");
+
+  ant_value_t new_target = js_get_slot(call_this, SLOT_CTOR);
+  bool subclass = is_callable(new_target) && !same_ctor_identity(js, new_target, js->builtins.regexp_ctor_value);
+  if (subclass) return js_mkerr_typed(js, JS_ERR_TYPE, "RegExp.prototype.compile called on a RegExp subclass instance");
 
   ant_value_t pattern = js_mkstr(js, "", 0);
   ant_value_t flags = js_mkstr(js, "", 0);
@@ -345,11 +374,11 @@ ant_value_t builtin_regexp_compile(ant_params_t) {
     if (vtype(original) == kTypeString) pattern = original;
     if (vtype(original_flags) == kTypeString) flags = original_flags;
   } else if (nargs > 0 && vtype(args[0]) != kTypeUndefined) {
-    pattern = js_tostring_val(js, args[0]);
+    pattern = js_template_to_string(js, args[0]);
     if (is_err(pattern)) return pattern;
   }
   if (!pattern_has_slots && nargs > 1 && vtype(args[1]) != kTypeUndefined) {
-    flags = js_tostring_val(js, args[1]);
+    flags = js_template_to_string(js, args[1]);
     if (is_err(flags)) return flags;
   }
 
@@ -363,7 +392,8 @@ ant_value_t builtin_regexp_compile(ant_params_t) {
   regexp_init_flags(js, call_this, flags, false);
   regexp_object_compiled_detach(js, call_this);
 
-  return call_this;
+  ant_value_t reset = regexp_last_index_put(js, call_this, 0);
+  return is_err(reset) ? reset : call_this;
 }
 
 static inline bool is_syntax_char(char c) {
@@ -378,6 +408,14 @@ static inline bool is_other_punctuator(char c) {
     c == ',' || c == '-' || c == ':' || c == ';' || c == '<' ||
     c == '=' || c == '>' || c == '@' || c == '!' || c == '"' ||
     c == '#' || c == '%' || c == '&' || c == '\'' || c == '`' || c == '~';
+}
+
+static inline bool regexp_escape_is_space_or_surrogate(uint32_t cp) {
+  if (cp >= 0xD800 && cp <= 0xDFFF) return true;
+  if (cp >= 0x2000 && cp <= 0x200A) return true;
+  return
+    cp == 0xA0 || cp == 0x1680 || cp == 0x2028 || cp == 0x2029 ||
+    cp == 0x202F || cp == 0x205F || cp == 0x3000 || cp == 0xFEFF;
 }
 
 ant_value_t builtin_regexp_escape(ant_params_t) {
@@ -408,10 +446,22 @@ ant_value_t builtin_regexp_escape(ant_params_t) {
         (const utf8proc_uint8_t *)&src[si],
         (utf8proc_ssize_t)(slen - si), &cp
       );
+      bool surrogate = c == 0xED && si + 2 < (size_t)slen && ((unsigned char)src[si + 1] & 0xE0) == 0xA0;
+      if (surrogate) {
+        cp = 0xD000 | (((unsigned char)src[si + 1] & 0x3F) << 6) | ((unsigned char)src[si + 2] & 0x3F);
+        bytes = 3;
+      }
       if (bytes <= 0) bytes = 1;
       if ((size_t)bytes > (size_t)slen - si) bytes = (int)((size_t)slen - si);
-      memcpy(buf + di, src + si, (size_t)bytes);
-      di += (size_t)bytes;
+
+      if (cp >= 0 && regexp_escape_is_space_or_surrogate((uint32_t)cp)) {
+        buf[di++] = '\\';
+        buf[di++] = cp <= 0xFF ? 'x' : 'u';
+        for (int shift = cp <= 0xFF ? 4 : 12; shift >= 0; shift -= 4) buf[di++] = hex[(cp >> shift) & 0x0F];
+      } else {
+        memcpy(buf + di, src + si, (size_t)bytes);
+        di += (size_t)bytes;
+      }
       si += (size_t)bytes;
       first = false;
       continue;

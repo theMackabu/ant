@@ -2,7 +2,7 @@
 
 #include "types.h"
 #include "gc/strings.h"
-#include "modules/regex_syntax.h"
+#include "regexp/regexp.h"
 #include <string.h>
 
 static constexpr int ANT_REGEXP_STATIC_OVECTOR_COUNT = 10;
@@ -86,8 +86,8 @@ static inline bool regexp_flags_valid(const char *flags, size_t len) {
 static inline const char *regexp_literal_syntax_error(
   const char *pattern, size_t pattern_len, const char *flags, size_t flags_len
 ) {
-  bool unicode_sets = memchr(flags, 'v', flags_len) != NULL;
-  return regexp_syntax_error(pattern, pattern_len, unicode_sets || memchr(flags, 'u', flags_len), unicode_sets);
+  uint32_t mode = memchr(flags, 'v', flags_len) ? ANT_REGEXP_UNICODE_SETS : memchr(flags, 'u', flags_len) ? ANT_REGEXP_UNICODE : 0;
+  return Ant_RegExp_SyntaxError(pattern, pattern_len, mode);
 }
 
 static inline void regexp_note_property_write(ant_t *js, const char *name, size_t len) {

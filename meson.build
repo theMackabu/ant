@@ -104,6 +104,13 @@ unicode_id_h = custom_target('unicode_id_h',
   depend_files: files('meson/unicode_id.mjs'),
 )
 
+unicode_regexp_h = custom_target('unicode_regexp_h',
+  input: ucd_derived_core_properties,
+  output: 'regexp_unicode.h',
+  command: [node, files('meson/unicode_regexp.mjs'), ucd_root, '@OUTPUT@'],
+  depend_files: files('meson/unicode_regexp.mjs'),
+)
+
 if is_wasi
   subdir('packages/wasm')
   subdir_done()
@@ -166,6 +173,7 @@ libant = static_library(
     theme_h,
     unicode_data_h,
     unicode_id_h,
+    unicode_regexp_h,
   ],
   install: true,
   include_directories: [include, sandbox_backend_include] + rust_sandbox_include,
@@ -287,6 +295,7 @@ if not runtime_binary.disabled()
       theme_h,
       unicode_data_h,
       unicode_id_h,
+      unicode_regexp_h,
     ],
     include_directories: [include],
     c_args: runtime_c_args,

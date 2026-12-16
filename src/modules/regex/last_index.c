@@ -148,7 +148,7 @@ bool regexp_fast_get(ant_t *js, ant_value_t rx, regexp_fast_tier_t tier, regexp_
 
   *fast = (regexp_fast_t){
     .obj = obj, .compiled = compiled,
-    .li_slot = REGEXP_LAST_INDEX_SLOT, .flags = compiled->flags_mask,
+    .li_slot = REGEXP_LAST_INDEX_SLOT, .flags = compiled->re.tag,
   };
   return true;
 }

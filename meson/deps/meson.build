@@ -123,6 +123,7 @@ dragonbox_dep = subproject('dragonbox').get_variable('dragonbox_dep')
 yyjson_dep = subproject('yyjson', default_options: ['non-standard-json=disabled',]).get_variable('yyjson_dep')
 
 ucd_derived_core_properties = subproject('ucd').get_variable('derived_core_properties')
+ucd_root = subproject('ucd').get_variable('root')
 utf8proc_base_dep = subproject('utf8proc', default_options: ['tests=disabled',]).get_variable('utf8proc_dep')
 utf8proc_srcdir = src_root / 'vendor' / ('utf8proc-' + utf8proc_base_dep.version())
 

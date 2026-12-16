@@ -36,6 +36,7 @@ export function targets() {
     'test_typedarray_sort.cjs',
     'test_typedarray_sort_shared.mjs',
     'test_regexp_inline_modifiers.cjs',
+    'test_regexp_exact_semantics.cjs',
     'test_regexp_lookbehind_scan.cjs',
     'test_regexp_lookbehind_general.cjs',
     'test_string_symbol_arguments.cjs',
