@@ -225,7 +225,7 @@ typedef struct {
   bool sticky;
   bool done;
   bool captures;
-  bool near;
+  bool is_near;
   size_t count;
   PCRE2_SIZE last_start;
   PCRE2_SIZE last_end;
@@ -648,7 +648,7 @@ int pcre2_jit_match_lean(
 int pcre2_jit_match_lean_near(
   const pcre2_code *code, PCRE2_SPTR subject, PCRE2_SIZE length, PCRE2_SIZE start_offset,
   pcre2_match_data *match_data, pcre2_match_context *mcontext, PCRE2_SIZE **ovector, uint32_t *ovcount,
-  int near
+  int is_near
 );
 
 static __attribute__((always_inline)) inline pcre2_match_context *regexp_match_context(ant_t *js) {
@@ -904,7 +904,7 @@ static __attribute__((always_inline)) inline int regexp_fast_scan_finish(
       scan->captures = true;
     }
     if (scan->count == 0) scan->lean_code = regexp_fast_scan_lean_code(js, scan);
-    scan->near = start - scan->offset < REGEXP_SCAN_NEAR;
+    scan->is_near = start - scan->offset < REGEXP_SCAN_NEAR;
   }
   scan->count++;
   scan->last_start = start;
@@ -941,7 +941,7 @@ static __attribute__((always_inline)) inline int regexp_fast_scan_resume(
     !scan->lean_code ||
     __builtin_expect((rc = pcre2_jit_match_lean_near(
       scan->lean_code, (PCRE2_SPTR)scan->str_ptr, scan->str_len, scan->offset,
-      scan->scope.match_data, scan->lean_ctx, ovector, ovcount, scan->near
+      scan->scope.match_data, scan->lean_ctx, ovector, ovcount, scan->is_near
     )) == PCRE2_ERROR_JIT_STACKLIMIT, 0)
   ) rc = regexp_fast_scan_match(js, scan, ovector, ovcount);
   return regexp_fast_scan_finish(js, scan, ovector, ovcount, rc);
@@ -956,7 +956,7 @@ static __attribute__((always_inline)) inline int regexp_fast_scan_next(
     !scan->lean_code ||
     __builtin_expect((rc = pcre2_jit_match_lean_near(
       scan->lean_code, (PCRE2_SPTR)scan->str_ptr, scan->str_len, scan->offset,
-      scan->scope.match_data, scan->lean_ctx, ovector, ovcount, scan->near
+      scan->scope.match_data, scan->lean_ctx, ovector, ovcount, scan->is_near
     )) == PCRE2_ERROR_JIT_STACKLIMIT, 0)
   ) rc = regexp_match(
     js, scan->fast->compiled, scan->str_ptr, scan->str_len, scan->offset,

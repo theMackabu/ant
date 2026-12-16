@@ -626,13 +626,13 @@ static void js_to_pcre2_pattern_append(
   regexp_name_spans_t names;
   bool names_ready = false;
 
-#define OUT(ch) do { \
+#define REGEXP_OUT(ch) do { \
   size_t output_offset = output_length++; \
   if (output_offset < output_capacity) output[output_offset] = (ch); \
 } while (0)
 
 #define OUTS(str) do { \
-  for (const char *output_str = (str); *output_str; output_str++) OUT(*output_str); \
+  for (const char *output_str = (str); *output_str; output_str++) REGEXP_OUT(*output_str); \
 } while (0)
 
   regexp_modifier_scope_t *scopes = NULL;
@@ -694,9 +694,9 @@ static void js_to_pcre2_pattern_append(
     if (lookbehind && regexp_lookbehind_atom(src, src_len, si + 4, flags, &atom)) {
       builder->unbounded_lookbehind = true;
       OUTS("(?:(?C\"");
-      OUT(src[si + 3] == '=' ? REGEXP_LOOKBEHIND_POSITIVE : REGEXP_LOOKBEHIND_NEGATIVE);
-      OUT(flags & REGEXP_FLAG_DOTALL ? REGEXP_LOOKBEHIND_DOTALL : REGEXP_LOOKBEHIND_LINE);
-      for (size_t k = 0; k < atom.length; k++) OUT(src[atom.start + k]);
+      REGEXP_OUT(src[si + 3] == '=' ? REGEXP_LOOKBEHIND_POSITIVE : REGEXP_LOOKBEHIND_NEGATIVE);
+      REGEXP_OUT(flags & REGEXP_FLAG_DOTALL ? REGEXP_LOOKBEHIND_DOTALL : REGEXP_LOOKBEHIND_LINE);
+      for (size_t k = 0; k < atom.length; k++) REGEXP_OUT(src[atom.start + k]);
       OUTS("\")");
       si = atom.close - 1;
       continue;
@@ -712,9 +712,9 @@ static void js_to_pcre2_pattern_append(
       if (!regexp_builder_add_body(builder, si + 4, body.close - si - 4, flags, body.prefix_only)) { builder->failed = true; break; }
 
       OUTS("(?:(?C\"");
-      OUT(src[si + 3] == '=' ? REGEXP_LOOKBEHIND_POSITIVE : REGEXP_LOOKBEHIND_NEGATIVE);
-      OUT(REGEXP_LOOKBEHIND_PATTERN);
-      for (int k = 0; k < digits; k++) OUT(index[k]);
+      REGEXP_OUT(src[si + 3] == '=' ? REGEXP_LOOKBEHIND_POSITIVE : REGEXP_LOOKBEHIND_NEGATIVE);
+      REGEXP_OUT(REGEXP_LOOKBEHIND_PATTERN);
+      for (int k = 0; k < digits; k++) REGEXP_OUT(index[k]);
       OUTS("\")");
       si = body.close - 1;
       continue;
@@ -728,8 +728,8 @@ static void js_to_pcre2_pattern_append(
         char name[16];
         size_t name_len = regexp_name_ordinal_digits(name, (uint32_t)ordinal);
         OUTS("(?<_");
-        for (size_t k = 0; k < name_len; k++) OUT(name[k]);
-        OUT('>');
+        for (size_t k = 0; k < name_len; k++) REGEXP_OUT(name[k]);
+        REGEXP_OUT('>');
         si = name_end;
         continue;
       }
@@ -737,7 +737,7 @@ static void js_to_pcre2_pattern_append(
 
     if (src[si] == '[') {
       if (charclass_depth > 0 && !v_flag) {
-        OUT('\\'); OUT('[');
+        REGEXP_OUT('\\'); REGEXP_OUT('[');
         continue;
       }
 
@@ -766,17 +766,17 @@ static void js_to_pcre2_pattern_append(
         }
       }
       charclass_depth++;
-      OUT('[');
+      REGEXP_OUT('[');
       if (si + 1 < src_len && (src[si + 1] == ':' || src[si + 1] == '.' || src[si + 1] == '=')) {
-        OUT('\\'); OUT(src[++si]);
+        REGEXP_OUT('\\'); REGEXP_OUT(src[++si]);
       }
       continue;
     }
     if (src[si] == ']' && charclass_depth > 0) {
       charclass_depth--;
-      OUT(']');
+      REGEXP_OUT(']');
       if (legacy_class_close == si + 1) {
-        OUT(')');
+        REGEXP_OUT(')');
         legacy_class_close = 0;
       }
       continue;
@@ -787,10 +787,10 @@ static void js_to_pcre2_pattern_append(
       bool prev_is_shorthand = (si >= 2 && src[si - 2] == '\\' && is_class_shorthand(src[si - 1]));
       bool next_is_shorthand = (si + 2 < src_len && src[si + 1] == '\\' && is_class_shorthand(src[si + 2]));
       if (prev_is_shorthand || next_is_shorthand) {
-        OUT('\\'); OUT('-');
+        REGEXP_OUT('\\'); REGEXP_OUT('-');
         continue;
       }
-      OUT('-');
+      REGEXP_OUT('-');
       continue;
     }
 
@@ -812,7 +812,7 @@ static void js_to_pcre2_pattern_append(
 
     if (charclass_depth == 0 && (src[si] == '^' || src[si] == '$') && (flags & REGEXP_FLAG_MULTILINE)) {
       if (src[si] == '^') builder->line_anchors = true;
-      if (builder->plain_line_anchors) OUT(src[si]);
+      if (builder->plain_line_anchors) REGEXP_OUT(src[si]);
       else OUTS(src[si] == '^' ? "(?:^|(?<=[\\r\\x{2028}\\x{2029}]))" : "(?:$|(?=[\\r\\x{2028}\\x{2029}]))");
       continue;
     }
@@ -822,7 +822,7 @@ static void js_to_pcre2_pattern_append(
       bool surrogate = lead == 0xED && si + 2 < src_len && (unsigned char)src[si + 1] >= 0xA0;
       bool split = lead >= 0xF0 && !unicode_mode && si + 3 < src_len;
       if (__builtin_expect(!surrogate && !split, 1)) {
-        OUT(src[si]);
+        REGEXP_OUT(src[si]);
         continue;
       }
 
@@ -834,7 +834,7 @@ static void js_to_pcre2_pattern_append(
         unsigned unit = 0xD000u | (((unsigned)units[k + 1] & 0x3F) << 6) | ((unsigned)units[k + 2] & 0x3F);
         char escape[12];
         int escape_len = snprintf(escape, sizeof(escape), "\\x{%x}", unit);
-        for (int e = 0; e < escape_len; e++) OUT(escape[e]);
+        for (int e = 0; e < escape_len; e++) REGEXP_OUT(escape[e]);
       }
       si += split ? 3 : 2;
       continue;
@@ -843,7 +843,7 @@ static void js_to_pcre2_pattern_append(
     char next = src[si + 1];
 
     if (next == 'v') {
-      OUT('\\'); OUT('x'); OUT('{'); OUT('0'); OUT('b'); OUT('}');
+      REGEXP_OUT('\\'); REGEXP_OUT('x'); REGEXP_OUT('{'); REGEXP_OUT('0'); REGEXP_OUT('b'); REGEXP_OUT('}');
       si++;
       continue;
     }
@@ -853,9 +853,9 @@ static void js_to_pcre2_pattern_append(
       size_t brace_end = brace_start;
       while (brace_end < src_len && src[brace_end] != '}' && ant_ascii_is_xdigit(src[brace_end])) brace_end++;
       if (brace_end < src_len && src[brace_end] == '}' && brace_end > brace_start) {
-        OUT('\\'); OUT('x'); OUT('{');
-        for (size_t k = brace_start; k < brace_end; k++) OUT(src[k]);
-        OUT('}');
+        REGEXP_OUT('\\'); REGEXP_OUT('x'); REGEXP_OUT('{');
+        for (size_t k = brace_start; k < brace_end; k++) REGEXP_OUT(src[k]);
+        REGEXP_OUT('}');
         si = brace_end;
         continue;
       }
@@ -874,38 +874,38 @@ static void js_to_pcre2_pattern_append(
         int escape_len = snprintf(
           escape, sizeof(escape), "\\x{%x}", 0x10000u + ((high - 0xD800) << 10) + (low - 0xDC00)
         );
-        for (int e = 0; e < escape_len; e++) OUT(escape[e]);
+        for (int e = 0; e < escape_len; e++) REGEXP_OUT(escape[e]);
         si += 11;
         continue;
       }
-      OUT('\\'); OUT('x'); OUT('{');
-      OUT(src[si+2]); OUT(src[si+3]); OUT(src[si+4]); OUT(src[si+5]);
-      OUT('}');
+      REGEXP_OUT('\\'); REGEXP_OUT('x'); REGEXP_OUT('{');
+      REGEXP_OUT(src[si+2]); REGEXP_OUT(src[si+3]); REGEXP_OUT(src[si+4]); REGEXP_OUT(src[si+5]);
+      REGEXP_OUT('}');
       si += 5;
       continue;
     }
 
     if (next == 'u') {
       si++;
-      OUT('u');
+      REGEXP_OUT('u');
       continue;
     }
 
     if (next == 'x' && si + 3 < src_len &&
         ant_ascii_is_xdigit(src[si+2]) && ant_ascii_is_xdigit(src[si+3])) {
-      OUT('\\'); OUT('x'); OUT(src[si+2]); OUT(src[si+3]);
+      REGEXP_OUT('\\'); REGEXP_OUT('x'); REGEXP_OUT(src[si+2]); REGEXP_OUT(src[si+3]);
       si += 3;
       continue;
     }
 
     if (next == 'x') {
       si++;
-      OUT('x');
+      REGEXP_OUT('x');
       continue;
     }
 
     if (next == '0' && (si + 2 >= src_len || src[si+2] < '0' || src[si+2] > '9')) {
-      OUT('\\'); OUT('x'); OUT('{'); OUT('0'); OUT('}');
+      REGEXP_OUT('\\'); REGEXP_OUT('x'); REGEXP_OUT('{'); REGEXP_OUT('0'); REGEXP_OUT('}');
       si++;
       continue;
     }
@@ -925,7 +925,7 @@ static void js_to_pcre2_pattern_append(
       if (advance > 1 || next == '0') {
         char hex[8];
         int hlen = snprintf(hex, sizeof(hex), "\\x{%02x}", octal);
-        for (int k = 0; k < hlen; k++) OUT(hex[k]);
+        for (int k = 0; k < hlen; k++) REGEXP_OUT(hex[k]);
         si += advance;
         continue;
       }
@@ -933,20 +933,20 @@ static void js_to_pcre2_pattern_append(
 
     if (next == 'c' && si + 2 < src_len &&
         ((src[si+2] >= 'A' && src[si+2] <= 'Z') || (src[si+2] >= 'a' && src[si+2] <= 'z'))) {
-      OUT('\\'); OUT('c'); OUT(src[si+2]);
+      REGEXP_OUT('\\'); REGEXP_OUT('c'); REGEXP_OUT(src[si+2]);
       si += 2;
       continue;
     }
 
     if (next == 'c') {
-      OUT('\\'); OUT('\\'); OUT('c');
+      REGEXP_OUT('\\'); REGEXP_OUT('\\'); REGEXP_OUT('c');
       si++;
       continue;
     }
 
     if ((next == 'p' || next == 'P') && !unicode_mode) {
       si++;
-      OUT(next);
+      REGEXP_OUT(next);
       continue;
     }
 
@@ -1005,7 +1005,7 @@ static void js_to_pcre2_pattern_append(
           };
           for (size_t m = 0; m < sizeof(sprops)/sizeof(sprops[0]); m++) {
             if (strlen(sprops[m].name) == prop_len && memcmp(sprops[m].name, prop, prop_len) == 0) {
-              for (const char *r = sprops[m].exp; *r; r++) OUT(*r);
+              for (const char *r = sprops[m].exp; *r; r++) REGEXP_OUT(*r);
               si = brace_end;
               goto next_char;
             }
@@ -1021,10 +1021,10 @@ static void js_to_pcre2_pattern_append(
               if (strlen(u17_scripts[m].script) == val_len &&
                   memcmp(u17_scripts[m].script, val, val_len) == 0) {
                 const char *r = u17_scripts[m].range;
-                OUT('[');
-                if (next == 'P') OUT('^');
-                for (; *r; r++) OUT(*r);
-                OUT(']');
+                REGEXP_OUT('[');
+                if (next == 'P') REGEXP_OUT('^');
+                for (; *r; r++) REGEXP_OUT(*r);
+                REGEXP_OUT(']');
                 si = brace_end;
                 goto next_char;
               }
@@ -1039,11 +1039,11 @@ static void js_to_pcre2_pattern_append(
           for (size_t m = 0; m < sizeof(rangeprops)/sizeof(rangeprops[0]); m++) {
             if (strlen(rangeprops[m].name) == prop_len && memcmp(rangeprops[m].name, prop, prop_len) == 0) {
               if (charclass_depth > 0) {
-                for (const char *r = rangeprops[m].range; *r; r++) OUT(*r);
+                for (const char *r = rangeprops[m].range; *r; r++) REGEXP_OUT(*r);
               } else {
-                OUT('['); if (next == 'P') OUT('^');
-                for (const char *r = rangeprops[m].range; *r; r++) OUT(*r);
-                OUT(']');
+                REGEXP_OUT('['); if (next == 'P') REGEXP_OUT('^');
+                for (const char *r = rangeprops[m].range; *r; r++) REGEXP_OUT(*r);
+                REGEXP_OUT(']');
               }
               si = brace_end;
               goto next_char;
@@ -1075,25 +1075,25 @@ static void js_to_pcre2_pattern_append(
         }
         if (extra_range && charclass_depth == 0) {
           const char *pfx = (next == 'p') ? "(?:\\p{" : "(?:\\P{";
-          for (const char *r = pfx; *r; r++) OUT(*r);
-          for (size_t k = brace_start; k < brace_end; k++) OUT(src[k]);
-          OUT('}'); OUT('|'); OUT('[');
-          if (next == 'P') OUT('^');
-          for (const char *r = extra_range; *r; r++) OUT(*r);
-          OUT(']'); OUT(')');
+          for (const char *r = pfx; *r; r++) REGEXP_OUT(*r);
+          for (size_t k = brace_start; k < brace_end; k++) REGEXP_OUT(src[k]);
+          REGEXP_OUT('}'); REGEXP_OUT('|'); REGEXP_OUT('[');
+          if (next == 'P') REGEXP_OUT('^');
+          for (const char *r = extra_range; *r; r++) REGEXP_OUT(*r);
+          REGEXP_OUT(']'); REGEXP_OUT(')');
         } else {
-          OUT('\\'); OUT(next); OUT('{');
+          REGEXP_OUT('\\'); REGEXP_OUT(next); REGEXP_OUT('{');
           if (replacement) {
-            for (const char *r = replacement; *r; r++) OUT(*r);
+            for (const char *r = replacement; *r; r++) REGEXP_OUT(*r);
           } else {
-            for (size_t k = brace_start; k < brace_end; k++) OUT(src[k]);
+            for (size_t k = brace_start; k < brace_end; k++) REGEXP_OUT(src[k]);
           }
-          OUT('}');
+          REGEXP_OUT('}');
         }
         si = brace_end;
         continue;
       }
-      OUT('\\'); OUT(next);
+      REGEXP_OUT('\\'); REGEXP_OUT(next);
       si++;
       continue;
     }
@@ -1101,9 +1101,9 @@ static void js_to_pcre2_pattern_append(
     if (next == 's' || next == 'S') {
       if (charclass_depth > 0) OUTS(next == 's' ? regexp_space_ranges : regexp_non_space_ranges);
       else {
-        OUT('['); if (next == 'S') OUT('^');
+        REGEXP_OUT('['); if (next == 'S') REGEXP_OUT('^');
         OUTS(regexp_space_ranges);
-        OUT(']');
+        REGEXP_OUT(']');
       }
       si++;
       continue;
@@ -1112,9 +1112,9 @@ static void js_to_pcre2_pattern_append(
     if (unicode_ignore_case && (next == 'w' || next == 'W')) {
       if (charclass_depth > 0) OUTS(next == 'w' ? regexp_folded_word_ranges : regexp_folded_non_word_ranges);
       else {
-        OUT('['); if (next == 'W') OUT('^');
+        REGEXP_OUT('['); if (next == 'W') REGEXP_OUT('^');
         OUTS(regexp_folded_word_ranges);
-        OUT(']');
+        REGEXP_OUT(']');
       }
       si++;
       continue;
@@ -1136,15 +1136,15 @@ static void js_to_pcre2_pattern_append(
           for (size_t k = si + 3; k < name_end; ) {
             char utf8[4];
             int width = utf8_encode(regexp_name_next_cp(src, name_end, &k), utf8);
-            for (int w = 0; w < width; w++) OUT(utf8[w]);
+            for (int w = 0; w < width; w++) REGEXP_OUT(utf8[w]);
           }
           OUTS("\")");
         }
         char name[16];
         size_t name_len = regexp_name_ordinal_digits(name, (uint32_t)ordinal);
         OUTS("\\k<_");
-        for (size_t k = 0; k < name_len; k++) OUT(name[k]);
-        OUT('>');
+        for (size_t k = 0; k < name_len; k++) REGEXP_OUT(name[k]);
+        REGEXP_OUT('>');
         si = name_end;
         continue;
       }
@@ -1157,23 +1157,23 @@ static void js_to_pcre2_pattern_append(
       if (group <= 255) {
         char callout[12];
         int callout_len = snprintf(callout, sizeof(callout), "(?C%u)", group);
-        for (int k = 0; k < callout_len; k++) OUT(callout[k]);
+        for (int k = 0; k < callout_len; k++) REGEXP_OUT(callout[k]);
       }
     }
 
     if (is_pcre2_passthrough_escape(next) || (v_flag && charclass_depth > 0 && next > 0x20 && next < 0x7f && !ant_ascii_is_alnum(next))) {
-      OUT('\\'); OUT(next);
+      REGEXP_OUT('\\'); REGEXP_OUT(next);
       si++;
       continue;
     }
 
     si++;
-    OUT(next);
+    REGEXP_OUT(next);
     next_char:;
   }
 
 #undef OUTS
-#undef OUT
+#undef REGEXP_OUT
   free(scopes);
   free(repeats);
   if (names_ready) regexp_name_spans_free(&names);
