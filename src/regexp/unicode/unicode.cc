@@ -48,6 +48,8 @@ public:
     }
   }
 
+  uint8_t byte() { return *at++; }
+
   int32_t next_signed() {
     uint32_t value = next();
     return (value & 1) ? -static_cast<int32_t>(value >> 1) - 1 : static_cast<int32_t>(value >> 1);
@@ -384,26 +386,34 @@ void ClassValue::subtract(const ClassValue &other) {
   strings = std::move(kept);
 }
 
-static void load_sequences(ClassValue &value, const regexp_unicode_entry_t &entry) {
+static const Vec<uint32_t> &sequence_tokens() {
+  static const Vec<uint32_t> tokens = [] {
+    Vec<uint32_t> list;
+    Reader reader(regexp_unicode_tokens.offset);
+    for (uint32_t i = 0; i < regexp_unicode_tokens.count; i++) list.push(static_cast<uint32_t>(0x1F300 + reader.next_signed()));
+    return list;
+  }();
+  return tokens;
+}
+
+static void load_sequences(ClassValue &value, size_t index) {
+  const regexp_unicode_entry_t &entry = regexp_unicode_strings[index];
+  const Vec<uint32_t> &tokens = sequence_tokens();
+  load(value.set, &regexp_unicode_string_sets[index]);
+
   Reader reader(entry.offset);
   Vec<uint32_t> units;
   for (uint32_t i = 0; i < entry.count; i++) {
-    units.clear();
-    uint32_t length = reader.next();
-    for (uint32_t k = 0; k < length; k++) {
-      uint32_t code = reader.next();
-      if (code == 0) units.push(0x200D);
-      else if (code == 1) units.push(0xFE0F);
-      else {
-        uint32_t delta = code - 2;
-        int32_t offset = (delta & 1) ? -static_cast<int32_t>(delta >> 1) - 1 : static_cast<int32_t>(delta >> 1);
-        units.push(static_cast<uint32_t>(0x1F300 + offset));
-      }
+    uint32_t shared = reader.byte(), fresh = reader.byte();
+    while (units.size() > shared) units.pop();
+    for (uint32_t k = 0; k < fresh; k++) {
+      uint32_t code = reader.byte();
+      if (code >= 0xF0) code = ((code - 0xF0) << 8) | reader.byte();
+      units.push(tokens[code]);
     }
     Text text;
     for (uint32_t unit : units) text.units.push(unit);
-    if (length == 1) value.set.add(units[0], units[0]);
-    else value.strings.push(std::move(text));
+    value.strings.push(std::move(text));
   }
 }
 
@@ -411,11 +421,11 @@ bool ClassValue::sequences(const char *name) {
   const regexp_unicode_entry_t *entry = lookup(regexp_unicode_strings, name);
   if (!entry) return false;
   if (entry->count) {
-    load_sequences(*this, *entry);
+    load_sequences(*this, static_cast<size_t>(entry - regexp_unicode_strings));
     return true;
   }
-  for (const regexp_unicode_entry_t &part : regexp_unicode_strings)
-    if (part.count) load_sequences(*this, part);
+  for (size_t i = 0; i < sizeof(regexp_unicode_strings) / sizeof(regexp_unicode_strings[0]); i++)
+    if (regexp_unicode_strings[i].count) load_sequences(*this, i);
   return true;
 }
 

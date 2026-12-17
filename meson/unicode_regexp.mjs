@@ -189,16 +189,44 @@ for (const file of ['emoji/emoji-sequences.txt', 'emoji/emoji-zwj-sequences.txt'
   }
 }
 const zigzag = value => (value < 0 ? -value * 2 - 1 : value * 2);
+const compare = (a, b) => {
+  for (let i = 0; i < a.length && i < b.length; i++) if (a[i] !== b[i]) return a[i] - b[i];
+  return a.length - b.length;
+};
+
+const uses = new Map();
+for (const list of sequences.values())
+  for (const sequence of list)
+    if (sequence.length > 1) for (const cp of sequence) uses.set(cp, (uses.get(cp) ?? 0) + 1);
+const tokens = [...uses.keys()].sort((a, b) => uses.get(b) - uses.get(a) || a - b);
+const tokenIndex = new Map(tokens.map((cp, index) => [cp, index]));
+if (tokens.length >= 0x1000) throw new Error('unicode_regexp.mjs: too many sequence code points');
+const tokenEntry = [bytes.length, tokens.length];
+for (const cp of tokens) varint(zigzag(cp - 0x1F300));
+
 const strings = [];
+const stringSets = [];
 for (const [name, list] of sequences) {
   if (!list.length) throw new Error(`unicode_regexp.mjs: no sequences for ${name}`);
+  stringSets.push([name, store(list.filter(sequence => sequence.length === 1).map(([cp]) => [cp, cp]))]);
+
+  const longer = list.filter(sequence => sequence.length > 1).sort(compare);
   const offset = bytes.length;
-  for (const sequence of list) {
-    varint(sequence.length);
-    for (const cp of sequence) varint(cp === 0x200D ? 0 : cp === 0xFE0F ? 1 : zigzag(cp - 0x1F300) + 2);
+  let previous = [];
+  for (const sequence of longer) {
+    let shared = 0;
+    while (shared < previous.length && shared < sequence.length - 1 && previous[shared] === sequence[shared]) shared++;
+    bytes.push(shared, sequence.length - shared);
+    for (const cp of sequence.slice(shared)) {
+      const index = tokenIndex.get(cp);
+      if (index < 0xF0) bytes.push(index);
+      else bytes.push(0xF0 + (index >> 8), index & 0xFF);
+    }
+    previous = sequence;
   }
-  strings.push([name, [offset, list.length]]);
+  strings.push([name, [offset, longer.length]]);
 }
+stringSets.push(['RGI_Emoji', [0, 0]]);
 strings.push(['RGI_Emoji', [0, 0]]);
 
 const fold = [];
@@ -256,6 +284,8 @@ fs.writeFileSync(out, [
   table('regexp_unicode_extensions', extensions),
   table('regexp_unicode_binary', binary),
   table('regexp_unicode_strings', strings),
+  table('regexp_unicode_string_sets', stringSets),
+  `static const regexp_unicode_entry_t regexp_unicode_tokens = { "", ${tokenEntry[0]}, ${tokenEntry[1]} };\n`,
   `static const regexp_unicode_entry_t regexp_unicode_fold = { "", ${foldEntry[0]}, ${foldEntry[1]} };\n`,
   `static const regexp_unicode_entry_t regexp_unicode_upper = { "", ${upperEntry[0]}, ${upperEntry[1]} };\n`,
   '#undef REGEXP_UNICODE_TABLES\n#endif\n',
