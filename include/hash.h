@@ -1,15 +1,15 @@
 #pragma once
 
-// Ported from Node.js `src/node_hash.h` (HashBytes), which is itself based on
-// rapidhash V3 with the mixing primitive from wyhash. Kept as a port rather than a
-// vendored header for the same reasons Node did it: upstream rapidhash ships three
-// variants behind a matrix of feature macros, this needs exactly one function, and the
-// 32-bit multiply fallback below has no upstream equivalent.
+// Ported from V8's `third_party/rapidhash-v8/rapidhash.h`: rapidhash V1 with the
+// mixing primitive from wyhash, taking the seed and the three secrets as arguments
+// so that a process can key it with values an attacker cannot predict. Kept as a
+// port rather than a vendored header because V8's copy depends on V8 internals and
+// the 32-bit multiply fallback below has no upstream equivalent.
 //
-//   Node.js     https://github.com/nodejs/node/blob/main/src/node_hash.h
-//               Copyright Node.js contributors - MIT License
+//   V8          https://github.com/v8/v8/blob/main/third_party/rapidhash-v8/rapidhash.h
+//               Copyright the V8 and Chromium project authors - BSD 3-Clause License
 //   rapidhash   https://github.com/Nicoshev/rapidhash
-//               Copyright (C) 2025 Nicolas De Carli - MIT License
+//               Copyright (C) 2024 Nicolas De Carli - BSD 2-Clause License
 //   wyhash      https://github.com/wangyi-fudan/wyhash
 //               Wang Yi - public domain (The Unlicense)
 //
@@ -93,56 +93,70 @@ static const uint64_t ant_hash_secret[8] = {
   0x90ed1765281c388cULL, 0xaaaaaaaaaaaaaaaaULL,
 };
 
-static inline uint64_t hash_key(const char *key, size_t len) {
-  const uint8_t *p = (const uint8_t *)key;
+typedef struct {
+  uint64_t seed;
+  uint64_t secret[3];
+} ant_hash_key_t;
 
-  uint64_t seed = ant_hash_mix(ant_hash_secret[2], ant_hash_secret[1]);
+extern ant_hash_key_t ant_hash_process_key;
+
+void Ant_Hash_Initialize(void);
+void Ant_Hash_SetSeed(uint64_t seed);
+
+static inline uint64_t ant_hash_premix_seed(uint64_t seed, const uint64_t secret[3]) {
+  return seed ^ ant_hash_mix(seed ^ secret[0], secret[1]);
+}
+
+static inline uint64_t ant_hash_bytes(const uint8_t *p, size_t len, uint64_t seed, const uint64_t secret[3]) {
   uint64_t a = 0, b = 0;
-  size_t i = len;
+  seed ^= len;
 
-  if (len <= 16) {
-    if (len >= 4) {
-      seed ^= len;
-      if (len >= 8) {
-        a = ant_hash_read64(p);
-        b = ant_hash_read64(p + len - 8);
-      } else {
-        a = ant_hash_read32(p);
-        b = ant_hash_read32(p + len - 4);
-      }
-    } else if (len > 0) {
-      a = ((uint64_t)p[0] << 45) | p[len - 1];
-      b = p[len >> 1];
-    }
-  } else if (len <= 48) {
-    seed = ant_hash_mix(ant_hash_read64(p) ^ ant_hash_secret[2], ant_hash_read64(p + 8) ^ seed);
-    if (len > 32) seed = ant_hash_mix(ant_hash_read64(p + 16) ^ ant_hash_secret[2], ant_hash_read64(p + 24) ^ seed);
-    a = ant_hash_read64(p + len - 16) ^ len;
-    b = ant_hash_read64(p + len - 8);
+  if (__builtin_expect(len <= 16, 1)) {
+    if (__builtin_expect(len >= 4, 1)) {
+      const uint8_t *last = p + len - 4;
+      const uint64_t delta = (len & 24) >> (len >> 3);
+      a = (ant_hash_read32(p) << 32) | ant_hash_read32(last);
+      b = (ant_hash_read32(p + delta) << 32) | ant_hash_read32(last - delta);
+    } else if (len > 0) a = ((uint64_t)p[0] << 56) | ((uint64_t)p[len >> 1] << 32) | p[len - 1];
   } else {
-    uint64_t see1 = seed, see2 = seed;
-    do {
-      seed = ant_hash_mix(ant_hash_read64(p) ^ ant_hash_secret[0], ant_hash_read64(p + 8) ^ seed);
-      see1 = ant_hash_mix(ant_hash_read64(p + 16) ^ ant_hash_secret[1], ant_hash_read64(p + 24) ^ see1);
-      see2 = ant_hash_mix(ant_hash_read64(p + 32) ^ ant_hash_secret[2], ant_hash_read64(p + 40) ^ see2);
-      p += 48;
-      i -= 48;
-    } while (i > 48);
+    size_t i = len;
 
-    seed ^= see1 ^ see2;
+    if (__builtin_expect(i > 48, 0)) {
+      uint64_t see1 = seed, see2 = seed;
+      do {
+        seed = ant_hash_mix(ant_hash_read64(p) ^ secret[0], ant_hash_read64(p + 8) ^ seed);
+        see1 = ant_hash_mix(ant_hash_read64(p + 16) ^ secret[1], ant_hash_read64(p + 24) ^ see1);
+        see2 = ant_hash_mix(ant_hash_read64(p + 32) ^ secret[2], ant_hash_read64(p + 40) ^ see2);
+        p += 48;
+        i -= 48;
+      } while (i >= 48);
+      seed ^= see1 ^ see2;
+    }
 
     if (i > 16) {
-      seed = ant_hash_mix(ant_hash_read64(p) ^ ant_hash_secret[2], ant_hash_read64(p + 8) ^ seed);
-      if (i > 32) seed = ant_hash_mix(ant_hash_read64(p + 16) ^ ant_hash_secret[2], ant_hash_read64(p + 24) ^ seed);
+      seed = ant_hash_mix(ant_hash_read64(p) ^ secret[2], ant_hash_read64(p + 8) ^ seed ^ secret[1]);
+      if (i > 32) seed = ant_hash_mix(ant_hash_read64(p + 16) ^ secret[2], ant_hash_read64(p + 24) ^ seed);
     }
 
-    a = ant_hash_read64(p + i - 16) ^ i;
+    a = ant_hash_read64(p + i - 16);
     b = ant_hash_read64(p + i - 8);
   }
 
-  a ^= ant_hash_secret[1];
+  a ^= secret[1];
   b ^= seed;
   ant_hash_mum(&a, &b);
 
-  return ant_hash_mix(a ^ ant_hash_secret[7], b ^ ant_hash_secret[1] ^ len);
+  return ant_hash_mix(a ^ secret[0] ^ len, b ^ secret[1]);
+}
+
+static inline uint64_t hash_key(const char *key, size_t len) {
+  return ant_hash_bytes((const uint8_t *)key, len, ant_hash_process_key.seed, ant_hash_process_key.secret);
+}
+
+static inline uint64_t hash_value(uint64_t value) {
+  return ant_hash_mix(value ^ ant_hash_process_key.secret[0], ant_hash_process_key.secret[1]);
+}
+
+static inline uint64_t Ant_Hash_Stable(const char *key, size_t len) {
+  return ant_hash_bytes((const uint8_t *)key, len, 0, ant_hash_secret);
 }

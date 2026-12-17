@@ -86,7 +86,7 @@ static ant_value_t js_raw_hash(ant_params_t) {
   if (nargs > 0 && vtype(args[0]) == kTypeString) bytes = (const uint8_t *)js_getstr(js, args[0], &len);
   else if (nargs < 1 || !buffer_source_get_bytes(js, args[0], &bytes, &len))
     return js_mkerr_typed(js, JS_ERR_TYPE, "Ant.raw.hash() requires a string or buffer");
-  return bigint_from_uint64(js, hash_key((const char *)bytes, len));
+  return bigint_from_uint64(js, Ant_Hash_Stable((const char *)bytes, len));
 }
 
 // Ant.raw.compileOnly(source: string, filename?: string)

@@ -301,6 +301,28 @@ the stack has unwound. Otherwise (`--max-old-space-size <MiB>` on the CLI) the
 process prints a fatal error and exits with status 134, because compiled code
 without interrupt checks cannot be unwound.
 
+## Hash Seeding
+
+`include/hash.h` has one hash core (a port of V8's rapidhash variant) and two
+keys. `hash_key` and `hash_value` use the process key: a seed and three secrets
+drawn from the OS random source once, in `Ant_Hash_Initialize` (`src/hash.c`),
+before the first isolate exists. `Ant_Hash_Stable` uses fixed public constants
+and returns the same value in every process.
+
+Every table that can hold attacker-chosen keys must hash with the process key:
+the string intern table, `Map`/`Set`, descriptor and JSON layout caches. With a
+public key an attacker can precompute keys that fall into one probe run and
+turn inserts quadratic. Seed and secrets must both be secret; a random seed
+with public secrets still has inputs that collide for every seed.
+
+Use `Ant_Hash_Stable` only where the value leaves the process: on-disk cache
+paths (`src/esm/remote.c`, `src/esm/registry.c`), `v8.cachedDataVersionTag()`
+and `Ant.raw.hash()`. Never expose a process-keyed hash to script or write it
+to disk, and never let iteration order depend on one.
+
+`ANT_DEBUG=hash-seed:<n>` fixes the seed for reproducible runs (instruction
+counts, probe-order bugs). It is a debugging knob, not a deployment setting.
+
 ## Parallel Marking
 
 Major collections with at least 65536 live objects drain the mark stack on

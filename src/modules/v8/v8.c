@@ -104,7 +104,7 @@ ant_value_t v8_library(ant_t *js) {
   js_set(js, lib, "getHeapStatistics", Ant_Function_Create(v8_get_heap_statistics));
   js_set(js, lib, "getHeapSpaceStatistics", Ant_Function_Create(v8_get_heap_space_statistics));
   js_set(js, lib, "getHeapCodeStatistics", Ant_Function_Create(v8_get_heap_code_statistics));
-  js_set(js, lib, "versionTag", Ant_Value_FromNumber((uint32_t)hash_key(ANT_VERSION, strlen(ANT_VERSION))));
+  js_set(js, lib, "versionTag", Ant_Value_FromNumber((uint32_t)Ant_Hash_Stable(ANT_VERSION, strlen(ANT_VERSION))));
 
   return lib;
 }

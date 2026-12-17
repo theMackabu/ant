@@ -87,6 +87,8 @@ static inline bool isolate_arenas_init(ant_t *js, const ant_isolate_options_t *o
 }
 
 static ant_t *isolate_init(void *buf, size_t len, const ant_isolate_options_t *options) {
+  Ant_Hash_Initialize();
+
   #if UINTPTR_MAX > 9007199254740991ULL
   Ant_Assert(
     (uintptr_t)buf <= ((1ULL << 53) - 1),

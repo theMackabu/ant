@@ -69,7 +69,7 @@ static const uint32_t collection_empty_buckets[1] = { COLLECTION_END };
 static collection_table_t collection_empty_table = { .buckets = (uint32_t *)collection_empty_buckets };
 
 static inline uint32_t collection_value_hash(ant_value_t key) {
-  return (uint32_t)ant_hash_mix(key ^ ant_hash_secret[0], ant_hash_secret[1]);
+  return (uint32_t)hash_value(key);
 }
 
 static inline uint32_t collection_string_hash(const unsigned char *bytes, size_t len) {

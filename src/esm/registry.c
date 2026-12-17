@@ -295,7 +295,7 @@ static bool registry_slot_prepare(
   ant_t *js, const char *root, const registry_spec_t *spec,
   const char *specifier, char *dir, size_t dir_size
 ) {
-  uint64_t scope = hash_key(root, strlen(root));
+  uint64_t scope = Ant_Hash_Stable(root, strlen(root));
 
   for (int slot = 0; slot < REGISTRY_SLOT_LIMIT; slot++) {
     char suffix[96];

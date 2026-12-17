@@ -159,7 +159,7 @@ static void esm_url_fetch_resp_cb(tlsuv_http_resp_t *resp, void *data) {
 }
 
 static char *esm_get_cache_path(const char *url) {
-  uint64_t hash = hash_key(url, strlen(url));
+  uint64_t hash = Ant_Hash_Stable(url, strlen(url));
   
   char suffix[64];
   snprintf(suffix, sizeof(suffix), "remote/%016llx", (unsigned long long)hash);
@@ -233,7 +233,7 @@ static void esm_write_cache(const char *cache_path, const char *url, const char 
     snprintf(meta_path, meta_len, "%s/metadata.bin", dir);
     FILE *mfp = fopen(meta_path, "ab");
     if (mfp) {
-      uint64_t hash = hash_key(url, strlen(url));
+      uint64_t hash = Ant_Hash_Stable(url, strlen(url));
       uint16_t url_len = (uint16_t)strlen(url);
       fwrite(&url_len, sizeof(url_len), 1, mfp);
       fwrite(url, 1, url_len, mfp);

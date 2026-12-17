@@ -10,6 +10,7 @@
 #include "common.h"
 #include "crash.h"
 #include "debug.h"
+#include "hash.h"
 #include "messages.h"
 #include "modules/io.h"
 #include "cli/startup.h"
@@ -57,6 +58,11 @@ static void parse_ant_debug_flags(void) {
     }
     
     *sep++ = '\0';
+    if (strcmp(e, "hash-seed") == 0) {
+      Ant_Hash_SetSeed(strtoull(sep, NULL, 0));
+      continue;
+    }
+
     for (char *v = strtok_r(sep, ",", &vp); v; v = strtok_r(NULL, ",", &vp))
       ant_debug_apply(e, v);
   }
