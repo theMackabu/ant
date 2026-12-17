@@ -1887,13 +1887,18 @@ static ant_value_t js_events_once_attach(
     return eventemitter_call_listener(js, once_method, target, error_args, 2);
   }
 
-  if (is_eventtarget_instance(target)) {
+  bool branded = is_eventtarget_instance(target);
+  ant_value_t add_method = branded ? Ant_Value_Undefined : js_getprop_fallback(js, target, "addEventListener");
+  if (is_err(add_method)) return add_method;
+
+  if (branded || is_callable(add_method)) {
     ant_value_t listener_options = Ant_Object_CreateBare(js);
     js_set(js, listener_options, "once", Ant_Value_True);
     if (abort_signal_is_signal(signal)) js_set(js, listener_options, "signal", signal);
     
     ant_value_t call_args[3] = { key, listener, listener_options };
-    return add_listener_to(js, call_args, 3, find_or_create_emitter_event_type(js, target, key));
+    if (branded) return add_listener_to(js, call_args, 3, find_or_create_emitter_event_type(js, target, key));
+    return eventemitter_call_listener(js, add_method, target, call_args, 3);
   }
 
   return js_mkerr_typed(js, JS_ERR_TYPE, "target is not an EventEmitter or EventTarget");
@@ -2262,7 +2267,17 @@ static ant_value_t js_events_on(ant_params_t) {
   } 
   
   else if (is_eventtarget_instance(target)) eventemitter_add_listener_val(js, target, key, listener, false, false);
-  else return js_mkerr_typed(js, JS_ERR_TYPE, "target is not an EventEmitter or EventTarget");
+  else {
+    ant_value_t add_method = js_getprop_fallback(js, target, "addEventListener");
+    if (is_err(add_method)) return add_method;
+    
+    if (!is_callable(add_method))
+      return js_mkerr_typed(js, JS_ERR_TYPE, "target is not an EventEmitter or EventTarget");
+
+    ant_value_t add_args[2] = { key, listener };
+    ant_value_t registered = eventemitter_call_listener(js, add_method, target, add_args, 2);
+    if (is_err(registered)) return registered;
+  }
 
   if (abort_signal_is_signal(signal)) {
     ant_value_t abort_listener = js_heavy_mkfun(js, js_events_on_abort_cb, state);
@@ -2275,6 +2290,7 @@ static ant_value_t js_events_on(ant_params_t) {
   js_set(js, iter, "next", js_heavy_mkfun(js, js_events_on_next, state));
   js_set(js, iter, "return", js_heavy_mkfun(js, js_events_on_return, state));
   js_set_sym(js, iter, js->sym.asyncIterator_sym, Ant_Function_Create(js_events_on_self));
+  
   return iter;
 }
 

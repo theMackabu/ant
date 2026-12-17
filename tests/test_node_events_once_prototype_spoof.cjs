@@ -3,10 +3,6 @@ const events = require('node:events');
 
 const { EventEmitter } = events;
 
-// Matches Node: an object made from EventEmitter.prototype without the
-// constructor is still an emitter (its methods create _events lazily), so
-// once() waits for the event; one made from EventTarget.prototype has no
-// internal listener state and rejects.
 (async () => {
   const timeout = setTimeout(() => {
     throw new Error('events.once prototype spoof timed out');
@@ -19,10 +15,18 @@ const { EventEmitter } = events;
     assert.deepStrictEqual(await ready, [1, 2]);
     assert.strictEqual(emitter.listenerCount('ready'), 0);
 
-    await assert.rejects(
-      events.once(Object.create(EventTarget.prototype), 'ready'),
-      TypeError
-    );
+    const target = Object.create(EventTarget.prototype);
+    const fired = events.once(target, 'ready');
+    target.dispatchEvent(new Event('ready'));
+    const [event] = await fired;
+    assert.strictEqual(event.type, 'ready');
+
+    const seen = [];
+    const duck = { addEventListener: (type, listener) => seen.push([type, typeof listener]) };
+    events.once(duck, 'ready');
+    assert.deepStrictEqual(seen, [['ready', 'function']]);
+
+    await assert.rejects(events.once({}, 'ready'), TypeError);
   } finally {
     clearTimeout(timeout);
   }
