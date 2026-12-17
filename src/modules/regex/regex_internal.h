@@ -357,7 +357,19 @@ ant_value_t builtin_regexp_symbol_replace(ant_params_t);
 ant_value_t builtin_regexp_symbol_search(ant_params_t);
 ant_value_t regexp_search_fast(ant_t *js, const regexp_fast_t *fast, ant_value_t str);
 ant_value_t builtin_regexp_symbol_split(ant_params_t);
-bool str_buf_append(char **buf, size_t *len, size_t *cap, const char *data, size_t n);
+typedef struct {
+  char *buf;
+  size_t len;
+  size_t cap;
+  bool scratch;
+  bool ascii;
+  bool pairs;
+} regexp_out_t;
+
+bool regexp_out_begin(ant_t *js, regexp_out_t *out, size_t need);
+bool regexp_out_append(regexp_out_t *out, const char *data, size_t n);
+void regexp_out_end(ant_t *js, regexp_out_t *out);
+ant_value_t regexp_out_finish(ant_t *js, regexp_out_t *out, const char *tail, size_t tail_len);
 ant_value_t builtin_string_replace(ant_params_t);
 ant_value_t builtin_string_replaceAll(ant_params_t);
 ant_value_t regexp_string_pattern_call(ant_t *js, ant_value_t str, ant_value_t pattern, bool search);

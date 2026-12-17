@@ -81,13 +81,12 @@ static inline uint64_t find_vec_mask64(find_vec_t a, find_vec_t b, find_vec_t c,
   return vgetq_lane_u64(vreinterpretq_u64_u8(vpaddq_u8(sum, sum)), 0);
 }
 
-static inline uint32_t find_vec_mask16(find_vec_t a) {
+typedef uint64_t find_mask_t;
+constexpr unsigned FindMaskShift = 2;
+
+static inline find_mask_t find_vec_mask16(find_vec_t a) {
   uint64_t nibbles = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(a), 4)), 0);
-  nibbles &= UINT64_C(0x1111111111111111);
-  nibbles = (nibbles | (nibbles >> 3)) & UINT64_C(0x0303030303030303);
-  nibbles = (nibbles | (nibbles >> 6)) & UINT64_C(0x000F000F000F000F);
-  nibbles = (nibbles | (nibbles >> 12)) & UINT64_C(0x000000FF000000FF);
-  return (uint32_t)((nibbles | (nibbles >> 24)) & 0xFFFF);
+  return nibbles & UINT64_C(0x1111111111111111);
 }
 #elif defined(__SSE2__)
 #define FIND_VEC 1
@@ -104,13 +103,16 @@ static inline find_vec_t find_vec_pair(const unsigned char *p, size_t span, find
   );
 }
 
-static inline uint32_t find_vec_mask16(find_vec_t a) {
+typedef uint32_t find_mask_t;
+constexpr unsigned FindMaskShift = 0;
+
+static inline find_mask_t find_vec_mask16(find_vec_t a) {
   return (uint32_t)_mm_movemask_epi8(a);
 }
 
 static inline uint64_t find_vec_mask64(find_vec_t a, find_vec_t b, find_vec_t c, find_vec_t d) {
-  return (uint64_t)find_vec_mask16(a) | ((uint64_t)find_vec_mask16(b) << 16) |
-    ((uint64_t)find_vec_mask16(c) << 32) | ((uint64_t)find_vec_mask16(d) << 48);
+  return (uint64_t)_mm_movemask_epi8(a) | ((uint64_t)_mm_movemask_epi8(b) << 16) |
+    ((uint64_t)_mm_movemask_epi8(c) << 32) | ((uint64_t)_mm_movemask_epi8(d) << 48);
 }
 #endif
 
@@ -122,34 +124,43 @@ static inline __attribute__((always_inline)) Hit find_candidates(
   unsigned char first = needle[0], last = needle[span];
 
 #ifdef FIND_VEC
-  find_vec_t first_v = find_vec_dup(first), last_v = find_vec_dup(last);
-  for (; i + span + 64 <= len; i += 64) {
-    uint64_t found = find_vec_mask64(
-      find_vec_pair(s + i, span, first_v, last_v), find_vec_pair(s + i + 16, span, first_v, last_v),
-      find_vec_pair(s + i + 32, span, first_v, last_v), find_vec_pair(s + i + 48, span, first_v, last_v)
-    );
-    for (; found; found &= found - 1)
-      if (hit(i + (unsigned)__builtin_ctzll(found))) return hit;
-  }
-  for (; i + span + 16 <= len; i += 16) {
-    uint32_t found = find_vec_mask16(find_vec_pair(s + i, span, first_v, last_v));
-    for (; found; found &= found - 1)
-      if (hit(i + (unsigned)__builtin_ctz(found))) return hit;
-  }
-  if (i + span < len && len >= span + 16) {
+  if (len >= span + 16) {
+    find_vec_t first_v = find_vec_dup(first), last_v = find_vec_dup(last);
+    for (; i + span + 64 <= len; i += 64) {
+      uint64_t found = find_vec_mask64(
+        find_vec_pair(s + i, span, first_v, last_v), find_vec_pair(s + i + 16, span, first_v, last_v),
+        find_vec_pair(s + i + 32, span, first_v, last_v), find_vec_pair(s + i + 48, span, first_v, last_v)
+      );
+      for (; found; found &= found - 1)
+        if (hit(i + (unsigned)__builtin_ctzll(found))) return hit;
+    }
+    for (; i + span + 16 <= len; i += 16) {
+      find_mask_t found = find_vec_mask16(find_vec_pair(s + i, span, first_v, last_v));
+      for (; found; found &= found - 1)
+        if (hit(i + ((unsigned)__builtin_ctzll(found) >> FindMaskShift))) return hit;
+    }
+    if (i + span >= len) return hit;
     size_t tail = len - span - 16;
-    uint32_t found = find_vec_mask16(find_vec_pair(s + tail, span, first_v, last_v));
+    find_mask_t found = find_vec_mask16(find_vec_pair(s + tail, span, first_v, last_v));
     for (; found; found &= found - 1) {
-      size_t at = tail + (unsigned)__builtin_ctz(found);
+      size_t at = tail + ((unsigned)__builtin_ctzll(found) >> FindMaskShift);
       if (at >= i && hit(at)) return hit;
     }
     return hit;
   }
 #endif
 
-  for (; i + span < len; i++)
-    if (s[i] == first && s[i + span] == last && hit(i)) return hit;
-  return hit;
+  if (span == 0) {
+    for (;; i++) {
+      while (i < len && s[i] != first) i++;
+      if (i >= len || hit(i)) return hit;
+    }
+  }
+  if (len <= span) return hit;
+  for (size_t end = len - span;; i++) {
+    while (i < end && (s[i] != first || s[i + span] != last)) i++;
+    if (i >= end || hit(i)) return hit;
+  }
 }
 
 struct FirstHit {

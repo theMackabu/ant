@@ -33,9 +33,9 @@ static void describe(ant_regexp_t *re, const Pattern &pattern, const Facts &fact
   }
 }
 
-static bool attach(ant_regexp_t *re, const Pattern &pattern) {
+static bool attach(ant_regexp_t *re, const Pattern &pattern, const char *source, size_t length) {
   re->required_literal_len = required_literal(pattern, re->required_literal);
-  if (pcre2_attach(*re, pattern)) return true;
+  if (pcre2_attach(*re, pattern, source, length)) return true;
   re->required_literal_len = 0;
   return false;
 }
@@ -60,7 +60,7 @@ const char *Ant_RegExp_Init(ant_regexp_t *re, const char *source, size_t length,
     describe(re, pattern, facts);
     described = true;
     if (!facts.native && pattern.set_points < HeavySetPoints) {
-      if (attach(re, pattern)) return nullptr;
+      if (attach(re, pattern, source, length)) return nullptr;
       refused = true;
     }
   }
@@ -71,7 +71,7 @@ const char *Ant_RegExp_Init(ant_regexp_t *re, const char *source, size_t length,
     Facts facts = analyze(owned->pattern);
     if (!described) describe(re, owned->pattern, facts);
     bool eligible = !facts.native && !refused;
-    bool attached = eligible && owned->pattern.set_points < HeavySetPoints && attach(re, owned->pattern);
+    bool attached = eligible && owned->pattern.set_points < HeavySetPoints && attach(re, owned->pattern, source, length);
     if (!attached && owned->native.compile()) {
       owned->promote = eligible && owned->pattern.set_points >= HeavySetPoints;
       owned->budget = owned->pattern.set_points * PromoteBytesPerPoint;
@@ -79,7 +79,7 @@ const char *Ant_RegExp_Init(ant_regexp_t *re, const char *source, size_t length,
       re->native = true;
       return nullptr;
     }
-    if (!attached && eligible) attached = attach(re, owned->pattern);
+    if (!attached && eligible) attached = attach(re, owned->pattern, source, length);
     if (!attached) error = Error::TOO_LARGE;
   }
 

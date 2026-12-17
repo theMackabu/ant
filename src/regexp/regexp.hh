@@ -1,10 +1,10 @@
 #pragma once
 
+#include <new>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <new>
 #include <utility>
 
 #include "regexp/regexp.h"
@@ -568,7 +568,8 @@ constexpr uint32_t HeavySetPoints = 8;
 constexpr size_t PromoteBytesPerPoint = 16;
 constexpr size_t PromoteCallCost = 64;
 
-bool pcre2_attach(ant_regexp_t &re, const Pattern &pattern);
+bool passes_through(const char *source, size_t length, uint32_t flags, Translation &out);
+bool pcre2_attach(ant_regexp_t &re, const Pattern &pattern, const char *source, size_t length);
 void pcre2_detach(ant_regexp_t &re);
 
 }

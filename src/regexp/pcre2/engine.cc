@@ -70,21 +70,33 @@ void limits(pcre2_match_context *context) {
   pcre2_set_heap_limit(context, HeapLimitKib);
 }
 
+struct CompileContext {
+  pcre2_compile_context *context = nullptr;
+
+  ~CompileContext() { pcre2_compile_context_free(context); }
+
+  pcre2_compile_context *get(bool caseless) {
+    if (context) return context;
+    context = pcre2_compile_context_create(nullptr);
+    if (!context) return nullptr;
+    pcre2_set_newline(context, PCRE2_NEWLINE_LF);
+    pcre2_set_compile_extra_options(
+      context, PCRE2_EXTRA_ALLOW_SURROGATE_ESCAPES | (caseless ? PCRE2_EXTRA_CASELESS_RESTRICT : 0)
+    );
+    return context;
+  }
+};
+
 pcre2_code *build(const char *text, size_t length, bool lines, bool caseless) {
-  pcre2_compile_context *context = pcre2_compile_context_create(nullptr);
+  static thread_local CompileContext contexts[2];
+  pcre2_compile_context *context = contexts[caseless].get(caseless);
   if (!context) return nullptr;
-  pcre2_set_newline(context, PCRE2_NEWLINE_LF);
-  pcre2_set_compile_extra_options(
-    context, PCRE2_EXTRA_ALLOW_SURROGATE_ESCAPES | (caseless ? PCRE2_EXTRA_CASELESS_RESTRICT : 0)
-  );
 
   int error;
   PCRE2_SIZE offset;
   uint32_t options = PCRE2_UTF | PCRE2_MATCH_UNSET_BACKREF | PCRE2_DOLLAR_ENDONLY | (lines ? PCRE2_ALT_CIRCUMFLEX : 0) |
     (caseless ? PCRE2_CASELESS : 0);
-  pcre2_code *code = pcre2_compile(reinterpret_cast<PCRE2_SPTR>(text), length, options, &error, &offset, context);
-  pcre2_compile_context_free(context);
-  return code;
+  return pcre2_compile(reinterpret_cast<PCRE2_SPTR>(text), length, options, &error, &offset, context);
 }
 
 uint32_t decode(const uint8_t *at, const uint8_t *end, size_t *width) {
@@ -184,7 +196,7 @@ bool line_prepare(State &state) {
   Owned *owned = static_cast<Owned *>(re->engine);
   owned->promote = false;
   re->required_literal_len = required_literal(owned->pattern, re->required_literal);
-  if (!pcre2_attach(*re, owned->pattern)) {
+  if (!pcre2_attach(*re, owned->pattern, nullptr, 0)) {
     re->required_literal_len = 0;
     return false;
   }
@@ -214,10 +226,18 @@ void *scratch_create(const ant_regexp_t *re) {
 
 }
 
-bool pcre2_attach(ant_regexp_t &re, const Pattern &pattern) {
+bool pcre2_attach(ant_regexp_t &re, const Pattern &pattern, const char *source, size_t length) {
   Translation exact;
-  translate(pattern, false, exact);
-  pcre2_code *code = build(exact.text.data(), exact.text.size(), false, exact.caseless);
+  pcre2_code *code;
+  if (source && passes_through(source, length, pattern.flags, exact)) {
+    exact.caseless = (pattern.flags & FlagIgnoreCase) != 0;
+    bool rewritten = exact.text.size() != 0;
+    code = build(rewritten ? exact.text.data() : source, rewritten ? exact.text.size() : length, false, exact.caseless);
+  } else {
+    exact.text.truncate(0);
+    translate(pattern, false, exact);
+    code = build(exact.text.data(), exact.text.size(), false, exact.caseless);
+  }
   if (!code) return false;
 
   State *state = new (allocate(nullptr, sizeof(State))) State();

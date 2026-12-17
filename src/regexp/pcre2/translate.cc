@@ -348,6 +348,109 @@ private:
 
 }
 
+namespace {
+
+constexpr uint8_t Plain = 1, Escapable = 2, InClass = 4, Alnum = 8;
+
+constexpr auto Bytes = [] {
+  struct Table {
+    uint8_t kind[128] = {};
+  } table;
+  for (int c = '0'; c <= '9'; c++) table.kind[c] = Plain | InClass | Alnum;
+  for (int c = 'a'; c <= 'z'; c++) table.kind[c] = table.kind[c - 32] = Plain | InClass | Alnum;
+  for (char c : {'_', ' ', ',', ';', '=', '!', '@', '%', '&', '~', '\'', '"', '<', '>', ':', '/', '#'}) table.kind[static_cast<int>(c)] = Plain | InClass;
+  table.kind['-'] = Plain;
+  for (char c : {'?', '+', '*', '.', '$', '(', ')', '{', '}', '|'}) table.kind[static_cast<int>(c)] |= InClass;
+  for (char c : {'^', '$', '\\', '.', '*', '+', '?', '(', ')', '[', ']', '{', '}', '|', '/', '-'}) table.kind[static_cast<int>(c)] |= Escapable;
+  return table;
+}();
+
+bool escape_passes(const char *at, const char *end) {
+  if (at + 1 >= end) return false;
+  uint8_t c = static_cast<uint8_t>(at[1]);
+  return c < 128 && ((Bytes.kind[c] & Escapable) || c == 'd' || c == 'D' || c == 'w' || c == 'W');
+}
+
+const char *class_passes(const char *at, const char *end) {
+  if (at < end && *at == '^') at++;
+  const char *first = at;
+  while (at < end && *at != ']') {
+    uint8_t c = static_cast<uint8_t>(*at);
+    if (c >= 128) return nullptr;
+    if (c == '\\') {
+      if (!escape_passes(at, end)) return nullptr;
+      at += 2;
+      continue;
+    }
+    if (!(Bytes.kind[c] & InClass)) return nullptr;
+    at++;
+    if (at + 1 < end && *at == '-') {
+      uint8_t last = static_cast<uint8_t>(at[1]);
+      if (!(Bytes.kind[c] & Alnum) || last >= 128 || !(Bytes.kind[last] & Alnum)) return nullptr;
+      at += 2;
+    }
+  }
+  return at < end && at > first ? at + 1 : nullptr;
+}
+
+const char *bounds_pass(const char *at, const char *end) {
+  const char *digits = at;
+  while (at < end && *at >= '0' && *at <= '9') at++;
+  if (at == digits) return nullptr;
+  if (at < end && *at == ',') {
+    at++;
+    while (at < end && *at >= '0' && *at <= '9') at++;
+  }
+  return at < end && *at == '}' ? at + 1 : nullptr;
+}
+
+}
+
+bool passes_through(const char *source, size_t length, uint32_t flags, Translation &out) {
+  if (flags & (FlagMultiline | FlagDotAll | FlagUnicode | FlagUnicodeSets)) return false;
+  const char *copied = source;
+  for (const char *at = source, *end = source + length; at < end;) {
+    uint8_t c = static_cast<uint8_t>(*at);
+    if (c >= 128) return false;
+    if (Bytes.kind[c] & Plain) {
+      at++;
+      continue;
+    }
+    switch (c) {
+      case '\\':
+        if (!escape_passes(at, end)) return false;
+        at += 2;
+        break;
+      case '[':
+        if (!(at = class_passes(at + 1, end))) return false;
+        break;
+      case '{':
+        if (!(at = bounds_pass(at + 1, end))) return false;
+        break;
+      case '(':
+        at++;
+        if (at < end && *at == '?') {
+          if (at + 1 >= end || at[1] != ':') return false;
+          at += 2;
+        }
+        break;
+      case ')': case '|': case '*': case '+': case '?': case '^': case '$':
+        at++;
+        break;
+      case '.':
+        for (; copied < at; copied++) out.text.push(*copied);
+        for (const char *dot = NotTerminator; *dot; dot++) out.text.push(*dot);
+        copied = ++at;
+        break;
+      default:
+        return false;
+    }
+  }
+  if (copied != source)
+    for (const char *end = source + length; copied < end; copied++) out.text.push(*copied);
+  return true;
+}
+
 void translate(const Pattern &pattern, bool plain_lines, Translation &out) {
   Translator translator(pattern, plain_lines, out);
   translator.run();
