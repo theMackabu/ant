@@ -1,5 +1,7 @@
 #include "../regexp.hh"
 
+#include <algorithm>
+
 namespace ant::regexp {
 
 namespace {
@@ -734,8 +736,13 @@ private:
 
   CharSet complement(const CharSet &set) const {
     if (!build) return CharSet();
-    CharSet result = sets && fold() ? CharSet::folded() : CharSet::all();
-    result.subtract(set);
+    if (sets && fold()) {
+      CharSet result = CharSet::folded();
+      result.subtract(set);
+      return result;
+    }
+    CharSet result = set;
+    result.invert();
     return result;
   }
 
@@ -796,12 +803,13 @@ private:
     if (!known_property(kind, key)) return false;
     if (!build) return true;
 
+    bool direct = negate && !(sets && fold());
     CharSet set;
-    if (kind == Property::Category) set.general_category(key);
-    else if (kind == Property::Binary) set.binary(key);
-    else set.script(key, extensions);
+    if (kind == Property::Category) set.general_category(key, direct);
+    else if (kind == Property::Binary) set.binary(key, direct);
+    else set.script(key, extensions, direct);
     folded(set);
-    value.set = negate ? complement(set) : std::move(set);
+    value.set = negate && !direct ? complement(set) : std::move(set);
     return true;
   }
 
@@ -824,12 +832,20 @@ private:
     made.invert = invert;
     if (made.fold) set.canonicalize(unicode);
     made.length = set.size();
-    made.points = out.arena.array<uint32_t>(made.length);
-    if (made.length) memcpy(made.points, set.points(), sizeof(uint32_t) * made.length);
+    if (set.shared()) made.points = const_cast<uint32_t *>(set.points());
+    else {
+      made.points = out.arena.array<uint32_t>(made.length);
+      if (made.length) memcpy(made.points, set.points(), sizeof(uint32_t) * made.length);
+    }
     made.beyond_ascii = invert || made.fold || (made.length && set.last() >= 128);
-    out.units |= invert;
-    for (uint32_t i = 0; i + 1 < made.length && !out.units; i += 2)
-      out.units = made.points[i] <= 0xDFFF && made.points[i + 1] > 0xD800;
+    out.set_points += made.length - static_cast<uint32_t>(std::lower_bound(made.points, made.points + made.length, 256u) - made.points);
+    uint32_t below = 0, above = made.length;
+    while (below < above) {
+      uint32_t middle = (below + above) / 2;
+      if (made.points[middle] <= 0xD800) below = middle + 1;
+      else above = middle;
+    }
+    out.units |= invert || (below & 1) || (below < made.length && made.points[below] <= 0xDFFF);
 
     Node *result = node(NodeKind::Set);
     result->nullable = false;

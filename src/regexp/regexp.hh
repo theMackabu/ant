@@ -226,17 +226,46 @@ public:
   bool empty() const { return count == 0; }
   const uint32_t *data() const { return items; }
   uint32_t operator[](uint32_t index) const { return items[index]; }
-  uint32_t &back() { return items[count - 1]; }
+  bool borrowed() const { return capacity == 0; }
   uint32_t back() const { return items[count - 1]; }
+  uint32_t &back() {
+    if (borrowed()) reserve(count);
+    return items[count - 1];
+  }
+
+  void borrow(const uint32_t *points, uint32_t length) {
+    release();
+    items = const_cast<uint32_t *>(points);
+    count = length;
+    capacity = 0;
+  }
+
+  void reserve(uint32_t wanted) {
+    if (wanted <= capacity) return;
+    uint32_t room = wanted < 16 ? 16 : wanted;
+    bool owned = items != local && !borrowed();
+    uint32_t *grown = static_cast<uint32_t *>(allocate(owned ? items : nullptr, sizeof(uint32_t) * room));
+    if (!owned) memcpy(grown, items, sizeof(uint32_t) * count);
+    items = grown;
+    capacity = room;
+  }
 
   void push(uint32_t value) {
-    if (count == capacity) {
-      capacity *= 2;
-      uint32_t *grown = static_cast<uint32_t *>(allocate(items == local ? nullptr : items, sizeof(uint32_t) * capacity));
-      if (items == local) memcpy(grown, local, sizeof(uint32_t) * count);
-      items = grown;
-    }
+    if (count >= capacity) reserve(count < 8 ? 16 : count * 2);
     items[count++] = value;
+  }
+
+  uint32_t *writable(uint32_t room) {
+    reserve(room);
+    return items;
+  }
+
+  void resize(uint32_t length) { count = length; }
+
+  void append(const uint32_t *points, uint32_t length) {
+    reserve(count + length);
+    memcpy(items + count, points, sizeof(uint32_t) * length);
+    count += length;
   }
 
 private:
@@ -246,14 +275,25 @@ private:
   uint32_t capacity = 16;
 
   void release() {
-    if (items != local) free(items);
+    if (items != local && !borrowed()) free(items);
     items = local;
     count = 0;
     capacity = 16;
   }
 
   void assign(const Edges &other) {
-    for (uint32_t i = 0; i < other.count; i++) push(other.items[i]);
+    if (other.borrowed()) {
+      items = other.items;
+      count = other.count;
+      capacity = 0;
+      return;
+    }
+    if (other.count > capacity) {
+      capacity = other.count;
+      items = static_cast<uint32_t *>(allocate(nullptr, sizeof(uint32_t) * capacity));
+    }
+    count = other.count;
+    memcpy(items, other.items, sizeof(uint32_t) * count);
   }
 
   void take(Edges &other) {
@@ -284,6 +324,8 @@ public:
   void canonicalize(bool unicode);
 
   bool empty() const { return edges.empty(); }
+  bool shared() const { return edges.borrowed(); }
+  void borrow(const CharSet &other) { edges.borrow(other.edges.data(), other.edges.size()); }
   bool contains(uint32_t cp) const;
   uint32_t size() const { return edges.size(); }
   const uint32_t *points() const { return edges.data(); }
@@ -291,14 +333,16 @@ public:
 
   void close_over_case(bool unicode);
 
-  bool general_category(const char *name);
-  bool script(const char *name, bool extensions);
-  bool binary(const char *name);
+  bool general_category(const char *name, bool negated);
+  bool script(const char *name, bool extensions, bool negated);
+  bool binary(const char *name, bool negated);
 
 private:
   Edges edges;
 
   void combine(const CharSet &other, int operation);
+  void insert(uint32_t first, uint32_t end);
+  void merge(const CharSet &other);
 };
 
 struct Text {
@@ -392,6 +436,7 @@ struct Pattern {
   bool folds = false;
   bool units = false;
   bool routed = false;
+  uint32_t set_points = 0;
   uint32_t groups = 1;
   Inline<ClassSet, 8> sets;
   Vec<GroupName> names;
@@ -474,16 +519,18 @@ struct Native {
   uint8_t first_byte = 0;
   bool first[256] = {};
 
-  Entry *stack = nullptr;
-  size_t stack_capacity = 0;
+  Entry local_stack[16];
+  size_t local_slots[8];
+  Entry *stack = local_stack;
+  size_t stack_capacity = 16;
   size_t *slots = nullptr;
   size_t *values = nullptr;
 
   explicit Native(Pattern &pattern) : pattern(pattern) {}
   Native(const Native &) = delete;
   ~Native() {
-    free(stack);
-    free(slots);
+    if (stack != local_stack) free(stack);
+    if (slots != local_slots) free(slots);
     free(values);
   }
 
@@ -513,7 +560,13 @@ void translate(const Pattern &pattern, bool plain_lines, Translation &out);
 struct Owned {
   Pattern pattern;
   Native native{pattern};
+  size_t budget = 0;
+  bool promote = false;
 };
+
+constexpr uint32_t HeavySetPoints = 8;
+constexpr size_t PromoteBytesPerPoint = 16;
+constexpr size_t PromoteCallCost = 64;
 
 bool pcre2_attach(ant_regexp_t &re, const Pattern &pattern);
 void pcre2_detach(ant_regexp_t &re);

@@ -377,7 +377,13 @@ bool Native::compile() {
   for (uint32_t i = 0; i < pattern.sets.size(); i++) {
     ClassSet &set = pattern.sets[i];
     set.ascii = pattern.arena.array<bool>(128);
-    for (uint32_t c = 0; c < 128; c++) set.ascii[c] = set.test(c);
+    if (set.fold) {
+      for (uint32_t c = 0; c < 128; c++) set.ascii[c] = set.test(c);
+      continue;
+    }
+    memset(set.ascii, set.invert, 128);
+    for (uint32_t r = 0; r + 1 < set.length && set.points[r] < 128; r += 2)
+      for (uint32_t c = set.points[r]; c < set.points[r + 1] && c < 128; c++) set.ascii[c] = !set.invert;
   }
   Compiler compiler(*this);
   return compiler.run();

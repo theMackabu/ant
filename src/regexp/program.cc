@@ -33,31 +33,61 @@ static void describe(ant_regexp_t *re, const Pattern &pattern, const Facts &fact
   }
 }
 
+static bool attach(ant_regexp_t *re, const Pattern &pattern) {
+  re->required_literal_len = required_literal(pattern, re->required_literal);
+  if (pcre2_attach(*re, pattern)) return true;
+  re->required_literal_len = 0;
+  return false;
+}
+
+static bool names_property(const char *source, size_t length, uint32_t flags) {
+  if (!(flags & (FlagUnicode | FlagUnicodeSets))) return false;
+  for (const char *at = source, *end = source + length; (at = static_cast<const char *>(memchr(at, '\\', end - at))) && at + 1 < end; at += 2)
+    if ((at[1] | 32) == 'p') return true;
+  return false;
+}
+
 const char *Ant_RegExp_Init(ant_regexp_t *re, const char *source, size_t length, uint32_t flags) {
   memset(re, 0, sizeof(*re));
   re->lean_limit = ~static_cast<size_t>(0);
   re->flags = static_cast<uint8_t>(flags);
 
-  Facts facts;
-  {
+  bool described = false, refused = false;
+  if (!names_property(source, length, flags)) {
     Pattern pattern;
     if (Error error = parse(pattern, source, length, flags, true); error != Error::None) return message(error);
-    facts = analyze(pattern);
+    Facts facts = analyze(pattern);
     describe(re, pattern, facts);
-    if (!facts.native) {
-      re->required_literal_len = required_literal(pattern, re->required_literal);
-      if (pcre2_attach(*re, pattern)) return nullptr;
-      re->required_literal_len = 0;
+    described = true;
+    if (!facts.native && pattern.set_points < HeavySetPoints) {
+      if (attach(re, pattern)) return nullptr;
+      refused = true;
     }
   }
 
   Owned *owned = new (allocate(nullptr, sizeof(Owned))) Owned();
-  re->engine = owned;
-  re->native = true;
-  if (parse(owned->pattern, source, length, flags, true) == Error::None && owned->native.compile()) return nullptr;
+  Error error = parse(owned->pattern, source, length, flags, true);
+  if (error == Error::None) {
+    Facts facts = analyze(owned->pattern);
+    if (!described) describe(re, owned->pattern, facts);
+    bool eligible = !facts.native && !refused;
+    bool attached = eligible && owned->pattern.set_points < HeavySetPoints && attach(re, owned->pattern);
+    if (!attached && owned->native.compile()) {
+      owned->promote = eligible && owned->pattern.set_points >= HeavySetPoints;
+      owned->budget = owned->pattern.set_points * PromoteBytesPerPoint;
+      re->engine = owned;
+      re->native = true;
+      return nullptr;
+    }
+    if (!attached && eligible) attached = attach(re, owned->pattern);
+    if (!attached) error = Error::TOO_LARGE;
+  }
 
+  owned->~Owned();
+  free(owned);
+  if (error == Error::None) return nullptr;
   Ant_RegExp_Destroy(re);
-  return message(Error::TOO_LARGE);
+  return message(error);
 }
 
 void Ant_RegExp_Destroy(ant_regexp_t *re) {

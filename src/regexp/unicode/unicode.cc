@@ -1,6 +1,7 @@
 #include "../regexp.hh"
 
 #include <algorithm>
+#include <atomic>
 
 #define REGEXP_UNICODE_TABLES
 #include "regexp_unicode.h"
@@ -198,15 +199,17 @@ CharSet CharSet::folded() {
 
 void CharSet::combine(const CharSet &other, int operation) {
   Edges result;
+  const uint32_t *mine = edges.data(), *theirs = other.edges.data();
   uint32_t i = 0, j = 0, a = edges.size(), b = other.edges.size();
+  result.reserve(a + b);
   bool inside = false;
   while (i < a || j < b) {
     uint32_t edge;
-    if (j >= b || (i < a && edges[i] <= other.edges[j])) {
-      edge = edges[i];
-      if (j < b && other.edges[j] == edge) j++;
+    if (j >= b || (i < a && mine[i] <= theirs[j])) {
+      edge = mine[i];
+      if (j < b && theirs[j] == edge) j++;
       i++;
-    } else edge = other.edges[j++];
+    } else edge = theirs[j++];
 
     bool left = i & 1, right = j & 1;
     bool now = operation == 0 ? left || right : operation == 1 ? left && right : left && !right;
@@ -216,6 +219,60 @@ void CharSet::combine(const CharSet &other, int operation) {
     }
   }
   edges = std::move(result);
+}
+
+void CharSet::merge(const CharSet &other) {
+  const uint32_t *mine = edges.data(), *mine_end = mine + edges.size();
+  const uint32_t *theirs = other.edges.data(), *theirs_end = theirs + other.edges.size();
+  Edges result;
+  uint32_t *out = result.writable(edges.size() + other.edges.size() + 2), *top = out + 2;
+  if (mine[0] <= theirs[0]) {
+    out[0] = mine[0];
+    out[1] = mine[1];
+    mine += 2;
+  } else {
+    out[0] = theirs[0];
+    out[1] = theirs[1];
+    theirs += 2;
+  }
+
+  for (;;) {
+    const uint32_t *next;
+    if (mine == mine_end) {
+      if (theirs == theirs_end) break;
+      next = theirs;
+      theirs += 2;
+    } else if (theirs == theirs_end || mine[0] <= theirs[0]) {
+      next = mine;
+      mine += 2;
+    } else {
+      next = theirs;
+      theirs += 2;
+    }
+    uint32_t first = next[0], end = next[1];
+    if (first <= top[-1]) {
+      if (end > top[-1]) top[-1] = end;
+      continue;
+    }
+    top[0] = first;
+    top[1] = end;
+    top += 2;
+  }
+  result.resize(static_cast<uint32_t>(top - out));
+  edges = std::move(result);
+}
+
+void CharSet::insert(uint32_t first, uint32_t end) {
+  uint32_t count = edges.size();
+  uint32_t *points = edges.writable(count + 2);
+  uint32_t before = static_cast<uint32_t>(std::lower_bound(points, points + count, first) - points);
+  uint32_t after = static_cast<uint32_t>(std::upper_bound(points, points + count, end) - points);
+  bool opens = !(before & 1), closes = !(after & 1);
+  uint32_t at = before + opens + closes;
+  memmove(points + at, points + after, sizeof(uint32_t) * (count - after));
+  if (opens) points[before] = first;
+  if (closes) points[before + opens] = end;
+  edges.resize(at + count - after);
 }
 
 void CharSet::add(uint32_t first, uint32_t last) {
@@ -228,20 +285,28 @@ void CharSet::add(uint32_t first, uint32_t last) {
     edges.back() = last + 1;
     return;
   }
-  CharSet range;
-  range.edges.push(first);
-  range.edges.push(last + 1);
-  combine(range, 0);
+  insert(first, last + 1);
 }
 
-void CharSet::unite(const CharSet &other) { combine(other, 0); }
+void CharSet::unite(const CharSet &other) {
+  if (other.empty()) return;
+  if (empty()) edges = other.edges;
+  else if (other.edges.size() == 2) insert(other.edges[0], other.edges[1]);
+  else merge(other);
+}
 void CharSet::intersect(const CharSet &other) { combine(other, 1); }
 void CharSet::subtract(const CharSet &other) { combine(other, 2); }
 
 void CharSet::invert() {
-  CharSet everything = all();
-  everything.combine(*this, 2);
-  edges = std::move(everything.edges);
+  uint32_t count = edges.size();
+  uint32_t from = count && edges[0] == 0 ? 1 : 0;
+  uint32_t to = count && edges[count - 1] == MaxCodePoint + 1 ? count - 1 : count;
+  Edges result;
+  result.reserve(to - from + 2);
+  if (!from) result.push(0);
+  if (to > from) result.append(edges.data() + from, to - from);
+  if (to == count) result.push(MaxCodePoint + 1);
+  edges = std::move(result);
 }
 
 static void add_sorted(CharSet &set, Vec<uint32_t> &points) {
@@ -341,36 +406,42 @@ static void build(CharSet &set, const regexp_unicode_entry_t &entry) {
 struct Loaded {
   uint32_t offset;
   uint32_t count;
+  bool negated;
   CharSet set;
+  Loaded *next;
 };
 
-static bool load(CharSet &set, const regexp_unicode_entry_t *entry) {
+static const CharSet &loaded(const regexp_unicode_entry_t &entry, bool negated) {
+  static std::atomic<Loaded *> head{nullptr};
+  for (Loaded *item = head.load(std::memory_order_acquire); item; item = item->next)
+    if (item->offset == entry.offset && item->count == entry.count && item->negated == negated) return item->set;
+
+  Loaded *fresh = new (allocate(nullptr, sizeof(Loaded))) Loaded{entry.offset, entry.count, negated, CharSet(), nullptr};
+  build(fresh->set, entry);
+  if (negated) fresh->set.invert();
+  fresh->next = head.load(std::memory_order_relaxed);
+  while (!head.compare_exchange_weak(fresh->next, fresh, std::memory_order_release, std::memory_order_relaxed)) {}
+  return fresh->set;
+}
+
+static bool load(CharSet &set, const regexp_unicode_entry_t *entry, bool negated) {
   if (!entry) return false;
-  static thread_local Vec<Loaded> loaded;
-  const CharSet *found = nullptr;
-  for (uint32_t i = 0; i < loaded.size() && !found; i++)
-    if (loaded[i].offset == entry->offset && loaded[i].count == entry->count) found = &loaded[i].set;
-  if (!found) {
-    Loaded fresh{entry->offset, entry->count, CharSet()};
-    build(fresh.set, *entry);
-    loaded.push(std::move(fresh));
-    found = &loaded[loaded.size() - 1].set;
-  }
-  if (set.empty()) set = *found;
-  else set.unite(*found);
+  const CharSet &found = loaded(*entry, negated);
+  if (set.empty()) set.borrow(found);
+  else set.unite(found);
   return true;
 }
 
-bool CharSet::general_category(const char *name) {
-  return load(*this, lookup(regexp_unicode_categories, name));
+bool CharSet::general_category(const char *name, bool negated) {
+  return load(*this, lookup(regexp_unicode_categories, name), negated);
 }
 
-bool CharSet::script(const char *name, bool extensions) {
-  return load(*this, extensions ? lookup(regexp_unicode_extensions, name) : lookup(regexp_unicode_scripts, name));
+bool CharSet::script(const char *name, bool extensions, bool negated) {
+  return load(*this, extensions ? lookup(regexp_unicode_extensions, name) : lookup(regexp_unicode_scripts, name), negated);
 }
 
-bool CharSet::binary(const char *name) {
-  return load(*this, lookup(regexp_unicode_binary, name));
+bool CharSet::binary(const char *name, bool negated) {
+  return load(*this, lookup(regexp_unicode_binary, name), negated);
 }
 
 void ClassValue::add_string(const uint32_t *units, uint32_t length) {
@@ -426,7 +497,7 @@ static const Vec<uint32_t> &sequence_tokens() {
 static void load_sequences(ClassValue &value, size_t index) {
   const regexp_unicode_entry_t &entry = regexp_unicode_strings[index];
   const Vec<uint32_t> &tokens = sequence_tokens();
-  load(value.set, &regexp_unicode_string_sets[index]);
+  load(value.set, &regexp_unicode_string_sets[index], false);
 
   Reader reader(entry.offset);
   Vec<uint32_t> units;

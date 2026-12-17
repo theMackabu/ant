@@ -79,6 +79,7 @@ typedef struct {
   bool slow;
   bool checked;
   bool line;
+  bool captures;
 } ant_regexp_scope_t;
 
 const char *Ant_RegExp_SyntaxError(const char *pattern, size_t length, uint32_t flags);

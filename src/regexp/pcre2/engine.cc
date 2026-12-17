@@ -180,6 +180,33 @@ bool line_prepare(State &state) {
   return pcre2_jit_match(code, reinterpret_cast<PCRE2_SPTR>(subject), length, start, options, data, context.deep);
 }
 
+[[gnu::noinline, gnu::cold]] bool promote(ant_regexp_t *re, ant_regexp_scope_t *scope) {
+  Owned *owned = static_cast<Owned *>(re->engine);
+  owned->promote = false;
+  re->required_literal_len = required_literal(owned->pattern, re->required_literal);
+  if (!pcre2_attach(*re, owned->pattern)) {
+    re->required_literal_len = 0;
+    return false;
+  }
+
+  free(re->scratch);
+  owned->~Owned();
+  free(owned);
+  re->native = false;
+  re->scratch = pcre2_match_data_create_from_pattern(state_of(re).code, nullptr);
+  re->scratch_in_use = re->scratch != nullptr;
+  scope->data = re->scratch;
+  scope->lean = re->lean;
+  return true;
+}
+
+[[gnu::noinline, gnu::cold]] bool refresh(ant_regexp_t *re, ant_regexp_scope_t *scope) {
+  free(scope->data);
+  scope->captures = false;
+  scope->data = pcre2_match_data_create_from_pattern(state_of(re).code, nullptr);
+  return scope->data != nullptr;
+}
+
 void *scratch_create(const ant_regexp_t *re) {
   if (re->native) return malloc(sizeof(size_t) * 2 * re->capture_count);
   return pcre2_match_data_create_from_pattern(state_of(re).code, nullptr);
@@ -274,6 +301,7 @@ bool Ant_RegExp_ScopeBeginSlow(ant_regexp_t *re, ant_regexp_scope_t *scope) {
   scope->lean = re->lean;
   if (re->scratch_in_use) {
     scope->borrowed = false;
+    scope->captures = re->native;
     scope->data = scratch_create(re);
     return scope->data != nullptr;
   }
@@ -297,7 +325,7 @@ void Ant_RegExp_ScopeEndSlow(ant_regexp_scope_t *scope) {
         re->scratch = nullptr;
       }
     }
-  } else if (re->native) free(scope->data);
+  } else if (scope->captures) free(scope->data);
   else pcre2_match_data_free(static_cast<pcre2_match_data *>(scope->data));
   scope->data = nullptr;
 }
@@ -333,6 +361,17 @@ int Ant_RegExp_MatchSlow(
   scope->ovector = nullptr;
   scope->ovcount = 0;
 
+  bool promoted = false;
+  if (re->native) {
+    Owned *owned = static_cast<Owned *>(re->engine);
+    if (owned->promote && scope->borrowed) {
+      size_t cost = (start < length ? length - start : 0) + PromoteCallCost;
+      if (cost < owned->budget) owned->budget -= cost;
+      else promoted = promote(re, scope);
+    }
+  }
+  if (promoted && !scope->data) return ANT_REGEXP_NOMEMORY;
+
   if (re->native) {
     Native *native = &static_cast<Owned *>(re->engine)->native;
     size_t *captures = static_cast<size_t *>(scope->data);
@@ -343,6 +382,8 @@ int Ant_RegExp_MatchSlow(
     scope->ovcount = re->capture_count;
     return static_cast<int>(re->capture_count);
   }
+
+  if (!scope->borrowed && scope->captures && !refresh(re, scope)) return ANT_REGEXP_NOMEMORY;
 
   Context &context = context_of(shared);
   State &state = state_of(re);

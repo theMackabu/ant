@@ -29,7 +29,7 @@ public:
 
   int run(size_t start, bool sticky, size_t *captures) {
     uint32_t count = program.pattern.groups * 2;
-    if (!program.slots) program.slots = static_cast<size_t *>(allocate(nullptr, sizeof(size_t) * count));
+    if (!program.slots) program.slots = count <= 8 ? program.local_slots : static_cast<size_t *>(allocate(nullptr, sizeof(size_t) * count));
     if (!program.values && program.registers)
       program.values = static_cast<size_t *>(allocate(nullptr, sizeof(size_t) * program.registers));
     slots = program.slots;
@@ -166,10 +166,12 @@ private:
 
   bool push(uint32_t kind, uint32_t pc, size_t a, size_t b) {
     if (depth == program.stack_capacity) {
-      size_t grown = program.stack_capacity ? program.stack_capacity * 2 : 256;
+      size_t grown = program.stack_capacity < 256 ? 256 : program.stack_capacity * 2;
       if (grown > StackLimit) return false;
-      Entry *moved = static_cast<Entry *>(realloc(program.stack, sizeof(Entry) * grown));
+      bool local = program.stack == program.local_stack;
+      Entry *moved = static_cast<Entry *>(realloc(local ? nullptr : program.stack, sizeof(Entry) * grown));
       if (!moved) return false;
+      if (local) memcpy(moved, program.local_stack, sizeof(Entry) * depth);
       program.stack = moved;
       program.stack_capacity = grown;
     }
