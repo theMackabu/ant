@@ -197,8 +197,20 @@ function ctype(count) {
   return count < 256 ? 'uint8_t' : 'uint16_t';
 }
 
-function main(root, dest) {
+function members(text, prop) {
+  const set = new Uint8Array(CP_COUNT);
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^([0-9A-F]+)(?:\.\.([0-9A-F]+))?\s*;\s*(\w+)/.exec(line);
+    if (m && m[3] === prop) set.fill(1, parseInt(m[1], 16), parseInt(m[2] ?? m[1], 16) + 1);
+  }
+  return set;
+}
+
+function main(root, derived, dest) {
   const u = new Utf8proc(root);
+  const core = fs.readFileSync(derived, 'utf8');
+  const idStart = members(core, 'ID_Start');
+  const idContinue = members(core, 'ID_Continue');
   const records = [];
   const recordIds = new Map();
   const cpRecord = [];
@@ -229,7 +241,7 @@ function main(root, dest) {
         if (changes || composes || p.ccc) flags |= UNSTABLE[f];
       });
     }
-    const record = [u.mapped(cp, 'upper') - cp, u.mapped(cp, 'lower') - cp, p.category, p.width, p.ccc, flags];
+    const record = [u.mapped(cp, 'upper') - cp, u.mapped(cp, 'lower') - cp, p.category, idStart[cp], idContinue[cp], p.width, p.ccc, flags];
     const key = record.join(',');
     let id = recordIds.get(key);
     if (id === undefined) {
@@ -293,7 +305,7 @@ function main(root, dest) {
   out.push(`#define UNICODE_FLAG_COMP_FIRST ${FLAG_COMP_FIRST}\n#define UNICODE_FLAG_COMP_SECOND ${FLAG_COMP_SECOND}\n`);
   out.push(`#define UNICODE_FLAG_NFC_UNSTABLE ${FLAG_NFC_UNSTABLE}\n#define UNICODE_FLAG_NFD_UNSTABLE ${FLAG_NFD_UNSTABLE}\n`);
   out.push(`#define UNICODE_FLAG_NFKC_UNSTABLE ${FLAG_NFKC_UNSTABLE}\n#define UNICODE_FLAG_NFKD_UNSTABLE ${FLAG_NFKD_UNSTABLE}\n\n`);
-  out.push('typedef struct {\n  int32_t upper;\n  int32_t lower;\n  uint8_t category;\n  uint8_t width;\n  uint8_t ccc;\n  uint8_t flags;\n} unicode_record_t;\n\n');
+  out.push('typedef struct {\n  int32_t upper;\n  int32_t lower;\n  uint8_t category : 6;\n  uint8_t id_start : 1;\n  uint8_t id_continue : 1;\n  uint8_t width;\n  uint8_t ccc;\n  uint8_t flags;\n} unicode_record_t;\n\n');
   out.push(`static const unicode_record_t unicode_records[${records.length}] = {`);
   for (const r of records) out.push(`\n  { ${r.join(', ')} },`);
   out.push('\n};\n\n');
@@ -312,4 +324,4 @@ function main(root, dest) {
   fs.writeFileSync(dest, out.join(''));
 }
 
-main(process.argv[2], process.argv[3]);
+main(process.argv[2], process.argv[3], process.argv[4]);

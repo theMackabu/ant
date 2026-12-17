@@ -99,6 +99,24 @@ function store(ranges) {
   return entry;
 }
 
+const BASE_SHIFT = 30;
+const BASE_ID_START = 1, BASE_ID_CONTINUE = 2, BASE_CATEGORIES = 3;
+const CATEGORY_ORDER = [
+  'Cn', 'Lu', 'Ll', 'Lt', 'Lm', 'Lo', 'Mn', 'Mc', 'Me', 'Nd', 'Nl', 'No', 'Pc', 'Pd', 'Ps',
+  'Pe', 'Pi', 'Pf', 'Po', 'Sm', 'Sc', 'Sk', 'So', 'Zs', 'Zl', 'Zp', 'Cc', 'Cf', 'Cs', 'Co',
+];
+const based = (base, offset, count = 0) => [offset, base * 2 ** BASE_SHIFT + count];
+const keyOf = ranges => merge(ranges).map(r => r.join('-')).join(',');
+function ofCategories(parts) {
+  let mask = 0;
+  for (const part of parts) {
+    const bit = CATEGORY_ORDER.indexOf(part);
+    if (bit < 0) throw new Error(`unicode_regexp.mjs: unknown general category ${part}`);
+    mask += 2 ** bit;
+  }
+  return based(BASE_CATEGORIES, mask);
+}
+
 const values = rows(read('PropertyValueAliases.txt'));
 const valueComments = new Map();
 for (const raw of read('PropertyValueAliases.txt').split(/\r?\n/)) {
@@ -111,7 +129,7 @@ const categories = [];
 for (const [kind, short, ...names] of values) {
   if (kind !== 'gc') continue;
   const parts = valueComments.get(short) ?? [short];
-  const entry = store(parts.flatMap(part => categoryRanges.get(part) ?? []));
+  const entry = ofCategories(parts);
   for (const name of new Set([short, ...names])) categories.push([name, entry]);
 }
 
@@ -152,8 +170,11 @@ const extensions = [];
 for (const [long, names] of scriptNames) {
   if (long !== 'Unknown' && !scriptRanges.has(long)) continue;
   const own = long === 'Unknown' ? invert([...scriptRanges.values()].flat()) : scriptRanges.get(long);
-  const plain = store(own);
-  const wide = store([...clip(own, unlisted), ...(extended.get(long) ?? [])]);
+  const unknown = ['Cn', 'Co', 'Cs'];
+  const reach = [...clip(own, unlisted), ...(extended.get(long) ?? [])];
+  const unassigned = long === 'Unknown' ? keyOf(unknown.flatMap(part => categoryRanges.get(part))) : null;
+  const plain = keyOf(own) === unassigned ? ofCategories(unknown) : store(own);
+  const wide = keyOf(reach) === unassigned ? ofCategories(unknown) : store(reach);
   for (const name of names) {
     scripts.push([name, plain]);
     extensions.push([name, wide]);
@@ -169,9 +190,19 @@ for (const [long, short] of BINARY) {
   let ranges = sources.get(long) ?? sources.get(short);
   if (long === 'Any') ranges = [[0, MAX]];
   if (long === 'ASCII') ranges = [[0, 0x7F]];
-  if (long === 'Assigned') ranges = invert(categoryRanges.get('Cn'));
-  if (!ranges) throw new Error(`unicode_regexp.mjs: no data for ${long}`);
-  const entry = store(ranges);
+  if (!ranges && long !== 'Assigned') throw new Error(`unicode_regexp.mjs: no data for ${long}`);
+  const within = { XID_Start: ['ID_Start', BASE_ID_START], XID_Continue: ['ID_Continue', BASE_ID_CONTINUE] }[long];
+  let entry;
+  if (long === 'Assigned') entry = ofCategories(CATEGORY_ORDER.slice(1));
+  else if (long === 'ID_Start') entry = based(BASE_ID_START, 0);
+  else if (long === 'ID_Continue') entry = based(BASE_ID_CONTINUE, 0);
+  else if (within) {
+    const whole = sources.get(within[0]);
+    const outside = invert(whole);
+    if (clip(ranges, outside).length) throw new Error(`unicode_regexp.mjs: ${long} is not within ${within[0]}`);
+    const [offset, count] = store(clip(whole, invert(ranges)));
+    entry = based(within[1], offset, count);
+  } else entry = store(ranges);
   binary.push([long, entry]);
   if (short) binary.push([short, entry]);
   if (long === 'White_Space') binary.push(['WSpace', entry]);
@@ -263,7 +294,7 @@ const upperEntry = mapping(upper);
 
 const table = (name, entries) => {
   const sorted = [...entries].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-  const body = sorted.map(([key, [offset, count]]) => `  { "${key}", ${offset}, ${count} },\n`).join('');
+  const body = sorted.map(([key, [offset, count]]) => `  { "${key}", ${offset}u, ${count}u },\n`).join('');
   return `static const regexp_unicode_entry_t ${name}[] = {\n${body}};\n`;
 };
 
@@ -277,6 +308,7 @@ for (let i = 0; i < bytes.length; i += 24) data.push(`  ${bytes.slice(i, i + 24)
 fs.writeFileSync(out, [
   `#ifdef REGEXP_UNICODE_PROPERTY\n${names}#undef REGEXP_UNICODE_PROPERTY\n#endif\n`,
   '#ifdef REGEXP_UNICODE_TABLES\n',
+  `#define REGEXP_UNICODE_BASE_SHIFT ${BASE_SHIFT}\n#define REGEXP_UNICODE_BASE_ID_START ${BASE_ID_START}\n#define REGEXP_UNICODE_BASE_ID_CONTINUE ${BASE_ID_CONTINUE}\n#define REGEXP_UNICODE_BASE_CATEGORIES ${BASE_CATEGORIES}\n`,
   'typedef struct {\n  const char *name;\n  uint32_t offset;\n  uint32_t count;\n} regexp_unicode_entry_t;\n',
   `static const uint8_t regexp_unicode_bytes[] = {\n${data.join('')}};\n`,
   table('regexp_unicode_categories', categories),

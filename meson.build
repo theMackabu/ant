@@ -92,16 +92,10 @@ theme_h = custom_target('theme_h',
 )
 
 unicode_data_h = custom_target('unicode_data_h',
-  output: 'unicode_data.h',
-  command: [node, files('meson/unicode_tables.mjs'), utf8proc_srcdir, '@OUTPUT@'],
-  depend_files: files('meson/unicode_tables.mjs'),
-)
-
-unicode_id_h = custom_target('unicode_id_h',
   input: ucd_derived_core_properties,
-  output: 'unicode_id.h',
-  command: [node, files('meson/unicode_id.mjs'), '@INPUT@', '@OUTPUT@'],
-  depend_files: files('meson/unicode_id.mjs'),
+  output: 'unicode_data.h',
+  command: [node, files('meson/unicode_tables.mjs'), utf8proc_srcdir, '@INPUT@', '@OUTPUT@'],
+  depend_files: files('meson/unicode_tables.mjs'),
 )
 
 unicode_regexp_h = custom_target('unicode_regexp_h',
@@ -172,7 +166,6 @@ libant = static_library(
     silver_macros_h,
     theme_h,
     unicode_data_h,
-    unicode_id_h,
     unicode_regexp_h,
   ],
   install: true,
@@ -294,7 +287,6 @@ if not runtime_binary.disabled()
       silver_macros_h,
       theme_h,
       unicode_data_h,
-      unicode_id_h,
       unicode_regexp_h,
     ],
     include_directories: [include],

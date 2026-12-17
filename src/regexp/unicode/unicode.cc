@@ -5,6 +5,10 @@
 #define REGEXP_UNICODE_TABLES
 #include "regexp_unicode.h"
 
+extern "C" {
+#include "unicode.h"
+}
+
 namespace ant::regexp {
 
 [[noreturn]] void out_of_memory() {
@@ -145,28 +149,14 @@ bool known_property(Property kind, const char *name) {
   return false;
 }
 
-static const CharSet &identifier_set(bool start) {
-  static const CharSet starts = [] {
-    CharSet set;
-    set.binary("ID_Start");
-    return set;
-  }();
-  static const CharSet continues = [] {
-    CharSet set;
-    set.binary("ID_Continue");
-    return set;
-  }();
-  return start ? starts : continues;
-}
-
 bool id_start(uint32_t cp) {
   if (cp < 128) return cp == '$' || cp == '_' || ((cp | 32) >= 'a' && (cp | 32) <= 'z');
-  return identifier_set(true).contains(cp);
+  return unicode_is_id_start(cp);
 }
 
 bool id_continue(uint32_t cp) {
   if (cp < 128) return cp == '$' || cp == '_' || ((cp | 32) >= 'a' && (cp | 32) <= 'z') || (cp >= '0' && cp <= '9');
-  return cp == 0x200C || cp == 0x200D || identifier_set(false).contains(cp);
+  return unicode_is_id_continue(cp);
 }
 
 const bool *ascii_fold_escapes(bool unicode) {
@@ -321,16 +311,53 @@ bool CharSet::contains(uint32_t cp) const {
   return (low & 1) != 0;
 }
 
-static bool load(CharSet &set, const regexp_unicode_entry_t *entry) {
-  if (!entry) return false;
-  Reader reader(entry->offset);
+static void add_range(void *set, uint32_t first, uint32_t last) {
+  static_cast<CharSet *>(set)->add(first, last);
+}
+
+static void build(CharSet &set, const regexp_unicode_entry_t &entry) {
+  uint32_t base = entry.count >> REGEXP_UNICODE_BASE_SHIFT, count = entry.count & ((1u << REGEXP_UNICODE_BASE_SHIFT) - 1);
+  if (base == REGEXP_UNICODE_BASE_CATEGORIES) {
+    unicode_select_ranges(UNICODE_SELECT_CATEGORIES, entry.offset, add_range, &set);
+    return;
+  }
+
+  CharSet removed;
+  CharSet &stored = base ? removed : set;
+  Reader reader(entry.offset);
   uint32_t previous = 0;
-  for (uint32_t i = 0; i < entry->count; i++) {
+  for (uint32_t i = 0; i < count; i++) {
     uint32_t first = previous + reader.next();
     uint32_t last = first + reader.next();
-    set.add(first, last);
+    stored.add(first, last);
     previous = last + 1;
   }
+  if (!base) return;
+
+  unicode_select_ranges(base == REGEXP_UNICODE_BASE_ID_START ? UNICODE_SELECT_ID_START : UNICODE_SELECT_ID_CONTINUE, 0, add_range, &set);
+  if (!removed.empty()) set.subtract(removed);
+}
+
+struct Loaded {
+  uint32_t offset;
+  uint32_t count;
+  CharSet set;
+};
+
+static bool load(CharSet &set, const regexp_unicode_entry_t *entry) {
+  if (!entry) return false;
+  static thread_local Vec<Loaded> loaded;
+  const CharSet *found = nullptr;
+  for (uint32_t i = 0; i < loaded.size() && !found; i++)
+    if (loaded[i].offset == entry->offset && loaded[i].count == entry->count) found = &loaded[i].set;
+  if (!found) {
+    Loaded fresh{entry->offset, entry->count, CharSet()};
+    build(fresh.set, *entry);
+    loaded.push(std::move(fresh));
+    found = &loaded[loaded.size() - 1].set;
+  }
+  if (set.empty()) set = *found;
+  else set.unite(*found);
   return true;
 }
 

@@ -31,35 +31,83 @@ utf8proc_category_t unicode_category(int32_t cp) {
   return (utf8proc_category_t)unicode_record(cp)->category;
 }
 
-static const uint32_t id_start_ranges[][2] = {
-#define UNICODE_ID_START(lo, hi) { lo, hi },
-#include "unicode_id.h"
-};
-
-static const uint32_t id_continue_ranges[][2] = {
-#define UNICODE_ID_CONTINUE(lo, hi) { lo, hi },
-#include "unicode_id.h"
-};
-
-static bool unicode_in_ranges(uint32_t c, const uint32_t (*ranges)[2], size_t count) {
-  size_t lo = 0, hi = count;
-  while (lo < hi) {
-    size_t mid = (lo + hi) / 2;
-    if (c < ranges[mid][0]) hi = mid;
-    else if (c > ranges[mid][1]) lo = mid + 1;
-    else return true;
-  }
-  return false;
-}
-
 bool unicode_is_id_start(uint32_t c) {
   if (c == '$' || c == '_') return true;
-  return unicode_in_ranges(c, id_start_ranges, sizeof(id_start_ranges) / sizeof(id_start_ranges[0]));
+  return c < 0x110000 && unicode_record((int32_t)c)->id_start;
 }
 
 bool unicode_is_id_continue(uint32_t c) {
   if (c == '$' || c == 0x200C || c == 0x200D) return true;
-  return unicode_in_ranges(c, id_continue_ranges, sizeof(id_continue_ranges) / sizeof(id_continue_ranges[0]));
+  return c < 0x110000 && unicode_record((int32_t)c)->id_continue;
+}
+
+enum { UNICODE_RUN_NONE, UNICODE_RUN_ALL, UNICODE_RUN_MIXED };
+
+typedef struct {
+  unicode_range_fn emit;
+  void *ctx;
+  uint32_t start;
+  bool open;
+} unicode_run_t;
+
+static inline void unicode_run_step(unicode_run_t *run, bool hit, uint32_t at) {
+  if (hit == run->open) return;
+  if (hit) run->start = at;
+  else run->emit(run->ctx, run->start, at - 1);
+  run->open = hit;
+}
+
+void unicode_select_ranges(unicode_select_t select, uint32_t categories, unicode_range_fn emit, void *ctx) {
+  enum {
+    RECORDS = sizeof(unicode_records) / sizeof(unicode_records[0]),
+    LEAVES = (sizeof(unicode_leaf) / sizeof(unicode_leaf[0])) >> UNICODE_LEAF_SHIFT,
+    MIDS = (sizeof(unicode_mid) / sizeof(unicode_mid[0])) >> UNICODE_MID_SHIFT,
+    TOPS = sizeof(unicode_top) / sizeof(unicode_top[0]),
+    LEAF_SIZE = 1 << UNICODE_LEAF_SHIFT,
+    MID_SIZE = 1 << UNICODE_MID_SHIFT,
+  };
+
+  uint8_t match[RECORDS];
+  for (uint32_t i = 0; i < RECORDS; i++) {
+    const unicode_record_t *record = &unicode_records[i];
+    match[i] = select == UNICODE_SELECT_CATEGORIES ? (categories >> record->category) & 1
+      : select == UNICODE_SELECT_ID_START ? record->id_start : record->id_continue;
+  }
+
+  uint8_t leaf_state[LEAVES];
+  for (uint32_t leaf = 0; leaf < LEAVES; leaf++) {
+    uint8_t state = match[unicode_leaf[leaf << UNICODE_LEAF_SHIFT]];
+    for (uint32_t i = 1; i < LEAF_SIZE; i++)
+      if (match[unicode_leaf[leaf << UNICODE_LEAF_SHIFT | i]] != state) state = UNICODE_RUN_MIXED;
+    leaf_state[leaf] = state;
+  }
+
+  uint8_t mid_state[MIDS];
+  for (uint32_t mid = 0; mid < MIDS; mid++) {
+    uint8_t state = leaf_state[unicode_mid[mid << UNICODE_MID_SHIFT]];
+    for (uint32_t i = 1; i < MID_SIZE; i++)
+      if (leaf_state[unicode_mid[mid << UNICODE_MID_SHIFT | i]] != state) state = UNICODE_RUN_MIXED;
+    mid_state[mid] = state;
+  }
+
+  unicode_run_t run = { emit, ctx, 0, false };
+  for (uint32_t top = 0; top < TOPS; top++) {
+    uint32_t mid = unicode_top[top], cp = top << (UNICODE_LEAF_SHIFT + UNICODE_MID_SHIFT);
+    if (mid_state[mid] != UNICODE_RUN_MIXED) {
+      unicode_run_step(&run, mid_state[mid], cp);
+      continue;
+    }
+    for (uint32_t m = 0; m < MID_SIZE; m++) {
+      uint32_t leaf = unicode_mid[mid << UNICODE_MID_SHIFT | m], at = cp | m << UNICODE_LEAF_SHIFT;
+      if (leaf_state[leaf] != UNICODE_RUN_MIXED) {
+        unicode_run_step(&run, leaf_state[leaf], at);
+        continue;
+      }
+      for (uint32_t i = 0; i < LEAF_SIZE; i++)
+        unicode_run_step(&run, match[unicode_leaf[leaf << UNICODE_LEAF_SHIFT | i]], at | i);
+    }
+  }
+  if (run.open) emit(ctx, run.start, 0x10FFFF);
 }
 
 int unicode_width(int32_t cp) {
