@@ -279,32 +279,34 @@ function buildRequestOptions(input, options) {
 
 const SIMPLE_HOSTNAME = /^[A-Za-z0-9.-]+$/;
 const SIMPLE_PORT = /^[0-9]{1,5}$/;
+const INVALID_HOST_CHAR = /[\x00-\x20\x7f\/\\?#@]/;
 
-function buildRequestUrl(options) {
+function validateRequestHost(host) {
+  if (!host || INVALID_HOST_CHAR.test(host) || !isFieldValue(host))
+    throw httpError(TypeError, 'ERR_INVALID_CHAR', 'Invalid character in header content ["Host"]');
+}
+
+function buildRequestUrl(options, host) {
   const protocol = options.protocol || 'http:';
-  const host = options.hostname ?? options.host;
-  
   const port = options.port;
   const path = options.path === undefined || options.path === null ? '/' : String(options.path);
-  
+  const simpleHost = SIMPLE_HOSTNAME.test(host);
+  if (!simpleHost) validateRequestHost(host);
+
   if (
-    !options.auth && host !== undefined && host !== null && SIMPLE_HOSTNAME.test(String(host)) &&
+    !options.auth && simpleHost &&
     (port === undefined || port === null || port === '' || (SIMPLE_PORT.test(String(port)) && Number(port) <= 65535)) &&
     path.charCodeAt(0) === 47 && path.charCodeAt(1) !== 47 && path.charCodeAt(1) !== 92 &&
     (protocol === 'http:' || protocol === 'https:')
   ) {
-    const authority = port === undefined || port === null || port === '' ? String(host) : `${host}:${port}`;
+    const authority = port === undefined || port === null || port === '' ? host : `${host}:${port}`;
     return new URL(`${protocol}//${authority}${path}`).toString();
   }
 
-  const base = new URL(`${protocol}//localhost/`);
+  const authority = net.isIPv6(host) ? `[${host}]` : host;
+  const base = new URL(`${protocol}//${authority}/`);
 
-  if (options.hostname !== undefined && options.hostname !== null) base.hostname = String(options.hostname);
-  else if (options.host !== undefined && options.host !== null) base.host = String(options.host);
-
-  if (options.port !== undefined && options.port !== null && options.port !== '') {
-    base.port = String(options.port);
-  }
+  if (port !== undefined && port !== null && port !== '') base.port = String(port);
 
   if (options.auth) {
     const auth = String(options.auth);
@@ -586,8 +588,13 @@ export class ClientRequest extends OutgoingMessage {
     if (!isToken(this.method)) throw invalidToken('Method', this.method);
     
     this.protocol = options.protocol || 'http:';
-    this.host = options.host ?? options.hostname ?? 'localhost';
-    this.hostname = options.hostname ?? options.host ?? 'localhost';
+    const host = options.host;
+    const hostname = options.hostname;
+    
+    this.hostname = String(hostname ?? host ?? 'localhost');
+    this.host = host == null || hostname == null ? this.hostname : String(host);
+    if (this.host !== this.hostname) validateRequestHost(this.host);
+
     this.port = options.port ?? defaultPortForProtocol(this.protocol);
     this.path = options.path || '/';
     
@@ -609,7 +616,7 @@ export class ClientRequest extends OutgoingMessage {
     this._timeout = 0;
     this._timeoutHandle = null;
     this._dispatchStarted = false;
-    this._requestUrl = buildRequestUrl(options);
+    this._requestUrl = buildRequestUrl(options, this.hostname);
     this._closeEmitted = false;
     this._timedOut = false;
     this._socket = null;

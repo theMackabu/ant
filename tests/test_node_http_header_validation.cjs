@@ -19,6 +19,15 @@ assert.throws(() => request({ path: '/a b' }), { name: 'TypeError', code: 'ERR_U
 assert.throws(() => request({ path: '/a\r\nX: y' }), { name: 'TypeError', code: 'ERR_UNESCAPED_CHARACTERS' });
 assert.throws(() => request({ method: 'GE T' }), invalidToken);
 assert.throws(() => request({ headers: { 'x-a': 'a\r\nb' } }), invalidChar);
+
+for (const key of ['host', 'hostname']) {
+  for (const value of ['example.com\0.invalid', '\0localhost', 'bad\r\nhost', 'host\n', 'bad host', 'bad/host']) {
+    assert.throws(() => http.get({ [key]: value, port: 1 }), invalidChar);
+    assert.throws(() => http.request('http://example.com/', { [key]: value }), invalidChar);
+  }
+}
+assert.throws(() => request({ host: 'bad\0host', hostname: 'example.com' }), invalidChar);
+assert.throws(() => request({ host: 'example.com', hostname: 'bad\0host' }), invalidChar);
 request({ path: '/caf%C3%A9?q=1', headers: { 'x-a': 'v' } });
 
 const server = http.createServer((req, res) => {

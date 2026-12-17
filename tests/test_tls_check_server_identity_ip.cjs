@@ -5,6 +5,7 @@ function rejects(host, cert, reason) {
   const err = tls.checkServerIdentity(host, cert);
   assert.ok(err, `${JSON.stringify(host)} should be rejected`);
   assert.strictEqual(err.code, 'ERR_TLS_CERT_ALTNAME_INVALID');
+  assert.strictEqual(err.host, host);
   if (reason) assert.strictEqual(err.reason, reason);
 }
 
@@ -31,6 +32,41 @@ rejects('0127.0.0.1', { subjectaltname: 'IP Address:127.0.0.1', subject: {} }, '
 rejects('１２７.0.0.1', { subjectaltname: 'DNS:127.0.0.1', subject: {} });
 rejects('１２７.0.0.1', { subject: { CN: '127.0.0.1' } });
 rejects('127。0.0.1', { subjectaltname: 'DNS:127.0.0.1', subject: {} });
+
+for (const host of [
+  'good.example.com\0.invalid',
+  'good.example.com\0',
+  'é.example.com',
+  '１２７.example.com',
+  '.example.com',
+  'good.example.com..',
+]) {
+  rejects(host, { subjectaltname: 'DNS:*.example.com' });
+  rejects(host, { subject: { CN: '*.example.com' } });
+}
+
+for (const host of [
+  '08.0.0.1',
+  '256.0.0.1',
+  '4294967296',
+  '0x100000000',
+  '1.2.3.4.5',
+  '::1%lo0',
+  '[::1]',
+  '::ffff:127.00.0.1',
+  '2001:db8:::1',
+]) {
+  rejects(host, { subjectaltname: `DNS:${host}` });
+  rejects(host, { subject: { CN: host } });
+}
+
+const mixed = { subjectaltname: 'DNS:example.com, IP Address:127.0.0.1, IP Address:::1' };
+accepts('example.com', mixed);
+accepts('::1', mixed);
+rejects('::2', mixed, "IP: ::2 is not in the cert's list: 127.0.0.1, ::1");
+rejects('127.0.0.1\0.invalid', mixed);
+rejects('::ffff:127.00.0.1', { subjectaltname: 'IP Address:::ffff:127.0.0.1' });
+accepts('::ffff:127.0.0.1', { subjectaltname: 'IP Address:::ffff:7f00:1' });
 
 accepts('127.0.0.1', { subjectaltname: 'IP Address:127.0.0.1', subject: {} });
 accepts('10.0.0.1', { subjectaltname: 'IP Address:10.0.0.1', subject: {} });

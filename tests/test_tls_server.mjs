@@ -25,6 +25,7 @@ const readAll = socket => new Promise((resolve, reject) => {
 // echo with ALPN negotiation and server-side events
 {
   const server = tls.createServer({ ...serverOptions, ALPNProtocols: ['h2', 'http/1.1'] }, socket => {
+    assert.strictEqual(socket.authorized, false);
     assert.strictEqual(socket.alpnProtocol, 'http/1.1');
     assert.strictEqual(socket.remoteAddress, '127.0.0.1');
     socket.once('data', data => socket.end(`echo:${data}`));
@@ -49,9 +50,20 @@ const readAll = socket => new Promise((resolve, reject) => {
   await once(server, 'close');
 }
 
-// client certificates are required with requestCert
-{
-  const server = tls.createServer({ ...serverOptions, ca, requestCert: true }, socket => {
+for (const empty of [undefined, null, [], '', Buffer.alloc(0)]) {
+  assert.throws(() => tls.createServer({ ...serverOptions, ca: empty, requestCert: true }), /requires a ca/);
+
+  const secureContext = tls.createSecureContext({ ...serverOptions, ca: empty });
+  assert.throws(() => tls.createServer({ secureContext, requestCert: true }), /requires a ca/);
+  assert.throws(() => tls.createServer({ secureContext, ca, requestCert: true }), /requires a ca/);
+  secureContext.close();
+}
+
+for (const secureContext of [undefined, tls.createSecureContext({ ...serverOptions, ca })]) {
+  const options = secureContext ? { secureContext, requestCert: true } : { ...serverOptions, ca, requestCert: true };
+  assert.throws(() => tls.createServer({ ...options, rejectUnauthorized: false }), /rejectUnauthorized/);
+
+  const server = tls.createServer(options, socket => {
     assert.strictEqual(socket.authorized, true);
     socket.end('ok');
   });
@@ -63,11 +75,13 @@ const readAll = socket => new Promise((resolve, reject) => {
   const rejected = once(server, 'tlsClientError');
   const anonymous = tls.connect({ ...clientOptions, port });
   anonymous.on('error', () => {});
-  const [err] = await rejected;
+  const [err, socket] = await rejected;
   assert.match(err.message, /CERTIFICATE/);
+  assert.strictEqual(socket.authorized, false);
 
   server.close();
   await once(server, 'close');
+  secureContext?.close();
 }
 
 // https.createServer serves HTTP over the TLS listener

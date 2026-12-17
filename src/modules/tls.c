@@ -63,6 +63,7 @@ typedef struct ant_tls_context_wrap_s {
   tlsuv_private_key_t key;
   tlsuv_certificate_t cert;
   unsigned refs;
+  bool has_ca;
   bool closed;
 } ant_tls_context_wrap_t;
 
@@ -122,7 +123,6 @@ struct ant_tls_server_s {
   int connections;
   ant_tls_server_t *next;
   ant_tls_server_t **pprev;
-  bool request_cert;
   bool listening;
   bool closing;
   bool listener_open;
@@ -904,8 +904,17 @@ void tls_init_socket_proto(ant_t *js) {
     js->builtins.tls_socket_ctor = Ant_Function_CreateConstructor(js, js_tls_socket_ctor, js->builtins.tls_socket_proto, "TLSSocket", 2);
 }
 
-static ant_value_t js_tls_create_context(ant_params_t) {
-  ant_value_t options = nargs > 0 ? args[0] : Ant_Value_Undefined;
+typedef enum {
+  TLS_CONTEXT_DEFAULT,
+  TLS_CONTEXT_SERVER,
+  TLS_CONTEXT_SERVER_MTLS
+} tls_context_mode_t;
+
+static ant_value_t tls_missing_client_ca(ant_t *js) {
+  return js_mkerr_typed(js, JS_ERR_TYPE, "tls.Server requestCert requires a ca option with a non-empty CA bundle");
+}
+
+static ant_value_t tls_create_context(ant_t *js, ant_value_t options, tls_context_mode_t mode) {
   ant_value_t obj = 0;
   ant_value_t error = Ant_Value_Undefined;
   
@@ -929,13 +938,14 @@ static ant_value_t js_tls_create_context(ant_params_t) {
   tls_init_context_proto(js);
 
   if (vtype(options) == kTypeObject) {
-    ca_v = js_get(js, options, "ca");
+    if (mode != TLS_CONTEXT_SERVER) ca_v = js_get(js, options, "ca");
     key_v = js_get(js, options, "key");
     cert_v = js_get(js, options, "cert");
     partial_v = js_get(js, options, "allowPartialChain");
   }
 
   if (!tls_value_bytes(js, ca_v, &ca, &ca_len, &error)) return error;
+  if (mode == TLS_CONTEXT_SERVER_MTLS && (!ca || !ca_len)) return tls_missing_client_ca(js);
   if (!tls_value_bytes(js, key_v, &key_data, &key_len, &error)) return error;
   if (!tls_value_bytes(js, cert_v, &cert_data, &cert_len, &error)) return error;
 
@@ -957,6 +967,7 @@ static ant_value_t js_tls_create_context(ant_params_t) {
     error = js_mkerr_typed(js, JS_ERR_TYPE, "Failed to load TLS CA bundle");
     goto fail;
   }
+  wrap->has_ca = ca && ca_len > 0;
 
   if (wrap->ctx->allow_partial_chain && js_truthy(js, partial_v) &&
       wrap->ctx->allow_partial_chain(wrap->ctx, 1) != 0) {
@@ -1008,6 +1019,10 @@ fail:
   tls_context_free(wrap);
   free(wrap);
   return error;
+}
+
+static ant_value_t js_tls_create_context(ant_params_t) {
+  return tls_create_context(js, nargs > 0 ? args[0] : Ant_Value_Undefined, TLS_CONTEXT_DEFAULT);
 }
 
 static ant_value_t js_tls_is_context(ant_params_t) {
@@ -1191,7 +1206,7 @@ static ant_value_t js_tls_connect_options(ant_t *js, ant_value_t options, ant_va
     vtype(js_get(js, options, "ca")) != kTypeUndefined  ||
     vtype(js_get(js, options, "key")) != kTypeUndefined ||
     vtype(js_get(js, options, "cert")) != kTypeUndefined)) {
-    value = js_tls_create_context(js, &options, 1, Ant_Value_Undefined, Ant_Value_Undefined, Ant_Value_Undefined);
+    value = tls_create_context(js, options, TLS_CONTEXT_DEFAULT);
     
     if (is_err(value)) {
       tls_socket_free(socket);
@@ -1318,7 +1333,6 @@ static tlsuv_stream_t *tls_server_on_accept(tlsuv_listener_t *l, const struct so
   
   socket->ctx = server->ctx_wrap->ctx;
   socket->ctx_wrap = server->ctx_wrap;
-  socket->authorized = server->request_cert;
   socket->connecting = true;
   socket->server = server;
   
@@ -1335,6 +1349,15 @@ static tlsuv_stream_t *tls_server_on_accept(tlsuv_listener_t *l, const struct so
   return &socket->stream;
 }
 
+static bool tls_server_has_verified_peer(tlsuv_engine_t engine) {
+  tlsuv_certificate_t peer = NULL;
+  if (!engine || !engine->get_peer_cert || engine->get_peer_cert(engine, &peer) != 0 || !peer)
+    return false;
+
+  peer->free(peer);
+  return true;
+}
+
 static void tls_server_on_handshake(tlsuv_stream_t *clt, int status) {
   ant_tls_socket_t *socket = (ant_tls_socket_t *)clt->data;
   ant_tls_server_t *server = socket->server;
@@ -1343,6 +1366,11 @@ static void tls_server_on_handshake(tlsuv_stream_t *clt, int status) {
   const char *protocol = NULL;
 
   socket->connecting = false;
+  if (status == 0 && socket->ctx_wrap->has_ca) {
+    socket->authorized = tls_server_has_verified_peer(clt->tls_engine);
+    if (!socket->authorized) status = UV_EPROTO;
+  }
+
   if (status != 0) {
     ant_value_t argv[2] = { tls_stream_error(socket, status, "TLS handshake failed"), socket->obj };
     socket->had_error = true;
@@ -1360,37 +1388,30 @@ static void tls_server_on_handshake(tlsuv_stream_t *clt, int status) {
   tlsuv_stream_read_start(&socket->stream, tls_alloc_cb, tls_socket_on_read);
   tls_socket_sync_state(socket);
   eventemitter_emit_args(js, socket->obj, "secure", NULL, 0);
+
   if (server) eventemitter_emit_args(js, server->obj, "secureConnection", &socket->obj, 1);
   tls_socket_flush_pending_writes(socket);
 }
 
-static ant_value_t tls_server_create_context(ant_t *js, ant_value_t options, bool *request_cert) {
-  ant_value_t value = 0;
-  ant_value_t ctx_options = 0;
+static ant_value_t tls_server_create_context(ant_t *js, ant_value_t options, bool *provided) {
+  *provided = false;
+  if (vtype(options) != kTypeObject) return tls_create_context(js, options, TLS_CONTEXT_SERVER);
 
-  *request_cert = false;
-  if (vtype(options) != kTypeObject) return js_tls_create_context(js, NULL, 0, Ant_Value_Undefined, Ant_Value_Undefined, Ant_Value_Undefined);
-
-  *request_cert = js_truthy(js, js_get(js, options, "requestCert"));
-  value = js_get(js, options, "secureContext");
-  if (tls_context_data(value)) return value;
-
-  if (*request_cert) {
-    value = js_get(js, options, "rejectUnauthorized");
-    if (vtype(value) != kTypeUndefined && !js_truthy(js, value)) return js_mkerr_typed(
-      js, JS_ERR_TYPE, "tls.Server does not support requestCert with rejectUnauthorized: false"
-    );
-    if (vtype(js_get(js, options, "ca")) == kTypeUndefined)
-      return js_mkerr_typed(js, JS_ERR_TYPE, "tls.Server requestCert requires a ca option");
+  bool request_cert = js_truthy(js, js_get(js, options, "requestCert"));
+  if (request_cert) {
+    ant_value_t value = js_get(js, options, "rejectUnauthorized");
+    if (vtype(value) != kTypeUndefined && !js_truthy(js, value))
+      return js_mkerr_typed(js, JS_ERR_TYPE, "tls.Server does not support requestCert with rejectUnauthorized: false");
   }
 
-  ctx_options = Ant_Object_CreateBare(js);
-  tls_copy_connect_option(js, ctx_options, options, "key");
-  tls_copy_connect_option(js, ctx_options, options, "cert");
-  tls_copy_connect_option(js, ctx_options, options, "allowPartialChain");
-  
-  if (*request_cert) tls_copy_connect_option(js, ctx_options, options, "ca");
-  return js_tls_create_context(js, &ctx_options, 1, Ant_Value_Undefined, Ant_Value_Undefined, Ant_Value_Undefined);
+  ant_value_t context = js_get(js, options, "secureContext");
+  ant_tls_context_wrap_t *wrap = tls_context_data(context);
+
+  if (!wrap) return tls_create_context(js, options, request_cert ? TLS_CONTEXT_SERVER_MTLS : TLS_CONTEXT_SERVER);
+  if (request_cert && !wrap->has_ca) return tls_missing_client_ca(js);
+
+  *provided = true;
+  return context;
 }
 
 static ant_value_t tls_server_create(ant_t *js, ant_value_t options, ant_value_t listener, ant_value_t new_target) {
@@ -1400,12 +1421,12 @@ static ant_value_t tls_server_create(ant_t *js, ant_value_t options, ant_value_t
   ant_value_t context = 0;
   ant_value_t proto = 0;
   ant_value_t obj = 0;
-  bool request_cert = false;
+  bool provided = false;
 
   if (vtype(options) != kTypeUndefined && vtype(options) != kTypeNull && vtype(options) != kTypeObject)
     return js_mkerr_typed(js, JS_ERR_TYPE, "tls.Server options must be an object");
 
-  context = tls_server_create_context(js, options, &request_cert);
+  context = tls_server_create_context(js, options, &provided);
   if (is_err(context)) return context;
   wrap = tls_context_data(context);
   if (!wrap || wrap->closed || !wrap->ctx) return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid TLS secure context");
@@ -1421,8 +1442,7 @@ static ant_value_t tls_server_create(ant_t *js, ant_value_t options, ant_value_t
   }
 
   tls_context_retain(wrap);
-  if (!tls_context_data(vtype(options) == kTypeObject ? js_get(js, options, "secureContext") : Ant_Value_Undefined))
-    tls_context_free(wrap);
+  if (!provided) tls_context_free(wrap);
 
   obj = Ant_Object_CreateBare(js);
   proto = js_instance_proto_from_new_target(js, js->builtins.tls_server_proto, new_target);
@@ -1431,7 +1451,7 @@ static ant_value_t tls_server_create(ant_t *js, ant_value_t options, ant_value_t
   server->js = js;
   server->obj = obj;
   server->ctx_wrap = wrap;
-  server->request_cert = request_cert;
+  server->secure_context = provided ? context : Ant_Value_Undefined;
   
   js_set_native(obj, server, TLS_SERVER_NATIVE_TAG);
   js_set_finalizer(obj, tls_server_finalize);
@@ -1690,76 +1710,25 @@ static void tls_strbuf_puts(tls_strbuf_t *buf, const char *str) {
 
 static bool tls_canonical_ip(const char *ip, char *out, size_t out_len) {
   unsigned char addr[sizeof(struct in6_addr)];
-  if (inet_pton(AF_INET, ip, addr) == 1) return inet_ntop(AF_INET, addr, out, (socklen_t)out_len) != NULL;
-  if (inet_pton(AF_INET6, ip, addr) == 1) return inet_ntop(AF_INET6, addr, out, (socklen_t)out_len) != NULL;
-  return false;
+  int family = strchr(ip, ':') ? AF_INET6 : AF_INET;
+  return !strchr(ip, '%') && uv_inet_pton(family, ip, addr) == 0 &&
+    uv_inet_ntop(family, addr, out, out_len) == 0;
 }
 
-static bool tls_host_ipv4_strict(const char *host) {
-  int parts = 0;
+static bool tls_host_is_numeric(const char *host) {
+  if (*host < '0' || *host > '9') return false;
+
   const char *p = host;
-
-  while (parts < 4) {
-    unsigned value = 0;
-    const char *start = p;
-    while (*p >= '0' && *p <= '9') {
-      value = value * 10 + (unsigned)(*p - '0');
-      if (value > 255) return false;
-      p++;
-    }
-    if (p == start || (p - start > 1 && *start == '0')) return false;
-    parts++;
-    if (parts < 4 && *p++ != '.') return false;
-  }
-  
-  return *p == '\0';
-}
-
-static bool tls_host_ip(const char *host, char *out, size_t out_len) {
-  unsigned char addr[sizeof(struct in6_addr)];
-  if (strchr(host, ':'))
-    return inet_pton(AF_INET6, host, addr) == 1 && inet_ntop(AF_INET6, addr, out, (socklen_t)out_len) != NULL;
-  return tls_host_ipv4_strict(host) &&
-    inet_pton(AF_INET, host, addr) == 1 &&
-    inet_ntop(AF_INET, addr, out, (socklen_t)out_len) != NULL;
-}
-
-static bool tls_host_loose_ipv4(const char *host) {
-  uint64_t parts[4];
-  int count = 0;
-  const char *p = host;
-
   for (;;) {
-    uint64_t value = 0;
-    int base = 10;
-    const char *digits = p;
-
     if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
-      base = 16;
       p += 2;
-      digits = p;
-    } else if (p[0] == '0' && p[1] >= '0' && p[1] <= '9') base = 8;
-
-    for (;; p++) {
-      int digit;
-      if (*p >= '0' && *p <= '9') digit = *p - '0';
-      else if (base == 16 && *p >= 'a' && *p <= 'f') digit = *p - 'a' + 10;
-      else if (base == 16 && *p >= 'A' && *p <= 'F') digit = *p - 'A' + 10;
-      else break;
-      if (digit >= base) return false;
-      value = value * (uint64_t)base + (uint64_t)digit;
-      if (value > 0xffffffffULL) return false;
+      p += strspn(p, "0123456789abcdefABCDEF");
+    } else {
+      p += strspn(p, "0123456789");
     }
-
-    if (p == digits) return false;
-    if (count == 4) return false;
-    parts[count++] = value;
-    if (*p == '\0') break;
+    if (!*p) return true;
     if (*p++ != '.') return false;
   }
-
-  for (int i = 0; i < count - 1; i++) if (parts[i] > 255) return false;
-  return parts[count - 1] <= (0xffffffffULL >> (8 * (count - 1)));
 }
 
 static int tls_split_host(char *host, char **parts, int max_parts) {
@@ -1816,7 +1785,7 @@ static bool tls_host_matches(char **host_parts, int host_count, const char *patt
     strcmp(host_sub + host_len - suffix_len, star + 1) == 0;
 }
 
-static char *tls_value_cstr(ant_t *js, ant_value_t value) {
+static char *tls_value_cstr(ant_t *js, ant_value_t value, size_t *length) {
   ant_value_t str = js_tostring_val(js, value);
   size_t len = 0;
   
@@ -1826,15 +1795,15 @@ static char *tls_value_cstr(ant_t *js, ant_value_t value) {
   if (!out) return NULL;
   memcpy(out, data, len);
   out[len] = '\0';
+  if (length) *length = len;
   
   return out;
 }
 
 static ant_value_t js_tls_check_server_identity(ant_params_t) {
   ant_value_t cert = nargs > 1 ? args[1] : Ant_Value_Undefined;
-  ant_value_t subject = 0;
   ant_value_t cn = Ant_Value_Undefined;
-  ant_value_t err = 0;
+  ant_value_t err = Ant_Value_Undefined;
   
   char *hostname = NULL;
   char *altnames = NULL;
@@ -1846,6 +1815,7 @@ static ant_value_t js_tls_check_server_identity(ant_params_t) {
   
   bool valid = false;
   bool has_dns = false;
+  bool host_is_ip = false;
   
   tls_strbuf_t ips = {0};
   tls_strbuf_t reason = {0};
@@ -1854,17 +1824,33 @@ static ant_value_t js_tls_check_server_identity(ant_params_t) {
   if (!is_object_type(cert))
     return js_mkerr_typed(js, JS_ERR_TYPE, "The \"cert\" argument must be of type object");
 
-  hostname = tls_value_cstr(js, nargs > 0 ? args[0] : Ant_Value_Undefined);
+  size_t host_len = 0;
+  hostname = tls_value_cstr(js, nargs > 0 ? args[0] : Ant_Value_Undefined, &host_len);
   if (!hostname) return Ant_Error_CreateOutOfMemory(js);
-  if (*hostname && hostname[strlen(hostname) - 1] == '.') hostname[strlen(hostname) - 1] = '\0';
 
-  subject = js_get(js, cert, "subject");
-  if (is_object_type(subject)) cn = js_get(js, subject, "CN");
-  if (vtype(js_get(js, cert, "subjectaltname")) == kTypeString)
-    altnames = tls_value_cstr(js, js_get(js, cert, "subjectaltname"));
+  for (size_t i = 0; i < host_len; i++) {
+    unsigned char c = hostname[i];
+    if (c == ':') host_is_ip = true;
+    if (c < 0x21 || c > 0x7e || c == '[' || c == ']' || (c == '.' && (!i || hostname[i - 1] == '.'))) {
+      tls_strbuf_puts(&reason, "Host contains invalid characters");
+      goto done;
+    }
+  }
+  if (host_len && hostname[host_len - 1] == '.') hostname[--host_len] = '\0';
 
-  host_copy = strdup(hostname);
-  host_count = host_copy ? tls_split_host(host_copy, host_parts, 128) : -1;
+  host_is_ip = host_is_ip || tls_host_is_numeric(hostname);
+  if (host_is_ip && !tls_canonical_ip(hostname, canonical, sizeof(canonical))) {
+    tls_strbuf_puts(&reason, "Host is a non-canonical IP address");
+    goto done;
+  }
+
+  ant_value_t san = js_get(js, cert, "subjectaltname");
+  if (vtype(san) == kTypeString) altnames = tls_value_cstr(js, san, NULL);
+
+  if (!host_is_ip) {
+    host_copy = strdup(hostname);
+    host_count = host_copy ? tls_split_host(host_copy, host_parts, 128) : -1;
+  }
 
   for (char *entry = altnames; entry && *entry;) {
     char *end = entry;
@@ -1876,50 +1862,47 @@ static ant_value_t js_tls_check_server_identity(ant_params_t) {
     char saved = *end;
     *end = '\0';
 
-    if (strncmp(entry, "DNS:", 4) == 0) {
+    if (!host_is_ip && strncmp(entry, "DNS:", 4) == 0) {
       has_dns = true;
-      if (host_count > 0 && tls_host_matches(host_parts, host_count, entry + 4, true)) valid = true;
-    } else if (strncmp(entry, "IP Address:", 11) == 0) {
-      const char *ip = tls_canonical_ip(entry + 11, canonical, sizeof(canonical)) ? canonical : entry + 11;
-      if (ips.len > 0) tls_strbuf_puts(&ips, ", ");
-      tls_strbuf_puts(&ips, ip);
+      valid = host_count > 0 && tls_host_matches(host_parts, host_count, entry + 4, true);
+    } else if (host_is_ip && strncmp(entry, "IP Address:", 11) == 0) {
+      char address[INET6_ADDRSTRLEN];
+      bool parsed = tls_canonical_ip(entry + 11, address, sizeof(address));
+      valid = parsed && strcmp(address, canonical) == 0;
+      if (!valid) {
+        if (ips.len > 0) tls_strbuf_puts(&ips, ", ");
+        tls_strbuf_puts(&ips, parsed ? address : entry + 11);
+      }
     }
 
+    if (valid) goto done;
     *end = saved;
     entry = saved ? end + 2 : end;
   }
 
-  bool host_is_ip = tls_host_ip(hostname, canonical, sizeof(canonical));
-  if (!host_is_ip && tls_host_loose_ipv4(hostname)) {
-    valid = false;
-    tls_strbuf_puts(&reason, "Host is a non-canonical IP address");
-  } else if (host_is_ip) {
-    valid = false;
-    for (char *ip = ips.data; ip && *ip;) {
-      char *sep = strstr(ip, ", ");
-      size_t len = sep ? (size_t)(sep - ip) : strlen(ip);
-      if (len == strlen(canonical) && strncmp(ip, canonical, len) == 0) valid = true;
-      ip = sep ? sep + 2 : ip + len;
-    }
-    if (!valid) {
-      tls_strbuf_puts(&reason, "IP: ");
-      tls_strbuf_puts(&reason, hostname);
-      tls_strbuf_puts(&reason, " is not in the cert's list: ");
-      tls_strbuf_puts(&reason, ips.data ? ips.data : "");
-    }
+  if (host_is_ip) {
+    tls_strbuf_puts(&reason, "IP: ");
+    tls_strbuf_puts(&reason, hostname);
+    tls_strbuf_puts(&reason, " is not in the cert's list: ");
+    tls_strbuf_puts(&reason, ips.data ? ips.data : "");
   } else if (has_dns) {
-    if (!valid) {
-      tls_strbuf_puts(&reason, "Host: ");
-      tls_strbuf_puts(&reason, hostname);
-      tls_strbuf_puts(&reason, ". is not in the cert's altnames: ");
-      tls_strbuf_puts(&reason, altnames);
+    tls_strbuf_puts(&reason, "Host: ");
+    tls_strbuf_puts(&reason, hostname);
+    tls_strbuf_puts(&reason, ". is not in the cert's altnames: ");
+    tls_strbuf_puts(&reason, altnames);
+  } else {
+    ant_value_t subject = js_get(js, cert, "subject");
+    if (is_object_type(subject)) cn = js_get(js, subject, "CN");
+    if (!js_truthy(js, cn)) {
+      tls_strbuf_puts(&reason, "Cert does not contain a DNS name");
+      goto done;
     }
-  } else if (js_truthy(js, cn)) {
-    char *cn_text = tls_value_cstr(js, cn);
+
+    char *cn_text = tls_value_cstr(js, cn, NULL);
     if (vtype(cn) == kTypeArray) {
       ant_offset_t len = js_arr_len(js, cn);
       for (ant_offset_t i = 0; i < len && !valid; i++) {
-        char *item = tls_value_cstr(js, js_arr_get(js, cn, i));
+        char *item = tls_value_cstr(js, js_arr_get(js, cn, i), NULL);
         valid = item && host_count > 0 && tls_host_matches(host_parts, host_count, item, true);
         free(item);
       }
@@ -1932,18 +1915,17 @@ static ant_value_t js_tls_check_server_identity(ant_params_t) {
       tls_strbuf_puts(&reason, cn_text ? cn_text : "");
     }
     free(cn_text);
-  } else {
-    tls_strbuf_puts(&reason, "Cert does not contain a DNS name");
   }
 
-  if (valid) err = Ant_Value_Undefined; else {
+done:
+  if (!valid) {
     tls_strbuf_puts(&message, "Hostname/IP does not match certificate's altnames: ");
     tls_strbuf_puts(&message, reason.data ? reason.data : "");
     err = Ant_Error_Create(js, JS_ERR_TYPE, message.data ? message.data : "Hostname/IP mismatch");
     js_set(js, err, "name", js_mkstr(js, "Error", 5));
     js_set(js, err, "code", js_mkstr(js, "ERR_TLS_CERT_ALTNAME_INVALID", 28));
     js_set(js, err, "reason", js_mkstr(js, reason.data ? reason.data : "", reason.len));
-    js_set(js, err, "host", js_mkstr(js, hostname, strlen(hostname)));
+    js_set(js, err, "host", js_mkstr(js, hostname, host_len));
     js_set(js, err, "cert", cert);
   }
 
