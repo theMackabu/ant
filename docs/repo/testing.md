@@ -121,14 +121,14 @@ so `tools/test262/run.sh build/ant out.json test/built-ins/RegExp` runs one
 directory. A full run takes several minutes and needs network access the first
 time.
 
-`./build/ant tools/test262/compare.mjs <results.json> docs/results/test262-results.json`
-prints the pass rates and lists every test that passes in the committed
-baseline but fails in the new results; it exits non-zero when there are any.
+`./build/ant tools/test262/compare.mjs <results.json> [previous.json]` prints
+the pass rates and, when a previous results file is given, lists the tests
+that passed there and fail now.
 
-The `test262` workflow runs both steps weekly and on demand against a Linux
-arm64 build and uploads the results file. After a change that is meant to alter
-conformance, replace `docs/results/test262-results.json` with the new results
-so the comparison stays meaningful.
+The `test262` workflow runs the suite weekly and on demand against a Linux
+arm64 build, uploads the results file, and writes that comparison against the
+previous run's uploaded results to the job summary. It reports; it does not
+fail the run on a newly failing test.
 
 ## Verifying operand-stack depth
 

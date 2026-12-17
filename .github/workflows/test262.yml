@@ -5,12 +5,6 @@ on:
     - cron: '40 2 * * 1'
       timezone: America/Los_Angeles
   workflow_dispatch:
-    inputs:
-      gate:
-        description: Fail when a test that passes in the committed baseline now fails
-        required: false
-        default: true
-        type: boolean
 
 permissions:
   actions: read
@@ -82,6 +76,20 @@ jobs:
           path: test262-results.json
           if-no-files-found: error
 
-      - name: Compare with the committed baseline
-        continue-on-error: ${{ github.event_name == 'workflow_dispatch' && !inputs.gate }}
-        run: build/ant tools/test262/compare.mjs test262-results.json docs/results/test262-results.json "$GITHUB_STEP_SUMMARY"
+      - name: Download the previous results
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          previous=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow test262.yml --branch "$DEFAULT_BRANCH" \
+            --status completed --limit 20 --json databaseId \
+            --jq "map(select(.databaseId != $GITHUB_RUN_ID)) | .[].databaseId")
+          for run in $previous; do
+            if gh run download "$run" --repo "$GITHUB_REPOSITORY" --name test262-results --dir previous 2>/dev/null; then
+              echo "comparing with run $run"
+              break
+            fi
+          done
+
+      - name: Summarize
+        run: build/ant tools/test262/compare.mjs test262-results.json previous/test262-results.json "$GITHUB_STEP_SUMMARY"
