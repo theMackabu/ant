@@ -1,3 +1,4 @@
+#include "realm.h"
 #include <compat.h> // IWYU pragma: keep
 
 #include "cfunc.h"
@@ -125,7 +126,11 @@ ant_value_t js_instance_proto_from_new_target(ant_t *js, ant_value_t fallback_pr
     if (is_object_type(js->construct_proxy_proto)) return js->construct_proxy_proto;
   }
 
-  return is_object_type(fallback_proto) ? fallback_proto : Ant_Value_Undefined;
+  if (!is_object_type(fallback_proto)) return Ant_Value_Undefined;
+  if (__builtin_expect(!ant_realm_multiple(js), 1)) return fallback_proto;
+  
+  ant_value_t mapped = ant_realm_default_proto(js, js->realm, new_target, fallback_proto);
+  return is_object_type(mapped) ? mapped : fallback_proto;
 }
 
 bool proto_chain_contains(ant_t *js, ant_value_t obj, ant_value_t proto_target) {

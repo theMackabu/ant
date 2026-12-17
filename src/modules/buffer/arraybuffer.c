@@ -626,7 +626,7 @@ static ant_value_t js_sharedarraybuffer_constructor(ant_params_t) {
     : js_mkerr(js, "Failed to allocate SharedArrayBuffer");
   
   ant_value_t obj = Ant_Object_CreateBare(js);
-  ant_value_t proto = js->builtins.sharedarraybuffer_proto;
+  ant_value_t proto = js_instance_proto_from_new_target(js, js->builtins.sharedarraybuffer_proto, call_new_target);
 
   if (is_special_object(proto)) js_set_proto_init(obj, proto);
   js_set_native(obj, data, BUFFER_ARRAYBUFFER_NATIVE_TAG);

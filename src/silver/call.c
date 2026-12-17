@@ -271,6 +271,12 @@ static bool sv_new_target_is_class(ant_value_t new_target) {
   return (closure->call_flags & SV_CALL_IS_DEFAULT_CTOR) || (closure->func && closure->func->is_class_ctor);
 }
 
+__attribute__((noinline)) ant_value_t sv_construct_fallback_proto_slow(ant_t *js, ant_value_t source) {
+  ant_realm_t *realm = ant_realm_of_function(js, source);
+  if (!realm) return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot construct with a revoked proxy as new.target");
+  return ant_realm_object_proto(js, realm);
+}
+
 static __attribute__((noinline)) ant_value_t sv_construct_default_prototype(
   ant_t *js, ant_value_t func, ant_value_t new_target, ant_value_t proto
 ) {
@@ -285,7 +291,11 @@ static __attribute__((noinline)) ant_value_t sv_construct_default_prototype(
   }
   ant_value_t own = native ? js_getprop_fallback(js, func, "prototype") : Ant_Value_Undefined;
   if (vtype(own) == kTypeBuiltin) own = js_cfunc_promote(js, own);
-  return is_object_type(own) ? own : js->sym.object_proto;
+  if (!is_object_type(own)) return sv_construct_fallback_proto(js, new_target);
+  if (__builtin_expect(!ant_realm_multiple(js) && !(vtype(new_target) == kTypeObject && is_proxy(new_target)), 1)) return own;
+
+  ant_realm_t *home = ant_realm_of_function(js, func);
+  return home ? ant_realm_default_proto(js, home, new_target, own) : own;
 }
 
 static ant_value_t sv_construct_surrogate_target(ant_t *js, ant_value_t proto) {
@@ -320,8 +330,10 @@ static ant_value_t sv_construct_ordinary(
   if (proxied && !is_object_type(proto)) proto = Ant_Value_Undefined;
 
   ant_value_t seed_proto = proto;
-  if (new_target != func && (proxied ? !is_object_type(proto) : proto == js->sym.object_proto))
+  if (new_target != func && (proxied ? !is_object_type(proto) : proto == sv_construct_fallback_proto(js, new_target))) {
     seed_proto = sv_construct_default_prototype(js, func, new_target, proto);
+    if (is_err(seed_proto)) return seed_proto;
+  }
 
   ant_value_t seed = Ant_Object_CreateBare(js);
   if (is_err(seed)) return seed;
@@ -446,7 +458,8 @@ ant_value_t sv_construct_proxied(
   ant_value_t proto = js_proxy_get_prototype(js, new_target);
   if (is_err(proto)) return proto;
   if (vtype(proto) == kTypeBuiltin) proto = js_cfunc_promote(js, proto);
-  if (!is_object_type(proto)) proto = js->sym.object_proto;
+  if (!is_object_type(proto)) proto = sv_construct_fallback_proto(js, new_target);
+  if (is_err(proto)) return proto;
 
   ant_value_t seed = js_mkobj_with_proto_slots(js, proto, sv_construct_slots_of(func));
   if (is_err(seed)) return seed;
@@ -472,7 +485,7 @@ ant_value_t sv_construct_settle(ant_t *js, ant_value_t seed, ant_value_t new_tar
     proto = js_proxy_get_prototype(js, new_target);
     if (is_err(proto)) return proto;
     if (vtype(proto) == kTypeBuiltin) proto = js_cfunc_promote(js, proto);
-    if (!is_object_type(proto)) proto = js->sym.object_proto;
+    if (!is_object_type(proto)) proto = sv_construct_fallback_proto(js, new_target);
   } else proto = sv_construct_prototype_from(js, new_target);
 
   if (is_err(proto)) return proto;

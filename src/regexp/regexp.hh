@@ -386,6 +386,7 @@ struct Node {
   bool negate = false;
   bool greedy = true;
   bool nullable = true;
+  bool captures = false;
   char shorthand = 0;
   uint32_t value = 0;
   uint32_t min = 0;

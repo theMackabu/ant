@@ -65,6 +65,9 @@ __attribute__((cold, minsize))
 ant_value_t realm_internal_library(ant_t *js);
 ant_realm_t *ant_realm_of_builtin(ant_t *js, ant_value_t builtin);
 ant_value_t ant_realm_function_proto(ant_t *js, ant_realm_t *realm);
+ant_realm_t *ant_realm_of_function(ant_t *js, ant_value_t func);
+ant_value_t ant_realm_intrinsic(ant_t *js, ant_realm_t *from, ant_realm_t *to, ant_value_t value);
+ant_value_t ant_realm_default_proto(ant_t *js, ant_realm_t *from, ant_value_t new_target, ant_value_t proto);
 
 void ant_realm_collect(ant_t *js);
 void ant_realm_destroy_all(ant_t *js);
@@ -81,6 +84,10 @@ static inline ant_realm_t *ant_realm_main(ant_t *js) {
 
 static inline ant_realm_t *ant_realm_builtin_key(ant_realm_t *realm) {
   return realm && !realm->is_main ? realm : NULL;
+}
+
+static inline ant_value_t ant_realm_object_proto(const ant_t *js, const ant_realm_t *realm) {
+  return !realm || realm == js->realm ? js->sym.object_proto : realm->sym.object_proto;
 }
 
 static inline bool ant_realm_multiple(const ant_t *js) {

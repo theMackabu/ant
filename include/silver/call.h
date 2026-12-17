@@ -129,6 +129,16 @@ static inline ant_value_t sv_call_normalize_this(ant_t *js, ant_value_t this_val
   return this_val;
 }
 
+ant_value_t sv_construct_fallback_proto_slow(ant_t *js, ant_value_t source);
+
+__attribute__((always_inline))
+static inline ant_value_t sv_construct_fallback_proto(ant_t *js, ant_value_t source) {
+  const sv_closure_t *closure = vtype(source) == kTypeFunction ? js_func_closure(source) : NULL;
+  if (closure && closure->func) return ant_realm_object_proto(js, closure->func->realm);
+  if (closure && (closure->call_flags & SV_CALL_IS_DEFAULT_CTOR)) return js->sym.object_proto;
+  return sv_construct_fallback_proto_slow(js, source);
+}
+
 static inline ant_value_t sv_construct_prototype_from_object(
   ant_t *js, ant_value_t proto_source, ant_object_t *ptr
 ) {
@@ -140,7 +150,7 @@ static inline ant_value_t sv_construct_prototype_from_object(
   if (
     slot < 0 && js_proxy_plain_prototype(js, proto_source, &proto) &&
     (is_object_type(proto) || vtype(proto) == kTypeUndefined)
-  ) return is_object_type(proto) ? proto : js->sym.object_proto;
+  ) return is_object_type(proto) ? proto : sv_construct_fallback_proto(js, proto_source);
 
   const ant_shape_prop_t *prop = slot >= 0
     ? ant_shape_prop_at(ptr->shape, (uint32_t)slot) : NULL;
@@ -151,7 +161,7 @@ static inline ant_value_t sv_construct_prototype_from_object(
     proto = js_getprop_fallback(js, proto_source, "prototype");
 
   if (is_err(proto) || is_object_type(proto)) return proto;
-  return vtype(proto) == kTypeBuiltin ? js_cfunc_promote(js, proto) : js->sym.object_proto;
+  return vtype(proto) == kTypeBuiltin ? js_cfunc_promote(js, proto) : sv_construct_fallback_proto(js, proto_source);
 }
 
 static inline bool sv_construct_prototype_data(
@@ -183,7 +193,7 @@ static inline bool sv_construct_prototype_data(
 
   ant_value_t proto = ant_object_prop_get_unchecked(ptr, sidecar->ctor_proto_slot);
   if (__builtin_expect(!is_object_type(proto), 0))
-    proto = vtype(proto) == kTypeBuiltin ? js_cfunc_promote(js, proto) : js->sym.object_proto;
+    proto = vtype(proto) == kTypeBuiltin ? js_cfunc_promote(js, proto) : ant_realm_object_proto(js, func->realm);
   *out = proto;
   
   return true;
@@ -301,7 +311,7 @@ static inline bool sv_new_target_plain_prototype(ant_t *js, ant_value_t new_targ
 
   ant_value_t value = ant_object_prop_get_unchecked(ptr, (uint32_t)slot);
   if (__builtin_expect(!is_object_type(value), 0))
-    value = vtype(value) == kTypeBuiltin ? js_cfunc_promote(js, value) : js->sym.object_proto;
+    value = vtype(value) == kTypeBuiltin ? js_cfunc_promote(js, value) : sv_construct_fallback_proto(js, new_target);
   *proto = value;
   return true;
 }
@@ -312,14 +322,21 @@ static inline sv_construct_route_t sv_construct_route(
 ) {
   if (vtype(func) != kTypeFunction || vtype(new_target) != kTypeFunction) return SV_CONSTRUCT_GENERIC;
   const sv_closure_t *closure = js_func_closure(func);
+  
   const sv_func_t *fn = closure->func;
   uint32_t bound = SV_CALL_HAS_BOUND_THIS | SV_CALL_HAS_BOUND_ARGS;
+  
   const sv_closure_t *target = js_func_closure(new_target);
   bool plain = !((closure->call_flags | target->call_flags) & bound) && sv_new_target_plain_prototype(js, new_target, proto);
-  if (!fn) return !closure->call_flags && plain && *proto != js->sym.object_proto ? SV_CONSTRUCT_SEEDED : SV_CONSTRUCT_GENERIC;
+  
+  if (!fn) {
+    if (closure->call_flags || !plain) return SV_CONSTRUCT_GENERIC;
+    return *proto != sv_construct_fallback_proto(js, new_target) ? SV_CONSTRUCT_SEEDED : SV_CONSTRUCT_GENERIC;
+  }
+  
   if (!fn->is_derived_ctor && !(closure->call_flags & SV_CALL_IS_DEFAULT_CTOR)) return SV_CONSTRUCT_SEEDED;
-
   if (closure->call_flags & (SV_CALL_IS_ARROW | SV_CALL_IS_UNCURRY | bound)) return SV_CONSTRUCT_GENERIC;
+  
   if (target->call_flags & bound) return SV_CONSTRUCT_GENERIC;
   if ((target->call_flags & SV_CALL_IS_DEFAULT_CTOR) || (target->func && target->func->is_class_ctor)) return SV_CONSTRUCT_SEEDED;
 

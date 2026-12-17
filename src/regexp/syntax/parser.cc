@@ -246,9 +246,13 @@ private:
     made->count = items.size();
     made->children = out.arena.array<Node *>(items.size());
     memcpy(made->children, items.data(), sizeof(Node *) * items.size());
-    bool sequence = kind == NodeKind::Sequence, nullable = sequence;
-    for (Node *item : items) nullable = sequence ? nullable && item->nullable : nullable || item->nullable;
+    bool sequence = kind == NodeKind::Sequence, nullable = sequence, captures = false;
+    for (Node *item : items) {
+      nullable = sequence ? nullable && item->nullable : nullable || item->nullable;
+      captures |= item->captures;
+    }
     made->nullable = nullable;
+    made->captures = captures;
     return made;
   }
 
@@ -279,9 +283,14 @@ private:
       made->count = count;
       made->children = out.arena.array<Node *>(count);
       memcpy(made->children, pending.data() + base, sizeof(Node *) * count);
-      bool sequence = kind == NodeKind::Sequence, nullable = sequence;
-      for (uint32_t i = 0; i < count; i++) nullable = sequence ? nullable && made->children[i]->nullable : nullable || made->children[i]->nullable;
+      bool sequence = kind == NodeKind::Sequence, nullable = sequence, captures = false;
+      for (uint32_t i = 0; i < count; i++) {
+        const Node *item = made->children[i];
+        nullable = sequence ? nullable && item->nullable : nullable || item->nullable;
+        captures |= item->captures;
+      }
       made->nullable = nullable;
+      made->captures = captures;
     }
     pending.truncate(base);
     return made;
@@ -375,7 +384,9 @@ private:
     if (kind == Quantify::Lookbehind || (kind == Quantify::Lookahead && unicode)) return fail(Error::INVALID_QUANTIFIER);
     Node *repeat = node(NodeKind::Repeat);
     repeat->nullable = min == 0 || atom->nullable;
-    out.routed |= atom->kind != NodeKind::Char && atom->kind != NodeKind::Any && atom->kind != NodeKind::Set;
+    repeat->captures = atom->captures;
+    bool single = atom->kind == NodeKind::Char || atom->kind == NodeKind::Any || atom->kind == NodeKind::Set;
+    out.routed |= !single && (atom->nullable || (max > 1 && atom->captures));
     repeat->greedy = greedy;
     repeat->min = min;
     repeat->max = max;
@@ -503,6 +514,7 @@ private:
     out.routed |= type == Lookbehind || is_named;
     made->child = inner;
     made->value = index;
+    made->captures = index != 0 || inner->captures;
     made->negate = negate;
     made->behind = type == Lookbehind;
     Quantify kind = type == Lookahead ? Quantify::Lookahead : type == Lookbehind ? Quantify::Lookbehind : Quantify::Atom;

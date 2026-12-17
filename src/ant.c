@@ -746,10 +746,6 @@ ant_value_t sv_call_native(ant_t *js, ant_value_t func, ant_value_t this_val, an
     
     if (vtype(cfunc_slot) == kTypeBuiltin)
       return sv_invoke_builtin(js, cfunc_slot, this_val, func, args, nargs, new_target);
-      
-    ant_value_t builtin_slot = obj_extra_get(func_obj, SLOT_BUILTIN);
-    if (vtype(builtin_slot) == kTypeNumber && (int)Ant_Value_AsNumberUnchecked(builtin_slot) == BUILTIN_OBJECT)
-      return sv_invoke_native(js, builtin_Object, this_val, func, args, nargs, new_target);
   }
 
   return js_mkerr_typed(js, JS_ERR_TYPE, "%s is not a function", typestr(vtype(func)));

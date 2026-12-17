@@ -18,9 +18,8 @@
 #include "modules/proxy.h"
 
 static bool is_object_constructor(ant_value_t value) {
-  if (vtype(value) != kTypeFunction) return false;
-  ant_value_t builtin = js_get_slot(js_func_obj(value), SLOT_BUILTIN);
-  return vtype(builtin) == kTypeNumber && Ant_Value_AsNumberUnchecked(builtin) == (double)BUILTIN_OBJECT;
+  ant_value_t builtin = sv_native_closure_cfunc(value);
+  return builtin && js_as_cfunc_meta(builtin)->fn == builtin_Object;
 }
 
 ant_value_t builtin_Object(ant_params_t) {
@@ -1440,7 +1439,7 @@ void js_object_init_prototype(ant_t *js, ant_value_t object_proto) {
 }
 
 void js_object_init_constructor(ant_t *js, ant_value_t obj_func_obj, ant_value_t object_proto) {
-  js_set_slot(obj_func_obj, SLOT_BUILTIN, Ant_Value_FromNumber(BUILTIN_OBJECT));
+  js_set_slot(obj_func_obj, SLOT_CFUNC, Ant_Function_CreateWithArity(builtin_Object, 1));
   js_mark_constructor(obj_func_obj, true);
   
   defmethod(js, obj_func_obj, "keys", 4, Ant_Function_CreateWithArity(builtin_object_keys, 1));

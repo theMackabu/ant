@@ -923,7 +923,6 @@ static size_t strfunc(ant_t *js, ant_value_t value, char *buf, size_t len) {
   
   ant_value_t func_obj = js_func_obj(value);
   ant_value_t code_slot = js_get_slot(func_obj, SLOT_CODE);
-  ant_value_t builtin_slot = js_get_slot(func_obj, SLOT_BUILTIN);
   ant_value_t async_slot = js_get_slot(func_obj, SLOT_ASYNC);
   sv_closure_t *closure = js_func_closure(value);
   
@@ -937,16 +936,6 @@ static size_t strfunc(ant_t *js, ant_value_t value, char *buf, size_t len) {
   bool is_generator = closure != NULL && closure->func != NULL && closure->func->is_generator;
   
   const struct func_format *fmt = &formats[(is_generator ? 2 : 0) | (is_async ? 1 : 0)];
-  
-  if (vtype(builtin_slot) == kTypeNumber) {
-    if (name && name_len > 0) {
-      size_t n = cpy(buf, len, fmt->prefix, fmt->prefix_len);
-      n += cpy(buf + n, Ant_Remaining(n, len), name, name_len);
-      n += cpy(buf + n, Ant_Remaining(n, len), "]", 1);
-      return n;
-    }
-    return cpy(buf, len, fmt->anon, fmt->anon_len);
-  }
   
   if (!has_code) {
     ant_value_t cfunc_slot = js_get_slot(func_obj, SLOT_CFUNC);

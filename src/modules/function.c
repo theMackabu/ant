@@ -6,9 +6,11 @@
 #include "stringify.h"
 #include "operators.h"
 #include "descriptors.h"
+
 #include "silver/compiler.h"
-#include "silver/call.h"
+#include "silver/vm.h"
 #include "silver/jit.h"
+
 #include "modules/function.h"
 #include "modules/proxy.h"
 
@@ -119,30 +121,18 @@ ant_value_t build_dynamic_function(ant_native_params_t, ant_value_t new_target, 
   ant_value_t name_result = is_err(length_result)
     ? length_result
     : js_set_function_name(js, func_obj, "anonymous", 9);
+  
   if (is_err(name_result)) return name_result;
+  if (is_async) js_set_slot(func_obj, SLOT_ASYNC, Ant_Value_True);
   
-  if (is_async && is_generator) {
-    js_set_slot(func_obj, SLOT_ASYNC, Ant_Value_True);
-    ant_value_t async_generator_proto = js_get_slot(js_glob(js), SLOT_ASYNC_GENERATOR_PROTO);
-    if (is_object_type(async_generator_proto)) js_set_proto_init(func_obj, async_generator_proto);
-  }
-  
-  else if (is_async) {
-    js_set_slot(func_obj, SLOT_ASYNC, Ant_Value_True);
-    ant_value_t async_proto = js_get_slot(js_glob(js), SLOT_ASYNC_PROTO);
-    if (is_object_type(async_proto)) js_set_proto_init(func_obj, async_proto);
-  }
-  
-  else if (is_generator) {
-    ant_value_t generator_proto = js_get_slot(js_glob(js), SLOT_GENERATOR_PROTO);
-    if (is_object_type(generator_proto)) js_set_proto_init(func_obj, generator_proto);
-  }
-  
-  else {
-    ant_value_t func_proto = js_get_slot(js_glob(js), SLOT_FUNC_PROTO);
-    ant_value_t instance_proto = js_instance_proto_from_new_target(js, func_proto, new_target);
-    if (is_object_type(instance_proto)) js_set_proto_init(func_obj, instance_proto);
-  }
+  static const internal_slot_t kind_protos[2][2] = {
+    { SLOT_FUNC_PROTO, SLOT_GENERATOR_PROTO },
+    { SLOT_ASYNC_PROTO, SLOT_ASYNC_GENERATOR_PROTO },
+  };
+
+  ant_value_t kind_proto = js_get_slot(js_glob(js), kind_protos[is_async][is_generator]);
+  ant_value_t instance_proto = js_instance_proto_from_new_target(js, kind_proto, new_target);
+  if (is_object_type(instance_proto)) js_set_proto_init(func_obj, instance_proto);
 
   ant_value_t func = mkref(kTypeFunction, closure);
   if (!is_async || is_generator) {

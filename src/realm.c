@@ -259,6 +259,61 @@ ant_value_t ant_realm_function_proto(ant_t *js, ant_realm_t *realm) {
   return !realm || realm == js->realm ? js->sym.function_proto : realm->sym.function_proto;
 }
 
+static ant_realm_t *realm_of_closure(ant_t *js, ant_value_t func) {
+  const sv_func_t *compiled = js_func_closure(func)->func;
+  if (compiled) return compiled->realm ? compiled->realm : ant_realm_main(js);
+
+  ant_value_t builtin = sv_native_closure_cfunc(func);
+  return builtin ? ant_realm_of_builtin(js, builtin) : js->realm;
+}
+
+ant_realm_t *ant_realm_of_function(ant_t *js, ant_value_t func) {
+  func = js_resolve_bound_target(func);
+  for (ant_proxy_state_t *proxy; (proxy = get_proxy_data(func)); func = js_resolve_bound_target(proxy->target))
+    if (proxy->revoked) return NULL;
+
+  if (vtype(func) == kTypeBuiltin) return ant_realm_of_builtin(js, func);
+  return vtype(func) == kTypeFunction ? realm_of_closure(js, func) : js->realm;
+}
+
+ant_value_t ant_realm_intrinsic(ant_t *js, ant_realm_t *from, ant_realm_t *to, ant_value_t value) {
+  if (from == to || !is_object_type(value)) return value;
+  if (from != js->realm && !from->intrinsics_saved) return value;
+  if (to != js->realm && !to->intrinsics_saved) return value;
+
+  ant_realm_t *active = js->realm;
+  #define REALM_SYM(side, name) ((side) == active ? js->sym.name : (side)->sym.name)
+  #define REALM_BUILTIN(side, name) ((side) == active ? js->builtins.name : (side)->builtins.name)
+
+  #define ANT_REALM_SYM_FIELD(name) if (REALM_SYM(from, name) == value) return REALM_SYM(to, name);
+  #include "realm/sym_fields.h"
+
+  #define ANT_BUILTIN(name)
+  #define ANT_BUILTIN_ARR(name, n)
+  #define ANT_REALM_BUILTIN(name) if (REALM_BUILTIN(from, name) == value) return REALM_BUILTIN(to, name);
+  #define ANT_REALM_BUILTIN_ARR(name, n) \
+    for (size_t i = 0; i < n; i++) if (REALM_BUILTIN(from, name)[i] == value) return REALM_BUILTIN(to, name)[i];
+  #include "isolate_values.h"
+
+  #undef REALM_SYM
+  #undef REALM_BUILTIN
+
+  static const internal_slot_t function_kinds[] = {
+    SLOT_FUNC_PROTO, SLOT_ASYNC_PROTO, SLOT_GENERATOR_PROTO, SLOT_ASYNC_GENERATOR_PROTO,
+  };
+  ant_value_t from_global = from == active ? js->global : from->global;
+  ant_value_t to_global = to == active ? js->global : to->global;
+  for (size_t i = 0; i < sizeof(function_kinds) / sizeof(function_kinds[0]); i++)
+    if (js_get_slot(from_global, function_kinds[i]) == value) return js_get_slot(to_global, function_kinds[i]);
+  return value;
+}
+
+ant_value_t ant_realm_default_proto(ant_t *js, ant_realm_t *from, ant_value_t new_target, ant_value_t proto) {
+  ant_realm_t *to = ant_realm_of_function(js, new_target);
+  if (!to) return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot construct with a revoked proxy as new.target");
+  return ant_realm_intrinsic(js, from, to, proto);
+}
+
 bool ant_realm_foreign_array_ctor(ant_t *js, ant_value_t ctor) {
   if (!ant_realm_multiple(js)) return false;
   for (ant_realm_t *realm = js->realms; realm; realm = realm->next)
