@@ -44,6 +44,8 @@ node_modules
 !/tools/arm64-bench/
 !/tools/arm64-bench/**
 !/tools/check_stack_depth.sh
+!/tools/test262/
+!/tools/test262/**
 
 /vendor/*/
 /vendor/.wraplock

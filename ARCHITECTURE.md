@@ -175,7 +175,7 @@ properties, including its tag, after Symbol initialization.
 
 - `tests/` contains focused runtime tests.
 - `examples/spec/` is the main spec regression suite.
-- `test262/`, and `tools/wpt/` support broader conformance and standards work.
+- `tools/test262/` and `tools/wpt/` support broader conformance and standards work.
 - See [docs/repo/testing.md](docs/repo/testing.md) for the recommended command
   set by change type.
 
