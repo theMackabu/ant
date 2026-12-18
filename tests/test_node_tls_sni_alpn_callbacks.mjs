@@ -169,4 +169,17 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 50));
   await close(server);
 }
 
+{
+  const altContext = tls.createSecureContext({ ...altOptions, ca });
+  const { server, port, errors } = await start({
+    ...serverOptions,
+    SNICallback: (name, done) => done(null, name === 'alt.localhost' ? altContext : null)
+  });
+
+  const anonymous = await connect(port, { servername: 'alt.localhost', ca: altCa });
+  assert.strictEqual(anonymous.text, 'alt.localhost||false');
+  assert.strictEqual(errors.length, 0);
+  await close(server);
+}
+
 console.log('node tls sni and alpn callbacks test passed');

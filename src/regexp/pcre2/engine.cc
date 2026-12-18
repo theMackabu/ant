@@ -53,6 +53,7 @@ struct Context {
   pcre2_match_context *deep = nullptr;
   pcre2_jit_stack *deep_stack = nullptr;
   bool deep_used = false;
+  Stack native_stack;
   ant_regexp_line_breaks_t line_breaks = nullptr;
 };
 
@@ -302,6 +303,7 @@ void Ant_RegExp_ContextTrim(ant_regexp_context_t *shared) {
     context.deep = nullptr;
   }
   context.deep_used = false;
+  context.native_stack.trim();
 }
 
 void Ant_RegExp_ContextDestroy(ant_regexp_context_t *shared) {
@@ -311,6 +313,7 @@ void Ant_RegExp_ContextDestroy(ant_regexp_context_t *shared) {
   pcre2_match_context_free(context.deep);
   pcre2_jit_stack_free(context.stack);
   pcre2_match_context_free(static_cast<pcre2_match_context *>(shared->lean));
+  context.native_stack.release();
   free(&context);
 }
 
@@ -395,7 +398,7 @@ int Ant_RegExp_MatchSlow(
   if (re->native) {
     Native *native = &static_cast<Owned *>(re->engine)->native;
     size_t *captures = static_cast<size_t *>(scope->data);
-    int status = native->match(reinterpret_cast<const uint8_t *>(subject), length, start, sticky, captures);
+    int status = native->match(context_of(shared).native_stack, reinterpret_cast<const uint8_t *>(subject), length, start, sticky, captures);
     if (status == 0) return ANT_REGEXP_NOMATCH;
     if (status < 0) return ANT_REGEXP_LIMIT;
     scope->ovector = captures;

@@ -1510,7 +1510,7 @@ static void tls_server_on_handshake(tlsuv_stream_t *clt, int status) {
   socket->connecting = false;
   socket->sni_pending = false;
   if (status == 0 && socket->hook_failed) status = UV_EPROTO;
-  if (status == 0 && socket->ctx_wrap->has_ca) {
+  if (status == 0 && server && server->request_cert) {
     socket->authorized = tls_server_has_verified_peer(clt->tls_engine);
     if (!socket->authorized) status = UV_EPROTO;
   }
@@ -1730,6 +1730,7 @@ static ant_value_t js_tls_server_listen(ant_params_t) {
 
   if (server->alpn_count > 0)
     rc = tlsuv_listener_set_protocols(&server->listener, server->alpn_count, (const char **)server->alpn_protocols);
+  tlsuv_listener_set_client_auth(&server->listener, server->request_cert);
   if (vtype(server->sni_callback) != kTypeUndefined)
     tlsuv_listener_set_server_name_cb(&server->listener, tls_server_on_server_name);
   if (vtype(server->alpn_callback) != kTypeUndefined)

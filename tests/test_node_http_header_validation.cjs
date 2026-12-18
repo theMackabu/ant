@@ -67,6 +67,13 @@ server.listen(0, '127.0.0.1', async () => {
       assert.ok(body.includes('ERR_INVALID_CHAR'), kind);
     }
     assert.match(await get(port, '/header/plain'), /\r\nx-echo: plain\r\n/i);
+
+    for (const options of [{ hostname: '', host: '127.0.0.1' }, { host: '', hostname: '127.0.0.1' }]) {
+      const status = await new Promise((resolve, reject) => {
+        http.get({ ...options, port, path: '/header/plain' }, res => resolve(res.resume().statusCode)).on('error', reject);
+      });
+      assert.strictEqual(status, 200, JSON.stringify(options));
+    }
     console.log('node http header validation test passed');
   } finally {
     server.close();

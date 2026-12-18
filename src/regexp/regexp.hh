@@ -505,6 +505,15 @@ struct Entry {
   size_t b;
 };
 
+struct Stack {
+  Entry *entries = nullptr;
+  size_t capacity = 0;
+  bool used = false;
+
+  void trim();
+  void release();
+};
+
 }
 
 namespace ant::regexp {
@@ -520,23 +529,19 @@ struct Native {
   uint8_t first_byte = 0;
   bool first[256] = {};
 
-  Entry local_stack[16];
   size_t local_slots[8];
-  Entry *stack = local_stack;
-  size_t stack_capacity = 16;
   size_t *slots = nullptr;
   size_t *values = nullptr;
 
   explicit Native(Pattern &pattern) : pattern(pattern) {}
   Native(const Native &) = delete;
   ~Native() {
-    if (stack != local_stack) free(stack);
     if (slots != local_slots) free(slots);
     free(values);
   }
 
   bool compile();
-  int match(const uint8_t *subject, size_t length, size_t start, bool sticky, size_t *captures);
+  int match(Stack &stack, const uint8_t *subject, size_t length, size_t start, bool sticky, size_t *captures);
 };
 
 struct Facts {

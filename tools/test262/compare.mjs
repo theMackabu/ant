@@ -14,12 +14,15 @@ const describe = outcome => (typeof outcome === 'string' ? outcome : JSON.string
 
 const regressions = [];
 const fixes = [];
-for (const [test, outcome] of Object.entries(previous ? results.tests : {})) {
-  if (!(test in previous.tests)) continue;
-  const before = passes(previous.tests[test]);
-  const now = passes(outcome);
-  if (before && !now) regressions.push([test, outcome]);
-  if (!before && now) fixes.push(test);
+const sameSuite = previous && previous.test262.revision === results.test262.revision;
+
+for (const [test, before] of Object.entries(previous ? previous.tests : {})) {
+  const ran = test in results.tests;
+  if (!ran && !sameSuite) continue;
+
+  const outcome = ran ? results.tests[test] : 'did not run';
+  if (passes(before) && !passes(outcome)) regressions.push([test, outcome]);
+  if (!passes(before) && passes(outcome)) fixes.push(test);
 }
 
 const row = (name, group) => `| ${name} | ${group.passed} | ${group.failed} | ${group.pass_percent.toFixed(2)}% |`;
@@ -46,3 +49,4 @@ if (regressions.length) {
 const summary = lines.join('\n') + '\n';
 console.log(summary);
 if (summaryPath) writeFileSync(summaryPath, summary, { flag: 'a' });
+process.exit(regressions.length ? 1 : 0);

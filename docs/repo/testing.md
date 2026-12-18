@@ -123,12 +123,15 @@ time.
 
 `./build/ant tools/test262/compare.mjs <results.json> [previous.json]` prints
 the pass rates and, when a previous results file is given, lists the tests
-that passed there and fail now.
+that passed there and fail now. It exits 1 when there is one. A test that
+passed before and did not run now counts as failing when both files come from
+the same test262 revision.
 
 The `test262` workflow runs the suite weekly and on demand against a Linux
 arm64 build, uploads the results file, and writes that comparison against the
-previous run's uploaded results to the job summary. It reports; it does not
-fail the run on a newly failing test.
+last successful run's uploaded results to the job summary. A newly failing
+test fails the run, and keeps failing it until the test passes again, because
+a failed run never becomes the baseline.
 
 ## Verifying operand-stack depth
 

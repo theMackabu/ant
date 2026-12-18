@@ -68,6 +68,7 @@ static constexpr double FETCH_BODY_HIGH_WATER_CHUNKS = 16.0;
 static constexpr size_t FETCH_BODY_CHUNK_SIZE = 64 * 1024;
 
 typedef struct {
+  fetch_request_t *req;
   ant_content_decoder_t *decoder;
   uint8_t *scratch;
   bool pumping;
@@ -84,6 +85,9 @@ static void destroy_fetch_request(fetch_request_t *req) {
   
   if (is_object_type(req->body_cancel)) 
     js_clear_native(req->body_cancel, FETCH_REQUEST_NATIVE_TAG);
+
+  fetch_body_t *body = js_get_native(req->body_holder, FETCH_BODY_NATIVE_TAG);
+  if (body) body->req = NULL;
 
   Ant_List_Remove(req);
   free(req);
@@ -563,14 +567,14 @@ static void fetch_body_finalize(ant_t *js, ant_object_t *obj) {
   free(body);
 }
 
-static bool fetch_body_fail(ant_t *js, fetch_body_t *body, ant_value_t controller, ant_value_t reason) {
+static void fetch_body_fail(ant_t *js, fetch_body_t *body, ant_value_t controller, ant_value_t reason) {
   rs_controller_error(js, controller, Ant_Error_ConsumeMarker(js, reason));
   fetch_body_release(body);
-  return false;
+  if (body->req && body->req->http_req) ant_http_request_cancel(body->req->http_req);
 }
 
-static bool fetch_body_pump(ant_t *js, fetch_body_t *body, ant_value_t controller) {
-  if (body->pumping || !body->decoder) return true;
+static void fetch_body_pump(ant_t *js, fetch_body_t *body, ant_value_t controller) {
+  if (body->pumping || !body->decoder) return;
   body->pumping = true;
   defer body->pumping = false;
 
@@ -578,15 +582,20 @@ static bool fetch_body_pump(ant_t *js, fetch_body_t *body, ant_value_t controlle
   GC_ROOT_PIN(js, controller);
 
   if (!body->scratch) body->scratch = malloc(FETCH_BODY_CHUNK_SIZE);
-  if (!body->scratch) return fetch_body_fail(js, body, controller, Ant_Error_CreateOutOfMemory(js));
+  if (!body->scratch) {
+    fetch_body_fail(js, body, controller, Ant_Error_CreateOutOfMemory(js));
+    return;
+  }
 
   while (rs_controller_wants_chunk(controller)) {
     size_t len = 0;
     ant_content_decoder_step_t step = Ant_ContentDecoder_Read(body->decoder, body->scratch, FETCH_BODY_CHUNK_SIZE, &len);
 
     if (step == ANT_CONTENT_DECODER_NEED_INPUT) break;
-    if (step == ANT_CONTENT_DECODER_ERROR)
-      return fetch_body_fail(js, body, controller, fetch_type_error(js, "fetch failed: response body could not be decoded"));
+    if (step == ANT_CONTENT_DECODER_ERROR) {
+      fetch_body_fail(js, body, controller, fetch_type_error(js, "fetch failed: response body could not be decoded"));
+      return;
+    }
 
     if (step == ANT_CONTENT_DECODER_DONE) {
       rs_controller_close(js, controller);
@@ -596,10 +605,11 @@ static bool fetch_body_pump(ant_t *js, fetch_body_t *body, ant_value_t controlle
 
     ant_value_t chunk = fetch_create_chunk(js, body->scratch, len);
     ant_value_t queued = is_err(chunk) ? chunk : rs_controller_enqueue(js, controller, chunk);
-    if (is_err(queued)) return fetch_body_fail(js, body, controller, queued);
+    if (is_err(queued)) {
+      fetch_body_fail(js, body, controller, queued);
+      return;
+    }
   }
-
-  return true;
 }
 
 static ant_value_t fetch_response_body_pull(ant_params_t) {
@@ -618,6 +628,7 @@ static ant_value_t fetch_body_stream_create(ant_t *js, fetch_request_t *req, ant
     return Ant_Error_CreateOutOfMemory(js);
   }
 
+  body->req = req;
   req->body_holder = Ant_Object_CreateBare(js);
   js_set_native(req->body_holder, body, FETCH_BODY_NATIVE_TAG);
   js_set_finalizer(req->body_holder, fetch_body_finalize);
@@ -742,14 +753,8 @@ static void fetch_body_receive(
 ) {
   ant_t *js = req->js;
   if (!body->decoder) return;
-
-  if (!Ant_ContentDecoder_Push(body->decoder, chunk, len)) {
-    fetch_body_fail(js, body, controller, Ant_Error_CreateOutOfMemory(js));
-    ant_http_request_cancel(req->http_req);
-    return;
-  }
-
-  if (!fetch_body_pump(js, body, controller)) ant_http_request_cancel(req->http_req);
+  if (Ant_ContentDecoder_Push(body->decoder, chunk, len)) fetch_body_pump(js, body, controller);
+  else fetch_body_fail(js, body, controller, Ant_Error_CreateOutOfMemory(js));
 }
 
 static void fetch_http_on_body(ant_http_request_t *http_req, const uint8_t *chunk, size_t len, void *user_data) {

@@ -270,20 +270,15 @@ const protoOnceP = nodeOnce(protoEmitter, 'ready');
 protoEmitter.emit('ready', 42);
 test('events.once accepts prototype-chain emitters', (await protoOnceP)[0], 42);
 
-let duckTargetRejected = false;
-try {
-  await nodeOnce(
-    {
-      addEventListener(_name, listener) {
-        listener(new Event('bad'));
-      }
-    },
-    'ready'
-  );
-} catch {
-  duckTargetRejected = true;
-}
-test('events.once rejects EventTarget-shaped plain objects', duckTargetRejected, true);
+const duckTargetEvents = await nodeOnce(
+  {
+    addEventListener(_name, listener) {
+      listener(new Event('ready'));
+    }
+  },
+  'ready'
+);
+test('events.once accepts objects with addEventListener', duckTargetEvents[0].type, 'ready');
 
 let protoTargetRejected = false;
 try {

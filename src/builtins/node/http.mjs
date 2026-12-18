@@ -524,7 +524,7 @@ function hasUpgradeHeader(headers) {
 }
 
 function formatHostHeader(options) {
-  const host = options.host ?? options.hostname ?? 'localhost';
+  const host = options.host || options.hostname || 'localhost';
   const port = options.port;
   const protocol = options.protocol || 'http:';
   const defaultPort = defaultPortForProtocol(protocol);
@@ -657,8 +657,8 @@ export class ClientRequest extends OutgoingMessage {
     const host = options.host;
     const hostname = options.hostname;
     
-    this.hostname = String(hostname ?? host ?? 'localhost');
-    this.host = host == null || hostname == null ? this.hostname : String(host);
+    this.hostname = String(hostname || host || 'localhost');
+    this.host = !host || !hostname ? this.hostname : String(host);
     if (this.host !== this.hostname) validateRequestHost(this.host);
 
     this.port = options.port ?? defaultPortForProtocol(this.protocol);

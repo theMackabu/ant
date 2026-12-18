@@ -1,0 +1,180 @@
+diff --git a/include/tlsuv/listener.h b/include/tlsuv/listener.h
+--- a/include/tlsuv/listener.h
++++ b/include/tlsuv/listener.h
+@@ -102,6 +102,7 @@
+     int alpn_count;
+     tlsuv_stream_server_name_cb server_name_cb;
+     tlsuv_stream_alpn_cb alpn_cb;
++    unsigned no_client_auth : 1;
+     unsigned bound : 1;
+     unsigned listening : 1;
+     unsigned started : 1;
+@@ -130,6 +131,7 @@
+ int tlsuv_listener_set_protocols(tlsuv_listener_t *l, int count, const char *protocols[]);
+ void tlsuv_listener_set_server_name_cb(tlsuv_listener_t *l, tlsuv_stream_server_name_cb cb);
+ void tlsuv_listener_set_alpn_cb(tlsuv_listener_t *l, tlsuv_stream_alpn_cb cb);
++void tlsuv_listener_set_client_auth(tlsuv_listener_t *l, int enabled);
+ 
+ /**
+  * bind to [addr] (v4 or v6). [flags]: TLSUV_LISTENER_IPV6ONLY.
+diff --git a/include/tlsuv/tls_engine.h b/include/tlsuv/tls_engine.h
+--- a/include/tlsuv/tls_engine.h
++++ b/include/tlsuv/tls_engine.h
+@@ -214,6 +214,7 @@
+     int (*resolve_server_name)(tlsuv_engine_t self, struct tls_context_s *ctx, int status);
+     void (*set_alpn_select_cb)(tlsuv_engine_t self, tlsuv_alpn_select_cb cb, void *ctx);
+     const char *(*get_server_name)(tlsuv_engine_t self);
++    void (*set_client_auth)(tlsuv_engine_t self, int enabled);
+ };
+ 
+ typedef struct tls_context_s tls_context;
+diff --git a/include/tlsuv/tlsuv.h b/include/tlsuv/tlsuv.h
+--- a/include/tlsuv/tlsuv.h
++++ b/include/tlsuv/tlsuv.h
+@@ -212,6 +212,7 @@
+     tlsuv_stream_server_name_cb server_name_cb;
+     tlsuv_stream_alpn_cb alpn_cb;
+     int in_server_name_cb;
++    int no_client_auth;
+ };
+ 
+ int tlsuv_stream_resolve_server_name(tlsuv_stream_t *clt, tls_context *tls, int status);
+diff --git a/src/boringssl/engine.c b/src/boringssl/engine.c
+--- a/src/boringssl/engine.c
++++ b/src/boringssl/engine.c
+@@ -92,6 +92,7 @@
+     tlsuv_server_name_cb server_name_cb;
+     void* server_name_ctx;
+     int server_name_state;
++    int no_client_auth;
+     tlsuv_alpn_select_cb alpn_cb;
+     void* alpn_ctx;
+     unsigned char alpn_selected[255];
+@@ -172,7 +173,19 @@
+ static void set_server_name_cb(tlsuv_engine_t self, tlsuv_server_name_cb cb, void* ctx);
+ static int resolve_server_name(tlsuv_engine_t self, struct tls_context_s* ctx, int status);
+ static void set_alpn_select_cb(tlsuv_engine_t self, tlsuv_alpn_select_cb cb, void* ctx);
++static void set_client_auth(tlsuv_engine_t self, int enabled) {
++    struct openssl_engine* e = (struct openssl_engine*)self;
++    if (!e->is_server) {
++        return;
++    }
++    e->no_client_auth = !enabled;
++    if (e->no_client_auth) {
++        SSL_set_verify(e->ssl, SSL_VERIFY_NONE, NULL);
++    }
++}
++
+ static const char* get_server_name(tlsuv_engine_t self);
++static void set_client_auth(tlsuv_engine_t self, int enabled);
+ 
+ static BIO_METHOD* BIO_s_engine(void);
+ 
+@@ -217,6 +230,7 @@
+     .resolve_server_name = resolve_server_name,
+     .set_alpn_select_cb = set_alpn_select_cb,
+     .get_server_name = get_server_name,
++    .set_client_auth = set_client_auth,
+ };
+ 
+ int configure_boringssl() {
+@@ -1110,7 +1124,11 @@
+             tls_set_cert_internal(e->ssl, c->store, c->pkey) != 0) {
+             status = -1;
+         } else {
+-            setup_client_auth(c, e->ssl);
++            if (e->no_client_auth) {
++                SSL_set_verify(e->ssl, SSL_VERIFY_NONE, NULL);
++            } else {
++                setup_client_auth(c, e->ssl);
++            }
+         }
+     }
+ 
+diff --git a/src/listener.c b/src/listener.c
+--- a/src/listener.c
++++ b/src/listener.c
+@@ -175,6 +175,10 @@
+     l->alpn_cb = cb;
+ }
+ 
++void tlsuv_listener_set_client_auth(tlsuv_listener_t *l, int enabled) {
++    l->no_client_auth = !enabled;
++}
++
+ int tlsuv_listener_set_protocols(tlsuv_listener_t *l, int count, const char *protocols[]) {
+     if (l->closing || count < 0 || (count > 0 && protocols == NULL)) {
+         return UV_EINVAL;
+@@ -335,6 +339,7 @@
+     tlsuv_stream_init(l->watcher.loop, s, l->tls);
+     s->server_name_cb = l->server_name_cb;
+     s->alpn_cb = l->alpn_cb;
++    s->no_client_auth = l->no_client_auth;
+     int rc = tlsuv__stream_accept(s, fd, l->alpn_count, (const char **) l->alpn, l->handshake_cb);
+     if (rc != 0) {
+         LST_LOG(WARN, "failed to start handshake: %s", uv_strerror(rc));
+diff --git a/src/openssl/engine.c b/src/openssl/engine.c
+--- a/src/openssl/engine.c
++++ b/src/openssl/engine.c
+@@ -91,6 +91,7 @@
+     tlsuv_server_name_cb server_name_cb;
+     void* server_name_ctx;
+     int server_name_state;
++    int no_client_auth;
+     tlsuv_alpn_select_cb alpn_cb;
+     void* alpn_ctx;
+     unsigned char alpn_selected[255];
+@@ -120,7 +121,19 @@
+ static void set_server_name_cb(tlsuv_engine_t self, tlsuv_server_name_cb cb, void* ctx);
+ static int resolve_server_name(tlsuv_engine_t self, struct tls_context_s* ctx, int status);
+ static void set_alpn_select_cb(tlsuv_engine_t self, tlsuv_alpn_select_cb cb, void* ctx);
++static void set_client_auth(tlsuv_engine_t self, int enabled) {
++    struct openssl_engine* e = (struct openssl_engine*)self;
++    if (!e->is_server) {
++        return;
++    }
++    e->no_client_auth = !enabled;
++    if (e->no_client_auth) {
++        SSL_set_verify(e->ssl, SSL_VERIFY_NONE, NULL);
++    }
++}
++
+ static const char* get_server_name(tlsuv_engine_t self);
++static void set_client_auth(tlsuv_engine_t self, int enabled);
+ static int alpn_select_cb(SSL *ssl, const unsigned char **out, unsigned char *outlen,
+                           const unsigned char *in, unsigned int inlen, void *arg);
+ static int tls_get_peer_cert(tlsuv_engine_t self, tlsuv_certificate_t *cert);
+@@ -222,6 +235,7 @@
+         .resolve_server_name = resolve_server_name,
+         .set_alpn_select_cb = set_alpn_select_cb,
+         .get_server_name = get_server_name,
++        .set_client_auth = set_client_auth,
+         .get_peer_cert = tls_get_peer_cert,
+ };
+ 
+@@ -1179,7 +1193,11 @@
+             tls_set_cert_internal(e->ssl, c->store, c->pkey) != 0) {
+             status = -1;
+         } else {
+-            setup_client_auth(c, e->ssl);
++            if (e->no_client_auth) {
++                SSL_set_verify(e->ssl, SSL_VERIFY_NONE, NULL);
++            } else {
++                setup_client_auth(c, e->ssl);
++            }
+         }
+     }
+ 
+diff --git a/src/tlsuv.c b/src/tlsuv.c
+--- a/src/tlsuv.c
++++ b/src/tlsuv.c
+@@ -436,6 +436,9 @@
+         if (server && clt->server_name_cb && clt->tls_engine->set_server_name_cb) {
+             clt->tls_engine->set_server_name_cb(clt->tls_engine, stream_server_name_cb, clt);
+         }
++        if (server && clt->no_client_auth && clt->tls_engine->set_client_auth) {
++            clt->tls_engine->set_client_auth(clt->tls_engine, 0);
++        }
+         if (server && clt->alpn_cb && clt->tls_engine->set_alpn_select_cb) {
+             clt->tls_engine->set_alpn_select_cb(clt->tls_engine, stream_alpn_cb, clt);
+         }

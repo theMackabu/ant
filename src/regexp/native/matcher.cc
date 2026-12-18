@@ -14,7 +14,8 @@ enum : uint32_t {
   EntryLook,
 };
 
-constexpr size_t StackLimit = static_cast<size_t>(64) * 1024 * 1024;
+constexpr size_t StackLimit = static_cast<size_t>(256) * 1024 * 1024 / sizeof(Entry);
+constexpr size_t StackKeep = static_cast<size_t>(1024) * 1024 / sizeof(Entry);
 constexpr size_t NoLook = ~static_cast<size_t>(0);
 
 inline bool line_terminator(uint32_t cp) {
@@ -23,8 +24,8 @@ inline bool line_terminator(uint32_t cp) {
 
 class Matcher {
 public:
-  Matcher(Native &program, const uint8_t *subject, size_t length)
-    : program(program), code(program.code.data()), sets(program.pattern.sets.data()),
+  Matcher(Native &program, Stack &stack, const uint8_t *subject, size_t length)
+    : program(program), stack(stack), code(program.code.data()), sets(program.pattern.sets.data()),
       begin(subject), end(subject + length), unicode(program.unicode) {}
 
   int run(size_t start, bool sticky, size_t *captures) {
@@ -55,6 +56,7 @@ public:
 
 private:
   Native &program;
+  Stack &stack;
   const Inst *code;
   const ClassSet *sets;
   const uint8_t *begin;
@@ -165,17 +167,16 @@ private:
   }
 
   bool push(uint32_t kind, uint32_t pc, size_t a, size_t b) {
-    if (depth == program.stack_capacity) {
-      size_t grown = program.stack_capacity < 256 ? 256 : program.stack_capacity * 2;
-      if (grown > StackLimit) return false;
-      bool local = program.stack == program.local_stack;
-      Entry *moved = static_cast<Entry *>(realloc(local ? nullptr : program.stack, sizeof(Entry) * grown));
+    if (depth == stack.capacity) {
+      if (stack.capacity >= StackLimit) return false;
+      size_t grown = stack.capacity < 256 ? 256 : stack.capacity * 2;
+      if (grown > StackLimit) grown = StackLimit;
+      Entry *moved = static_cast<Entry *>(realloc(stack.entries, sizeof(Entry) * grown));
       if (!moved) return false;
-      if (local) memcpy(moved, program.local_stack, sizeof(Entry) * depth);
-      program.stack = moved;
-      program.stack_capacity = grown;
+      stack.entries = moved;
+      stack.capacity = grown;
     }
-    program.stack[depth++] = Entry{ kind, pc, a, b };
+    stack.entries[depth++] = Entry{ kind, pc, a, b };
     return true;
   }
 
@@ -398,7 +399,7 @@ private:
           continue;
 
         case Op::LookEnd: {
-          Entry *stack = program.stack;
+          Entry *stack = this->stack.entries;
           size_t frame = look;
           Entry marker = stack[frame];
           if (inst.flags & InstNegate) {
@@ -426,7 +427,7 @@ private:
     fail:
       for (;;) {
         if (depth == 0) return 0;
-        Entry &entry = program.stack[depth - 1];
+        Entry &entry = stack.entries[depth - 1];
         switch (entry.kind & 0xFF) {
           case EntryChoice:
             pc = entry.pc;
@@ -500,8 +501,20 @@ private:
 
 }
 
-int Native::match(const uint8_t *subject, size_t length, size_t start, bool sticky, size_t *captures) {
-  Matcher matcher(*this, subject, length);
+void Stack::release() {
+  free(entries);
+  entries = nullptr;
+  capacity = 0;
+}
+
+void Stack::trim() {
+  if (!used && capacity > StackKeep) release();
+  used = false;
+}
+
+int Native::match(Stack &stack, const uint8_t *subject, size_t length, size_t start, bool sticky, size_t *captures) {
+  stack.used = true;
+  Matcher matcher(*this, stack, subject, length);
   return matcher.run(start, sticky, captures);
 }
 
