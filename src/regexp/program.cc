@@ -41,11 +41,28 @@ static bool attach(ant_regexp_t *re, const Pattern &pattern, const char *source,
   return false;
 }
 
-static bool names_property(const char *source, size_t length, uint32_t flags) {
-  if (!(flags & (FlagUnicode | FlagUnicodeSets))) return false;
-  for (const char *at = source, *end = source + length; (at = static_cast<const char *>(memchr(at, '\\', end - at))) && at + 1 < end; at += 2)
-    if ((at[1] | 32) == 'p') return true;
-  return false;
+namespace {
+
+struct Spare {
+  void *block = nullptr;
+  ~Spare() { free(block); }
+};
+
+thread_local Spare spare;
+
+Owned *owned_take() {
+  Owned *owned = static_cast<Owned *>(spare.block ? spare.block : allocate(nullptr, sizeof(Owned)));
+  spare.block = nullptr;
+  new (&owned->pattern) Pattern;
+  return owned;
+}
+
+void owned_give(Owned *owned) {
+  owned->pattern.~Pattern();
+  if (spare.block) free(owned);
+  else spare.block = owned;
+}
+
 }
 
 const char *Ant_RegExp_Init(ant_regexp_t *re, const char *source, size_t length, uint32_t flags) {
@@ -54,42 +71,39 @@ const char *Ant_RegExp_Init(ant_regexp_t *re, const char *source, size_t length,
   re->flags = static_cast<uint8_t>(flags);
   flags &= ~static_cast<uint32_t>(ANT_REGEXP_STICKY);
 
-  bool described = false, refused = false;
-  if (!names_property(source, length, flags)) {
-    Pattern pattern;
-    if (Error error = parse(pattern, source, length, flags, true); error != Error::None) return message(error);
-    Facts facts = analyze(pattern);
-    describe(re, pattern, facts);
-    described = true;
-    if (!facts.native && pattern.set_points < HeavySetPoints) {
-      if (attach(re, pattern, source, length)) return nullptr;
-      refused = true;
-    }
+  Owned *owned = owned_take();
+  Pattern &pattern = owned->pattern;
+  if (Error error = parse(pattern, source, length, flags, true); error != Error::None) {
+    owned_give(owned);
+    return message(error);
   }
 
-  Owned *owned = new (allocate(nullptr, sizeof(Owned))) Owned();
-  Error error = parse(owned->pattern, source, length, flags, true);
-  if (error == Error::None) {
-    Facts facts = analyze(owned->pattern);
-    if (!described) describe(re, owned->pattern, facts);
-    bool eligible = !facts.native && !refused;
-    bool attached = eligible && owned->pattern.set_points < HeavySetPoints && attach(re, owned->pattern, source, length);
-    if (!attached && owned->native.compile()) {
-      owned->promote = eligible && owned->pattern.set_points >= HeavySetPoints;
-      owned->budget = owned->pattern.set_points * PromoteBytesPerPoint;
-      re->engine = owned;
-      re->native = true;
-      return nullptr;
-    }
-    if (!attached && eligible) attached = attach(re, owned->pattern, source, length);
-    if (!attached) error = Error::TOO_LARGE;
+  Facts facts = analyze(pattern);
+  describe(re, pattern, facts);
+
+  bool heavy = pattern.set_points >= HeavySetPoints;
+  bool eligible = !facts.native;
+  if (eligible && !heavy && attach(re, pattern, source, length)) {
+    owned_give(owned);
+    return nullptr;
   }
 
-  owned->~Owned();
-  free(owned);
-  if (error == Error::None) return nullptr;
+  new (&owned->native) Native(pattern);
+  if (owned->native.compile()) {
+    owned->promote = eligible && heavy;
+    owned->budget = pattern.set_points * PromoteBytesPerPoint;
+    re->engine = owned;
+    re->native = true;
+    return nullptr;
+  }
+
+  owned->native.~Native();
+  bool attached = eligible && heavy && attach(re, pattern, source, length);
+  owned_give(owned);
+  if (attached) return nullptr;
+
   Ant_RegExp_Destroy(re);
-  return message(error);
+  return message(Error::TOO_LARGE);
 }
 
 void Ant_RegExp_Destroy(ant_regexp_t *re) {

@@ -69,11 +69,29 @@ private:
 
   const uint8_t *scan(const uint8_t *at) const {
     if (at >= end) return nullptr;
-    if (program.first_count == 1)
-      return static_cast<const uint8_t *>(memchr(at, program.first_byte, static_cast<size_t>(end - at)));
+    size_t room = static_cast<size_t>(end - at);
+    if (program.prefix_length) return reinterpret_cast<const uint8_t *>(
+      Ant_RegExp_Find(reinterpret_cast<const char *>(at), room, program.prefix, program.prefix_length)
+    );
+
+    uint64_t second = program.second;
+    bool open = second == ~static_cast<uint64_t>(0);
+    if (program.first_count == 1 && open) return static_cast<const uint8_t *>(memchr(at, program.first_byte, room));
+
     const bool *first = program.first;
-    while (at < end && !first[*at]) at++;
-    return at < end ? at : nullptr;
+    if (open) {
+      while (at < end && !first[*at]) at++;
+      return at < end ? at : nullptr;
+    }
+
+    for (; at < end; at++) {
+      uint8_t lead = *at;
+      if (!first[lead]) continue;
+      if (lead < 0x80 || end - at < 2) return at;
+      uint8_t next = at[1];
+      if ((next & 0xC0) != 0x80 || ((second >> (next & 0x3F)) & 1)) return at;
+    }
+    return nullptr;
   }
 
   size_t width(const uint8_t *at) const {
@@ -111,12 +129,14 @@ private:
 
   bool accepts(const Inst &inst, uint32_t cp) const {
     switch (inst.op) {
+      case Op::CharPair:
+        return cp == inst.a || cp == inst.b;
       case Op::CharFold:
         return fold(cp) == inst.a;
       case Op::Any:
         return (inst.flags & InstDotAll) || !line_terminator(cp);
       default:
-        return cp < 128 ? sets[inst.a].ascii[cp] : sets[inst.a].test(cp);
+        return sets[inst.a].match->test(cp);
     }
   }
 
@@ -133,7 +153,7 @@ private:
         return at < end && (*at == inst.a || *at == inst.b) ? at + 1 : nullptr;
       case Op::Set:
         if (at >= end) return nullptr;
-        if (*at < 0x80) return sets[inst.a].ascii[*at] ? at + 1 : nullptr;
+        if (*at < 0x80) return sets[inst.a].match->ascii[*at] ? at + 1 : nullptr;
         [[fallthrough]];
       default: {
         if (at >= end) return nullptr;
@@ -243,6 +263,7 @@ private:
       switch (inst.op) {
         case Op::Char:
         case Op::CharEither:
+        case Op::CharPair:
         case Op::CharFold:
         case Op::Any:
         case Op::Set: {
@@ -344,7 +365,26 @@ private:
             continue;
           }
 
-          while (count < inst.b) {
+          if (!back && body.op == Op::Set) {
+            const ClassMatch &match = *sets[body.a].match;
+            while (count < inst.b && at < end) {
+              uint8_t lead = *at;
+              const uint8_t *next;
+              if (lead < 0x80) {
+                if (!match.ascii[lead]) break;
+                next = at + 1;
+              } else if (lead >= 0xC2 && lead < 0xE0 && end - at >= 2) {
+                if (!match.two_byte(((lead & 0x1Fu) << 6) | (at[1] & 0x3Fu))) break;
+                next = at + 2;
+              } else {
+                uint32_t cp;
+                next = decode(at, &cp);
+                if (!match.test(cp)) break;
+              }
+              at = next;
+              if (++count == inst.a) edge = at;
+            }
+          } else while (count < inst.b) {
             const uint8_t *next = back ? backward(body, at) : forward(body, at);
             if (!next) break;
             at = next;

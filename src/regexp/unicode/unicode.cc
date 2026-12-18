@@ -185,6 +185,30 @@ uint32_t canonicalize(uint32_t cp, bool unicode) {
   return mapping(unicode).find(cp);
 }
 
+uint32_t case_variants(uint32_t cp, bool unicode, uint32_t *out) {
+  uint32_t canonical = canonicalize(cp, unicode);
+  uint32_t count = 0;
+  out[count++] = canonical;
+
+  uint32_t letters = unicode ? 'a' : 'A';
+  if (canonical - letters < 26) out[count++] = canonical ^ 32;
+
+  if (canonical >= 128 || ascii_fold_escapes(unicode)[canonical]) {
+    const Mapping &map = mapping(unicode);
+    for (uint32_t i = map.first_source(canonical); i < map.count && map.sources[i].key == canonical; i++) {
+      if (count == MaxCaseVariants) return count + 1;
+      out[count++] = map.sources[i].value;
+    }
+  }
+
+  for (uint32_t i = 1; i < count; i++) {
+    uint32_t moving = out[i], j = i;
+    for (; j > 0 && out[j - 1] > moving; j--) out[j] = out[j - 1];
+    out[j] = moving;
+  }
+  return count;
+}
+
 CharSet CharSet::all() {
   CharSet set;
   set.add(0, MaxCodePoint);
@@ -309,9 +333,9 @@ void CharSet::invert() {
   edges = std::move(result);
 }
 
-static void add_sorted(CharSet &set, Vec<uint32_t> &points) {
-  std::sort(points.begin(), points.end());
-  for (uint32_t i = 0; i < points.size(); i++)
+static void add_sorted(CharSet &set, uint32_t *points, uint32_t count) {
+  std::sort(points, points + count);
+  for (uint32_t i = 0; i < count; i++)
     if (i == 0 || points[i] != points[i - 1]) set.add(points[i], points[i]);
 }
 
@@ -337,7 +361,7 @@ void CharSet::canonicalize(bool unicode) {
 
   if (!images.empty()) {
     CharSet extra;
-    add_sorted(extra, images);
+    add_sorted(extra, images.data(), images.size());
     mapped.unite(extra);
   }
   subtract(moved);
@@ -345,12 +369,16 @@ void CharSet::canonicalize(bool unicode) {
 }
 
 void CharSet::close_over_case(bool unicode) {
-  const Mapping &map = mapping(unicode);
   canonicalize(unicode);
+  add_case_sources(unicode);
+}
+
+void CharSet::add_case_sources(bool unicode) {
+  const Mapping &map = mapping(unicode);
   uint32_t letters = unicode ? 'a' : 'A';
   int32_t shift = unicode ? -32 : 32;
   CharSet added;
-  Vec<uint32_t> sources;
+  Inline<uint32_t, 64> sources;
   for (uint32_t r = 0; r + 1 < edges.size(); r += 2) {
     uint32_t low = edges[r], high = edges[r + 1];
     uint32_t first = low > letters ? low : letters, end = high < letters + 26 ? high : letters + 26;
@@ -358,9 +386,9 @@ void CharSet::close_over_case(bool unicode) {
     for (uint32_t i = map.first_source(low); i < map.count && map.sources[i].key < high; i++)
       if (map.sources[i].value >= 128) sources.push(map.sources[i].value);
   }
-  if (!sources.empty()) {
+  if (sources.size()) {
     CharSet extra;
-    add_sorted(extra, sources);
+    add_sorted(extra, sources.data(), sources.size());
     added.unite(extra);
   }
   if (!added.empty()) unite(added);

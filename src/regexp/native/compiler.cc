@@ -1,3 +1,5 @@
+#include <algorithm>
+
 #include "../regexp.hh"
 
 namespace ant::regexp {
@@ -8,12 +10,64 @@ constexpr uint32_t NoRegister = 0xFFFF;
 
 struct First {
   bool bytes[256] = {};
-  bool nullable = true;
+  uint64_t second = 0;
+  bool wide = false;
   bool unknown = false;
 
-  void merge(const First &other) {
-    for (int i = 0; i < 256; i++) bytes[i] |= other.bytes[i];
-    unknown |= other.unknown;
+  void add(uint32_t cp) {
+    uint8_t encoded[4];
+    encode(cp, encoded);
+    bytes[encoded[0]] = true;
+    if (cp < 0x80) return;
+    second |= static_cast<uint64_t>(1) << (encoded[1] & 0x3F);
+    wide = true;
+  }
+
+  void add_leads(uint32_t first, uint32_t last) {
+    uint8_t low[4], high[4];
+    encode(first, low);
+    encode(last, high);
+    for (uint32_t lead = low[0]; lead <= high[0]; lead++) bytes[lead] = true;
+    second = ~static_cast<uint64_t>(0);
+  }
+
+  static uint16_t encode(uint32_t cp, uint8_t *out) {
+    if (cp < 0x80) {
+      out[0] = static_cast<uint8_t>(cp);
+      return 1;
+    }
+    if (cp < 0x800) {
+      out[0] = static_cast<uint8_t>(0xC0 | (cp >> 6));
+      out[1] = static_cast<uint8_t>(0x80 | (cp & 0x3F));
+      return 2;
+    }
+    if (cp < 0x10000) {
+      out[0] = static_cast<uint8_t>(0xE0 | (cp >> 12));
+      out[1] = static_cast<uint8_t>(0x80 | ((cp >> 6) & 0x3F));
+      out[2] = static_cast<uint8_t>(0x80 | (cp & 0x3F));
+      return 3;
+    }
+    out[0] = static_cast<uint8_t>(0xF0 | (cp >> 18));
+    out[1] = static_cast<uint8_t>(0x80 | ((cp >> 12) & 0x3F));
+    out[2] = static_cast<uint8_t>(0x80 | ((cp >> 6) & 0x3F));
+    out[3] = static_cast<uint8_t>(0x80 | (cp & 0x3F));
+    return 4;
+  }
+};
+
+struct Prefix {
+  uint8_t length = 0;
+  bool exact = true;
+  char bytes[ANT_REGEXP_LITERAL_MAX];
+
+  void append(const char *more, uint8_t count) {
+    uint8_t room = static_cast<uint8_t>(sizeof(bytes) - length);
+    if (count > room) {
+      count = room;
+      exact = false;
+    }
+    memcpy(bytes + length, more, count);
+    length = static_cast<uint8_t>(length + count);
   }
 };
 
@@ -34,9 +88,17 @@ public:
     program.unicode = unicode;
     program.anchored = anchored(pattern.root);
 
-    First start = first(pattern.root);
-    if (!start.nullable && !start.unknown) {
+    First start;
+    if (!first(pattern.root, start) && !start.unknown) {
       program.filtered = true;
+      Prefix literal = prefix(pattern.root);
+      if (literal.length > 1) {
+        program.prefix_length = literal.length;
+        memcpy(program.prefix, literal.bytes, literal.length);
+        return true;
+      }
+
+      if (start.wide) program.second = start.second;
       for (int i = 0; i < 256; i++) {
         program.first[i] = start.bytes[i];
         if (start.bytes[i]) {
@@ -105,110 +167,122 @@ private:
     }
   }
 
-  static uint8_t lead_byte(uint32_t cp) {
-    if (cp < 0x80) return static_cast<uint8_t>(cp);
-    if (cp < 0x800) return static_cast<uint8_t>(0xC0 | (cp >> 6));
-    if (cp < 0x10000) return static_cast<uint8_t>(0xE0 | (cp >> 12));
-    return static_cast<uint8_t>(0xF0 | (cp >> 18));
+  uint32_t variants(const Node *n, uint32_t *out) const {
+    if (n->flags & FlagIgnoreCase) return case_variants(n->value, unicode, out);
+    out[0] = n->value;
+    return 1;
   }
 
-  First first(const Node *n) const {
-    First result;
+  Prefix prefix(const Node *n) const {
+    Prefix result;
     switch (n->kind) {
+      case NodeKind::Empty:
+      case NodeKind::LineStart:
+      case NodeKind::LineEnd:
+      case NodeKind::WordBoundary:
+      case NodeKind::NotWordBoundary:
+      case NodeKind::Look:
+        break;
       case NodeKind::Char: {
-        result.nullable = false;
-        uint32_t cp = n->value;
-        if (!(n->flags & FlagIgnoreCase)) {
-          result.bytes[lead_byte(cp)] = true;
-        } else if (cp < 128) {
-          result.bytes[cp] = true;
-          if ((cp | 32) >= 'a' && (cp | 32) <= 'z') {
-            result.bytes[cp ^ 32] = true;
-            if (unicode && (cp | 32) == 'k') result.bytes[0xE2] = true;
-            if (unicode && (cp | 32) == 's') result.bytes[0xC5] = true;
-          }
-        } else result.unknown = true;
+        uint32_t forms[MaxCaseVariants];
+        if (variants(n, forms) != 1) {
+          result.exact = false;
+          break;
+        }
+        uint8_t encoded[4];
+        result.length = static_cast<uint8_t>(First::encode(forms[0], encoded));
+        memcpy(result.bytes, encoded, result.length);
         break;
       }
-      case NodeKind::Any:
-        result.nullable = false;
-        result.unknown = true;
-        break;
-      case NodeKind::Set: {
-        result.nullable = false;
-        const ClassSet &set = pattern.sets[n->value];
-        for (int c = 0; c < 128; c++) result.bytes[c] = set.ascii[c];
-        if (set.beyond_ascii)
-          for (int c = 0xC2; c <= 0xF4; c++) result.bytes[c] = true;
-        break;
-      }
-      case NodeKind::Backref:
-        result.unknown = true;
-        break;
       case NodeKind::Group:
-        return first(n->child);
+        return prefix(n->child);
       case NodeKind::Repeat:
-        result = first(n->child);
-        if (n->min == 0) result.nullable = true;
+        if (n->min == 0) {
+          result.exact = false;
+          break;
+        }
+        result = prefix(n->child);
+        if (n->min != 1 || n->max != 1) result.exact = false;
         break;
       case NodeKind::Sequence:
-        for (uint32_t i = 0; i < n->count && result.nullable; i++) {
-          First item = first(n->children[i]);
-          result.merge(item);
-          result.nullable = item.nullable;
+        for (uint32_t i = 0; i < n->count && result.exact; i++) {
+          Prefix item = prefix(n->children[i]);
+          result.append(item.bytes, item.length);
+          result.exact &= item.exact;
         }
         break;
       case NodeKind::Alternation:
-        result.nullable = false;
         for (uint32_t i = 0; i < n->count; i++) {
-          First item = first(n->children[i]);
-          result.merge(item);
-          result.nullable |= item.nullable;
+          Prefix item = prefix(n->children[i]);
+          if (i == 0) result = item;
+          uint8_t shared = 0;
+          while (shared < result.length && shared < item.length && result.bytes[shared] == item.bytes[shared]) shared++;
+          result.length = shared;
         }
+        result.exact = false;
         break;
       default:
+        result.exact = false;
         break;
     }
     return result;
   }
 
+  bool first(const Node *n, First &out) const {
+    switch (n->kind) {
+      case NodeKind::Char: {
+        uint32_t forms[MaxCaseVariants];
+        uint32_t count = variants(n, forms);
+        if (count > MaxCaseVariants) out.unknown = true;
+        else for (uint32_t i = 0; i < count; i++) out.add(forms[i]);
+        return false;
+      }
+      case NodeKind::Any:
+      case NodeKind::Backref:
+        out.unknown = true;
+        return n->kind == NodeKind::Backref;
+      case NodeKind::Set: {
+        const ClassMatch &match = *pattern.sets[n->value].match;
+        for (int c = 0; c < 128; c++) out.bytes[c] |= match.ascii[c];
+        if (match.invert || match.length > TwoByteMapEdges) out.add_leads(0x80, MaxCodePoint);
+        else for (uint32_t r = 0; r + 1 < match.length; r += 2)
+          if (match.points[r + 1] > 0x80) out.add_leads(match.points[r] > 0x80 ? match.points[r] : 0x80, match.points[r + 1] - 1);
+        return false;
+      }
+      case NodeKind::Group:
+        return first(n->child, out);
+      case NodeKind::Repeat:
+        return first(n->child, out) || n->min == 0;
+      case NodeKind::Sequence:
+        for (uint32_t i = 0; i < n->count; i++)
+          if (!first(n->children[i], out)) return false;
+        return true;
+      case NodeKind::Alternation: {
+        bool nullable = false;
+        for (uint32_t i = 0; i < n->count; i++) nullable |= first(n->children[i], out);
+        return nullable;
+      }
+      default:
+        return true;
+    }
+  }
+
   void character(const Node *n, bool back) {
-    uint32_t cp = n->value;
     uint8_t direction = back ? InstBackward : 0;
-    if (n->flags & FlagIgnoreCase) {
-      bool letter = cp < 128 && (cp | 32) >= 'a' && (cp | 32) <= 'z';
-      bool shared = unicode && ((cp | 32) == 'k' || (cp | 32) == 's');
-      if (letter && !shared) {
-        emit(Op::CharEither, direction, 0, cp | 32, cp & ~32u);
-        return;
-      }
-      if (cp >= 128 || shared) {
-        emit(Op::CharFold, direction, 0, canonicalize(cp, unicode));
-        return;
-      }
+    uint32_t forms[MaxCaseVariants];
+    uint32_t count = variants(n, forms);
+
+    if (count > 2) {
+      emit(Op::CharFold, direction, 0, canonicalize(n->value, unicode));
+      return;
+    }
+    if (count == 2) {
+      emit(forms[1] < 0x80 ? Op::CharEither : Op::CharPair, direction, 0, forms[1], forms[0]);
+      return;
     }
 
     uint8_t bytes[4];
-    uint16_t length;
-    if (cp < 0x80) {
-      bytes[0] = static_cast<uint8_t>(cp);
-      length = 1;
-    } else if (cp < 0x800) {
-      bytes[0] = static_cast<uint8_t>(0xC0 | (cp >> 6));
-      bytes[1] = static_cast<uint8_t>(0x80 | (cp & 0x3F));
-      length = 2;
-    } else if (cp < 0x10000) {
-      bytes[0] = static_cast<uint8_t>(0xE0 | (cp >> 12));
-      bytes[1] = static_cast<uint8_t>(0x80 | ((cp >> 6) & 0x3F));
-      bytes[2] = static_cast<uint8_t>(0x80 | (cp & 0x3F));
-      length = 3;
-    } else {
-      bytes[0] = static_cast<uint8_t>(0xF0 | (cp >> 18));
-      bytes[1] = static_cast<uint8_t>(0x80 | ((cp >> 12) & 0x3F));
-      bytes[2] = static_cast<uint8_t>(0x80 | ((cp >> 6) & 0x3F));
-      bytes[3] = static_cast<uint8_t>(0x80 | (cp & 0x3F));
-      length = 4;
-    }
+    uint16_t length = First::encode(forms[0], bytes);
     uint32_t packed = 0;
     for (uint16_t i = 0; i < length; i++) packed |= static_cast<uint32_t>(bytes[i]) << (8 * i);
     emit(Op::Char, direction, length, packed);
@@ -376,14 +450,44 @@ private:
 bool Native::compile() {
   for (uint32_t i = 0; i < pattern.sets.size(); i++) {
     ClassSet &set = pattern.sets[i];
-    set.ascii = pattern.arena.array<bool>(128);
+    const uint32_t *points = set.points;
+    uint32_t length = set.length;
+
     if (set.fold) {
-      for (uint32_t c = 0; c < 128; c++) set.ascii[c] = set.test(c);
-      continue;
+      CharSet closed = CharSet::from(points, length);
+      closed.add_case_sources(set.unicode);
+      length = closed.size();
+      uint32_t *copy = pattern.arena.array<uint32_t>(length);
+      memcpy(copy, closed.points(), sizeof(uint32_t) * length);
+      points = copy;
     }
-    memset(set.ascii, set.invert, 128);
-    for (uint32_t r = 0; r + 1 < set.length && set.points[r] < 128; r += 2)
-      for (uint32_t c = set.points[r]; c < set.points[r + 1] && c < 128; c++) set.ascii[c] = !set.invert;
+
+    uint32_t below = static_cast<uint32_t>(std::lower_bound(points, points + length, TwoByteFirst) - points);
+    uint32_t within = static_cast<uint32_t>(std::lower_bound(points + below, points + length, TwoByteEnd) - points);
+
+    bool mapped = within - below <= TwoByteMapEdges;
+    uint32_t low = (below & 1) ? TwoByteFirst : below < within ? points[below] & ~7u : TwoByteEnd;
+    uint32_t high = (within & 1) ? TwoByteEnd : within > below ? points[within - 1] : TwoByteFirst;
+    uint32_t bits = mapped && high > low ? (high - low + 7) & ~7u : 0;
+
+    ClassMatch *match = static_cast<ClassMatch *>(pattern.arena.take(sizeof(ClassMatch) + bits / 8));
+    match->points = points;
+    match->length = length;
+    match->two_first = low;
+    match->two_count = bits;
+    match->invert = set.invert;
+    match->two_mapped = mapped;
+    memset(match->ascii, set.invert, sizeof(match->ascii));
+    memset(match->two, set.invert ? 0xFF : 0, bits / 8);
+
+    for (uint32_t r = 0; r + 1 < length && points[r] < TwoByteFirst; r += 2)
+      for (uint32_t cp = points[r]; cp < points[r + 1] && cp < TwoByteFirst; cp++) match->ascii[cp] = !set.invert;
+
+    for (uint32_t r = below & ~1u; bits && r + 1 < length && points[r] < low + bits; r += 2) {
+      uint32_t from = points[r] > low ? points[r] : low, to = points[r + 1] < low + bits ? points[r + 1] : low + bits;
+      for (uint32_t cp = from; cp < to; cp++) match->two[(cp - low) >> 3] ^= static_cast<uint8_t>(1u << ((cp - low) & 7));
+    }
+    set.match = match;
   }
   Compiler compiler(*this);
   return compiler.run();

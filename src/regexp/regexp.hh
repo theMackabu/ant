@@ -186,6 +186,9 @@ constexpr uint32_t MaxCodePoint = 0x10FFFF;
 
 uint32_t canonicalize(uint32_t cp, bool unicode);
 
+constexpr uint32_t MaxCaseVariants = 8;
+uint32_t case_variants(uint32_t cp, bool unicode, uint32_t *out);
+
 enum class Error : uint8_t {
   None,
 #define REGEXP_SYNTAX_ERROR(id, message) id,
@@ -315,6 +318,11 @@ public:
 
   static CharSet all();
   static CharSet folded();
+  static CharSet from(const uint32_t *points, uint32_t length) {
+    CharSet set;
+    set.edges.append(points, length);
+    return set;
+  }
 
   void add(uint32_t first, uint32_t last);
   void unite(const CharSet &other);
@@ -332,6 +340,7 @@ public:
   uint32_t last() const { return edges.empty() ? 0 : edges[edges.size() - 1] - 1; }
 
   void close_over_case(bool unicode);
+  void add_case_sources(bool unicode);
 
   bool general_category(const char *name, bool negated);
   bool script(const char *name, bool extensions, bool negated);
@@ -398,17 +407,33 @@ struct Node {
   uint32_t count = 0;
 };
 
-struct ClassSet {
-  uint32_t *points;
+constexpr uint32_t TwoByteFirst = 0x80;
+constexpr uint32_t TwoByteEnd = 0x800;
+constexpr uint32_t TwoByteMapEdges = 64;
+
+struct ClassMatch {
+  const uint32_t *points;
   uint32_t length;
+  uint32_t two_first;
+  uint32_t two_count;
   bool invert;
-  bool fold;
-  bool unicode;
-  bool beyond_ascii;
-  bool *ascii;
+  bool two_mapped;
+  bool ascii[128];
+  uint8_t two[];
+
+  bool two_byte(uint32_t cp) const {
+    uint32_t bit = cp - two_first;
+    if (bit < two_count) return (two[bit >> 3] >> (bit & 7)) & 1;
+    return two_mapped ? invert : search(cp);
+  }
 
   bool test(uint32_t cp) const {
-    if (fold) cp = canonicalize(cp, unicode);
+    if (cp < TwoByteFirst) return ascii[cp];
+    if (cp < TwoByteEnd) return two_byte(cp);
+    return search(cp);
+  }
+
+  bool search(uint32_t cp) const {
     uint32_t low = 0, high = length;
     while (low < high) {
       uint32_t middle = (low + high) / 2;
@@ -417,6 +442,16 @@ struct ClassSet {
     }
     return ((low & 1) != 0) != invert;
   }
+};
+
+struct ClassSet {
+  uint32_t *points;
+  uint32_t length;
+  bool invert;
+  bool fold;
+  bool unicode;
+  bool beyond_ascii;
+  ClassMatch *match;
 };
 
 struct GroupName {
@@ -456,6 +491,7 @@ Error parse(Pattern &pattern, const char *source, size_t length, uint32_t flags,
 enum class Op : uint8_t {
   Char,
   CharEither,
+  CharPair,
   CharFold,
   Any,
   Set,
@@ -527,7 +563,12 @@ struct Native {
   bool filtered = false;
   uint8_t first_count = 0;
   uint8_t first_byte = 0;
-  bool first[256] = {};
+  uint8_t prefix_length = 0;
+  uint64_t second = ~static_cast<uint64_t>(0);
+  union {
+    bool first[256] = {};
+    char prefix[ANT_REGEXP_LITERAL_MAX];
+  };
 
   size_t local_slots[8];
   size_t *slots = nullptr;
