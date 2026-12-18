@@ -59,6 +59,8 @@ void set_local_stored_type(sv_compiler_t *c, int local_idx, uint8_t type, int de
 void set_local_declared_type(sv_compiler_t *c, int local_idx, uint8_t type, int dep_base);
 
 bool local_written_once(sv_compiler_t *c, int local);
+bool local_written_only_by_owner(sv_compiler_t *c, int local);
+bool this_read_is_plain(sv_compiler_t *c);
 int local_to_frame_slot(sv_compiler_t *c, int local_idx);
 bool local_with_shadowed(sv_compiler_t *c, const char *name, uint32_t len);
 

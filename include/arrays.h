@@ -1,5 +1,6 @@
 #pragma once
 
+#include <limits.h>
 #include "internal.h"
 #include "gc/objects.h"
 
@@ -11,6 +12,7 @@
   } while (0)
 
 static constexpr ant_offset_t ARRAY_DENSE_GAP = 1024;
+static constexpr ant_offset_t ARRAY_DENSE_MAX_JUMP = 1 << 18;
 static constexpr ant_value_t JS_SETPROP_ARRAY_NOT_HANDLED = Ant_SentinelTag("SPNH");
 
 typedef enum {
@@ -21,6 +23,7 @@ typedef enum {
 
 ant_value_t array_method_has_index(ant_t *js, ant_value_t arr, ant_offset_t idx);
 ant_value_t array_method_get_index(ant_t *js, ant_value_t arr, ant_offset_t idx);
+ant_value_t array_method_ordered_element(ant_t *js, ant_value_t arr, ant_offset_t idx, ant_value_t *out);
 
 bool is_array_index(const char *key, ant_offset_t klen);
 bool parse_array_index(const char *key, size_t klen, ant_offset_t max_len, unsigned long *out_idx);
@@ -156,6 +159,10 @@ static inline bool array_dense_covers(const ant_object_t *ptr, ant_offset_t n) {
   return array_dense_storage(ptr) && n <= ptr->u.array.len && n <= ptr->u.array.cap;
 }
 
+static inline bool array_index_within_dense_reach(uint64_t idx, uint64_t dense_len) {
+  return idx < ARRAY_DENSE_GAP || (idx < dense_len * 4 && idx < dense_len + ARRAY_DENSE_MAX_JUMP);
+}
+
 static inline bool array_dense_read(const ant_object_t *ptr, ant_offset_t idx, ant_value_t *out) {
   if (!array_dense_storage(ptr) || idx >= ptr->u.array.len || idx >= ptr->u.array.cap) return false;
   ant_value_t value = ptr->u.array.data[idx];
@@ -167,10 +174,36 @@ static inline bool array_dense_read(const ant_object_t *ptr, ant_offset_t idx, a
 static inline ant_value_t proxy_aware_length(ant_t *js, ant_value_t obj, ant_offset_t *out_len) {
   if (vtype(obj) == kTypeArray) {
     const ant_object_t *ptr = (const ant_object_t *)vptr(obj);
+    
     if (ant_object_is_array(ptr) && !ptr->flags.is_exotic) {
       *out_len = (ant_offset_t)ptr->u.array.len;
       return Ant_Value_Undefined;
     }
   }
+  
   return proxy_aware_length_slow(js, obj, out_len);
+}
+
+static inline const ant_value_t *array_dense_view(const ant_object_t *ptr, int *len_out) {
+  static const ant_value_t empty[1];
+  if (!ptr || !ptr->flags.fast_array || ptr->flags.is_exotic) return NULL;
+
+  ant_offset_t len = ptr->u.array.len;
+  if (len == 0) { *len_out = 0; return empty; }
+  if (!ptr->u.array.data) return NULL;
+  if (len > ptr->u.array.cap || len > (ant_offset_t)INT_MAX) return NULL;
+
+  const ant_value_t *src = ptr->u.array.data;
+  if (ptr->flags.may_have_holes) {
+    for (ant_offset_t i = 0; i < len; i++) if (is_empty_slot(src[i])) return NULL;
+  }
+  #ifdef ANT_DEBUG_BUILD
+  else {
+    for (ant_offset_t i = 0; i < len; i++)
+      Ant_Assert(!is_empty_slot(src[i]), "packed array contains an empty slot");
+  }
+  #endif
+
+  *len_out = (int)len;
+  return src;
 }

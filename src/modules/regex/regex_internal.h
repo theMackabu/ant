@@ -1,3 +1,5 @@
+// TODO: split into includes
+
 #pragma once
 
 #include "regexp/regexp.h"
@@ -357,14 +359,38 @@ ant_value_t builtin_regexp_symbol_replace(ant_params_t);
 ant_value_t builtin_regexp_symbol_search(ant_params_t);
 ant_value_t regexp_search_fast(ant_t *js, const regexp_fast_t *fast, ant_value_t str);
 ant_value_t builtin_regexp_symbol_split(ant_params_t);
+
 typedef struct {
-  char *buf;
-  size_t len;
-  size_t cap;
+  union {
+    repl_buf_t sink;
+    struct {
+      char *buf;
+      size_t len;
+      size_t cap;
+    };
+  };
   bool scratch;
   bool ascii;
   bool pairs;
+  bool alloc_failed;
 } regexp_out_t;
+
+static_assert(offsetof(regexp_out_t, sink) == 0, "template growth uses the enclosing regexp_out_t");
+bool regexp_out_grow(repl_buf_t *sink, size_t needed);
+
+static constexpr size_t REGEXP_OUT_MAX_BYTES = (size_t)ANT_STRING_MAX_LENGTH * 3;
+
+static inline bool regexp_bytes_known_ascii(const char *bytes) {
+  return str_flat_ascii_state(str_flat_from_bytes(bytes)) == STR_ASCII_YES;
+}
+
+static inline ant_value_t regexp_out_too_long(ant_t *js) {
+  return js_mkerr_typed(js, JS_ERR_RANGE, "Invalid string length");
+}
+
+static inline ant_value_t regexp_out_error(ant_t *js, const regexp_out_t *out) {
+  return out->alloc_failed ? js_mkerr(js, "oom") : regexp_out_too_long(js);
+}
 
 bool regexp_out_begin(ant_t *js, regexp_out_t *out, size_t need);
 bool regexp_out_append(regexp_out_t *out, const char *data, size_t n);

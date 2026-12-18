@@ -183,24 +183,36 @@ static void write_counts_mark(sv_write_scan_t *scan, const char *name, uint32_t 
     scan->used++;
   }
   entry->writes = (scan->flags & SV_WRITE_REPEATED) || entry->writes ? 2 : 1;
+  if (scan->flags & SV_WRITE_NESTED) entry->nested = true;
 }
 
-bool local_written_once(sv_compiler_t *c, int local) {
-  if (!c->write_scan_node || local < c->param_locals || local >= c->local_count) return false;
+static const sv_write_count_t *local_write_count(sv_compiler_t *c, int local) {
+  static const sv_write_count_t none = {0};
+  if (!c->write_scan_node || local < 0 || local >= c->local_count) return NULL;
   const sv_local_t *loc = &c->locals[local];
-  if (!loc->name || !loc->name_len || loc->binding.import_kind || loc->binding.exports) return false;
-  
+  if (!loc->name || !loc->name_len || loc->binding.import_kind || loc->binding.exports) return NULL;
+
   if (!c->write_counts_known) {
     c->write_counts_known = true;
     sv_write_scan_t scan = {.mark = write_counts_mark, .data = c};
     write_scan_body(&scan, c->write_scan_node);
-    if (scan.poisoned) { c->write_scan_node = NULL; return false; }
+    if (scan.poisoned) { c->write_scan_node = NULL; return NULL; }
   }
-  
-  if (!c->write_count_cap) return false;
-  const sv_write_count_t *entry = write_count_slot(c->write_counts, c->write_count_cap, loc->name, loc->name_len);
-  
-  return entry->name && entry->writes == 1;
+
+  if (!c->write_count_cap) return &none;
+  return write_count_slot(c->write_counts, c->write_count_cap, loc->name, loc->name_len);
+}
+
+bool local_written_only_by_owner(sv_compiler_t *c, int local) {
+  if (local < c->param_locals && !c->is_strict) return false;
+  const sv_write_count_t *entry = local_write_count(c, local);
+  return entry && !entry->nested;
+}
+
+bool local_written_once(sv_compiler_t *c, int local) {
+  if (local < c->param_locals) return false;
+  const sv_write_count_t *entry = local_write_count(c, local);
+  return entry && entry->name && entry->writes == 1;
 }
 
 uint32_t class_public_field_count(sv_ast_t **fields, int count) {

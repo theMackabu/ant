@@ -89,42 +89,42 @@ uint16_t double_to_half(double value) {
 }
 
 static inline bool rt_reserve(const repl_template_t *t, size_t dlen) {
-  size_t slack = t->repl_len + 1;
-  if (dlen > SIZE_MAX - slack || *t->buf_len > SIZE_MAX - slack - dlen) return false;
-
-  size_t needed = *t->buf_len + dlen + slack;
-  if (needed <= *t->buf_cap) return true;
+  if (dlen < t->out->cap - t->out->len) return true;
+  if (dlen >= SIZE_MAX - t->out->len) return false;
+  size_t needed = t->out->len + dlen + 1;
   
+  if (t->grow) return t->grow(t->out, needed);
   size_t new_cap = needed * 2;
   if (new_cap < needed) new_cap = needed;
 
-  char *next = realloc(*t->buf, new_cap);
+  char *next = realloc(t->out->buf, new_cap);
   if (!next) return false;
   
-  *t->buf = next;
-  *t->buf_cap = new_cap;
+  t->out->buf = next;
+  t->out->cap = new_cap;
   
   return true;
 }
 
-static inline void rt_literal(const repl_template_t *t, char ch) {
-  (*t->buf)[(*t->buf_len)++] = ch;
+static inline bool rt_literal(const repl_template_t *t, char ch) {
+  if (!rt_reserve(t, 1)) return false;
+  t->out->buf[t->out->len++] = ch;
+  return true;
 }
 
 static inline bool rt_append(const repl_template_t *t, const char *data, size_t dlen) {
   if (dlen == 0) return true;
   if (!rt_reserve(t, dlen)) return false;
   
-  memcpy(*t->buf + *t->buf_len, data, dlen);
-  *t->buf_len += dlen;
+  memcpy(t->out->buf + t->out->len, data, dlen);
+  t->out->len += dlen;
   
   return true;
 }
 
 static bool rt_dollar(const repl_template_t *t, size_t *ri) {
   *ri += 2;
-  rt_literal(t, '$');
-  return true;
+  return rt_literal(t, '$');
 }
 
 static bool rt_match(const repl_template_t *t, size_t *ri) {
@@ -190,22 +190,26 @@ static const rt_handler_t rt_dispatch[128] = {
 bool repl_template(const repl_template_t *tmpl) {
   const char *repl = tmpl->repl;
   size_t repl_len = tmpl->repl_len;
-  if (!rt_reserve(tmpl, 0)) return false;
 
   for (size_t ri = 0; ri < repl_len; ) {
     if (repl[ri] != '$') {
-      char *out = *tmpl->buf + *tmpl->buf_len;
-      size_t start = ri;
-      do out[ri - start] = repl[ri];
-      while (++ri < repl_len && repl[ri] != '$');
-      *tmpl->buf_len += ri - start;
+      if (repl_len - ri <= 8) {
+        do {
+          if (!rt_literal(tmpl, repl[ri])) return false;
+        } while (++ri < repl_len && repl[ri] != '$');
+      } else {
+        const char *next = memchr(repl + ri, '$', repl_len - ri);
+        size_t end = next ? (size_t)(next - repl) : repl_len;
+        if (!rt_append(tmpl, repl + ri, end - ri)) return false;
+        ri = end;
+      }
       continue;
     }
 
     unsigned char nc = ri + 1 < repl_len ? (unsigned char)repl[ri + 1] : 0;
     rt_handler_t h = nc < 128 ? rt_dispatch[nc] : NULL;
     if (h) { if (!h(tmpl, &ri)) return false; continue; }
-    rt_literal(tmpl, '$');
+    if (!rt_literal(tmpl, '$')) return false;
     ri++;
   }
 

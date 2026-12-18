@@ -27,6 +27,12 @@ typedef struct {
 } repl_named_t;
 
 typedef struct {
+  char *buf;
+  size_t len;
+  size_t cap;
+} repl_buf_t;
+
+typedef struct {
   const char *repl;
   size_t repl_len;
   const char *matched;
@@ -38,9 +44,8 @@ typedef struct {
   const repl_capture_t *caps;
   int ncaptures;
   const repl_named_t *named;
-  char **buf;
-  size_t *buf_len;
-  size_t *buf_cap;
+  repl_buf_t *out;
+  bool (*grow)(repl_buf_t *out, size_t needed);
 } repl_template_t;
 
 extern const char *const module_resolve_extensions[];

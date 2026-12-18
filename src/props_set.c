@@ -6,11 +6,15 @@
 #include "arrays.h"
 #include "props.h"
 #include "proto.h"
+#include "arguments.h"
 #include "stringify.h"
 #include "protectors.h"
-#include "silver/call.h"
-#include "arguments.h"
+
+#include "silver/vm.h"
+#include "silver/engine.h"
+
 #include "modules/proxy.h"
+#include "modules/object.h"
 
 static ant_value_t js_setprop_array_fast(
   ant_t *js, ant_value_t obj, ant_value_t k,
@@ -26,7 +30,8 @@ static ant_value_t js_setprop_array_fast(
 
   if (idx >= cur_len && array_length_readonly(js, obj))
     return ptr && array_store_reaches_proto(js, obj, ptr, idx)
-      ? JS_SETPROP_ARRAY_NOT_HANDLED : array_grow_readonly_result(js, idx, v, declined);
+      ? JS_SETPROP_ARRAY_NOT_HANDLED 
+      : array_grow_readonly_result(js, idx, v, declined);
   
   if (doff) {
     ant_offset_t dense_len = dense_iterable_length(js, obj);
@@ -43,8 +48,7 @@ static ant_value_t js_setprop_array_fast(
       return v;
     }
 
-    ant_offset_t density_limit = dense_len * 4 > ARRAY_DENSE_GAP ? dense_len * 4 : ARRAY_DENSE_GAP;
-    if (idx >= density_limit) goto sparse;
+    if ((!ptr || idx >= ptr->u.array.cap) && !array_index_within_dense_reach(idx, dense_len)) goto sparse;
     if (array_store_reaches_proto(js, obj, ptr, idx)) return JS_SETPROP_ARRAY_NOT_HANDLED;
     
     ant_value_t extensibility_error = check_object_extensibility_index(js, obj, idx);
@@ -53,6 +57,7 @@ static ant_value_t js_setprop_array_fast(
     
     if (!Ant_Array_Unshare(js, ptr)) return js_mkerr(js, "oom");
     arr_set_owned(js, obj, (ant_offset_t)idx, v);
+    
     return v;
   }
   
@@ -632,8 +637,7 @@ static ant_value_t setprop_index_impl(ant_t *js, ant_value_t obj, uint32_t idx, 
         return value;
       }
 
-      uint64_t density_limit = (uint64_t)dense_len * 4u > ARRAY_DENSE_GAP ? (uint64_t)dense_len * 4u : ARRAY_DENSE_GAP;
-      if ((uint64_t)idx < density_limit) {
+      if (idx < ptr->u.array.cap || array_index_within_dense_reach(idx, dense_len)) {
         ant_value_t extensibility_error = check_object_extensibility_index(js, obj, idx);
         if (is_err(extensibility_error)) return extensibility_error;
         if (extensibility_error == Ant_Value_False) return set_declined(declined, value);

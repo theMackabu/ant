@@ -360,13 +360,13 @@ static ant_value_t builtin_array_push(ant_params_t) {
   
   ant_offset_t doff = get_dense_buf(arr);
   if (doff) {
-    ant_object_t *dense = dense_obj(doff);
-    bool plain = dense && array_proto_chain_plain(js, dense);
+    ant_object_t *dense = target;
+    bool plain = array_proto_chain_plain(js, dense);
     int i = 0;
     for (; i < nargs && (plain || !array_store_reaches_proto_slow(js, arr, len)); i++) {
-      ant_offset_t cap = dense_capacity(doff);
+      ant_offset_t cap = dense->u.array.cap;
       if (len >= cap) {
-        if (__builtin_expect(len >= ARRAY_DENSE_GAP && len >= dense_iterable_length(js, arr) * 4, 0)) break;
+        if (__builtin_expect(len > cap && !array_index_within_dense_reach(len, cap), 0)) break;
         doff = dense_grow(js, arr, len + 1);
         if (doff == 0) return js_mkerr(js, "oom");
       }
@@ -1015,46 +1015,6 @@ static ant_value_t array_includes_get_index_value(
   return js_getprop_fallback_len(js, arr, idxstr, idxlen);
 }
 
-static bool array_includes_get_dense_index_value(
-  ant_value_t obj, ant_offset_t idx, ant_value_t *out
-) {
-  ant_value_t arr = (vtype(obj) == kTypeFunction) ? js_func_obj(obj) : obj;
-  if (vtype(arr) != kTypeArray) return false;
-
-  ant_offset_t doff = get_dense_buf(arr);
-  if (!doff || idx >= dense_capacity(doff)) return false;
-
-  ant_value_t val = dense_get(doff, idx);
-  if (is_empty_slot(val)) return false;
-
-  *out = val;
-  return true;
-}
-
-static bool array_includes_get_proto_dense_index_value(
-  ant_t *js, ant_value_t arr, ant_offset_t idx, ant_value_t *out
-) {
-  ant_value_t proto = get_proto(js, arr);
-  for (int depth = 0; is_object_type(proto) && depth < MAX_PROTO_CHAIN_DEPTH; depth++) {
-    if (array_includes_get_dense_index_value(proto, idx, out)) return true;
-    proto = get_proto(js, proto);
-  }
-
-  return false;
-}
-
-static ant_value_t array_includes_get_array_index_value(
-  ant_t *js, ant_value_t arr, ant_offset_t idx, char *idxstr, size_t idxlen
-) {
-  if (arr_has(js, arr, idx)) return arr_get(js, arr, idx);
-  ant_value_t proto_dense_val = Ant_Value_Undefined;
-  if (array_includes_get_proto_dense_index_value(js, arr, idx, &proto_dense_val))
-    return proto_dense_val;
-  if (!lkp_proto(js, arr, idxstr, idxlen).obj) return Ant_Value_Undefined;
-  idxstr[idxlen] = '\0';
-  return js_getprop_super(js, get_proto(js, arr), arr, idxstr);
-}
-
 static bool array_includes_object_may_have_indexed_props(
   ant_t *js, ant_value_t obj, bool include_dense
 ) {
@@ -1159,14 +1119,8 @@ static ant_value_t array_includes_array_slow(
   }
 
   for (ant_offset_t i = start; i < len; i++) {
-    ant_value_t val;
-    
-    char idxstr[24];
-    size_t idxlen = uint_to_str(idxstr, sizeof(idxstr), (uint64_t)i);
-    
-    val = array_includes_get_array_index_value(js, arr, i, idxstr, idxlen);
+    ant_value_t val = arr_get(js, arr, i);
     if (is_err(val)) return val;
-    
     if (array_includes_matches(js, query, val)) return mkval(kTypeBool, 1);
   }
 
@@ -1319,52 +1273,24 @@ static ant_value_t builtin_array_reverse(ant_params_t) {
   ant_offset_t string_len;
   if (array_string_wrapper_length(js, arr, &string_len) && string_len > 1) return array_string_wrapper_write_error(js, "0");
   
-  ant_object_t *frozen = is_proxy(arr) ? NULL : js_obj_ptr(js_as_obj(arr));
-  if (frozen && frozen->flags.frozen && !Ant_Array_TryUnshare(js, frozen)) {
-    ant_offset_t frozen_len = 0;
-    ant_value_t len_result = array_like_length_checked(js, arr, &frozen_len);
-    
-    if (is_err(len_result)) return len_result;
-    if (frozen_len > 1) return Ant_Error_CreateReadOnlyProperty(js, arr, Ant_Value_FromNumber(0));
-  }
-
   PROXY_AWARE_LENGTH_OR_RETURN(arr, len);
   if (len <= 1) return arr;
 
-  ant_offset_t doff = get_dense_buf(arr);
-  if (doff) {
-    for (ant_offset_t i = 0; i < len / 2; i++) {
-      ant_value_t a = dense_get(doff, i);
-      ant_value_t b = dense_get(doff, len - 1 - i);
-      dense_set_owned(js, doff, i, b);
-      dense_set_owned(js, doff, len - 1 - i, a);
-    }
-    
-    return arr;
-  }
-  if (is_proxy(arr) || !real_array_obj_ptr(arr)) return array_reverse_generic(js, arr, len);
+  ant_object_t *dense = real_array_obj_ptr(arr);
+  if (!array_dense_covers(dense, len)) return array_reverse_generic(js, arr, len);
+  if (!Ant_Array_Unshare(js, dense)) return Ant_Error_CreateOutOfMemory(js);
+  
+  if (dense->flags.frozen || (dense->flags.may_have_holes && !array_keeps_holes(js, dense)))
+    return array_reverse_generic(js, arr, len);
 
-  for (ant_offset_t lower = 0; lower < len / 2; lower++) {
-    ant_offset_t upper = len - lower - 1;
-    
-    bool lower_exists = arr_has(js, arr, lower);
-    bool upper_exists = arr_has(js, arr, upper);
-    
-    ant_value_t lower_val = lower_exists ? arr_get(js, arr, lower) : Ant_Value_Undefined;
-    ant_value_t upper_val = upper_exists ? arr_get(js, arr, upper) : Ant_Value_Undefined;
-
-    if (lower_exists && upper_exists) {
-      arr_set(js, arr, lower, upper_val);
-      arr_set(js, arr, upper, lower_val);
-    } else if (upper_exists) {
-      arr_set(js, arr, lower, upper_val);
-      arr_del(js, arr, upper);
-    } else if (lower_exists) {
-      arr_set(js, arr, upper, lower_val);
-      arr_del(js, arr, lower);
-    }
+  ant_value_t *data = dense->u.array.data;
+  for (ant_offset_t lower = 0, upper = len - 1; lower < upper; lower++, upper--) {
+    ant_value_t value = data[lower];
+    data[lower] = data[upper];
+    data[upper] = value;
   }
   
+  gc_elements_moved(dense);
   return arr;
 }
 
@@ -2057,6 +1983,20 @@ static __attribute__((noinline)) ant_value_t array_search_proxy(
   return Ant_Value_FromNumber(-1);
 }
 
+static bool array_search_get_first(ant_t *js, ant_value_t arr) {
+  ant_object_t *ptr = vtype(arr) == kTypeArray ? js_obj_ptr(arr) : NULL;
+  return ptr && ptr->flags.fast_array && array_proto_chain_plain(js, ptr);
+}
+
+static ant_value_t array_search_element(ant_t *js, ant_value_t arr, ant_offset_t idx, bool get_first, ant_value_t *out) {
+  if (!get_first) return array_method_ordered_element(js, arr, idx, out);
+
+  *out = array_method_get_index(js, arr, idx);
+  if (is_err(*out)) return *out;
+  if (vtype(*out) != kTypeUndefined) return Ant_Value_True;
+  return Ant_Value_FromBool(arr_has(js, arr, idx));
+}
+
 static ant_value_t builtin_array_indexOf(ant_params_t) {
   ant_value_t arr = array_method_receiver(js, call_this, "indexOf");
   if (is_err(arr)) return arr;
@@ -2080,16 +2020,16 @@ static ant_value_t builtin_array_indexOf(ant_params_t) {
   }
   
   if (array_receiver_is_proxy(arr)) return array_search_proxy(js, arr, search, start, len, false);
+  bool get_first = array_search_get_first(js, arr);
+  
   for (ant_offset_t i = start; i < len; i++) {
-    ant_value_t elem = array_method_get_index(js, arr, i);
-    if (is_err(elem)) return elem;
-    if (vtype(elem) == kTypeUndefined) {
-      ant_value_t has = array_method_has_index(js, arr, i);
-      if (is_err(has)) return has;
-      if (!js_truthy(js, has)) continue;
-    }
-    if (strict_eq_values(js, elem, search)) return Ant_Value_FromNumber((double)i);
+    ant_value_t elem;
+    ant_value_t present = array_search_element(js, arr, i, get_first, &elem);
+    
+    if (is_err(present)) return present;
+    if (present == Ant_Value_True && strict_eq_values(js, elem, search)) return Ant_Value_FromNumber((double)i);
   }
+  
   return Ant_Value_FromNumber(-1);
 }
 
@@ -2127,16 +2067,16 @@ static ant_value_t builtin_array_lastIndexOf(ant_params_t) {
   }
   
   if (array_receiver_is_proxy(arr)) return array_search_proxy(js, arr, search, 0, start + 1, true);
+  bool get_first = array_search_get_first(js, arr);
+  
   for (ant_offset_t i = start + 1; i-- > 0;) {
-    ant_value_t elem = array_method_get_index(js, arr, i);
-    if (is_err(elem)) return elem;
-    if (vtype(elem) == kTypeUndefined) {
-      ant_value_t has = array_method_has_index(js, arr, i);
-      if (is_err(has)) return has;
-      if (!js_truthy(js, has)) continue;
-    }
-    if (strict_eq_values(js, elem, search)) return Ant_Value_FromNumber((double)i);
+    ant_value_t elem;
+    ant_value_t present = array_search_element(js, arr, i, get_first, &elem);
+    
+    if (is_err(present)) return present;
+    if (present == Ant_Value_True && strict_eq_values(js, elem, search)) return Ant_Value_FromNumber((double)i);
   }
+  
   return Ant_Value_FromNumber(-1);
 }
 

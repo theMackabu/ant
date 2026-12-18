@@ -105,6 +105,11 @@ static void emit_this_check(sv_compiler_t *c) {
   patch_jump(c, ok);
 }
 
+bool this_read_is_plain(sv_compiler_t *c) {
+  int slot = -1;
+  return this_binding(c, true, &slot) == THIS_BINDING_NONE || c->this_checked;
+}
+
 void emit_this(sv_compiler_t *c) {
   int slot = -1;
   this_binding_t kind = this_binding(c, true, &slot);

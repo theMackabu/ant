@@ -671,3 +671,63 @@ void compile_lhs_set(sv_compiler_t *c, sv_ast_t *target, bool keep) {
     compile_object_destructure(c, target, keep);
   } else if (!keep) emit_op(c, OP_POP);
 }
+
+static bool lhs_operand_stable(sv_compiler_t *c, sv_ast_t *node) {
+  if (!node) return false;
+  if (node->type == N_NUMBER || node->type == N_STRING) return true;
+  if (node->type == N_THIS) return this_read_is_plain(c);
+  if (node->type != N_IDENT || local_with_shadowed(c, ast_str(node), ast_len(node))) return false;
+
+  int local = resolve_local(c, ast_str(node), ast_len(node));
+  if (local < 0 || c->locals[local].is_tdz) return false;
+  return c->locals[local].is_const || local_written_only_by_owner(c, local);
+}
+
+bool lhs_ref_stable(sv_compiler_t *c, sv_ast_t *target) {
+  if (!target || target->type != N_MEMBER || is_super_member(target)) return true;
+  if (!lhs_operand_stable(c, ast_left(target))) return false;
+  return !(target->flags & 1) || lhs_operand_stable(c, ast_right(target));
+}
+
+static int compile_lhs_operand(sv_compiler_t *c, sv_ast_t *node, bool pinned) {
+  if (!pinned && lhs_operand_stable(c, node)) return -1;
+  compile_expr(c, node);
+  int local = add_local(c, "", 0, false, c->scope_depth);
+  emit_put_local(c, local);
+  return local;
+}
+
+sv_lhs_ref_t compile_lhs_ref(sv_compiler_t *c, sv_ast_t *target, bool pinned) {
+  sv_lhs_ref_t ref = { -1, -1, false };
+  if (!target || target->type != N_MEMBER || is_super_member(target)) return ref;
+  if (!pinned && lhs_ref_stable(c, target)) return ref;
+
+  ref.active = true;
+  ref.object = compile_lhs_operand(c, ast_left(target), true);
+  if (target->flags & 1) ref.key = compile_lhs_operand(c, ast_right(target), pinned);
+  return ref;
+}
+
+static void emit_lhs_operand(sv_compiler_t *c, sv_ast_t *node, int local) {
+  if (local >= 0) emit_get_local(c, local);
+  else compile_expr(c, node);
+}
+
+void compile_lhs_ref_set(sv_compiler_t *c, sv_ast_t *target, sv_lhs_ref_t ref) {
+  emit_lhs_operand(c, ast_left(target), ref.object);
+  if (target->flags & 1) {
+    emit_lhs_operand(c, ast_right(target), ref.key);
+    emit_op(c, OP_ROT3L);
+    emit_op(c, OP_PUT_ELEM);
+    return;
+  }
+
+  emit_op(c, OP_SWAP);
+  if (is_private_name_node(ast_right(target))) {
+    emit_private_token(c, ast_right(target));
+    emit_op(c, OP_PUT_PRIVATE);
+    emit_op(c, OP_POP);
+    return;
+  }
+  emit_atom_op(c, OP_PUT_FIELD, ast_str(ast_right(target)), ast_len(ast_right(target)));
+}

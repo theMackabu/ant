@@ -47,14 +47,35 @@ static void emit_require_destructurable(sv_compiler_t *c) {
   patch_jump(c, ok);
 }
 
+static bool destructure_key_needs_coercion(sv_compiler_t *c, sv_ast_t *key) {
+  switch (infer_expr_type(c, key)) {
+    case SV_TI_NUM:
+    case SV_TI_STR:
+    case SV_TI_BOOL:
+    case SV_TI_NULL:
+    case SV_TI_UNDEF: return false;
+    default:          return true;
+  }
+}
+
 bool is_destructure_pattern_node(sv_ast_t *node) {
   return node && (node->type == N_ARRAY || node->type == N_OBJECT);
 }
 
-static void compile_destructure_store(sv_compiler_t *c, sv_ast_t *target,
-                                      sv_destructure_mode_t mode,
-                                      sv_var_kind_t kind) {
+static sv_lhs_ref_t compile_destructure_ref(
+  sv_compiler_t *c, sv_ast_t *target, sv_destructure_mode_t mode, bool pinned
+) {
+  if (mode != DESTRUCTURE_ASSIGN) return (sv_lhs_ref_t){ -1, -1, false };
+  return compile_lhs_ref(c, target, pinned);
+}
+
+static void compile_destructure_store(sv_compiler_t *c, sv_ast_t *target, sv_destructure_mode_t mode, sv_var_kind_t kind, sv_lhs_ref_t ref) {
   if (!target) return;
+
+  if (ref.active) {
+    compile_lhs_ref_set(c, target, ref);
+    return;
+  }
 
   if (mode == DESTRUCTURE_ASSIGN) {
     compile_lhs_set(c, target, false);
@@ -122,8 +143,9 @@ void compile_destructure_pattern(
       }
       
       if (elem->type == N_REST || elem->type == N_SPREAD) {
+        sv_lhs_ref_t ref = compile_destructure_ref(c, ast_right(elem), mode, false);
         emit_op(c, OP_DESTRUCTURE_REST);
-        compile_destructure_store(c, ast_right(elem), mode, kind);
+        compile_destructure_store(c, ast_right(elem), mode, kind, ref);
         continue;
       }
       
@@ -135,6 +157,7 @@ void compile_destructure_pattern(
         default_val = ast_right(elem);
       }
       
+      sv_lhs_ref_t ref = compile_destructure_ref(c, target, mode, default_val != NULL);
       emit_op(c, OP_DESTRUCTURE_NEXT);
       
       if (default_val) {
@@ -147,7 +170,7 @@ void compile_destructure_pattern(
         patch_jump(c, skip);
       }
       
-      compile_destructure_store(c, target, mode, kind);
+      compile_destructure_store(c, target, mode, kind, ref);
     }
 
     emit_op(c, OP_TRY_POP);
@@ -193,8 +216,9 @@ void compile_destructure_pattern(
       if (!prop) continue;
 
       if (prop->type == N_REST || prop->type == N_SPREAD) {
+        sv_lhs_ref_t ref = compile_destructure_ref(c, ast_right(prop), mode, false);
         emit_build_object_rest(c, pat, i, key_locals);
-        compile_destructure_store(c, ast_right(prop), mode, kind);
+        compile_destructure_store(c, ast_right(prop), mode, kind, ref);
         continue;
       }
       if (prop->type != N_PROPERTY) continue;
@@ -208,15 +232,21 @@ void compile_destructure_pattern(
         value = ast_left(value);
       }
 
+      bool computed = (prop->flags & FN_COMPUTED) != 0;
+      sv_lhs_ref_t ref = { -1, -1, false };
+      if (!computed) ref = compile_destructure_ref(c, value, mode, default_val != NULL);
+
       emit_op(c, OP_DUP);
-      if ((prop->flags & FN_COMPUTED)) {
+      if (computed) {
+        bool early_key = mode == DESTRUCTURE_ASSIGN && !lhs_ref_stable(c, value) && destructure_key_needs_coercion(c, key);
         compile_expr(c, key);
+        if (has_rest || early_key) emit_op(c, OP_TO_PROPKEY);
         if (has_rest) {
           key_locals[i] = add_local(c, "", 0, false, c->scope_depth);
-          emit_op(c, OP_TO_PROPKEY);
           emit_op(c, OP_DUP);
           emit_put_local(c, key_locals[i]);
         }
+        ref = compile_destructure_ref(c, value, mode, default_val != NULL);
         emit_op(c, OP_GET_ELEM);
       } else if (key->type == N_IDENT) emit_atom_op(c, OP_GET_FIELD, ast_str(key), ast_len(key));
       else {
@@ -234,7 +264,7 @@ void compile_destructure_pattern(
         patch_jump(c, skip);
       }
 
-      compile_destructure_store(c, value, mode, kind);
+      compile_destructure_store(c, value, mode, kind, ref);
     }
   }
 

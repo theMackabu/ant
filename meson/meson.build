@@ -17,6 +17,10 @@ if get_option('buildtype') != 'release'
   warning('Building in non-release mode. For best performance, use --buildtype=release')
 endif
 
+if get_option('debug')
+  add_project_arguments('-DANT_DEBUG_BUILD', language: 'c')
+endif
+
 add_project_arguments(
   '-DNO_EXECUTE_PERMISSION',
   '-Wshadow',

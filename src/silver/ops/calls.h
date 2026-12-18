@@ -1,14 +1,16 @@
 #pragma once
 
 #include <limits.h>
-#include "silver/call.h"
-#include "silver/compiler.h"
-#include "protectors.h"
-#include "silver/jit.h"
-#include "silver/feedback.h"
+
 #include "gc/roots.h"
 #include "eval_env.h"
-#include "objects.h"
+#include "objects.h" // IWYU pragma: keep
+#include "protectors.h"
+
+#include "silver/call.h"
+#include "silver/compiler.h"
+#include "silver/jit.h"
+#include "silver/feedback.h"
 
 typedef struct {
   ant_value_t *args;
@@ -168,12 +170,21 @@ static inline ant_value_t sv_apply_normalize_args(ant_t *js, sv_call_args_t *a, 
     return Ant_Value_Undefined;
   }
 
-  if (len > INT_MAX)
-    return js_mkerr(js, "too many arguments");
-
+  if (len > INT_MAX) return js_mkerr(js, "too many arguments");
+  
   ant_value_t *slots = sv_call_args_root(js, a, (int)len);
   if (!slots) return Ant_Error_CreateOutOfMemory(js);
-  for (ant_offset_t i = 0; i < len; i++) slots[i] = js_arr_get(js, arg_array, i);
+
+  const ant_object_t *elems = js_obj_ptr(arg_array);
+  for (ant_offset_t i = 0; i < len; i++) {
+    if (array_dense_read(elems, i, &slots[i])) continue;
+    ant_value_t value = js_arr_get(js, arg_array, i);
+    if (is_err(value)) {
+      sv_call_args_release(a);
+      return value;
+    }
+    slots[i] = value;
+  }
   
   a->args = slots;
   a->argc = (int)len;
@@ -189,7 +200,8 @@ static inline __attribute__((always_inline)) ant_value_t sv_spread_call_args(sv_
   int len = 0;
 
   if (vtype(iterable) == kTypeArray && js_array_iteration_default(js, iterable)) {
-    const ant_value_t *dense = Ant_Array_DenseView(iterable, &len);
+    const ant_object_t *ptr = (const ant_object_t *)vptr(iterable);
+    const ant_value_t *dense = ant_object_is_array(ptr) ? array_dense_view(ptr, &len) : NULL;
     if (dense) return sv_call_args_place(js, a, fixed, dense, len, cap);
   }
 
@@ -324,10 +336,14 @@ static inline __attribute__((noinline)) ant_value_t sv_op_call_spread(sv_vm_t *v
   ant_value_t this = vm->stack[base + 1];
   sv_call_args_t call;
 
-  sv_tfb_record_spread(js, caller, ip, vm->stack[vm->sp - 1]);
-  sv_tfb_record_spread_target(caller, ip, func);
+  if (sv_func_type_feedback(caller)) {
+    sv_tfb_record_spread(js, caller, ip, vm->stack[vm->sp - 1]);
+    sv_tfb_record_spread_target(caller, ip, func);
+  }
 
-  ant_value_t status = sv_stack_call_args(vm, js, &call, base + 2, argc, true);
+  ant_value_t status;
+  [[clang::always_inline]]
+  status = sv_stack_call_args(vm, js, &call, base + 2, argc, true);
   if (is_err(status)) { vm->sp = base; return status; }
 
   ant_value_t result = sv_vm_call(vm, js, func, this, call.args, call.argc, NULL, Ant_Value_Undefined);

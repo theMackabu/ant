@@ -1672,6 +1672,7 @@ static inline ant_value_t sv_op_get_elem(
   if (vtype(obj) == kTypeArray && sv_number_key_index(key, &idx)) {
     ant_value_t elem = js_arr_get(js, obj, idx);
     vm->sp -= 2;
+    if (__builtin_expect(is_err(elem), 0)) return elem;
     vm->stack[vm->sp++] = elem;
     return Ant_Value_Undefined;
   }

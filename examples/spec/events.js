@@ -280,13 +280,18 @@ const duckTargetEvents = await nodeOnce(
 );
 test('events.once accepts objects with addEventListener', duckTargetEvents[0].type, 'ready');
 
-let protoTargetRejected = false;
+const protoTarget = Object.create(EventTarget.prototype);
+const protoTargetOnceP = nodeOnce(protoTarget, 'ready');
+protoTarget.dispatchEvent(new Event('ready'));
+test('events.once accepts prototype-chain event targets', (await protoTargetOnceP)[0].type, 'ready');
+
+let plainTargetRejected = false;
 try {
-  await nodeOnce(Object.create(EventTarget.prototype), 'ready');
+  await nodeOnce({}, 'ready');
 } catch {
-  protoTargetRejected = true;
+  plainTargetRejected = true;
 }
-test('events.once rejects EventTarget prototype spoofing', protoTargetRejected, true);
+test('events.once rejects plain objects', plainTargetRejected, true);
 
 let addAbortValue = 0;
 const addAbortController = new AbortController();

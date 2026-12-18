@@ -286,14 +286,69 @@ void dense_set(ant_t *js, ant_offset_t doff, ant_offset_t idx, ant_value_t val) 
   gc_write_barrier_elem(js, ptr, (uint32_t)idx, val);
 }
 
+static bool array_sparse_index_at(const ant_object_t *obj, uint32_t slot, uint64_t limit, unsigned long *index) {
+  const ant_shape_prop_t *prop = ant_shape_prop_at(obj->shape, slot);
+  
+  if (!prop || prop->type != ANT_SHAPE_KEY_STRING || prop->has_getter || prop->has_setter) return false;
+  if (prop->attrs != (ANT_PROP_ATTR_ENUMERABLE | ANT_PROP_ATTR_WRITABLE | ANT_PROP_ATTR_CONFIGURABLE)) return false;
+  if (!own_key_is_array_index(prop->key.interned, intern_length(prop->key.interned), index)) return false;
+  
+  return *index < limit;
+}
+
+static __attribute__((noinline, cold)) bool array_prepare_adoption(ant_object_t *obj, uint64_t limit, bool *adopt) {
+  uint32_t count = ant_shape_count(obj->shape);
+  
+  for (uint32_t i = 0; i < count && i < obj->prop_count; i++) {
+    unsigned long index = 0;
+    if (!array_sparse_index_at(obj, i, limit, &index)) continue;
+    *adopt = true;
+    return js_obj_ensure_unique_shape(obj) && ant_shape_prop_mut_at(obj->shape, i);
+  }
+  
+  return true;
+}
+
+static void array_adopt_sparse_index(ant_t *js, ant_value_t arr, ant_object_t *obj, const char *key, uint32_t index) {
+  int32_t slot = ant_shape_lookup_interned(obj->shape, key);
+  if (slot < 0 || !is_empty_slot(obj->u.array.data[index])) return;
+
+  ant_value_t value = ant_object_prop_get_unchecked(obj, (uint32_t)slot);
+  if (js_delete_prop_ordinary(js, arr, key, intern_length(key)) != Ant_Value_True) return;
+
+  obj->u.array.data[index] = value;
+  obj->flags.may_have_dense_elements = 1;
+  gc_write_barrier_elem(js, obj, index, value);
+}
+
+static __attribute__((noinline, cold)) void array_adopt_sparse_indices(ant_t *js, ant_value_t arr, ant_object_t *obj) {
+  uint32_t count = ant_shape_count(obj->shape);
+  if (count > obj->prop_count) count = obj->prop_count;
+
+  for (uint32_t i = count; i-- > 0;) {
+    unsigned long index = 0;
+    if (i >= ant_shape_count(obj->shape)) continue;
+    if (!array_sparse_index_at(obj, i, obj->u.array.cap, &index)) continue;
+    array_adopt_sparse_index(js, arr, obj, ant_shape_prop_at(obj->shape, i)->key.interned, (uint32_t)index);
+  }
+}
+
+static inline bool array_may_hold_sparse_indices(const ant_object_t *obj) {
+  return __builtin_expect(obj->u.array.len > obj->u.array.cap, 0) && ant_shape_may_have_index_keys(obj->shape);
+}
+
 static __attribute__((noinline, cold)) ant_offset_t dense_grow_shared(ant_t *js, ant_value_t arr, ant_object_t *obj, ant_offset_t needed) {
+  bool adopt = false;
+  if (array_may_hold_sparse_indices(obj) && !array_prepare_adoption(obj, UINT32_MAX, &adopt)) return 0;
   if (!Ant_Array_UnshareSlow(js, obj, (uint32_t)needed)) return 0;
-  return obj->u.array.cap >= needed ? (ant_offset_t)(uintptr_t)obj : dense_grow(js, arr, needed);
+  if (obj->u.array.cap < needed) return dense_grow(js, arr, needed);
+  if (adopt) array_adopt_sparse_indices(js, arr, obj);
+  return (ant_offset_t)(uintptr_t)obj;
 }
 
 ant_offset_t dense_grow(ant_t *js, ant_value_t arr, ant_offset_t needed) {
-  ant_object_t *obj = js_obj_ptr(js_as_obj(arr));
-  
+  ant_object_t *obj = js_obj_ptr(arr);
+
   if (!obj) return 0;
   if (needed > UINT32_MAX) return 0;
 
@@ -304,9 +359,12 @@ ant_offset_t dense_grow(ant_t *js, ant_value_t arr, ant_offset_t needed) {
 
   while (new_cap < needed) new_cap *= 2;
   ant_offset_t len = obj->u.array.len;
+  
   if (len > new_cap && len / 8 <= new_cap) new_cap = len;
   if (new_cap > UINT32_MAX) new_cap = UINT32_MAX;
   if ((size_t)new_cap > SIZE_MAX / sizeof(ant_value_t)) return 0;
+  bool adopt = false;
+  if (array_may_hold_sparse_indices(obj) && !array_prepare_adoption(obj, new_cap, &adopt)) return 0;
 
   ant_value_t *next = gc_array_storage_grow(js, obj->u.array.data, (uint32_t)old_cap, (uint32_t)new_cap);
   if (!next) return 0;
@@ -318,11 +376,14 @@ ant_offset_t dense_grow(ant_t *js, ant_value_t arr, ant_offset_t needed) {
   obj->u.array.cap = (uint32_t)new_cap;
   obj->flags.dense_length_fits = obj->u.array.len <= obj->u.array.cap;
   obj->flags.fast_array = 1;
+  if (adopt) array_adopt_sparse_indices(js, arr, obj);
   
   return (ant_offset_t)(uintptr_t)obj;
 }
 
 // TODO: make get and set dry
+static ant_value_t arr_get_slow(ant_t *js, ant_value_t arr, ant_object_t *fast, ant_offset_t idx);
+
 ant_value_t arr_get(ant_t *js, ant_value_t arr, ant_offset_t idx) {
   ant_object_t *fast = array_obj_ptr(arr);
   
@@ -335,16 +396,25 @@ ant_value_t arr_get(ant_t *js, ant_value_t arr, ant_offset_t idx) {
     if (!is_empty_slot(v)) return v;
   }
 
+  return arr_get_slow(js, arr, fast, idx);
+}
+
+static __attribute__((noinline)) ant_value_t arr_get_slow(ant_t *js, ant_value_t arr, ant_object_t *fast, ant_offset_t idx) {
   ant_offset_t semantic_len = get_array_length(js, arr);
   ant_value_t cur = arr;
+  bool own_checked = false;
   
   if (idx < semantic_len) {
     ant_offset_t doff = get_dense_buf(arr);
     ant_value_t v = doff && idx < dense_iterable_length(js, arr) ? dense_get(doff, idx) : T_EMPTY;
     if (!is_empty_slot(v)) return v;
+    own_checked = true;
   } else if (!fast || !fast->flags.arguments_object) {
     if (fast && array_proto_chain_plain(js, fast)) return Ant_Value_Undefined;
     cur = get_proto(js, arr);
+    ant_value_t inherited;
+    if (vtype(cur) == kTypeArray && array_dense_read((ant_object_t *)vptr(cur), idx, &inherited))
+      return inherited;
   }
   
   char idxstr[16];
@@ -352,7 +422,13 @@ ant_value_t arr_get(ant_t *js, ant_value_t arr, ant_offset_t idx) {
 
   for (int depth = 0; is_object_type(cur) && depth < MAX_PROTO_CHAIN_DEPTH; depth++) {
     ant_value_t cur_obj = js_as_obj(cur);
-    if (!array_obj_ptr(cur_obj)) goto shape_lookup;
+    bool own = own_checked && depth == 0;
+    if (own) goto shape_lookup;
+
+    if (!array_obj_ptr(cur_obj)) {
+      if (__builtin_expect(is_proxy(cur_obj), 0)) return proxy_get_with_receiver(js, cur_obj, idxstr, idxlen, arr);
+      goto shape_lookup;
+    }
 
     ant_offset_t cur_doff = get_dense_buf(cur_obj);
     if (!cur_doff) goto shape_lookup;
@@ -375,6 +451,7 @@ shape_lookup:;
       return js_prop_load(off);
     }
 
+    if (own && fast && !fast->flags.arguments_object && array_proto_chain_plain(js, fast)) break;
     ant_value_t proto = get_proto(js, cur_obj);
     if (!is_object_type(proto)) break;
     cur = proto;
@@ -395,12 +472,10 @@ void arr_set_owned(ant_t *js, ant_value_t arr, ant_offset_t idx, ant_value_t val
       return;
     }
     
-    ant_offset_t density_limit = len * 4 > ARRAY_DENSE_GAP ? len * 4 : ARRAY_DENSE_GAP;
-    if (idx >= density_limit) goto sparse;
-    
     ant_offset_t cap = dense_capacity(doff);
+    if (idx >= cap && !array_index_within_dense_reach(idx, len)) goto sparse;
+
     ant_offset_t stale_end = idx < cap ? idx : cap;
-    
     if (idx >= cap) {
       doff = dense_grow(js, arr, idx + 1);
       if (doff == 0) goto sparse;
@@ -1050,21 +1125,7 @@ bool array_store_reaches_proto(ant_t *js, ant_value_t arr, ant_object_t *ptr, ui
 }
 
 const ant_value_t *Ant_Array_DenseView(ant_value_t arr, int *len_out) {
-  static const ant_value_t empty[1];
-  ant_object_t *ptr = real_array_obj_ptr(arr);
-  if (!ptr || !ptr->flags.fast_array || ptr->flags.is_exotic) return NULL;
-
-  ant_offset_t len = ptr->u.array.len;
-  if (len == 0) { *len_out = 0; return empty; }
-  if (!ptr->u.array.data) return NULL;
-  if (len > ptr->u.array.cap || len > (ant_offset_t)INT_MAX) return NULL;
-
-  const ant_value_t *src = ptr->u.array.data;
-  for (ant_offset_t i = 0; i < len; i++)
-    if (is_empty_slot(src[i])) return NULL;
-
-  *len_out = (int)len;
-  return src;
+  return array_dense_view(real_array_obj_ptr(arr), len_out);
 }
 
 ant_value_t Ant_ArgList_FromArrayLike(ant_t *js, ant_value_t array_like, ant_arg_list_t *list) {
@@ -1487,7 +1548,31 @@ ant_value_t array_method_has_index(ant_t *js, ant_value_t arr, ant_offset_t idx)
     return do_in(js, Ant_Value_FromNumber((double)idx), arr);
   }
   
+  if (!js_array_proto_chain_plain(js, arr)) return do_in(js, Ant_Value_FromNumber((double)idx), arr);
   return Ant_Value_FromBool(arr_has(js, arr, idx));
+}
+
+ant_value_t array_method_ordered_element(ant_t *js, ant_value_t arr, ant_offset_t idx, ant_value_t *out) {
+  if (array_method_dense_element(arr, idx, out)) return Ant_Value_True;
+
+  ant_object_t *ptr = vtype(arr) == kTypeObject ? js_obj_ptr(arr) : NULL;
+  if (ptr && !ptr->flags.is_exotic) {
+    char idxstr[24];
+    size_t idxlen = uint_to_str(idxstr, sizeof(idxstr), (uint64_t)idx);
+    ant_prop_loc_t off = lkp(js, arr, idxstr, idxlen);
+    const ant_shape_prop_t *meta = off.obj ? prop_shape_meta(off) : NULL;
+    if (meta && !meta->has_getter && !meta->has_setter) {
+      *out = js_prop_load(off);
+      return Ant_Value_True;
+    }
+  }
+
+  ant_value_t has = array_method_has_index(js, arr, idx);
+  if (is_err(has)) return has;
+  if (!js_truthy(js, has)) return Ant_Value_False;
+
+  *out = array_method_get_index(js, arr, idx);
+  return is_err(*out) ? *out : Ant_Value_True;
 }
 
 static bool array_like_index_keys_absent(ant_value_t obj) {

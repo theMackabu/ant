@@ -83,6 +83,7 @@ typedef struct {
   const char *name;
   uint32_t len;
   uint8_t writes;
+  bool nested;
 } sv_write_count_t;
 
 typedef struct {

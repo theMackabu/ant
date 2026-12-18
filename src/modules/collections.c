@@ -2167,6 +2167,30 @@ static bool is_original_collection_adder(ant_value_t adder, ant_cfunc_t fn) {
   return vtype(adder) == kTypeBuiltin && js_cfunc_same_entrypoint(adder, fn);
 }
 
+static __attribute__((noinline)) ant_value_t collection_entry_pair_slow(
+  ant_t *js, ant_value_t entry, const char *name, ant_value_t pair[2]
+) {
+  if (!is_object_type(entry) && vtype(entry) != kTypeBuiltin)
+    return js_mkerr_typed(js, JS_ERR_TYPE, "%s iterable entries must be objects", name);
+
+  bool is_array = vtype(entry) == kTypeArray;
+  pair[0] = is_array ? js_arr_get(js, entry, 0) : js_get(js, entry, "0");
+  if (is_err(pair[0])) return pair[0];
+  if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
+
+  pair[1] = is_array ? js_arr_get(js, entry, 1) : js_get(js, entry, "1");
+  if (is_err(pair[1])) return pair[1];
+  if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
+
+  return Ant_Value_Undefined;
+}
+
+static inline ant_value_t collection_entry_pair(ant_t *js, ant_value_t entry, const char *name, ant_value_t pair[2]) {
+  const ant_object_t *ptr = vtype(entry) == kTypeArray ? js_obj_ptr(entry) : NULL;
+  if (array_dense_read(ptr, 0, &pair[0]) && array_dense_read(ptr, 1, &pair[1])) return Ant_Value_Undefined;
+  return collection_entry_pair_slow(js, entry, name, pair);
+}
+
 static ant_value_t map_init_from_iterable(ant_t *js, ant_value_t map_obj, collection_table_t *map, ant_value_t iterable) {
   ant_value_t adder = js_getprop_fallback(js, map_obj, "set");
   if (is_err(adder)) return adder;
@@ -2177,37 +2201,27 @@ static ant_value_t map_init_from_iterable(ant_t *js, ant_value_t map_obj, collec
     = is_original_collection_adder(adder, map_set);
 
   iterator_t it;
-  if (!js_iter_open(js, iterable, &it))
-    return Ant_Exception_Pending(js)
-      ? Ant_Exception_Current(js)
-      : js_mkerr_typed(js, JS_ERR_TYPE, "Map constructor argument is not iterable");
+  if (!js_iter_open(js, iterable, &it)) return Ant_Exception_Pending(js)
+    ? Ant_Exception_Current(js)
+    : js_mkerr_typed(js, JS_ERR_TYPE, "Map constructor argument is not iterable");
 
   ant_value_t result = Ant_Value_Undefined;
   ant_value_t entry;
   
   while (js_iter_next(js, &it, &entry)) {
-    uint8_t entry_t = vtype(entry);
-    if (entry_t != kTypeArray && entry_t != kTypeObject) {
-      result = js_mkerr_typed(js, JS_ERR_TYPE, "Map iterable entries must be pair sequences");
-      goto close_iter;
-    }
-    
-    ant_offset_t entry_len = js_arr_len(js, entry);
-    if (entry_len < 2) {
-      result = js_mkerr_typed(js, JS_ERR_TYPE, "Map iterable entries must have at least 2 items");
-      goto close_iter;
-    }
+    ant_value_t pair[2];
+    result = collection_entry_pair(js, entry, "Map", pair);
+    if (is_err(result)) goto close_iter;
     
     if (use_fast_path) {
-      if (!map_store(js, map, js_arr_get(js, entry, 0), js_arr_get(js, entry, 1))) {
+      if (!map_store(js, map, pair[0], pair[1])) {
         result = Ant_Error_CreateOutOfMemory(js);
         goto close_iter;
       }
       continue;
     }
     
-    ant_value_t call_args[2] = { js_arr_get(js, entry, 0), js_arr_get(js, entry, 1) };
-    result = sv_vm_call(js->vm, js, adder, map_obj, call_args, 2, NULL, Ant_Value_Undefined);
+    result = sv_vm_call(js->vm, js, adder, map_obj, pair, 2, NULL, Ant_Value_Undefined);
     if (is_err(result)) goto close_iter;
   }
 
@@ -2228,10 +2242,9 @@ static ant_value_t set_init_from_iterable(ant_t *js, ant_value_t set_obj, collec
   bool use_fast_path  = is_original_collection_adder(adder, set_add);
 
   iterator_t it;
-  if (!js_iter_open(js, iterable, &it))
-    return Ant_Exception_Pending(js)
-      ? Ant_Exception_Current(js)
-      : js_mkerr_typed(js, JS_ERR_TYPE, "Set constructor argument is not iterable");
+  if (!js_iter_open(js, iterable, &it)) return Ant_Exception_Pending(js)
+    ? Ant_Exception_Current(js)
+    : js_mkerr_typed(js, JS_ERR_TYPE, "Set constructor argument is not iterable");
 
   ant_value_t result = Ant_Value_Undefined;
   ant_value_t value;
@@ -2269,42 +2282,30 @@ static ant_value_t weakmap_init_from_iterable(
   bool use_fast_path = is_original_collection_adder(adder, weakmap_set);
 
   iterator_t it;
-  if (!js_iter_open(js, iterable, &it))
-    return Ant_Exception_Pending(js)
-      ? Ant_Exception_Current(js)
-      : js_mkerr_typed(js, JS_ERR_TYPE, "WeakMap constructor argument is not iterable");
+  if (!js_iter_open(js, iterable, &it)) return Ant_Exception_Pending(js)
+    ? Ant_Exception_Current(js)
+    : js_mkerr_typed(js, JS_ERR_TYPE, "WeakMap constructor argument is not iterable");
 
   ant_value_t result = Ant_Value_Undefined;
   ant_value_t entry;
   
   while (js_iter_next(js, &it, &entry)) {
-    uint8_t entry_t = vtype(entry);
-    if (entry_t != kTypeArray && entry_t != kTypeObject) {
-      result = js_mkerr_typed(js, JS_ERR_TYPE, "WeakMap iterable entries must be pair sequences");
-      goto close_iter;
-    }
-    
-    ant_offset_t entry_len = js_arr_len(js, entry);
-    if (entry_len < 2) {
-      result = js_mkerr_typed(js, JS_ERR_TYPE, "WeakMap iterable entries must have at least 2 items");
-      goto close_iter;
-    }
+    ant_value_t pair[2];
+    result = collection_entry_pair(js, entry, "WeakMap", pair);
+    if (is_err(result)) goto close_iter;
     
     if (!use_fast_path) {
-      ant_value_t call_args[2] = { js_arr_get(js, entry, 0), js_arr_get(js, entry, 1) };
-      result = sv_vm_call(js->vm, js, adder, wm_obj, call_args, 2, NULL, Ant_Value_Undefined);
+      result = sv_vm_call(js->vm, js, adder, wm_obj, pair, 2, NULL, Ant_Value_Undefined);
       if (is_err(result)) goto close_iter;
       continue;
     }
 
-    ant_value_t key = js_arr_get(js, entry, 0);
-    ant_value_t value = js_arr_get(js, entry, 1);
-    if (!can_be_held_weakly(key)) {
+    if (!can_be_held_weakly(pair[0])) {
       result = js_mkerr(js, "WeakMap key must be an object");
       goto close_iter;
     }
 
-    if (!weakmap_store_entry(js, wm_object, table, key, value)) {
+    if (!weakmap_store_entry(js, wm_object, table, pair[0], pair[1])) {
       result = Ant_Error_CreateOutOfMemory(js);
       goto close_iter;
     }
@@ -2326,10 +2327,9 @@ static ant_value_t weakset_init_from_iterable(ant_t *js, ant_value_t ws_obj, wea
   bool use_fast_path = is_original_collection_adder(adder, weakset_add);
 
   iterator_t it;
-  if (!js_iter_open(js, iterable, &it))
-    return Ant_Exception_Pending(js)
-      ? Ant_Exception_Current(js)
-      : js_mkerr_typed(js, JS_ERR_TYPE, "WeakSet constructor argument is not iterable");
+  if (!js_iter_open(js, iterable, &it)) return Ant_Exception_Pending(js)
+    ? Ant_Exception_Current(js)
+    : js_mkerr_typed(js, JS_ERR_TYPE, "WeakSet constructor argument is not iterable");
 
   ant_value_t result = Ant_Value_Undefined;
   ant_value_t value;

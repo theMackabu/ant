@@ -28,12 +28,29 @@ static inline bool regexp_ovector_list_push(
   return true;
 }
 
-static inline bool regexp_bytes_known_ascii(const char *bytes) {
-  return str_flat_ascii_state(str_flat_from_bytes(bytes)) == STR_ASCII_YES;
+static __attribute__((noinline, cold)) bool regexp_out_units_exceeded(const regexp_out_t *out) {
+  size_t units = out->ascii ? out->len : utf16_strlen(out->buf, out->len);
+  return units > (size_t)ANT_STRING_MAX_LENGTH;
+}
+
+__attribute__((noinline, cold)) bool regexp_out_grow(repl_buf_t *sink, size_t needed) {
+  regexp_out_t *out = (regexp_out_t *)sink;
+  size_t limit = (out->ascii ? (size_t)ANT_STRING_MAX_LENGTH : REGEXP_OUT_MAX_BYTES) + 1;
+  if (needed > limit) return false;
+  size_t cap = needed > limit / 2 ? limit : needed * 2;
+  char *buf = realloc(out->buf, cap);
+  if (!buf) {
+    out->alloc_failed = true;
+    return false;
+  }
+  out->buf = buf;
+  out->cap = cap;
+  return true;
 }
 
 bool regexp_out_begin(ant_t *js, regexp_out_t *out, size_t need) {
   ant_regex_state_t *state = js->regex_state;
+  if (need > (size_t)ANT_STRING_MAX_LENGTH + 1) need = (size_t)ANT_STRING_MAX_LENGTH + 1;
   *out = (regexp_out_t){ .cap = need };
   if (state->out_busy) {
     out->buf = malloc(need);
@@ -52,14 +69,11 @@ bool regexp_out_begin(ant_t *js, regexp_out_t *out, size_t need) {
 
 bool regexp_out_append(regexp_out_t *out, const char *data, size_t n) {
   if (n == 0) return true;
-  if (out->len + n >= out->cap) {
-    size_t cap = (out->len + n + 1) * 2;
-    char *buf = realloc(out->buf, cap);
-    if (!buf) return false;
-    out->buf = buf;
-    out->cap = cap;
-  }
-  memcpy(out->buf + out->len, data, n);
+  if (out->len + n >= out->cap && !regexp_out_grow(&out->sink, out->len + n + 1)) return false;
+  char *dst = out->buf + out->len;
+  if (n <= 8) {
+    for (size_t i = 0; i < n; i++) dst[i] = data[i];
+  } else memcpy(dst, data, n);
   out->len += n;
   return true;
 }
@@ -76,7 +90,7 @@ void regexp_out_end(ant_t *js, regexp_out_t *out) {
     state->out_cap = out->cap;
   }
   if (out->scratch) state->out_busy = false;
-  *out = (regexp_out_t){0};
+  out->buf = NULL;
 }
 
 static ant_value_t regexp_out_joined(ant_t *js, const regexp_out_t *out) {
@@ -91,8 +105,10 @@ static ant_value_t regexp_out_joined(ant_t *js, const regexp_out_t *out) {
 }
 
 ant_value_t regexp_out_finish(ant_t *js, regexp_out_t *out, const char *tail, size_t tail_len) {
-  ant_value_t result = !regexp_out_append(out, tail, tail_len)
-    ? js_mkerr(js, "oom")
+  bool ok = regexp_out_append(out, tail, tail_len);
+  if (ok && __builtin_expect(out->len > (size_t)ANT_STRING_MAX_LENGTH, 0)) ok = !regexp_out_units_exceeded(out);
+  ant_value_t result = !ok
+    ? regexp_out_error(js, out)
     : out->ascii ? js_mkstr_ascii(js, out->buf, out->len)
     : out->pairs && out->len ? regexp_out_joined(js, out)
     : js_mkstr(js, out->buf, out->len);
@@ -110,7 +126,10 @@ static __attribute__((noinline)) bool regexp_replace_append_template(
   repl_capture_t *captures = capture_count <= REGEXP_INLINE_CAPTURES
     ? captures_inline
     : malloc(sizeof(*captures) * (size_t)capture_count);
-  if (!captures) return false;
+  if (!captures) {
+    out->alloc_failed = true;
+    return false;
+  }
 
   for (int i = 0; i < capture_count; i++) {
     size_t capture_start = ovector[2 * (i + 1)];
@@ -129,7 +148,7 @@ static __attribute__((noinline)) bool regexp_replace_append_template(
     .position = start, .tail = ovector[1],
     .caps = captures, .ncaptures = capture_count,
     .named = fast->compiled->re.name_count ? &named : NULL,
-    .buf = &out->buf, .buf_len = &out->len, .buf_cap = &out->cap,
+    .out = &out->sink, .grow = regexp_out_grow,
   });
   if (captures != captures_inline) free(captures);
   return ok;
@@ -165,10 +184,11 @@ static __attribute__((always_inline)) inline ant_value_t regexp_replace_fast_tem
       !regexp_out_append(&out, scan.str_ptr + next_src_pos, start - next_src_pos) ||
       !regexp_replace_append_template(fast, &scan, repl_ptr, (size_t)repl_len, ovector, ovcount, &out)
     ) {
-      error = js_mkerr(js, "oom");
+      error = regexp_out_error(js, &out);
       break;
     }
     next_src_pos = ovector[1];
+    if (scan.done) break;
   }
 
   regexp_fast_scan_end(js, &scan);
@@ -273,11 +293,24 @@ static __attribute__((always_inline)) inline regexp_replace_parts_t regexp_repla
   };
 }
 
+static __attribute__((noinline, cold)) bool regexp_replace_units_exceeded(
+  regexp_replace_parts_t parts, const size_t *spans, size_t count
+) {
+  size_t matches = count / 2;
+  double units = (double)utf16_strlen(parts.str_ptr, parts.str_len);
+  units += (double)matches * (double)utf16_strlen(parts.repl_ptr, parts.repl_len);
+  for (size_t i = 0; i < count; i += 2)
+    units -= (double)utf16_strlen(parts.str_ptr + spans[i], spans[i + 1] - spans[i]);
+  return units > ANT_STRING_MAX_LENGTH;
+}
+
 static __attribute__((noinline)) ant_value_t regexp_replace_build(
   ant_t *js, regexp_replace_parts_t parts, const size_t *spans, size_t count, size_t removed
 ) {
   size_t out_len = parts.str_len - removed + (count / 2) * parts.repl_len;
   if (out_len == 0) return js_mkstr(js, "", 0);
+  if (__builtin_expect(out_len > (size_t)ANT_STRING_MAX_LENGTH, 0) && regexp_replace_units_exceeded(parts, spans, count))
+    return regexp_out_too_long(js);
 
   GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, parts.subject);
@@ -370,13 +403,9 @@ static __attribute__((noinline)) bool regexp_plain_spans_more(
 
 static __attribute__((always_inline)) inline bool regexp_plain_spans(
   ant_t *js, regexp_spans_t *spans, const char *s, size_t len,
-  const char *needle, size_t needle_len, bool global
+  const char *needle, size_t needle_len
 ) {
   size_t cursor = 0;
-  if (!global) {
-    spans->len = Ant_RegExp_FindSpans(s, len, needle, needle_len, &cursor, spans->inline_items, 1) * 2;
-    return true;
-  }
   size_t found = Ant_RegExp_FindSpans(s, len, needle, needle_len, &cursor, spans->inline_items, REGEXP_INLINE_SPANS);
   spans->len = found * 2;
   if (__builtin_expect(found < REGEXP_INLINE_SPANS, 1)) return true;
@@ -394,14 +423,21 @@ static ant_value_t regexp_replace_fast_plain(
     subject, (const char *)(uintptr_t)str_off, str_len, replace_str, repl_ptr, repl_len
   );
 
+  if (!global) {
+    size_t span[2], cursor = 0;
+    if (!Ant_RegExp_FindSpans(parts.str_ptr, parts.str_len, compiled->re.literal, compiled->re.literal_len, &cursor, span, 1)) return str;
+    update_regexp_statics(js, subject, span, 1);
+    return regexp_replace_build(js, parts, span, 2, compiled->re.literal_len);
+  }
+
   regexp_spans_t spans;
   regexp_spans_init(&spans);
   bool ok = regexp_plain_spans(
     js, &spans, parts.str_ptr, parts.str_len,
-    compiled->re.literal, compiled->re.literal_len, global
+    compiled->re.literal, compiled->re.literal_len
   );
 
-  if (global) regexp_fast_set_last_index(js, Ant_Value_Undefined, fast, 0);
+  regexp_fast_set_last_index(js, Ant_Value_Undefined, fast, 0);
   ant_value_t result = str;
   if (!ok) result = js_mkerr(js, "oom");
   else if (spans.len) {
@@ -520,7 +556,7 @@ static ant_value_t regexp_replace_fast_function_on(
     if (
       !regexp_out_append(&out, str_ptr + next_src_pos, ovector[0] - next_src_pos) ||
       !regexp_out_append(&out, (const char *)(uintptr_t)rep_off, (size_t)rep_len)
-    ) return js_mkerr(js, "oom");
+    ) return regexp_out_error(js, &out);
     next_src_pos = ovector[1];
   }
 
@@ -697,10 +733,10 @@ static ant_value_t regexp_generic_expand(
     .position = position, .tail = tail,
     .caps = caps, .ncaptures = count,
     .named = vtype(match->groups) != kTypeUndefined ? &named : NULL,
-    .buf = &out->buf, .buf_len = &out->len, .buf_cap = &out->cap,
+    .out = &out->sink, .grow = regexp_out_grow,
   });
   if (ok) return Ant_Value_Undefined;
-  return is_err(named_ctx.error) ? named_ctx.error : js_mkerr(js, "oom");
+  return is_err(named_ctx.error) ? named_ctx.error : regexp_out_error(js, out);
 }
 
 static size_t regexp_units_to_bytes(ant_t *js, ant_value_t str, double units) {
@@ -774,11 +810,11 @@ ant_value_t regexp_symbol_replace_impl(
     size_t match_end = regexp_units_to_bytes(js, str, end_units > str_units ? str_units : end_units);
     ant_offset_t str_off = regexp_units_vstr(js, str, &str_len);
     if (!regexp_out_append(&out, (const char *)(uintptr_t)str_off + next_src_pos, position - next_src_pos))
-      return js_mkerr(js, "oom");
+      return regexp_out_error(js, &out);
 
     if (func_replace) {
       ant_offset_t rep_len, rep_off = vstr(js, rep_str, &rep_len);
-      if (!regexp_out_append(&out, (const char *)(uintptr_t)rep_off, (size_t)rep_len)) return js_mkerr(js, "oom");
+      if (!regexp_out_append(&out, (const char *)(uintptr_t)rep_off, (size_t)rep_len)) return regexp_out_error(js, &out);
     } else {
       status = regexp_generic_expand(js, str, rep_str, &match, position, match_end, &out);
       if (is_err(status)) return status;
