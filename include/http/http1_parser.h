@@ -41,8 +41,10 @@ typedef struct {
   size_t header_count_limit;
   size_t body_bytes;
   size_t body_limit;
+  size_t chunk_extension_bytes;
   bool header_overflow;
   bool body_overflow;
+  bool chunk_extension_overflow;
   bool headers_complete;
   bool message_complete;
   bool stream_body;
@@ -50,6 +52,7 @@ typedef struct {
 } ant_http1_parser_ctx_t;
 
 static constexpr size_t ANT_HTTP1_DEFAULT_MAX_HEADER_SIZE = 16 * 1024;
+static constexpr size_t ANT_HTTP1_MAX_CHUNK_EXTENSIONS_SIZE = 16 * 1024;
 
 typedef struct {
   llhttp_t parser;

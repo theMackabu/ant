@@ -1,4 +1,5 @@
 #include <compat.h> // IWYU pragma: keep
+#include <limits.h>
 #include <stddefer.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,8 +46,10 @@ static ant_value_t cipher_update(ant_params_t) {
 
   crypto_input_t input = {0};
   defer free(input.owned);
+  
   ant_value_t err = crypto_input_read(js, args[0], nargs > 1 ? args[1] : Ant_Value_Undefined, &input);
   if (is_err(err)) return err;
+  if (input.len > INT_MAX) return js_mkerr_typed(js, JS_ERR_RANGE, "data is too long");
 
   int block_size = EVP_CIPHER_CTX_block_size(state->ctx);
   size_t out_cap = input.len + (block_size > 0 ? (size_t)block_size : GCM_TAG_LENGTH);

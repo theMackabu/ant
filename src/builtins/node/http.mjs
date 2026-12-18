@@ -184,18 +184,23 @@ function appendSocketChunk(buffered, chunk) {
   return Buffer.concat([buffered, next]);
 }
 
+function plainResponse(status, text) {
+  return httpWriter.writeBasicResponse(status, text, 'text/plain;charset=UTF-8', text, false);
+}
+
+function clientErrorResponse(code) {
+  if (code === 'HPE_HEADER_OVERFLOW') return plainResponse(431, 'Request Header Fields Too Large');
+  if (code === 'HPE_CHUNK_EXTENSIONS_OVERFLOW') return plainResponse(413, 'Payload Too Large');
+  return plainResponse(400, 'Bad Request');
+}
+
 function handleClientError(server, socket, error) {
   if (server.listenerCount('clientError') > 0) {
     server.emit('clientError', error, socket);
     return;
   }
 
-  if (socket && !socket.destroyed) {
-    const response = error?.code === 'HPE_HEADER_OVERFLOW'
-      ? httpWriter.writeBasicResponse(431, 'Request Header Fields Too Large', 'text/plain;charset=UTF-8', 'Request Header Fields Too Large', false)
-      : httpWriter.writeBasicResponse(400, 'Bad Request', 'text/plain;charset=UTF-8', 'Bad Request', false);
-    socket.end(response);
-  }
+  if (socket && !socket.destroyed) socket.end(clientErrorResponse(error?.code));
 }
 
 function clientNotImplemented() {

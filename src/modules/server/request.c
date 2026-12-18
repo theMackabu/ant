@@ -207,7 +207,7 @@ static void body_finish(server_conn_t *cs, server_request_t *req) {
 
 static void body_reject(server_conn_t *cs, server_request_t *req) {
   ant_conn_t *conn = cs->conn;
-  bool overflow = cs->parser.ctx.body_overflow;
+  bool overflow = cs->parser.ctx.body_overflow || cs->parser.ctx.chunk_extension_overflow;
 
   server_body_fail(req, overflow ? "Request body too large" : "Invalid request body");
   if (req->response_started || req->response_finishing) {

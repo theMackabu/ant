@@ -260,7 +260,7 @@ static void conn_dispatch(server_conn_t *cs, ant_http1_parsed_request_t *parsed,
 static void conn_reject(server_conn_t *cs) {
   if (cs->parser.ctx.header_overflow)
     server_conn_send_status(cs->conn, 431, "Request Header Fields Too Large");
-  else if (cs->parser.ctx.body_overflow)
+  else if (cs->parser.ctx.body_overflow || cs->parser.ctx.chunk_extension_overflow)
     server_conn_send_status(cs->conn, 413, "Content Too Large");
   else server_conn_send_status(cs->conn, 400, "Bad Request");
 }

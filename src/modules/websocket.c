@@ -80,7 +80,7 @@ enum {
 
 static constexpr uint32_t WS_NATIVE_TAG = Ant_NativeTag("WSOB");
 static constexpr uint32_t WS_DEFAULT_MAX_PAYLOAD_LEN = 16u * 1024u * 1024u;
-static constexpr uint32_t WS_CLIENT_MAX_PAYLOAD_LEN = UINT32_MAX;
+static constexpr uint32_t WS_CLIENT_MAX_PAYLOAD_LEN = 128u * 1024u * 1024u;
 
 static websocket_state_t *websocket_data(ant_value_t value) {
   return (websocket_state_t *)js_get_native(value, WS_NATIVE_TAG);
