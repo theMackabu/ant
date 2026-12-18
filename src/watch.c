@@ -20,7 +20,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <crprintf.h>
-#include <uthash.h>
+#include "uthash_keyed.h"
 
 _Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
 

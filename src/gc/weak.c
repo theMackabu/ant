@@ -6,7 +6,7 @@
 
 #include <stdlib.h>
 #include <string.h>
-#include <uthash.h>
+#include "uthash_keyed.h"
 
 typedef struct gc_weak_pending_pair {
   ant_value_t key;

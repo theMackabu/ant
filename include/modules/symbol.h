@@ -1,7 +1,7 @@
 #pragma once
 
 #include <stdbool.h>
-#include <uthash.h>
+#include "uthash_keyed.h"
 #include "internal.h"
 
 typedef struct sym_registry_entry {

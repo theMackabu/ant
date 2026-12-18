@@ -7,7 +7,7 @@
 #include <signal.h>
 #include <stdatomic.h>
 #include <time.h>
-#include <uthash.h>
+#include "uthash_keyed.h"
 #include <uv.h>
 #include <openssl/crypto.h>
 

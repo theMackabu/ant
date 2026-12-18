@@ -5,7 +5,7 @@
 #include <unistd.h>
 #include <stdio.h>
 #include <string.h>
-#include <uthash.h>
+#include "uthash_keyed.h"
 #include <uv.h>
 
 #ifdef __APPLE__

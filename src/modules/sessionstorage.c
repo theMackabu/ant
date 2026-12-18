@@ -1,6 +1,6 @@
 #include <stdlib.h>
 #include <string.h>
-#include <uthash.h>
+#include "uthash_keyed.h"
 
 #include "ant.h"
 #include "cfunc.h"

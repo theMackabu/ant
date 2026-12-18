@@ -3,7 +3,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <uthash.h>
+#include "uthash_keyed.h"
 
 #include "types.h"
 #include "esm/trace.h"

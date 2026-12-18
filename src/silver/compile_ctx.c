@@ -280,17 +280,8 @@ found:
   *out_col = col;
 }
 
-static constexpr uint32_t SV_LONG_NAME = 8;
-
 uint32_t sv_compile_ctx_hash_local_name(const char *name, uint32_t len) {
-  if (len >= SV_LONG_NAME) return (uint32_t)hash_key(name, len);
-
-  uint32_t hash = 2166136261u;
-  for (uint32_t i = 0; i < len; i++) {
-    hash ^= (uint8_t)name[i];
-    hash *= 16777619u;
-  }
-  return hash;
+  return (uint32_t)hash_key(name, len);
 }
 
 void sv_compile_ctx_ensure_local_lookup_capacity(sv_compiler_t *ctx, int next_count) {

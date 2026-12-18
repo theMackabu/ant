@@ -8,7 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <uthash.h>
+#include "uthash_keyed.h"
 
 #include "internal.h"
 #include "errors.h"

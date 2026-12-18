@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <uthash.h>
+#include "uthash_keyed.h"
 #include <tlsuv/http.h>
 #include <tlsuv/tlsuv.h>
 

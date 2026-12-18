@@ -8,7 +8,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <uthash.h>
+#include "uthash_keyed.h"
 #include <yyjson.h>
 
 typedef enum {

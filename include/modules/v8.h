@@ -1,7 +1,7 @@
 #pragma once
 
 #include "types.h"
-#include "uthash.h"
+#include "uthash_keyed.h"
 
 typedef struct {
   ant_value_t key;

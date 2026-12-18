@@ -8,7 +8,7 @@
 #include <stdbool.h>
 #include <ctype.h>
 #include <math.h>
-#include <uthash.h>
+#include "uthash_keyed.h"
 #include <uv.h>
 
 #ifdef _WIN32

@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <uthash.h>
+#include "uthash_keyed.h"
 #ifndef ANT_WASM_EMBED
 #include <argtable3.h>
 #endif

@@ -3,7 +3,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <uthash.h>
+#include "uthash_keyed.h"
 
 #include "utf8.h"
 #include "ptr.h"

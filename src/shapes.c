@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdatomic.h>
-#include <uthash.h>
+#include "uthash_keyed.h"
 
 static inline void shape_bytes_add(ant_shape_heap_t *heap, size_t bytes) {
   heap->bytes += bytes;

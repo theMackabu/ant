@@ -40,7 +40,7 @@
 #include <libgen.h>
 #include <unistd.h>
 #endif
-#include <uthash.h>
+#include "uthash_keyed.h"
 #include <yyjson.h>
 
 typedef struct {

@@ -10,7 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <uthash.h>
+#include "uthash_keyed.h"
 #include <yyjson.h>
 
 #define TSCONFIG_MAX_EXTENDS_DEPTH 32

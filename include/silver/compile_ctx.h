@@ -1,6 +1,6 @@
 #pragma once
 
-#include <uthash.h>
+#include "uthash_keyed.h"
 #include "silver/compiler.h"
 
 void sv_compile_ctx_init_root(

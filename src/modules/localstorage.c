@@ -1,7 +1,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
-#include <uthash.h>
+#include "uthash_keyed.h"
 #include <yyjson.h>
 
 #include "ant.h"

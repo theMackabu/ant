@@ -1,6 +1,6 @@
 #pragma once
 
-#include <uthash.h>
+#include "uthash_keyed.h"
 #include "types.h"
 #include "value.h"
 #include "native_tag.h"

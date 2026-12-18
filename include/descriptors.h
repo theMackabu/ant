@@ -2,7 +2,7 @@
 
 #include "types.h"
 #include "shapes.h"
-#include <uthash.h>
+#include "uthash_keyed.h"
 
 enum: int {
   JS_DESC_W = 1 << 0,

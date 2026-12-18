@@ -16,7 +16,7 @@
 #include <unistd.h>
 #include <poll.h>
 #endif
-#include <uthash.h>
+#include "uthash_keyed.h"
 #include <errno.h>
 
 #include "ant.h"
