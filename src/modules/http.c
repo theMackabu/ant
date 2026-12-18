@@ -8,10 +8,11 @@
 #include <tlsuv/tlsuv.h>
 
 #include "modules/http.h"
-#include "streams/brotli.h"
+#include "modules/content_decoder.h"
 
 static constexpr int HTTP_POOL_MAX_CONNS_PER_HOST = 256;
 static constexpr uint64_t HTTP_POOL_IDLE_MS = 4000;
+static constexpr size_t HTTP_DECODE_CHUNK = 32 * 1024;
 
 typedef struct ant_http_host ant_http_host_t;
 typedef struct ant_http_conn ant_http_conn_t;
@@ -57,7 +58,7 @@ struct ant_http_request_s {
 
   void *user_data;
   char *error_message;
-  brotli_stream_state_t *brotli_decoder;
+  ant_content_decoder_t *decoder;
 
   char *host_url;
   char *method;
@@ -72,7 +73,6 @@ struct ant_http_request_s {
 
   bool completed;
   bool canceled;
-  bool decode_brotli;
   bool chunked;
   bool pending;
   bool raw_body;
@@ -105,7 +105,7 @@ static void ant_http_request_free(ant_http_request_t *req) {
   free(req->method);
   free(req->path);
   free(req->body);
-  if (req->brotli_decoder) brotli_stream_state_destroy(req->brotli_decoder);
+  Ant_ContentDecoder_Destroy(req->decoder);
   free(req);
 }
 
@@ -516,47 +516,47 @@ static void ant_http_retry(ant_http_request_t *req) {
   ant_http_start_or_fail(req, conn);
 }
 
-static int ant_http_brotli_body_cb(void *ctx, const uint8_t *chunk, size_t len) {
-  ant_http_request_t *req = (ant_http_request_t *)ctx;
-  if (req->on_body && len > 0) req->on_body(req, chunk, len, req->user_data);
-  return 0;
+static bool ant_http_decode_body(ant_http_request_t *req) {
+  uint8_t chunk[HTTP_DECODE_CHUNK];
+
+  while (!req->completed) {
+    size_t len = 0;
+    ant_content_decoder_step_t step = Ant_ContentDecoder_Read(req->decoder, chunk, sizeof(chunk), &len);
+    if (step == ANT_CONTENT_DECODER_ERROR) return false;
+    if (step != ANT_CONTENT_DECODER_CHUNK) break;
+    if (req->on_body) req->on_body(req, chunk, len, req->user_data);
+  }
+
+  return true;
 }
 
 static void ant_http_tlsuv_body_cb(tlsuv_http_req_t *http_req, char *body, ssize_t len) {
   ant_http_request_t *req = http_req ? (ant_http_request_t *)http_req->data : NULL;
   if (!req) return;
 
-  if (len == UV_EOF) {
-    if (req->decode_brotli && req->brotli_decoder &&
-      brotli_stream_finish(req->brotli_decoder, ant_http_brotli_body_cb, req) != 0) {
-      ant_http_finish(req, UV_EINVAL, "brotli decompression failed");
-      return;
-    }
-
-    ant_http_finish(req, 0, NULL);
-    return;
-  }
-
-  if (len < 0) {
+  if (len < 0 && len != UV_EOF) {
     ant_http_finish(req, (int)len, uv_strerror((int)len));
     return;
   }
 
-  if (req->decode_brotli && req->brotli_decoder) {
-    if (brotli_stream_process(
-      req->brotli_decoder, (const uint8_t *)body, (size_t)len,
-      ant_http_brotli_body_cb, req) != 0
-    ) ant_http_finish(req, UV_EINVAL, "brotli decompression failed");
+  if (!req->decoder) {
+    if (len == UV_EOF) ant_http_finish(req, 0, NULL);
+    else if (req->on_body && len > 0) req->on_body(req, (const uint8_t *)body, (size_t)len, req->user_data);
     return;
   }
 
-  if (req->on_body && len > 0) req->on_body(req, (const uint8_t *)body, (size_t)len, req->user_data);
+  bool pushed = true;
+  if (len == UV_EOF) Ant_ContentDecoder_End(req->decoder);
+  else pushed = Ant_ContentDecoder_Push(req->decoder, (const uint8_t *)body, (size_t)len);
+
+  if (!pushed) ant_http_finish(req, UV_ENOMEM, "out of memory");
+  else if (!ant_http_decode_body(req)) ant_http_finish(req, UV_EINVAL, "response body could not be decoded");
+  else if (len == UV_EOF) ant_http_finish(req, 0, NULL);
 }
 
 static void ant_http_resp_cb(tlsuv_http_resp_t *resp, void *data) {
   ant_http_request_t *req = (ant_http_request_t *)resp->req->data;
 
-  const char *content_encoding = NULL;
   if (!req) return;
 
   if (resp->code < 0) {
@@ -575,17 +575,16 @@ static void ant_http_resp_cb(tlsuv_http_resp_t *resp, void *data) {
     return;
   }
 
-  resp->raw_body = req->raw_body;
-  content_encoding = req->raw_body ? NULL : ant_http_find_header(req->response.headers, "content-encoding");
-  if (content_encoding && strcasecmp(content_encoding, "br") == 0) {
-    req->brotli_decoder = brotli_stream_state_new(true);
-    if (!req->brotli_decoder) {
-      ant_http_finish(req, UV_ENOMEM, "out of memory");
-      return;
-    }
-    req->decode_brotli = 1;
+  ant_content_encoding_t encoding = req->raw_body
+    ? ANT_CONTENT_ENCODING_NONE
+    : Ant_ContentDecoder_EncodingOf(ant_http_find_header(req->response.headers, "content-encoding"));
+
+  if (encoding != ANT_CONTENT_ENCODING_NONE && !(req->decoder = Ant_ContentDecoder_Create(encoding))) {
+    ant_http_finish(req, UV_ENOMEM, "out of memory");
+    return;
   }
 
+  resp->raw_body = true;
   resp->body_cb = ant_http_tlsuv_body_cb;
   if (req->on_response) req->on_response(req, &req->response, req->user_data);
 }
