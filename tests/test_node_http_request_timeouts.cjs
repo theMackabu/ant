@@ -24,7 +24,7 @@ function exchange(port, parts, waitMs) {
 
 let handled = 0;
 const server = http.createServer(
-  { headersTimeout: 300, requestTimeout: 600, connectionsCheckingInterval: 100 },
+  { headersTimeout: 300, requestTimeout: 600, connectionsCheckingInterval: 100, keepAliveTimeout: 0 },
   (req, res) => {
     handled++;
     req.resume();
@@ -57,6 +57,10 @@ server.listen(0, '127.0.0.1', async () => {
     assert.strictEqual(slowBody.closed, true);
     assert.doesNotMatch(slowBody.data, /^HTTP\/1\.1 200 /);
     assert.strictEqual(handled, 2);
+
+    const strayLine = await exchange(port, ['GET / HTTP/1.1\r\nHost: x\r\n\r\n\r\n'], 900);
+    assert.match(strayLine.data, /^HTTP\/1\.1 200 /);
+    assert.strictEqual(strayLine.closed, false, `closed after ${strayLine.elapsed} ms`);
 
     const after = await exchange(port, ['GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n'], 3000);
     assert.match(after.data, /^HTTP\/1\.1 200 /);

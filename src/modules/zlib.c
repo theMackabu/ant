@@ -405,9 +405,9 @@ static ant_value_t zlib_pump(ant_t *js, zlib_stream_t *st, int flush, bool *paus
 }
 
 static ant_value_t zlib_apply_params(ant_t *js, zlib_stream_t *st, int level, int strategy) {
-  size_t chunk_size = (st->opts.chunk_size > 0) ? (size_t)st->opts.chunk_size : ZLIB_CHUNK;
-  uint8_t *out = malloc(chunk_size);
-  if (!out) return Ant_Error_CreateOutOfMemory(js);
+  uint8_t out[ZLIB_CHUNK];
+  size_t chunk_size = (st->opts.chunk_size > 0) ? (size_t)st->opts.chunk_size : sizeof(out);
+  if (chunk_size > sizeof(out)) chunk_size = sizeof(out);
 
   int ret = Z_OK;
   ant_value_t result = Ant_Value_Undefined;
@@ -424,7 +424,6 @@ static ant_value_t zlib_apply_params(ant_t *js, zlib_stream_t *st, int level, in
 
   st->strm.next_out = NULL;
   st->strm.avail_out = 0;
-  free(out);
 
   if (is_err(result)) return result;
   if (ret != Z_OK) return js_mkerr(js, "zlib params failed");

@@ -73,6 +73,7 @@ static const http_status_entry_t http_status_codes[] = {
   {415, "Unsupported Media Type"},
   {421, "Misdirected Request"},
   {429, "Too Many Requests"},
+  {431, "Request Header Fields Too Large"},
   {500, "Internal Server Error"},
   {501, "Not Implemented"},
   {502, "Bad Gateway"},

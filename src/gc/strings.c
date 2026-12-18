@@ -539,12 +539,12 @@ ant_offset_t vstr(ant_t *js, ant_value_t value, ant_offset_t *len) {
 const char *intern_find(ant_t *js, const char *str, size_t len) {
   ant_intern_table_t *t = js->intern.table;
   if (!t) return NULL;
-  interned_string_t *e = intern_table_probe(t, hash_key(str, len), str, len);
+  interned_string_t *e = intern_table_probe(t, Ant_Hash_Keyed(str, len), str, len);
   return e ? e->str : NULL;
 }
 
 const char *intern_string(ant_t *js, const char *str, size_t len) {
-  uint64_t h = hash_key(str, len);
+  uint64_t h = Ant_Hash_Keyed(str, len);
   ant_intern_table_t *t = js->intern.table;
   interned_string_t *e = t ? intern_table_probe(t, h, str, len) : NULL;
   

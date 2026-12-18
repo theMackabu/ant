@@ -48,7 +48,7 @@ __attribute__((noinline)) ant_value_t regexp_subject_view(ant_t *js, ant_value_t
 }
 
 static uint64_t compiled_regex_key_hash(const char *pattern, size_t pattern_len, uint8_t flags_mask) {
-  return ant_hash_mix(hash_key(pattern, pattern_len) ^ ant_hash_secret[0], ((uint64_t)flags_mask << 32) ^ ant_hash_secret[4]);
+  return ant_hash_mix(Ant_Hash_Keyed(pattern, pattern_len) ^ ant_hash_secret[0], ((uint64_t)flags_mask << 32) ^ ant_hash_secret[4]);
 }
 
 static void compiled_regex_entry_init(ant_regexp_t *re) {

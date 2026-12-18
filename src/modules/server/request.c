@@ -216,8 +216,8 @@ static void body_reject(server_conn_t *cs, server_request_t *req) {
   }
 
   req->response_finishing = true;
-  if (overflow) server_conn_send_status(conn, 413, "Content Too Large");
-  else server_conn_send_status(conn, 400, "Bad Request");
+  if (overflow) server_conn_send_status(conn, 413);
+  else server_conn_send_status(conn, 400);
 }
 
 void server_body_feed(server_conn_t *cs) {

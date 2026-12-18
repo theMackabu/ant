@@ -92,7 +92,7 @@ static bool private_scope_add(
 
   sv_private_name_t *p = &scope->names[scope->count++];
   
-  uint64_t hash64 = hash_key(ast_str(name), (size_t)ast_len(name));
+  uint64_t hash64 = Ant_Hash_Keyed(ast_str(name), (size_t)ast_len(name));
   uint32_t hash = (uint32_t)(hash64 ^ (hash64 >> 32));
   
   *p = (sv_private_name_t){

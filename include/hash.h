@@ -101,7 +101,7 @@ typedef struct {
 extern ant_hash_key_t ant_hash_process_key;
 
 void Ant_Hash_Initialize(void);
-void Ant_Hash_SetSeed(uint64_t seed);
+bool Ant_Hash_SetSeed(uint64_t seed);
 
 static inline uint64_t ant_hash_premix_seed(uint64_t seed, const uint64_t secret[3]) {
   return seed ^ ant_hash_mix(seed ^ secret[0], secret[1]);
@@ -149,11 +149,11 @@ static inline uint64_t ant_hash_bytes(const uint8_t *p, size_t len, uint64_t see
   return ant_hash_mix(a ^ secret[0] ^ len, b ^ secret[1]);
 }
 
-static inline uint64_t hash_key(const char *key, size_t len) {
+static inline uint64_t Ant_Hash_Keyed(const char *key, size_t len) {
   return ant_hash_bytes((const uint8_t *)key, len, ant_hash_process_key.seed, ant_hash_process_key.secret);
 }
 
-static inline uint64_t hash_value(uint64_t value) {
+static inline uint64_t Ant_Hash_KeyedValue(uint64_t value) {
   return ant_hash_mix(value ^ ant_hash_process_key.secret[0], ant_hash_process_key.secret[1]);
 }
 

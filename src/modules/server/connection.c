@@ -137,7 +137,8 @@ bool server_conn_write(ant_conn_t *conn, server_request_t *req, char *data, size
   return false;
 }
 
-void server_conn_send_status(ant_conn_t *conn, int status, const char *text) {
+void server_conn_send_status(ant_conn_t *conn, int status) {
+  const char *text = ant_http1_default_status_text(status);
   ant_http1_buffer_t buf;
   ant_http1_buffer_init(&buf);
 
@@ -184,7 +185,7 @@ static void conn_dispatch(server_conn_t *cs, ant_http1_parsed_request_t *parsed,
 
   if (!server_network_capture_request(parsed->headers, &raw_headers)) {
     ant_http1_free_parsed_request(parsed);
-    server_conn_send_status(conn, 500, "Internal Server Error");
+    server_conn_send_status(conn, 500);
     return;
   }
 
@@ -197,7 +198,7 @@ static void conn_dispatch(server_conn_t *cs, ant_http1_parsed_request_t *parsed,
     js_take_thrown(js, headers);
     ant_http_headers_free(raw_headers);
     ant_http1_free_parsed_request(parsed);
-    server_conn_send_status(conn, 500, "Internal Server Error");
+    server_conn_send_status(conn, 500);
     return;
   }
 
@@ -230,7 +231,7 @@ static void conn_dispatch(server_conn_t *cs, ant_http1_parsed_request_t *parsed,
     js_take_thrown(js, request_obj);
     ant_http_headers_free(raw_headers);
     if (streaming) free(body);
-    server_conn_send_status(conn, 500, "Internal Server Error");
+    server_conn_send_status(conn, 500);
     return;
   }
 
@@ -259,10 +260,10 @@ static void conn_dispatch(server_conn_t *cs, ant_http1_parsed_request_t *parsed,
 
 static void conn_reject(server_conn_t *cs) {
   if (cs->parser.ctx.header_overflow)
-    server_conn_send_status(cs->conn, 431, "Request Header Fields Too Large");
+    server_conn_send_status(cs->conn, 431);
   else if (cs->parser.ctx.body_overflow || cs->parser.ctx.chunk_extension_overflow)
-    server_conn_send_status(cs->conn, 413, "Content Too Large");
-  else server_conn_send_status(cs->conn, 400, "Bad Request");
+    server_conn_send_status(cs->conn, 413);
+  else server_conn_send_status(cs->conn, 400);
 }
 
 static void conn_on_read(ant_conn_t *conn, ssize_t nread, void *user_data) {
@@ -314,7 +315,7 @@ static void conn_on_read(ant_conn_t *conn, ssize_t nread, void *user_data) {
     if (!cs->parser.ctx.headers_complete) return;
     if (!ant_http1_conn_parser_begin_stream(&cs->parser, &parsed)) {
       ant_http1_free_parsed_request(&parsed);
-      server_conn_send_status(conn, 400, "Bad Request");
+      server_conn_send_status(conn, 400);
       return;
     }
 

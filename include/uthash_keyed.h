@@ -7,6 +7,6 @@
 #include "hash.h"
 
 #define HASH_FUNCTION(keyptr, keylen, hashv) \
-  ((hashv) = (unsigned)hash_key((const char *)(keyptr), (size_t)(keylen)))
+  ((hashv) = (unsigned)Ant_Hash_Keyed((const char *)(keyptr), (size_t)(keylen)))
 
 #include <uthash.h>

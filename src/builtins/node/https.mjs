@@ -111,6 +111,7 @@ function applyDefaultHttpsProtocol(input, options) {
 }
 
 const HTTP_SERVER_METHODS = [
+  '_initHttpServer',
   '_attachSocket',
   '_drainSocket',
   '_startRequest',
@@ -126,14 +127,7 @@ export class Server extends tls.Server {
     const split = splitServerOptions(normalized.serverOptions);
 
     super(split.tlsOptions);
-    this.timeout = 0;
-    this.headersTimeout = normalized.serverOptions?.headersTimeout ?? 60000;
-    this.requestTimeout = normalized.serverOptions?.requestTimeout ?? 300000;
-    this.keepAliveTimeout = normalized.serverOptions?.keepAliveTimeout ?? 5000;
-    this.connectionsCheckingInterval = normalized.serverOptions?.connectionsCheckingInterval ?? 30000;
-    this.maxHeadersCount = null;
-    this._socketStates = new Set();
-    this._closing = false;
+    this._initHttpServer(normalized.serverOptions);
 
     this.on('secureConnection', socket => {
       this.emit('connection', socket);

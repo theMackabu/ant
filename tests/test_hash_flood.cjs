@@ -32,23 +32,33 @@ function measure(text) {
 assert.strictEqual(Ant.raw.hash('abc'), Ant.raw.hash('abc'));
 assert.strictEqual(typeof Ant.raw.hash('abc'), 'bigint');
 
-const plain = build(collect(false));
-const clustered = build(collect(true));
+function fillMap(keys) {
+  let best = Infinity;
+  for (let round = 0; round < 3; round++) {
+    const start = performance.now();
+    const map = new Map();
+    for (const key of keys) map.set(key, 1);
+    best = Math.min(best, performance.now() - start);
+    assert.strictEqual(map.size, COUNT);
+  }
+  return best;
+}
 
-const mapKeys = collect(true);
-const mapStart = performance.now();
-const map = new Map();
-for (const key of mapKeys) map.set(key, 1);
-const mapTime = performance.now() - mapStart;
-assert.strictEqual(map.size, COUNT);
+const plainKeys = collect(false);
+const clusteredKeys = collect(true);
 
-const plainTime = measure(plain);
-const clusteredTime = measure(clustered);
+const plainTime = measure(build(plainKeys));
+const clusteredTime = measure(build(clusteredKeys));
+const plainMapTime = fillMap(plainKeys);
+const clusteredMapTime = fillMap(clusteredKeys);
 
 assert.ok(
   clusteredTime < plainTime * 10 + 20,
   `keys chosen against the public hash key parsed in ${clusteredTime.toFixed(1)} ms, ordinary keys in ${plainTime.toFixed(1)} ms`
 );
-assert.ok(mapTime < 500, `Map inserts took ${mapTime.toFixed(1)} ms`);
+assert.ok(
+  clusteredMapTime < plainMapTime * 10 + 20,
+  `Map inserts of those keys took ${clusteredMapTime.toFixed(1)} ms, ordinary keys ${plainMapTime.toFixed(1)} ms`
+);
 
 console.log('ok');

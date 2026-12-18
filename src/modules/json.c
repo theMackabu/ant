@@ -262,7 +262,7 @@ static uint64_t json_layout_hash(yyjson_val *val, size_t *key_bytes) {
   yyjson_val *key, *item;
   yyjson_obj_foreach(val, idx, max, key, item) {
     size_t len = yyjson_get_len(key);
-    hash = ant_hash_mix(hash ^ hash_key(yyjson_get_str(key), len), len + 1);
+    hash = ant_hash_mix(hash ^ Ant_Hash_Keyed(yyjson_get_str(key), len), len + 1);
     if (len >= JSON_LAYOUT_CACHE_BYTES - *key_bytes) *key_bytes = JSON_LAYOUT_CACHE_BYTES;
     else *key_bytes += len + 1;
   }

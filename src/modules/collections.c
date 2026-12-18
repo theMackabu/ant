@@ -69,11 +69,11 @@ static const uint32_t collection_empty_buckets[1] = { COLLECTION_END };
 static collection_table_t collection_empty_table = { .buckets = (uint32_t *)collection_empty_buckets };
 
 static inline uint32_t collection_value_hash(ant_value_t key) {
-  return (uint32_t)hash_value(key);
+  return (uint32_t)Ant_Hash_KeyedValue(key);
 }
 
 static inline uint32_t collection_string_hash(const unsigned char *bytes, size_t len) {
-  return (uint32_t)hash_key((const char *)bytes, len);
+  return (uint32_t)Ant_Hash_Keyed((const char *)bytes, len);
 }
 
 static const uint32_t *collection_bigint_limbs(ant_t *js, ant_value_t value, size_t *count, bool *negative) {
@@ -90,7 +90,7 @@ static void collection_probe_bigint(ant_t *js, ant_value_t key, collection_probe
   probe->bytes = (const unsigned char *)limbs;
   probe->len = count * sizeof(uint32_t);
   probe->kind = COLLECTION_KEY_BIGINT;
-  probe->hash = (uint32_t)(hash_key((const char *)limbs, probe->len) ^ (probe->negative ? COLLECTION_BIGINT_SIGN : 0));
+  probe->hash = (uint32_t)(Ant_Hash_Keyed((const char *)limbs, probe->len) ^ (probe->negative ? COLLECTION_BIGINT_SIGN : 0));
 }
 
 static void collection_probe_flat(ant_value_t key, const ant_flat_string_t *flat, collection_probe_t *probe) {

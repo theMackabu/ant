@@ -304,10 +304,12 @@ without interrupt checks cannot be unwound.
 ## Hash Seeding
 
 `include/hash.h` has one hash core (a port of V8's rapidhash variant) and two
-keys. `hash_key` and `hash_value` use the process key: a seed and three secrets
+keys. `Ant_Hash_Keyed` and `Ant_Hash_KeyedValue` use the process key: a seed and three secrets
 drawn from the OS random source once, in `Ant_Hash_Initialize` (`src/hash.c`),
 before the first isolate exists. `Ant_Hash_Stable` uses fixed public constants
-and returns the same value in every process.
+and returns the same value in every process. A keyed hash must never leave
+the process (a file name, a cache tag, a value handed to JavaScript); use
+`Ant_Hash_Stable` for those.
 
 Every table that can hold attacker-chosen keys must hash with the process key:
 the string intern table, `Map`/`Set`, descriptor and JSON layout caches. With a

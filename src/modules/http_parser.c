@@ -183,7 +183,7 @@ static ant_value_t js_http_parser_feed_request_parser(ant_params_t) {
   if (head.method) {
     js_set(js, out, "head", http_parser_head_object(js, &head));
     ant_http1_free_parsed_request(&head);
-  }
+  } else if (cp->ctx.message_begun && !cp->ctx.headers_complete) js_set(js, out, "begun", Ant_Value_True);
 
   if (cp->ctx.body_span) {
     size_t start = (size_t)((const uint8_t *)cp->ctx.body_span - bytes);

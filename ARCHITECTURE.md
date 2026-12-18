@@ -51,6 +51,15 @@ meant to answer "where should this change live?" before anyone starts editing.
 - `src/jit/` contains Silver's native JIT compiler, MIR emission, and JIT/OSR
   runtime entrypoints. Its Silver-facing interface is `include/silver/jit.h`.
 - `src/gc/` contains memory management primitives and object/string handling.
+- `src/regexp/` is the RegExp core, in C++ behind the C header
+  `include/regexp/regexp.h`. `syntax/` parses a pattern and analyses it,
+  `native/` compiles and runs Ant's own backtracking engine, `pcre2/`
+  translates to PCRE2 and runs it, and `unicode/` holds property and case
+  data. `program.cc` picks the engine for a pattern, `cache.cc` caches
+  compiled patterns, and `find.cc` is the literal search. A new piece of
+  syntax starts in `syntax/parser.cc` and then needs both backends:
+  `native/compiler.cc` and `pcre2/translate.cc`. The JavaScript-facing RegExp
+  object and its methods live in `src/modules/regex/` and only use the header.
 - Files like `src/errors.c`, `src/descriptors.c`, and `src/shapes.c` support
   core engine behavior shared across subsystems.
 

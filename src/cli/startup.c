@@ -59,7 +59,9 @@ static void parse_ant_debug_flags(void) {
     
     *sep++ = '\0';
     if (strcmp(e, "hash-seed") == 0) {
-      Ant_Hash_SetSeed(strtoull(sep, NULL, 0));
+      char *end = NULL;
+      uint64_t seed = strtoull(sep, &end, 0);
+      if (end == sep || *end || !Ant_Hash_SetSeed(seed)) crfprintf(stderr, msg.invalid_hash_seed_warn, sep);
       continue;
     }
 

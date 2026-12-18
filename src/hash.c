@@ -16,6 +16,7 @@ static const uint8_t hash_balanced_bytes[] = {
 
 static uv_once_t hash_once = UV_ONCE_INIT;
 static uint64_t hash_requested_seed = 0;
+static uint64_t hash_applied_seed = 0;
 
 static uint64_t Hash_NextWord(uint64_t *state) {
   *state += ant_hash_secret[0];
@@ -50,13 +51,16 @@ static void Hash_InitializeOnce(void) {
   for (unsigned i = 0; i < 3; i++) key.secret[i] = Hash_NextSecret(&state);
   key.seed = ant_hash_premix_seed(seed, key.secret);
   ant_hash_process_key = key;
+  hash_applied_seed = seed;
 }
 
 void Ant_Hash_Initialize(void) {
   uv_once(&hash_once, Hash_InitializeOnce);
 }
 
-void Ant_Hash_SetSeed(uint64_t seed) {
+bool Ant_Hash_SetSeed(uint64_t seed) {
+  if (!seed) return false;
   hash_requested_seed = seed;
   Ant_Hash_Initialize();
+  return hash_applied_seed == seed;
 }

@@ -281,7 +281,7 @@ found:
 }
 
 uint32_t sv_compile_ctx_hash_local_name(const char *name, uint32_t len) {
-  return (uint32_t)hash_key(name, len);
+  return (uint32_t)Ant_Hash_Keyed(name, len);
 }
 
 void sv_compile_ctx_ensure_local_lookup_capacity(sv_compiler_t *ctx, int next_count) {

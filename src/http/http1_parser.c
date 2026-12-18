@@ -248,6 +248,12 @@ static int parser_on_body(llhttp_t *parser, const char *at, size_t length) {
   return ant_http1_buffer_append(&ctx->body, at, length) ? 0 : -1;
 }
 
+static int parser_on_message_begin(llhttp_t *parser) {
+  parser_ctx_t *ctx = (parser_ctx_t *)parser->data;
+  ctx->message_begun = true;
+  return 0;
+}
+
 static int parser_on_message_complete(llhttp_t *parser) {
   parser_ctx_t *ctx = (parser_ctx_t *)parser->data;
   ctx->message_complete = true;
@@ -255,6 +261,7 @@ static int parser_on_message_complete(llhttp_t *parser) {
 }
 
 static llhttp_settings_t g_request_settings = {
+  .on_message_begin         = parser_on_message_begin,
   .on_url                   = parser_on_url,
   .on_header_field          = parser_on_header_field,
   .on_header_value          = parser_on_header_value,
@@ -264,7 +271,7 @@ static llhttp_settings_t g_request_settings = {
   .on_chunk_header          = parser_on_chunk_header,
   .on_chunk_extension_name  = parser_on_chunk_extension,
   .on_chunk_extension_value = parser_on_chunk_extension,
-  .on_message_complete = parser_on_message_complete,
+  .on_message_complete      = parser_on_message_complete,
 };
 
 static bool parser_take_head(llhttp_t *parser, parser_ctx_t *ctx, ant_http1_parsed_request_t *out) {

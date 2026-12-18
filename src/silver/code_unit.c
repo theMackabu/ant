@@ -461,7 +461,7 @@ bool sv_eval_cache_key(
     js->codegen_blocked
   ) return false;
 
-  key->hash = ant_hash_mix(hash_key(source, len), ant_hash_secret[3] ^ bits);
+  key->hash = ant_hash_mix(Ant_Hash_Keyed(source, len), ant_hash_secret[3] ^ bits);
   key->source = source;
   key->scope = scope;
   key->len = (uint32_t)len;

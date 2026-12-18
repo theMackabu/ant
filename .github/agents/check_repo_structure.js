@@ -71,6 +71,13 @@ function normalize(filePath) {
   return filePath.split(path.sep).join('/');
 }
 
+function includesBareUthash(filePath) {
+  if (!/^(src|include)\/.+\.(c|h|cc|hh)$/u.test(filePath) || filePath === 'include/uthash_keyed.h') return false;
+  const absolute = path.resolve(repoRoot, filePath);
+  if (!fs.existsSync(absolute)) return false;
+  return /^\s*#\s*include\s*[<"]uthash\.h[>"]/mu.test(fs.readFileSync(absolute, 'utf8'));
+}
+
 function main() {
   const options = parseArgs(process.argv.slice(2));
   const changedFiles = loadFiles(options).map(normalize);
@@ -88,6 +95,10 @@ function main() {
 
     if (/^todo\/.+\.md$/u.test(filePath)) {
       errors.push(`${filePath}: durable markdown should live under docs/repo/, not todo/`);
+    }
+
+    if (includesBareUthash(filePath)) {
+      errors.push(`${filePath}: include "uthash_keyed.h" instead of uthash.h, so the table hashes with the process key`);
     }
 
     if (filePath.startsWith('vendor/')) {

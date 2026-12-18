@@ -71,9 +71,9 @@ static bool ensure_added_shape_slot_storage(ant_t *js, ant_object_t *ptr, uint32
 
 uint64_t make_desc_key(ant_value_t obj, const char *key, size_t klen) {
   assert(is_canonical_desc_obj(obj) && "descriptor APIs require canonical js_as_obj(...) value");
-  if (!is_canonical_desc_obj(obj)) return hash_key(key, klen);
+  if (!is_canonical_desc_obj(obj)) return Ant_Hash_Keyed(key, klen);
   uintptr_t obj_off = (uintptr_t)vdata(obj);
-  uint64_t key_hash = hash_key(key, klen);
+  uint64_t key_hash = Ant_Hash_Keyed(key, klen);
   uint64_t h = (uint64_t)obj_off ^ ((uint64_t)obj_off >> 33);
   h ^= key_hash + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
   return h;

@@ -45,6 +45,7 @@ typedef struct {
   bool header_overflow;
   bool body_overflow;
   bool chunk_extension_overflow;
+  bool message_begun;
   bool headers_complete;
   bool message_complete;
   bool stream_body;

@@ -16,6 +16,12 @@ const INVALID_PATH_CHAR = /[^\u0021-\u00ff]/;
 export const maxHeaderSize = 16 * 1024;
 const { headerKey, isFieldValue, isToken } = httpWriter;
 
+const DEFAULT_HEADERS_TIMEOUT = 60000;
+const DEFAULT_REQUEST_TIMEOUT = 300000;
+const DEFAULT_KEEP_ALIVE_TIMEOUT = 5000;
+const DEFAULT_CONNECTIONS_CHECKING_INTERVAL = 30000;
+const DEFAULT_MAX_HEADERS_COUNT = 2000;
+
 let cachedDate = '';
 let cachedDateExpires = 0;
 
@@ -124,7 +130,7 @@ function applyHeaderObject(target, headers) {
 function makeSocketState(server, socket) {
   return {
     server, socket,
-    parser: httpParser.createRequestParser(server.maxHeaderSize, server.maxHeadersCount ?? 2000),
+    parser: httpParser.createRequestParser(server.maxHeaderSize, server.maxHeadersCount ?? DEFAULT_MAX_HEADERS_COUNT),
     pending: [],
     incoming: null,
     activeResponse: null,
@@ -133,8 +139,7 @@ function makeSocketState(server, socket) {
     closed: false,
     keepAliveTimer: null,
     active: false,
-    fresh: true,
-    partial: false,
+    awaitingHead: true,
     requestSeq: 0,
     watchSeq: -1,
     watchSince: 0
@@ -160,7 +165,7 @@ function checkConnections(server) {
   const requestTimeout = server.requestTimeout;
 
   for (const state of server._socketStates) {
-    const receivingHeaders = !state.incoming && !state.activeResponse && (state.fresh || state.partial);
+    const receivingHeaders = !state.incoming && !state.activeResponse && state.awaitingHead;
     if (state.closed || (!receivingHeaders && !state.incoming)) {
       state.watchSeq = -1;
       continue;
@@ -180,7 +185,7 @@ function checkConnections(server) {
 
 function startConnectionsCheck(server) {
   if (server._connectionsCheck) return;
-  const interval = server.connectionsCheckingInterval ?? 30000;
+  const interval = server.connectionsCheckingInterval;
   if (!(interval > 0)) return;
   server._connectionsCheck = setInterval(checkConnections, interval, server);
   server._connectionsCheck.unref?.();
@@ -240,15 +245,16 @@ function appendSocketChunk(buffered, chunk) {
   return Buffer.concat([buffered, next]);
 }
 
-function plainResponse(status, text) {
+function plainResponse(status) {
+  const text = STATUS_CODES[status];
   return httpWriter.writeBasicResponse(status, text, 'text/plain;charset=UTF-8', text, false);
 }
 
 function clientErrorResponse(code) {
-  if (code === 'HPE_HEADER_OVERFLOW') return plainResponse(431, 'Request Header Fields Too Large');
-  if (code === 'HPE_CHUNK_EXTENSIONS_OVERFLOW') return plainResponse(413, 'Payload Too Large');
-  if (code === 'ERR_HTTP_REQUEST_TIMEOUT') return plainResponse(408, 'Request Timeout');
-  return plainResponse(400, 'Bad Request');
+  if (code === 'HPE_HEADER_OVERFLOW') return plainResponse(431);
+  if (code === 'HPE_CHUNK_EXTENSIONS_OVERFLOW') return plainResponse(413);
+  if (code === 'ERR_HTTP_REQUEST_TIMEOUT') return plainResponse(408);
+  return plainResponse(400);
 }
 
 function handleClientError(server, socket, error) {
@@ -1370,22 +1376,26 @@ export class Server extends net.Server {
     const onRequest = typeof options === 'function' ? options : requestListener;
 
     super(serverOptions);
-    this.timeout = 0;
-    this.headersTimeout = serverOptions?.headersTimeout ?? 60000;
-    this.requestTimeout = serverOptions?.requestTimeout ?? 300000;
-    this.keepAliveTimeout = serverOptions?.keepAliveTimeout ?? 5000;
-    this.connectionsCheckingInterval = serverOptions?.connectionsCheckingInterval ?? 30000;
-    this.maxHeadersCount = null;
-    this.maxHeaderSize = serverOptions?.maxHeaderSize > 0 ? serverOptions.maxHeaderSize : maxHeaderSize;
-    this.requireHostHeader = serverOptions?.requireHostHeader !== false;
-    this._socketStates = new Set();
-    this._closing = false;
+    this._initHttpServer(serverOptions);
 
     this.on('connection', socket => {
       this._attachSocket(socket);
     });
 
     if (typeof onRequest === 'function') this.on('request', onRequest);
+  }
+
+  _initHttpServer(options) {
+    this.timeout = 0;
+    this.headersTimeout = options?.headersTimeout ?? DEFAULT_HEADERS_TIMEOUT;
+    this.requestTimeout = options?.requestTimeout ?? DEFAULT_REQUEST_TIMEOUT;
+    this.keepAliveTimeout = options?.keepAliveTimeout ?? DEFAULT_KEEP_ALIVE_TIMEOUT;
+    this.connectionsCheckingInterval = options?.connectionsCheckingInterval ?? DEFAULT_CONNECTIONS_CHECKING_INTERVAL;
+    this.maxHeadersCount = null;
+    this.maxHeaderSize = options?.maxHeaderSize > 0 ? options.maxHeaderSize : maxHeaderSize;
+    this.requireHostHeader = options?.requireHostHeader !== false;
+    this._socketStates = new Set();
+    this._closing = false;
   }
 
   _attachSocket(socket) {
@@ -1485,7 +1495,7 @@ export class Server extends net.Server {
         else state.pending.shift();
 
         if (result.head) this._startRequest(socket, state, result.head);
-        else if (!state.incoming) state.partial = true;
+        else if (result.begun) state.awaitingHead = true;
 
         const req = state.incoming;
         if (!req) continue;
@@ -1510,8 +1520,7 @@ export class Server extends net.Server {
     const res = new ServerResponse(req, socket, state);
     state.incoming = req;
     state.activeResponse = res;
-    state.fresh = false;
-    state.partial = false;
+    state.awaitingHead = false;
 
     if (head.host === null && this.requireHostHeader && head.httpVersionMajor === 1 && head.httpVersionMinor === 1) {
       res.writeHead(400, { Connection: 'close' });
