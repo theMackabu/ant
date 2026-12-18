@@ -844,26 +844,39 @@ private:
     made.invert = invert;
     if (made.fold) set.canonicalize(unicode);
     made.length = set.size();
-    if (set.shared()) made.points = const_cast<uint32_t *>(set.points());
-    else {
-      made.points = out.arena.array<uint32_t>(made.length);
-      if (made.length) memcpy(made.points, set.points(), sizeof(uint32_t) * made.length);
-    }
     made.beyond_ascii = invert || made.fold || (made.length && set.last() >= 128);
-    out.set_points += made.length - static_cast<uint32_t>(std::lower_bound(made.points, made.points + made.length, 256u) - made.points);
+
+    const uint32_t *points = set.points();
+    out.set_points += made.length - static_cast<uint32_t>(std::lower_bound(points, points + made.length, 256u) - points);
     uint32_t below = 0, above = made.length;
     while (below < above) {
       uint32_t middle = (below + above) / 2;
-      if (made.points[middle] <= 0xD800) below = middle + 1;
+      if (points[middle] <= 0xD800) below = middle + 1;
       else above = middle;
     }
-    out.units |= invert || (below & 1) || (below < made.length && made.points[below] <= 0xDFFF);
+    out.units |= invert || (below & 1) || (below < made.length && points[below] <= 0xDFFF);
 
     Node *result = node(NodeKind::Set);
     result->nullable = false;
-    result->value = out.sets.size();
-    out.sets.push(made);
+    result->value = set_index(made, set);
     return result;
+  }
+
+  uint32_t set_index(ClassSet &made, const CharSet &set) {
+    const uint32_t *points = set.points();
+    for (uint32_t i = 0; i < out.sets.size(); i++) {
+      const ClassSet &known = out.sets[i];
+      if (known.length != made.length || known.invert != made.invert || known.fold != made.fold) continue;
+      if (known.points == points || !memcmp(known.points, points, sizeof(uint32_t) * made.length)) return i;
+    }
+
+    if (set.shared()) made.points = const_cast<uint32_t *>(points);
+    else {
+      made.points = out.arena.array<uint32_t>(made.length);
+      if (made.length) memcpy(made.points, points, sizeof(uint32_t) * made.length);
+    }
+    out.sets.push(made);
+    return out.sets.size() - 1;
   }
 
   Node *value_node(ClassValue &value, bool invert) {
