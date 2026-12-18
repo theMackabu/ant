@@ -201,17 +201,18 @@ void compile_destructure_pattern(
     
     return;
   } else if (pat->type == N_OBJECT) {
-    sv_ast_t *last = ast_argc(pat) ? ast_arg(pat, ast_argc(pat) - 1) : NULL;
+    int count = ast_argc(pat);
+    
+    sv_ast_t *first = count ? ast_arg(pat, 0) : NULL;
+    sv_ast_t *last = count ? ast_arg(pat, count - 1) : NULL;
+    
+    bool starts_with_static_key = first && first->type == N_PROPERTY && !(first->flags & FN_COMPUTED);
     bool has_rest = last && (last->type == N_REST || last->type == N_SPREAD);
+
+    if (!starts_with_static_key) emit_require_destructurable(c);
+    int key_locals[has_rest ? count : 1];
     
-    bool reads_property = false;
-    for (int i = 0; i < ast_argc(pat) && !reads_property; i++)
-      reads_property = ast_arg(pat, i) && ast_arg(pat, i)->type == N_PROPERTY;
-    
-    if (!reads_property) emit_require_destructurable(c);
-    int key_locals[has_rest ? ast_argc(pat) : 1];
-    
-    for (int i = 0; i < ast_argc(pat); i++) {
+    for (int i = 0; i < count; i++) {
       sv_ast_t *prop = ast_arg(pat, i);
       if (!prop) continue;
 

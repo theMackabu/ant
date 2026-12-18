@@ -18,6 +18,16 @@ assert(throws(() => { let r; ({ ...r } = undefined); }) instanceof TypeError, 'r
 assert(throws(() => (({}) => 0)(null)) instanceof TypeError, 'an empty parameter pattern rejects null');
 assert(throws(() => { const {} = 0; const { ...r } = 'ab'; }) === null, 'primitives that are not nullish destructure');
 
+let keyCalls = 0;
+function key() { keyCalls++; return 'length'; }
+assert(throws(() => { const { [key()]: n } = null; }) instanceof TypeError, 'computed binding rejects null');
+assert(throws(() => { let n; ({ [key()]: n } = undefined); }) instanceof TypeError, 'computed assignment rejects undefined');
+assert(throws(() => { const { x, [key()]: n } = null; }) instanceof TypeError, 'static read rejects null before a later key');
+assert(keyCalls === 0, 'nullish sources throw before evaluating computed keys');
+
+const { [key()]: size } = 'ab';
+assert(size === 2 && keyCalls === 1, 'a computed key runs once for a non-nullish primitive');
+
 assert(Object.keys({ 1n: 'a', 0x10n: 'b', 1_000n: 'c' }).join() === '1,16,1000', 'BigInt literal keys use their decimal value');
 const { 1n: one, 0x10n: sixteen } = { 1: 'one', 16: 'sixteen' };
 assert(one === 'one' && sixteen === 'sixteen', 'BigInt keys in patterns read the decimal key');
