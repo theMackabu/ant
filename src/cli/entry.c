@@ -101,6 +101,13 @@ static ant_value_t eval_source(ant_t *js, const char *source, size_t len, const 
   return result;
 }
 
+static int settle_entry(ant_t *js, int code, const char *tag) {
+  if (code != EXIT_SUCCESS || js->terminating || process_exit_code(js) != 0) return code;
+  if (!js_esm_entry_pending(js)) return code;
+  fprintf(stderr, "Warning: Detected unsettled top-level await at %s\n", tag);
+  return 13;
+}
+
 static void print_result(const char *text, ant_value_t result) {
   const char *shown = text ? text : "undefined";
   if (vtype(result) == kTypeString || !io_should_color_fd(STDOUT_FILENO)) printf("%s\n", shown);
@@ -133,6 +140,9 @@ int ant_entry_eval(
 
   js_run_event_loop(js);
   if (print_uncaught_throw(js)) return EXIT_FAILURE;
+
+  int settled = settle_entry(js, EXIT_SUCCESS, tag);
+  if (settled != EXIT_SUCCESS) return settled;
 
   char stack_buf[512];
   js_cstr_t text = js_to_cstr(js, result, stack_buf, sizeof(stack_buf));
@@ -255,6 +265,7 @@ int ant_entry_files(ant_t *js, const char **files, int count, const char *cron_p
 
     code = ant_entry_module(js, resolved, cron_period);
     if (code == EXIT_SUCCESS) js_run_event_loop(js);
+    code = settle_entry(js, code, resolved);
     free(resolved);
   }
 

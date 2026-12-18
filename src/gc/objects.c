@@ -1565,6 +1565,7 @@ static void gc_mark_roots(ant_t *js) {
   gc_mark_value(js, js->modules.cjs.parent);
   gc_mark_value(js, js->modules.cjs.main);
   gc_mark_value(js, js->modules.cjs.constructor);
+  gc_mark_value(js, js->modules.entry);
   
   for (uint32_t i = 0; i < CJS_BUILTIN_CACHE_SIZE; i++) {
     gc_mark_value(js, js->modules.cjs.builtins[i].specifier);

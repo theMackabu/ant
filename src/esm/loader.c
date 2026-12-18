@@ -736,6 +736,7 @@ static ant_value_t esm_prepare_eval_ctx(
   
   if (is_err(module_ctx)) return module_ctx;
   js_module_ctx_link_namespace(js, module_ctx, ns);
+  if (is_main) js->modules.entry = ns;
 
   *out_ctx = (ant_module_t){
     .module_ns = ns,
@@ -1682,6 +1683,8 @@ ant_value_t js_esm_eval_module_source(
   );
 
   js_module_eval_ctx_pop(js, &eval_ctx);
+  if (vtype(result) == kTypePromise && vtype(js_get_slot(ns, SLOT_MODULE_EVALUATION)) != kTypePromise)
+    js_set_slot_wb(js, ns, SLOT_MODULE_EVALUATION, result);
   return result;
 }
 
@@ -1990,6 +1993,10 @@ static js_promise_settlement_t esm_evaluation_settlement(ant_t *js, ant_value_t 
 static bool esm_evaluation_pending(ant_t *js, ant_value_t ns) {
   ant_value_t value;
   return esm_evaluation_settlement(js, ns, &value) == JS_PROMISE_PENDING;
+}
+
+bool js_esm_entry_pending(ant_t *js) {
+  return esm_evaluation_pending(js, js->modules.entry);
 }
 
 static void esm_set_evaluation_promise(ant_t *js, ant_value_t ns, ant_value_t promise) {
