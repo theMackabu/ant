@@ -37,6 +37,8 @@ typedef struct {
   size_t body_span_len;
   size_t header_bytes;
   size_t header_limit;
+  size_t header_count;
+  size_t header_count_limit;
   size_t body_bytes;
   size_t body_limit;
   bool header_overflow;

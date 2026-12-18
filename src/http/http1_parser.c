@@ -98,6 +98,11 @@ static bool parser_copy_header(parser_ctx_t *ctx) {
   size_t required = 0;
   ant_http_header_t *hdr = NULL;
 
+  if (ctx->header_count_limit && ++ctx->header_count > ctx->header_count_limit) {
+    ctx->header_overflow = true;
+    return false;
+  }
+
   if (name_len > SIZE_MAX - sizeof(*hdr) - 2 ||
     value_len > SIZE_MAX - sizeof(*hdr) - name_len - 2) return false;
   required = sizeof(*hdr) + name_len + value_len + 2;
@@ -360,10 +365,12 @@ void ant_http1_conn_parser_reset(ant_http1_conn_parser_t *cp) {
   char *header_value_data = cp->ctx.header_value.data;
   size_t header_value_cap = cp->ctx.header_value.cap;
   size_t header_limit = cp->ctx.header_limit;
+  size_t header_count_limit = cp->ctx.header_count_limit;
   size_t body_limit = cp->ctx.body_limit;
   memset(&cp->ctx, 0, sizeof(cp->ctx));
   
   cp->ctx.header_limit = header_limit;
+  cp->ctx.header_count_limit = header_count_limit;
   cp->ctx.body_limit = body_limit;
   cp->ctx.header_field.data = header_field_data;
   cp->ctx.header_field.cap = header_field_cap;

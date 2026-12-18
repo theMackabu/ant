@@ -123,9 +123,8 @@ function applyHeaderObject(target, headers) {
 
 function makeSocketState(server, socket) {
   return {
-    server,
-    socket,
-    parser: httpParser.createRequestParser(server.maxHeaderSize),
+    server, socket,
+    parser: httpParser.createRequestParser(server.maxHeaderSize, server.maxHeadersCount ?? 2000),
     pending: [],
     incoming: null,
     activeResponse: null,
@@ -1308,7 +1307,7 @@ export class Server extends net.Server {
     this.headersTimeout = 60000;
     this.requestTimeout = 300000;
     this.keepAliveTimeout = 5000;
-    this.maxHeadersCount = 2000;
+    this.maxHeadersCount = null;
     this.maxHeaderSize = serverOptions?.maxHeaderSize > 0 ? serverOptions.maxHeaderSize : maxHeaderSize;
     this.requireHostHeader = serverOptions?.requireHostHeader !== false;
     this._socketStates = new Set();
