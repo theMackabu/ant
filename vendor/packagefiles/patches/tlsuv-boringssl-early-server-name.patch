@@ -1,0 +1,106 @@
+diff --git a/src/boringssl/engine.c b/src/boringssl/engine.c
+--- a/src/boringssl/engine.c
++++ b/src/boringssl/engine.c
+@@ -29,6 +29,7 @@
+ #include <openssl/ssl.h>
+ #include <openssl/crypto.h>
+ #include <openssl/sha.h>
++#include <openssl/rand.h>
+ 
+ #include "ca_dir.h"
+ #include "keys.h"
+@@ -169,7 +170,7 @@
+ static int tls_set_cert_internal(SSL* ssl, X509_STORE* store, EVP_PKEY* pkey);
+ 
+ static int tls_get_peer_cert(tlsuv_engine_t self, tlsuv_certificate_t* cert);
+-static int server_cert_cb(SSL* ssl, void* arg);
++static enum ssl_select_cert_result_t server_select_cb(const SSL_CLIENT_HELLO* hello);
+ static void set_server_name_cb(tlsuv_engine_t self, tlsuv_server_name_cb cb, void* ctx);
+ static int resolve_server_name(tlsuv_engine_t self, struct tls_context_s* ctx, int status);
+ static void set_alpn_select_cb(tlsuv_engine_t self, tlsuv_alpn_select_cb cb, void* ctx);
+@@ -706,7 +707,10 @@
+     // invoked for SSL objects in accept state, and finds the per-engine
+     // protocol list through SSL_get_app_data().
+     SSL_CTX_set_alpn_select_cb(ctx, alpn_select_cb, NULL);
+-    SSL_CTX_set_cert_cb(ctx, server_cert_cb, NULL);
++    SSL_CTX_set_select_certificate_cb(ctx, server_select_cb);
++    uint8_t session_context[16];
++    RAND_bytes(session_context, sizeof(session_context));
++    SSL_CTX_set_session_id_context(ctx, session_context, sizeof(session_context));
+     // TLS_method() enables the server session cache, but tlsuv implements no
+     // session resumption - don't grow a cache nothing reads.
+     SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_OFF);
+@@ -1080,35 +1084,53 @@
+     SERVER_NAME_FAILED,
+ };
+ 
+-static int server_cert_cb(SSL* ssl, void* arg) {
+-    struct openssl_engine* e = SSL_get_app_data(ssl);
++static int client_hello_server_name(const SSL_CLIENT_HELLO* hello, char* out, size_t cap) {
++    const uint8_t* data = NULL;
++    size_t len = 0;
++    if (!SSL_early_callback_ctx_extension_get(hello, TLSEXT_TYPE_server_name, &data, &len) || len < 5) {
++        return 0;
++    }
++
++    size_t list = ((size_t)data[0] << 8) | data[1];
++    size_t name = ((size_t)data[3] << 8) | data[4];
++    if (list + 2 != len || data[2] != TLSEXT_NAMETYPE_host_name || name == 0 || name + 3 > list || name >= cap) {
++        return 0;
++    }
++    if (memchr(data + 5, 0, name) != NULL) {
++        return 0;
++    }
++
++    memcpy(out, data + 5, name);
++    out[name] = '\0';
++    return 1;
++}
++
++static enum ssl_select_cert_result_t server_select_cb(const SSL_CLIENT_HELLO* hello) {
++    struct openssl_engine* e = SSL_get_app_data(hello->ssl);
+     if (e == NULL || !e->is_server || e->server_name_cb == NULL) {
+-        return 1;
++        return ssl_select_cert_success;
+     }
+ 
+     if (e->server_name_state == SERVER_NAME_IDLE) {
+-        const char* name = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
+-        if (name == NULL) {
++        char name[TLSEXT_MAXLEN_host_name + 1];
++        if (!client_hello_server_name(hello, name, sizeof(name))) {
+             e->server_name_state = SERVER_NAME_RESOLVED;
+-            return 1;
++            return ssl_select_cert_success;
+         }
+         e->server_name_state = SERVER_NAME_PENDING;
+         e->server_name_cb(&e->api, name, e->server_name_ctx);
+     }
+ 
+     if (e->server_name_state == SERVER_NAME_PENDING) {
+-        return -1;
++        return ssl_select_cert_retry;
+     }
+-    return e->server_name_state == SERVER_NAME_RESOLVED ? 1 : 0;
++    return e->server_name_state == SERVER_NAME_RESOLVED ? ssl_select_cert_success : ssl_select_cert_error;
+ }
+ 
+ static void set_server_name_cb(tlsuv_engine_t self, tlsuv_server_name_cb cb, void* ctx) {
+     struct openssl_engine* e = (struct openssl_engine*)self;
+     e->server_name_cb = cb;
+     e->server_name_ctx = ctx;
+-    if (cb != NULL) {
+-        SSL_set_options(e->ssl, SSL_OP_NO_TICKET);
+-    }
+ }
+ 
+ static int resolve_server_name(tlsuv_engine_t self, struct tls_context_s* ctx, int status) {
+@@ -1565,7 +1587,7 @@
+         return TLS_HS_ERROR;
+     }
+ 
+-    if (err == SSL_ERROR_WANT_X509_LOOKUP) {
++    if (err == SSL_ERROR_PENDING_CERTIFICATE) {
+         return TLS_HS_PENDING;
+     }
+ 
