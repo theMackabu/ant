@@ -127,9 +127,10 @@ export class Server extends tls.Server {
 
     super(split.tlsOptions);
     this.timeout = 0;
-    this.headersTimeout = 60000;
-    this.requestTimeout = 300000;
-    this.keepAliveTimeout = 5000;
+    this.headersTimeout = normalized.serverOptions?.headersTimeout ?? 60000;
+    this.requestTimeout = normalized.serverOptions?.requestTimeout ?? 300000;
+    this.keepAliveTimeout = normalized.serverOptions?.keepAliveTimeout ?? 5000;
+    this.connectionsCheckingInterval = normalized.serverOptions?.connectionsCheckingInterval ?? 30000;
     this.maxHeadersCount = null;
     this._socketStates = new Set();
     this._closing = false;

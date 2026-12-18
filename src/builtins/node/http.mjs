@@ -132,8 +132,64 @@ function makeSocketState(server, socket) {
     paused: false,
     closed: false,
     keepAliveTimer: null,
-    active: false
+    active: false,
+    fresh: true,
+    partial: false,
+    requestSeq: 0,
+    watchSeq: -1,
+    watchSince: 0
   };
+}
+
+function expireRequest(server, state) {
+  if (state.incoming || state.activeResponse) {
+    closeSocket(state.socket);
+    return;
+  }
+
+  const error = new Error('Request timeout');
+  error.code = 'ERR_HTTP_REQUEST_TIMEOUT';
+  state.closed = true;
+  state.pending = [];
+  handleClientError(server, state.socket, error);
+}
+
+function checkConnections(server) {
+  const now = Date.now();
+  const headersTimeout = server.headersTimeout;
+  const requestTimeout = server.requestTimeout;
+
+  for (const state of server._socketStates) {
+    const receivingHeaders = !state.incoming && !state.activeResponse && (state.fresh || state.partial);
+    if (state.closed || (!receivingHeaders && !state.incoming)) {
+      state.watchSeq = -1;
+      continue;
+    }
+
+    if (state.watchSeq !== state.requestSeq) {
+      state.watchSeq = state.requestSeq;
+      state.watchSince = now;
+      continue;
+    }
+
+    const waited = now - state.watchSince;
+    if (receivingHeaders && headersTimeout > 0 && waited >= headersTimeout) expireRequest(server, state);
+    else if (requestTimeout > 0 && waited >= requestTimeout) expireRequest(server, state);
+  }
+}
+
+function startConnectionsCheck(server) {
+  if (server._connectionsCheck) return;
+  const interval = server.connectionsCheckingInterval ?? 30000;
+  if (!(interval > 0)) return;
+  server._connectionsCheck = setInterval(checkConnections, interval, server);
+  server._connectionsCheck.unref?.();
+}
+
+function stopConnectionsCheck(server) {
+  if (!server._connectionsCheck) return;
+  clearInterval(server._connectionsCheck);
+  server._connectionsCheck = null;
 }
 
 function checkKeepAlive(state) {
@@ -191,6 +247,7 @@ function plainResponse(status, text) {
 function clientErrorResponse(code) {
   if (code === 'HPE_HEADER_OVERFLOW') return plainResponse(431, 'Request Header Fields Too Large');
   if (code === 'HPE_CHUNK_EXTENSIONS_OVERFLOW') return plainResponse(413, 'Payload Too Large');
+  if (code === 'ERR_HTTP_REQUEST_TIMEOUT') return plainResponse(408, 'Request Timeout');
   return plainResponse(400, 'Bad Request');
 }
 
@@ -1314,9 +1371,10 @@ export class Server extends net.Server {
 
     super(serverOptions);
     this.timeout = 0;
-    this.headersTimeout = 60000;
-    this.requestTimeout = 300000;
-    this.keepAliveTimeout = 5000;
+    this.headersTimeout = serverOptions?.headersTimeout ?? 60000;
+    this.requestTimeout = serverOptions?.requestTimeout ?? 300000;
+    this.keepAliveTimeout = serverOptions?.keepAliveTimeout ?? 5000;
+    this.connectionsCheckingInterval = serverOptions?.connectionsCheckingInterval ?? 30000;
     this.maxHeadersCount = null;
     this.maxHeaderSize = serverOptions?.maxHeaderSize > 0 ? serverOptions.maxHeaderSize : maxHeaderSize;
     this.requireHostHeader = serverOptions?.requireHostHeader !== false;
@@ -1333,6 +1391,7 @@ export class Server extends net.Server {
   _attachSocket(socket) {
     const state = makeSocketState(this, socket);
     this._socketStates.add(state);
+    startConnectionsCheck(this);
 
     if (this.timeout > 0 && socket.setTimeout) {
       socket.setTimeout(this.timeout, () => {
@@ -1358,6 +1417,7 @@ export class Server extends net.Server {
       state.incoming = null;
       state.activeResponse = null;
       this._socketStates.delete(state);
+      if (this._socketStates.size === 0) stopConnectionsCheck(this);
       httpParser.freeRequestParser(state.parser);
       if (res) {
         if (!res.req.destroyed) res.req.destroy(connResetError('aborted'));
@@ -1425,6 +1485,7 @@ export class Server extends net.Server {
         else state.pending.shift();
 
         if (result.head) this._startRequest(socket, state, result.head);
+        else if (!state.incoming) state.partial = true;
 
         const req = state.incoming;
         if (!req) continue;
@@ -1434,6 +1495,7 @@ export class Server extends net.Server {
 
         if (result.complete) {
           state.incoming = null;
+          state.requestSeq++;
           req._finishBody();
           if (!state.activeResponse) resumeSocket(state);
         }
@@ -1448,6 +1510,8 @@ export class Server extends net.Server {
     const res = new ServerResponse(req, socket, state);
     state.incoming = req;
     state.activeResponse = res;
+    state.fresh = false;
+    state.partial = false;
 
     if (head.host === null && this.requireHostHeader && head.httpVersionMajor === 1 && head.httpVersionMinor === 1) {
       res.writeHead(400, { Connection: 'close' });
