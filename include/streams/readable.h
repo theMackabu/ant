@@ -72,6 +72,7 @@ ant_value_t rs_create_stream(ant_t *js, ant_value_t pull_fn, ant_value_t cancel_
 ant_value_t rs_controller_enqueue(ant_t *js, ant_value_t ctrl_obj, ant_value_t chunk);
 
 void rs_controller_close(ant_t *js, ant_value_t ctrl_obj);
+void rs_controller_error(ant_t *js, ant_value_t ctrl_obj, ant_value_t e);
 void rs_default_controller_clear_algorithms(ant_value_t ctrl_obj);
 void rs_ctrl_queue_push(ant_t *js, ant_value_t ctrl_obj, rs_controller_t *ctrl, ant_value_t value);
 void rs_default_controller_call_pull_if_needed(ant_t *js, ant_value_t controller_obj);
@@ -82,4 +83,5 @@ void readable_stream_close(ant_t *js, ant_value_t stream_obj);
 void readable_stream_error(ant_t *js, ant_value_t stream_obj, ant_value_t e);
 
 bool rs_reader_has_reqs(ant_t *js, ant_value_t reader_obj);
+bool rs_controller_wants_chunk(ant_value_t ctrl_obj);
 bool rs_default_controller_can_close_or_enqueue(rs_controller_t *ctrl, rs_stream_t *stream);

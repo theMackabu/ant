@@ -1,0 +1,23 @@
+diff --git a/include/tlsuv/http.h b/include/tlsuv/http.h
+--- a/include/tlsuv/http.h
++++ b/include/tlsuv/http.h
+@@ -109,6 +109,7 @@
+      */
+     tlsuv_http_body_cb body_cb;
+     size_t body_bytes;
++    bool raw_body;
+ };
+ 
+ /**
+diff --git a/src/http_req.c b/src/http_req.c
+--- a/src/http_req.c
++++ b/src/http_req.c
+@@ -419,7 +419,7 @@
+         req->resp_cb(&req->resp, req->data);
+     }
+     if (req->stopped) return HPE_USER; // the application ended the request, nothing more to deliver
+-    if (compression && req->resp.body_cb) {
++    if (compression && req->resp.body_cb && !req->resp.raw_body) {
+         req->inflater = um_get_inflater(compression, inflator_cb, req);
+     }
+     return 0;

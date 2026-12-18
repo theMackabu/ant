@@ -146,12 +146,18 @@ static double rs_default_controller_get_desired_size(rs_controller_t *ctrl, rs_s
   return ctrl->strategy_hwm - ctrl->queue_total_size;
 }
 
-static bool rs_default_controller_should_call_pull(ant_t *js, rs_controller_t *ctrl, rs_stream_t *stream, ant_value_t ctrl_obj) {
+static bool rs_default_controller_wants_chunk(rs_controller_t *ctrl, rs_stream_t *stream) {
   if (!rs_default_controller_can_close_or_enqueue(ctrl, stream)) return false;
-  if (!ctrl->started) return false;
-  if (stream->pending_reads > 0) return true;
-  double desired = rs_default_controller_get_desired_size(ctrl, stream);
-  return desired > 0;
+  return stream->pending_reads > 0 || rs_default_controller_get_desired_size(ctrl, stream) > 0;
+}
+
+static bool rs_default_controller_should_call_pull(ant_t *js, rs_controller_t *ctrl, rs_stream_t *stream, ant_value_t ctrl_obj) {
+  return ctrl->started && rs_default_controller_wants_chunk(ctrl, stream);
+}
+
+bool rs_controller_wants_chunk(ant_value_t ctrl_obj) {
+  rs_controller_t *ctrl = rs_get_controller(ctrl_obj);
+  return ctrl && rs_default_controller_wants_chunk(ctrl, rs_get_stream(rs_ctrl_stream(ctrl_obj)));
 }
 
 bool rs_default_controller_can_close_or_enqueue(rs_controller_t *ctrl, rs_stream_t *stream) {
@@ -469,21 +475,25 @@ static ant_value_t js_rs_controller_enqueue(ant_params_t) {
   return Ant_Value_Undefined;
 }
 
-static ant_value_t js_rs_controller_error(ant_params_t) {
-  rs_controller_t *ctrl = rs_get_controller(call_this);
-  if (!ctrl) return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid ReadableStreamDefaultController");
-  ant_value_t stream_obj = rs_ctrl_stream(call_this);
+void rs_controller_error(ant_t *js, ant_value_t ctrl_obj, ant_value_t e) {
+  rs_controller_t *ctrl = rs_get_controller(ctrl_obj);
+  if (!ctrl) return;
+
+  ant_value_t stream_obj = rs_ctrl_stream(ctrl_obj);
   rs_stream_t *stream = rs_get_stream(stream_obj);
-  if (!stream || stream->state != RS_STATE_READABLE) return Ant_Value_Undefined;
-  
-  ant_value_t e = (nargs > 0) ? args[0] : Ant_Value_Undefined;
+  if (!stream || stream->state != RS_STATE_READABLE) return;
+
   ctrl->queue_total_size = 0;
   ctrl->queue_sizes_len = 0;
   ctrl->queue_sizes_head = 0;
-  
-  rs_default_controller_clear_algorithms(call_this);
+
+  rs_default_controller_clear_algorithms(ctrl_obj);
   readable_stream_error(js, stream_obj, e);
-  
+}
+
+static ant_value_t js_rs_controller_error(ant_params_t) {
+  if (!rs_get_controller(call_this)) return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid ReadableStreamDefaultController");
+  rs_controller_error(js, call_this, nargs > 0 ? args[0] : Ant_Value_Undefined);
   return Ant_Value_Undefined;
 }
 

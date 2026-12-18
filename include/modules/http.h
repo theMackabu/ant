@@ -29,6 +29,7 @@ typedef struct {
   const uint8_t *body;
   size_t body_len;
   bool chunked_body;
+  bool raw_body;
   struct ant_http_pool *pool;
 } ant_http_request_options_t;
 

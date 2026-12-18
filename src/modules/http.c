@@ -75,6 +75,7 @@ struct ant_http_request_s {
   bool decode_brotli;
   bool chunked;
   bool pending;
+  bool raw_body;
   bool reused;
   bool retried;
   bool got_response;
@@ -574,7 +575,8 @@ static void ant_http_resp_cb(tlsuv_http_resp_t *resp, void *data) {
     return;
   }
 
-  content_encoding = ant_http_find_header(req->response.headers, "content-encoding");
+  resp->raw_body = req->raw_body;
+  content_encoding = req->raw_body ? NULL : ant_http_find_header(req->response.headers, "content-encoding");
   if (content_encoding && strcasecmp(content_encoding, "br") == 0) {
     req->brotli_decoder = brotli_stream_state_new(true);
     if (!req->brotli_decoder) {
@@ -703,6 +705,7 @@ int ant_http_request_start(
   req->user_data = user_data;
   req->loop = loop;
   req->chunked = options->chunked_body;
+  req->raw_body = options->raw_body;
   req->pool = options->pool && !options->pool->closing ? options->pool : NULL;
 
   req->host_url = ant_http_build_host_url(&parsed);
