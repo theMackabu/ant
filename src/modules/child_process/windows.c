@@ -98,11 +98,45 @@ static bool win_sync_reader_start(win_sync_reader_t *r, HANDLE pipe) {
   return r->thread != NULL;
 }
 
-static void win_sync_reader_join(win_sync_reader_t *r, bool cancel) {
-  if (!r->thread) return;
-  while (WaitForSingleObject(r->thread, cancel ? 50 : INFINITE) == WAIT_TIMEOUT) CancelSynchronousIo(r->thread);
-  CloseHandle(r->thread);
-  r->thread = NULL;
+static void win_sync_thread_join(HANDLE *thread, bool cancel) {
+  if (!*thread) return;
+  while (WaitForSingleObject(*thread, cancel ? 50 : INFINITE) == WAIT_TIMEOUT) CancelSynchronousIo(*thread);
+  CloseHandle(*thread);
+  *thread = NULL;
+}
+
+typedef struct {
+  HANDLE thread;
+  HANDLE pipe;
+  const char *data;
+  size_t len;
+} win_sync_writer_t;
+
+static DWORD WINAPI win_sync_writer_main(LPVOID arg) {
+  win_sync_writer_t *w = arg;
+
+  while (w->len > 0) {
+    DWORD n = 0;
+    DWORD want = w->len > INT_MAX ? INT_MAX : (DWORD)w->len;
+    if (!WriteFile(w->pipe, w->data, want, &n, NULL) || n == 0) break;
+    w->data += n;
+    w->len -= n;
+  }
+
+  CloseHandle(w->pipe);
+  return 0;
+}
+
+static bool win_sync_writer_start(win_sync_writer_t *w, HANDLE *pipe, const char *data, size_t len) {
+  *w = (win_sync_writer_t){ .pipe = *pipe, .data = data, .len = data ? len : 0 };
+  *pipe = NULL;
+  if (!w->pipe) return true;
+
+  if (w->len > 0) w->thread = CreateThread(NULL, 0, win_sync_writer_main, w, 0, NULL);
+  if (w->thread) return true;
+
+  CloseHandle(w->pipe);
+  return w->len == 0;
 }
 
 static WCHAR *win_wide(const char *s, int len) {
@@ -318,16 +352,11 @@ ant_value_t child_spawn_sync(ant_native_params_t, bool force_shell, sync_outcome
   win_sync_spawn_free(wide_cmdline, wide_cwd, wide_env, cmd_str);
   
   win_sync_reader_t out, err;
+  win_sync_writer_t in;
   bool started = win_sync_reader_start(&out, parent_end[CHILD_STREAM_STDOUT]);
   started = win_sync_reader_start(&err, parent_end[CHILD_STREAM_STDERR]) && started;
+  started = win_sync_writer_start(&in, &parent_end[CHILD_STREAM_STDIN], input, input_len) && started;
   if (!started) TerminateProcess(pi.hProcess, 1);
-
-  if (started && parent_end[CHILD_STREAM_STDIN] && input && input_len > 0) {
-    DWORD written;
-    WriteFile(parent_end[CHILD_STREAM_STDIN], input, (DWORD)input_len, &written, NULL);
-  }
-  
-  win_close_handle(&parent_end[CHILD_STREAM_STDIN]);
 
   bool timed_out = WaitForSingleObject(pi.hProcess, timeout_ms) == WAIT_TIMEOUT;
   if (timed_out) {
@@ -335,8 +364,9 @@ ant_value_t child_spawn_sync(ant_native_params_t, bool force_shell, sync_outcome
     WaitForSingleObject(pi.hProcess, INFINITE);
   }
 
-  win_sync_reader_join(&out, timed_out);
-  win_sync_reader_join(&err, timed_out);
+  win_sync_thread_join(&in.thread, true);
+  win_sync_thread_join(&out.thread, timed_out);
+  win_sync_thread_join(&err.thread, timed_out);
   win_close_handles(parent_end);
   
   char *stdout_buf = out.buf, *stderr_buf = err.buf;
