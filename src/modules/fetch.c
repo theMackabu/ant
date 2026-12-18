@@ -39,6 +39,7 @@ struct fetch_request_s {
   ant_value_t response_obj;
   ant_value_t abort_listener;
   ant_value_t body_cancel;
+  ant_value_t body_stream;
   ant_value_t upload_reader;
   ant_value_t upload_read_promise;
   ant_http_request_t *http_req;
@@ -163,8 +164,7 @@ static void fetch_cancel_request_body(fetch_request_t *req, ant_value_t reason) 
 
 static void fetch_error_response_body(fetch_request_t *req, ant_value_t reason) {
   reason = Ant_Error_ConsumeMarker(req->js, reason);
-  ant_value_t stream = js_get_slot(req->response_obj, SLOT_RESPONSE_BODY_STREAM);
-  if (rs_is_stream(stream)) readable_stream_error(req->js, stream, reason);
+  if (rs_is_stream(req->body_stream)) readable_stream_error(req->js, req->body_stream, reason);
 }
 
 static void fetch_reject(fetch_request_t *req, ant_value_t reason) {
@@ -605,6 +605,7 @@ static void fetch_http_on_response(ant_http_request_t *http_req, const ant_http_
     return;
   }
 
+  req->body_stream = stream;
   url = fetch_build_request_url(request_get_data(req->request_obj));
   response = response_create_fetched(js, &(response_fetched_init_t){
     .status = resp->status,
@@ -639,7 +640,7 @@ static void fetch_http_on_body(ant_http_request_t *http_req, const uint8_t *chun
   req->network_encoded_length += len;
   ant_inspector_network_append_response_body(req->network_request_id, chunk, len);
 
-  stream = js_get_slot(req->response_obj, SLOT_RESPONSE_BODY_STREAM);
+  stream = req->body_stream;
   if (!rs_is_stream(stream)) return;
 
   controller = rs_stream_controller(js, stream);
@@ -938,7 +939,7 @@ static void fetch_http_on_complete(
   }
 
   if (is_object_type(req->response_obj)) {
-    stream = js_get_slot(req->response_obj, SLOT_RESPONSE_BODY_STREAM);
+    stream = req->body_stream;
     if (rs_is_stream(stream)) {
       controller = rs_stream_controller(js, stream);
       rs_controller_close(js, controller);
@@ -1091,6 +1092,7 @@ ant_value_t ant_fetch(ant_params_t) {
   req->response_obj = Ant_Value_Undefined;
   req->abort_listener = Ant_Value_Undefined;
   req->body_cancel = Ant_Value_Undefined;
+  req->body_stream = Ant_Value_Undefined;
   req->upload_reader = Ant_Value_Undefined;
   req->upload_read_promise = Ant_Value_Undefined;
   req->refs = 1;
@@ -1135,6 +1137,7 @@ void gc_mark_fetch(ant_t *js, gc_mark_fn mark) {
     mark(js, req->response_obj);
     mark(js, req->abort_listener);
     mark(js, req->body_cancel);
+    mark(js, req->body_stream);
     mark(js, req->upload_reader);
     mark(js, req->upload_read_promise);
   }
