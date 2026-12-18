@@ -99,8 +99,11 @@ struct ant_tls_socket_s {
   uint64_t timeout_ms;
   uint64_t bytes_read;
   uint64_t bytes_written;
+  ant_value_t hook_error;
   bool owns_ctx;
   bool authorized;
+  bool sni_pending;
+  bool hook_failed;
   bool connecting;
   bool destroyed;
   bool closing;
@@ -116,6 +119,8 @@ struct ant_tls_server_s {
   ant_t *js;
   ant_value_t obj;
   ant_value_t secure_context;
+  ant_value_t sni_callback;
+  ant_value_t alpn_callback;
   ant_tls_context_wrap_t *ctx_wrap;
   tlsuv_listener_t listener;
   char **alpn_protocols;
@@ -127,6 +132,7 @@ struct ant_tls_server_s {
   bool closing;
   bool listener_open;
   bool unref;
+  bool request_cert;
 };
 
 static constexpr uint32_t TLS_CONTEXT_NATIVE_TAG = Ant_NativeTag("TLSC");
@@ -270,6 +276,7 @@ static void tls_socket_release(ant_tls_socket_t *socket) {
   socket->ctx = NULL;
   socket->owns_ctx = false;
   socket->secure_context = Ant_Value_Undefined;
+  socket->hook_error = Ant_Value_Undefined;
   socket->server = NULL;
   
   if (server) tls_server_socket_closed(server);
@@ -1187,6 +1194,7 @@ static ant_value_t js_tls_connect_options(ant_t *js, ant_value_t options, ant_va
 
   socket->js = js;
   socket->secure_context = Ant_Value_Undefined;
+  socket->hook_error = Ant_Value_Undefined;
   socket->host = strdup(host ? host : "localhost");
   socket->servername = strdup(servername ? servername : (host ? host : "localhost"));
   socket->port = port > 0 ? port : 443;
@@ -1324,6 +1332,7 @@ static tlsuv_stream_t *tls_server_on_accept(tlsuv_listener_t *l, const struct so
   uv_ip_name(peer, host, sizeof(host));
   socket->js = js;
   socket->secure_context = Ant_Value_Undefined;
+  socket->hook_error = Ant_Value_Undefined;
   socket->host = strdup(host);
   socket->family = peer->sa_family == AF_INET6 ? "IPv6" : "IPv4";
   
@@ -1349,6 +1358,139 @@ static tlsuv_stream_t *tls_server_on_accept(tlsuv_listener_t *l, const struct so
   return &socket->stream;
 }
 
+static void tls_server_fail_hook(ant_tls_socket_t *socket, ant_value_t error) {
+  socket->hook_failed = true;
+  if (vtype(socket->hook_error) == kTypeUndefined) socket->hook_error = error;
+}
+
+static ant_value_t js_tls_server_name_done(ant_params_t) {
+  ant_tls_socket_t *socket = tls_socket_data(js_get_slot(call_func, SLOT_DATA));
+  if (!socket || !socket->sni_pending || socket->closing || socket->destroyed || !socket->server)
+    return Ant_Value_Undefined;
+
+  ant_value_t error = nargs > 0 ? args[0] : Ant_Value_Undefined;
+  ant_value_t context = nargs > 1 ? args[1] : Ant_Value_Undefined;
+  ant_tls_context_wrap_t *wrap = NULL;
+  int status = 0;
+
+  socket->sni_pending = false;
+
+  if (vtype(error) != kTypeUndefined && vtype(error) != kTypeNull) {
+    tls_server_fail_hook(socket, error);
+    status = UV_EPROTO;
+  } else if (js_truthy(js, context)) {
+    wrap = tls_context_data(context);
+    const char *reason = NULL;
+
+    if (!wrap || wrap->closed || !wrap->ctx) reason = "SNICallback must provide a SecureContext";
+    else if (!wrap->cert) reason = "SNICallback SecureContext has no certificate";
+    else if (socket->server->request_cert && !wrap->has_ca) reason = "SNICallback SecureContext has no ca for requestCert";
+
+    if (reason) {
+      tls_server_fail_hook(socket, Ant_Error_Create(js, JS_ERR_TYPE, reason));
+      status = UV_EPROTO;
+      wrap = NULL;
+    }
+  }
+
+  if (wrap) {
+    tls_context_retain(wrap);
+    tls_context_release(socket->ctx_wrap);
+    socket->ctx_wrap = wrap;
+    socket->ctx = wrap->ctx;
+    socket->secure_context = context;
+  }
+
+  if (tlsuv_stream_resolve_server_name(&socket->stream, wrap ? wrap->ctx : NULL, status) != 0 && status == 0)
+    socket->hook_failed = true;
+
+  return Ant_Value_Undefined;
+}
+
+static void tls_server_on_server_name(tlsuv_stream_t *clt, const char *server_name) {
+  ant_tls_socket_t *socket = (ant_tls_socket_t *)clt->data;
+  ant_tls_server_t *server = socket->server;
+  ant_t *js = socket->js;
+
+  GC_ROOT_SCOPE(root_mark, js);
+
+  ant_value_t name = js_mkstr(js, server_name, strlen(server_name));
+  GC_ROOT_PIN(js, name);
+
+  ant_value_t done = js_heavy_mkfun(js, js_tls_server_name_done, socket->obj);
+  GC_ROOT_PIN(js, done);
+
+  socket->sni_pending = true;
+  ant_value_t call_args[2] = { name, done };
+  ant_value_t result = sv_vm_call(js->vm, js, server->sni_callback, server->obj, call_args, 2, NULL, Ant_Value_Undefined);
+  if (!is_err(result) && !Ant_Exception_Pending(js)) return;
+
+  ant_value_t error = js_take_thrown(js, result);
+  bool pending = socket->sni_pending;
+  socket->sni_pending = false;
+  tls_server_fail_hook(socket, error);
+  if (pending) tlsuv_stream_resolve_server_name(clt, NULL, UV_EPROTO);
+}
+
+static int tls_server_on_alpn(
+  tlsuv_stream_t *clt, const char *server_name,
+  const unsigned char *offered, size_t offered_len,
+  const unsigned char **selected, unsigned char *selected_len
+) {
+  ant_tls_socket_t *socket = (ant_tls_socket_t *)clt->data;
+  ant_tls_server_t *server = socket->server;
+  ant_t *js = socket->js;
+
+  GC_ROOT_SCOPE(root_mark, js);
+
+  ant_value_t protocols = Ant_Array_Create(js);
+  GC_ROOT_PIN(js, protocols);
+
+  for (size_t i = 0; i < offered_len;) {
+    size_t len = offered[i++];
+    if (len == 0 || len > offered_len - i) break;
+    js_arr_push(js, protocols, js_mkstr(js, (const char *)offered + i, len));
+    i += len;
+  }
+
+  ant_value_t request = Ant_Object_Create(js);
+  GC_ROOT_PIN(js, request);
+  if (server_name) js_set(js, request, "servername", js_mkstr(js, server_name, strlen(server_name)));
+  js_set(js, request, "protocols", protocols);
+
+  ant_value_t result = sv_vm_call(js->vm, js, server->alpn_callback, server->obj, &request, 1, NULL, Ant_Value_Undefined);
+  if (is_err(result) || Ant_Exception_Pending(js)) {
+    tls_server_fail_hook(socket, js_take_thrown(js, result));
+    return -1;
+  }
+
+  if (vtype(result) == kTypeUndefined) {
+    tls_server_fail_hook(socket, Ant_Error_Create(js, JS_ERR_GENERIC, "ALPNCallback selected no protocol"));
+    return -1;
+  }
+
+  if (vtype(result) == kTypeString) {
+    size_t chosen_len = 0;
+    const char *chosen = js_getstr(js, result, &chosen_len);
+
+    for (size_t i = 0; chosen && i < offered_len;) {
+      size_t len = offered[i++];
+      if (len == 0 || len > offered_len - i) break;
+      if (len == chosen_len && memcmp(offered + i, chosen, len) == 0) {
+        *selected = offered + i;
+        *selected_len = (unsigned char)len;
+        return 0;
+      }
+      i += len;
+    }
+  }
+
+  ant_value_t error = Ant_Error_Create(js, JS_ERR_TYPE, "ALPNCallback must return a protocol offered by the client");
+  js_set(js, error, "code", js_mkstr(js, "ERR_TLS_ALPN_CALLBACK_INVALID_RESULT", 36));
+  tls_server_fail_hook(socket, error);
+  return -1;
+}
+
 static bool tls_server_has_verified_peer(tlsuv_engine_t engine) {
   tlsuv_certificate_t peer = NULL;
   if (!engine || !engine->get_peer_cert || engine->get_peer_cert(engine, &peer) != 0 || !peer)
@@ -1366,13 +1508,17 @@ static void tls_server_on_handshake(tlsuv_stream_t *clt, int status) {
   const char *protocol = NULL;
 
   socket->connecting = false;
+  socket->sni_pending = false;
+  if (status == 0 && socket->hook_failed) status = UV_EPROTO;
   if (status == 0 && socket->ctx_wrap->has_ca) {
     socket->authorized = tls_server_has_verified_peer(clt->tls_engine);
     if (!socket->authorized) status = UV_EPROTO;
   }
 
   if (status != 0) {
-    ant_value_t argv[2] = { tls_stream_error(socket, status, "TLS handshake failed"), socket->obj };
+    ant_value_t argv[2] = { socket->hook_error, socket->obj };
+    if (vtype(argv[0]) == kTypeUndefined) argv[0] = tls_stream_error(socket, status, "TLS handshake failed");
+    socket->hook_error = Ant_Value_Undefined;
     socket->had_error = true;
     tls_socket_sync_state(socket);
     tls_socket_fail_pending_writes(socket, argv[0]);
@@ -1384,6 +1530,9 @@ static void tls_server_on_handshake(tlsuv_stream_t *clt, int status) {
   protocol = tlsuv_stream_get_protocol(&socket->stream);
   if (protocol && *protocol)
     js_set(js, socket->obj, "alpnProtocol", js_mkstr(js, protocol, strlen(protocol)));
+
+  const char *server_name = tlsuv_stream_get_server_name(&socket->stream);
+  js_set(js, socket->obj, "servername", server_name ? js_mkstr(js, server_name, strlen(server_name)) : Ant_Value_False);
 
   tlsuv_stream_read_start(&socket->stream, tls_alloc_cb, tls_socket_on_read);
   tls_socket_sync_state(socket);
@@ -1426,6 +1575,29 @@ static ant_value_t tls_server_create(ant_t *js, ant_value_t options, ant_value_t
   if (vtype(options) != kTypeUndefined && vtype(options) != kTypeNull && vtype(options) != kTypeObject)
     return js_mkerr_typed(js, JS_ERR_TYPE, "tls.Server options must be an object");
 
+  ant_value_t sni_callback = Ant_Value_Undefined;
+  ant_value_t alpn_callback = Ant_Value_Undefined;
+
+  if (vtype(options) == kTypeObject) {
+    ant_value_t psk = js_get(js, options, "pskCallback");
+    if (vtype(psk) != kTypeUndefined && vtype(psk) != kTypeNull)
+      return js_mkerr_typed(js, JS_ERR_TYPE, "tls.Server does not support pskCallback");
+
+    sni_callback = js_get(js, options, "SNICallback");
+    if (vtype(sni_callback) == kTypeNull) sni_callback = Ant_Value_Undefined;
+    if (vtype(sni_callback) != kTypeUndefined && !is_callable(sni_callback))
+      return js_mkerr_code(js, JS_ERR_TYPE, "ERR_INVALID_ARG_TYPE", "The \"options.SNICallback\" property must be of type function");
+
+    alpn_callback = js_get(js, options, "ALPNCallback");
+    if (vtype(alpn_callback) == kTypeNull) alpn_callback = Ant_Value_Undefined;
+    if (vtype(alpn_callback) != kTypeUndefined && !is_callable(alpn_callback))
+      return js_mkerr_code(js, JS_ERR_TYPE, "ERR_INVALID_ARG_TYPE", "The \"options.ALPNCallback\" property must be of type function");
+
+    ant_value_t protocols = js_get(js, options, "ALPNProtocols");
+    if (vtype(alpn_callback) != kTypeUndefined && vtype(protocols) != kTypeUndefined && vtype(protocols) != kTypeNull)
+      return js_mkerr_code(js, JS_ERR_TYPE, "ERR_TLS_ALPN_CALLBACK_WITH_PROTOCOLS", "The ALPNCallback and ALPNProtocols TLS options are mutually exclusive");
+  }
+
   context = tls_server_create_context(js, options, &provided);
   if (is_err(context)) return context;
   wrap = tls_context_data(context);
@@ -1452,6 +1624,9 @@ static ant_value_t tls_server_create(ant_t *js, ant_value_t options, ant_value_t
   server->obj = obj;
   server->ctx_wrap = wrap;
   server->secure_context = provided ? context : Ant_Value_Undefined;
+  server->sni_callback = sni_callback;
+  server->alpn_callback = alpn_callback;
+  server->request_cert = vtype(options) == kTypeObject && js_truthy(js, js_get(js, options, "requestCert"));
   
   js_set_native(obj, server, TLS_SERVER_NATIVE_TAG);
   js_set_finalizer(obj, tls_server_finalize);
@@ -1555,6 +1730,10 @@ static ant_value_t js_tls_server_listen(ant_params_t) {
 
   if (server->alpn_count > 0)
     rc = tlsuv_listener_set_protocols(&server->listener, server->alpn_count, (const char **)server->alpn_protocols);
+  if (vtype(server->sni_callback) != kTypeUndefined)
+    tlsuv_listener_set_server_name_cb(&server->listener, tls_server_on_server_name);
+  if (vtype(server->alpn_callback) != kTypeUndefined)
+    tlsuv_listener_set_alpn_cb(&server->listener, tls_server_on_alpn);
   if (rc == 0) rc = tls_server_bind(server, host, port);
   if (rc == 0) rc = tlsuv_listener_start_listen(&server->listener, backlog, tls_server_on_accept, tls_server_on_handshake);
 
@@ -2154,12 +2333,15 @@ void gc_mark_tls(ant_t *js, gc_mark_fn mark) {
   for (ant_tls_server_t *server = js->tls_servers; server; server = server->next) {
     mark(js, server->obj);
     if (vtype(server->secure_context) != kTypeUndefined) mark(js, server->secure_context);
+    if (vtype(server->sni_callback) != kTypeUndefined) mark(js, server->sni_callback);
+    if (vtype(server->alpn_callback) != kTypeUndefined) mark(js, server->alpn_callback);
   }
 
   ant_tls_socket_t *socket = NULL;
   for (socket = js->tls_sockets; socket; socket = socket->next) {
     mark(js, socket->obj);
     if (vtype(socket->secure_context) != kTypeUndefined) mark(js, socket->secure_context);
+    if (vtype(socket->hook_error) != kTypeUndefined) mark(js, socket->hook_error);
     for (tls_write_req_t *write = socket->writes; write; write = write->next) 
       if (vtype(write->callback) != kTypeUndefined) mark(js, write->callback);
     for (tls_write_req_t *write = socket->pending_writes; write; write = write->next) 

@@ -2,6 +2,7 @@ import * as http from 'node:http';
 import tls from 'node:tls';
 
 const TLS_SERVER_OPTION_KEYS = [
+  'ALPNCallback',
   'ALPNProtocols',
   'SNICallback',
   'allowPartialChain',
@@ -18,6 +19,7 @@ const TLS_SERVER_OPTION_KEYS = [
   'minVersion',
   'passphrase',
   'pfx',
+  'pskCallback',
   'rejectUnauthorized',
   'requestCert',
   'secureOptions',

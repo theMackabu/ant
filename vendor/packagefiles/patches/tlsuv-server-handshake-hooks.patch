@@ -1,0 +1,501 @@
+diff --git a/include/tlsuv/listener.h b/include/tlsuv/listener.h
+--- a/include/tlsuv/listener.h
++++ b/include/tlsuv/listener.h
+@@ -100,6 +100,8 @@
+     int spare_fd; // POSIX: an unused socket of `sock`'s family, closed to make room to shed the backlog when out of descriptors
+     char **alpn;
+     int alpn_count;
++    tlsuv_stream_server_name_cb server_name_cb;
++    tlsuv_stream_alpn_cb alpn_cb;
+     unsigned bound : 1;
+     unsigned listening : 1;
+     unsigned started : 1;
+@@ -126,6 +128,8 @@
+  *         current list is kept), or UV_ENOMEM
+  */
+ int tlsuv_listener_set_protocols(tlsuv_listener_t *l, int count, const char *protocols[]);
++void tlsuv_listener_set_server_name_cb(tlsuv_listener_t *l, tlsuv_stream_server_name_cb cb);
++void tlsuv_listener_set_alpn_cb(tlsuv_listener_t *l, tlsuv_stream_alpn_cb cb);
+ 
+ /**
+  * bind to [addr] (v4 or v6). [flags]: TLSUV_LISTENER_IPV6ONLY.
+diff --git a/include/tlsuv/tls_engine.h b/include/tlsuv/tls_engine.h
+--- a/include/tlsuv/tls_engine.h
++++ b/include/tlsuv/tls_engine.h
+@@ -27,7 +27,8 @@
+     TLS_HS_BEFORE,
+     TLS_HS_CONTINUE,
+     TLS_HS_COMPLETE,
+-    TLS_HS_ERROR
++    TLS_HS_ERROR,
++    TLS_HS_PENDING
+ } tls_handshake_state;
+ 
+ enum TLS_RESULT {
+@@ -68,6 +69,12 @@
+ #endif
+ 
+ typedef struct tlsuv_engine_s *tlsuv_engine_t;
++struct tls_context_s;
++
++typedef void (*tlsuv_server_name_cb)(tlsuv_engine_t engine, const char *server_name, void *ctx);
++typedef int (*tlsuv_alpn_select_cb)(tlsuv_engine_t engine, const char *server_name,
++                                    const unsigned char *offered, size_t offered_len,
++                                    const unsigned char **selected, unsigned char *selected_len, void *ctx);
+ typedef struct tlsuv_certificate_s *tlsuv_certificate_t;
+ 
+ typedef void* io_ctx;
+@@ -202,6 +209,11 @@
+      * Optional: NULL for engines that do all their work inside the engine calls.
+      */
+     void (*setup_async)(tlsuv_engine_t self, void(*async_cb)(void *ctx, size_t in, size_t out), void *ctx);
++
++    void (*set_server_name_cb)(tlsuv_engine_t self, tlsuv_server_name_cb cb, void *ctx);
++    int (*resolve_server_name)(tlsuv_engine_t self, struct tls_context_s *ctx, int status);
++    void (*set_alpn_select_cb)(tlsuv_engine_t self, tlsuv_alpn_select_cb cb, void *ctx);
++    const char *(*get_server_name)(tlsuv_engine_t self);
+ };
+ 
+ typedef struct tls_context_s tls_context;
+diff --git a/include/tlsuv/tlsuv.h b/include/tlsuv/tlsuv.h
+--- a/include/tlsuv/tlsuv.h
++++ b/include/tlsuv/tlsuv.h
+@@ -54,6 +54,11 @@
+ 
+ struct tlsuv_hs;
+ 
++typedef void (*tlsuv_stream_server_name_cb)(tlsuv_stream_t *clt, const char *server_name);
++typedef int (*tlsuv_stream_alpn_cb)(tlsuv_stream_t *clt, const char *server_name,
++                                    const unsigned char *offered, size_t offered_len,
++                                    const unsigned char **selected, unsigned char *selected_len);
++
+ typedef void(*tlsuv_log_func)(int level, const char *file, unsigned int line, const char *msg);
+ void tlsuv_set_debug(int level, tlsuv_log_func output_f);
+ 
+@@ -203,8 +208,15 @@
+ 
+     // server-side handshake state; non-NULL only while an accepted stream handshakes (internal)
+     struct tlsuv_hs *hs;
++
++    tlsuv_stream_server_name_cb server_name_cb;
++    tlsuv_stream_alpn_cb alpn_cb;
++    int in_server_name_cb;
+ };
+ 
++int tlsuv_stream_resolve_server_name(tlsuv_stream_t *clt, tls_context *tls, int status);
++const char *tlsuv_stream_get_server_name(tlsuv_stream_t *clt);
++
+ size_t tlsuv_base64url_decode(const char *in, char **out, size_t *out_len);
+ int tlsuv_base64_encode(const uint8_t *in, size_t in_len, char **out, size_t *out_len);
+ #ifdef __cplusplus
+diff --git a/src/boringssl/engine.c b/src/boringssl/engine.c
+--- a/src/boringssl/engine.c
++++ b/src/boringssl/engine.c
+@@ -89,6 +89,13 @@
+     unsigned char* alpn_protocols;
+     size_t alpn_protocols_len;
+ 
++    tlsuv_server_name_cb server_name_cb;
++    void* server_name_ctx;
++    int server_name_state;
++    tlsuv_alpn_select_cb alpn_cb;
++    void* alpn_ctx;
++    unsigned char alpn_selected[255];
++
+     BIO* bio;
+     io_ctx io;
+     io_read read_f;
+@@ -161,6 +168,11 @@
+ static int tls_set_cert_internal(SSL* ssl, X509_STORE* store, EVP_PKEY* pkey);
+ 
+ static int tls_get_peer_cert(tlsuv_engine_t self, tlsuv_certificate_t* cert);
++static int server_cert_cb(SSL* ssl, void* arg);
++static void set_server_name_cb(tlsuv_engine_t self, tlsuv_server_name_cb cb, void* ctx);
++static int resolve_server_name(tlsuv_engine_t self, struct tls_context_s* ctx, int status);
++static void set_alpn_select_cb(tlsuv_engine_t self, tlsuv_alpn_select_cb cb, void* ctx);
++static const char* get_server_name(tlsuv_engine_t self);
+ 
+ static BIO_METHOD* BIO_s_engine(void);
+ 
+@@ -201,6 +213,10 @@
+     .get_peer_cert = tls_get_peer_cert,
+     .free = tls_free,
+     .strerror = tls_eng_error,
++    .set_server_name_cb = set_server_name_cb,
++    .resolve_server_name = resolve_server_name,
++    .set_alpn_select_cb = set_alpn_select_cb,
++    .get_server_name = get_server_name,
+ };
+ 
+ int configure_boringssl() {
+@@ -676,6 +692,7 @@
+     // invoked for SSL objects in accept state, and finds the per-engine
+     // protocol list through SSL_get_app_data().
+     SSL_CTX_set_alpn_select_cb(ctx, alpn_select_cb, NULL);
++    SSL_CTX_set_cert_cb(ctx, server_cert_cb, NULL);
+     // TLS_method() enables the server session cache, but tlsuv implements no
+     // session resumption - don't grow a cache nothing reads.
+     SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_OFF);
+@@ -1042,6 +1059,76 @@
+     }
+ }
+ 
++enum {
++    SERVER_NAME_IDLE,
++    SERVER_NAME_PENDING,
++    SERVER_NAME_RESOLVED,
++    SERVER_NAME_FAILED,
++};
++
++static int server_cert_cb(SSL* ssl, void* arg) {
++    struct openssl_engine* e = SSL_get_app_data(ssl);
++    if (e == NULL || !e->is_server || e->server_name_cb == NULL) {
++        return 1;
++    }
++
++    if (e->server_name_state == SERVER_NAME_IDLE) {
++        const char* name = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
++        if (name == NULL) {
++            e->server_name_state = SERVER_NAME_RESOLVED;
++            return 1;
++        }
++        e->server_name_state = SERVER_NAME_PENDING;
++        e->server_name_cb(&e->api, name, e->server_name_ctx);
++    }
++
++    if (e->server_name_state == SERVER_NAME_PENDING) {
++        return -1;
++    }
++    return e->server_name_state == SERVER_NAME_RESOLVED ? 1 : 0;
++}
++
++static void set_server_name_cb(tlsuv_engine_t self, tlsuv_server_name_cb cb, void* ctx) {
++    struct openssl_engine* e = (struct openssl_engine*)self;
++    e->server_name_cb = cb;
++    e->server_name_ctx = ctx;
++    if (cb != NULL) {
++        SSL_set_options(e->ssl, SSL_OP_NO_TICKET);
++    }
++}
++
++static int resolve_server_name(tlsuv_engine_t self, struct tls_context_s* ctx, int status) {
++    struct openssl_engine* e = (struct openssl_engine*)self;
++    if (!e->is_server || e->server_name_state != SERVER_NAME_PENDING) {
++        return -1;
++    }
++
++    if (status == 0 && ctx != NULL) {
++        struct openssl_ctx* c = (struct openssl_ctx*)ctx;
++        if (c->pkey == NULL || c->store == NULL ||
++            SSL_set_SSL_CTX(e->ssl, c->ctx) == NULL ||
++            tls_set_cert_internal(e->ssl, c->store, c->pkey) != 0) {
++            status = -1;
++        } else {
++            setup_client_auth(c, e->ssl);
++        }
++    }
++
++    e->server_name_state = status == 0 ? SERVER_NAME_RESOLVED : SERVER_NAME_FAILED;
++    return status == 0 ? 0 : -1;
++}
++
++static void set_alpn_select_cb(tlsuv_engine_t self, tlsuv_alpn_select_cb cb, void* ctx) {
++    struct openssl_engine* e = (struct openssl_engine*)self;
++    e->alpn_cb = cb;
++    e->alpn_ctx = ctx;
++}
++
++static const char* get_server_name(tlsuv_engine_t self) {
++    struct openssl_engine* e = (struct openssl_engine*)self;
++    return e->is_server ? SSL_get_servername(e->ssl, TLSEXT_NAMETYPE_host_name) : NULL;
++}
++
+ // Selects the first protocol from the server's supported list that the client
+ // also offered. Deliberately hand-rolled: SSL_select_next_proto() falls back to
+ // the client's first protocol when there is no overlap, which would negotiate
+@@ -1049,6 +1136,19 @@
+ static int alpn_select_cb(SSL* ssl, const uint8_t** out, uint8_t* outlen,
+                           const uint8_t* in, unsigned int inlen, void* arg) {
+     struct openssl_engine* e = SSL_get_app_data(ssl);
++    if (e != NULL && e->alpn_cb != NULL) {
++        const unsigned char* selected = NULL;
++        unsigned char selected_len = 0;
++        int rc = e->alpn_cb(&e->api, SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name),
++                            in, inlen, &selected, &selected_len, e->alpn_ctx);
++        if (rc != 0 || selected == NULL || selected_len == 0) {
++            return SSL_TLSEXT_ERR_ALERT_FATAL;
++        }
++        memcpy(e->alpn_selected, selected, selected_len);
++        *out = e->alpn_selected;
++        *outlen = selected_len;
++        return SSL_TLSEXT_ERR_OK;
++    }
+     if (e == NULL || e->alpn_protocols == NULL) {
+         return SSL_TLSEXT_ERR_NOACK; // no ALPN configured, proceed without it
+     }
+@@ -1447,6 +1547,10 @@
+         return TLS_HS_ERROR;
+     }
+ 
++    if (err == SSL_ERROR_WANT_X509_LOOKUP) {
++        return TLS_HS_PENDING;
++    }
++
+     if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) {
+         return TLS_HS_CONTINUE;
+     } else {
+diff --git a/src/listener.c b/src/listener.c
+--- a/src/listener.c
++++ b/src/listener.c
+@@ -167,6 +167,14 @@
+     return 0;
+ }
+ 
++void tlsuv_listener_set_server_name_cb(tlsuv_listener_t *l, tlsuv_stream_server_name_cb cb) {
++    l->server_name_cb = cb;
++}
++
++void tlsuv_listener_set_alpn_cb(tlsuv_listener_t *l, tlsuv_stream_alpn_cb cb) {
++    l->alpn_cb = cb;
++}
++
+ int tlsuv_listener_set_protocols(tlsuv_listener_t *l, int count, const char *protocols[]) {
+     if (l->closing || count < 0 || (count > 0 && protocols == NULL)) {
+         return UV_EINVAL;
+@@ -325,6 +333,8 @@
+     }
+ 
+     tlsuv_stream_init(l->watcher.loop, s, l->tls);
++    s->server_name_cb = l->server_name_cb;
++    s->alpn_cb = l->alpn_cb;
+     int rc = tlsuv__stream_accept(s, fd, l->alpn_count, (const char **) l->alpn, l->handshake_cb);
+     if (rc != 0) {
+         LST_LOG(WARN, "failed to start handshake: %s", uv_strerror(rc));
+diff --git a/src/openssl/engine.c b/src/openssl/engine.c
+--- a/src/openssl/engine.c
++++ b/src/openssl/engine.c
+@@ -88,6 +88,13 @@
+     unsigned char *alpn_protocols;
+     size_t alpn_protocols_len;
+ 
++    tlsuv_server_name_cb server_name_cb;
++    void* server_name_ctx;
++    int server_name_state;
++    tlsuv_alpn_select_cb alpn_cb;
++    void* alpn_ctx;
++    unsigned char alpn_selected[255];
++
+     BIO *bio;
+     io_ctx io;
+     io_read read_f;
+@@ -109,6 +116,11 @@
+ tlsuv_engine_t new_openssl_engine(tls_context *ctx, const char *host);
+ tlsuv_engine_t new_openssl_server_engine(tls_context *ctx);
+ static void setup_client_auth(struct openssl_ctx *c, SSL *ssl);
++static int server_cert_cb(SSL* ssl, void* arg);
++static void set_server_name_cb(tlsuv_engine_t self, tlsuv_server_name_cb cb, void* ctx);
++static int resolve_server_name(tlsuv_engine_t self, struct tls_context_s* ctx, int status);
++static void set_alpn_select_cb(tlsuv_engine_t self, tlsuv_alpn_select_cb cb, void* ctx);
++static const char* get_server_name(tlsuv_engine_t self);
+ static int alpn_select_cb(SSL *ssl, const unsigned char **out, unsigned char *outlen,
+                           const unsigned char *in, unsigned int inlen, void *arg);
+ static int tls_get_peer_cert(tlsuv_engine_t self, tlsuv_certificate_t *cert);
+@@ -206,6 +218,10 @@
+         .reset = tls_reset,
+         .free = tls_free,
+         .strerror = tls_eng_error,
++        .set_server_name_cb = set_server_name_cb,
++        .resolve_server_name = resolve_server_name,
++        .set_alpn_select_cb = set_alpn_select_cb,
++        .get_server_name = get_server_name,
+         .get_peer_cert = tls_get_peer_cert,
+ };
+ 
+@@ -726,6 +742,7 @@
+     // for SSL objects in accept state, and finds the per-engine protocol list
+     // through SSL_get_app_data().
+     SSL_CTX_set_alpn_select_cb(ctx, alpn_select_cb, NULL);
++    SSL_CTX_set_cert_cb(ctx, server_cert_cb, NULL);
+     // TLS_method() defaults to SSL_SESS_CACHE_SERVER, but tlsuv implements no
+     // session resumption - don't grow a cache nothing reads.
+     SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_OFF);
+@@ -1111,6 +1128,76 @@
+     }
+ }
+ 
++enum {
++    SERVER_NAME_IDLE,
++    SERVER_NAME_PENDING,
++    SERVER_NAME_RESOLVED,
++    SERVER_NAME_FAILED,
++};
++
++static int server_cert_cb(SSL* ssl, void* arg) {
++    struct openssl_engine* e = SSL_get_app_data(ssl);
++    if (e == NULL || !e->is_server || e->server_name_cb == NULL) {
++        return 1;
++    }
++
++    if (e->server_name_state == SERVER_NAME_IDLE) {
++        const char* name = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
++        if (name == NULL) {
++            e->server_name_state = SERVER_NAME_RESOLVED;
++            return 1;
++        }
++        e->server_name_state = SERVER_NAME_PENDING;
++        e->server_name_cb(&e->api, name, e->server_name_ctx);
++    }
++
++    if (e->server_name_state == SERVER_NAME_PENDING) {
++        return -1;
++    }
++    return e->server_name_state == SERVER_NAME_RESOLVED ? 1 : 0;
++}
++
++static void set_server_name_cb(tlsuv_engine_t self, tlsuv_server_name_cb cb, void* ctx) {
++    struct openssl_engine* e = (struct openssl_engine*)self;
++    e->server_name_cb = cb;
++    e->server_name_ctx = ctx;
++    if (cb != NULL) {
++        SSL_set_options(e->ssl, SSL_OP_NO_TICKET);
++    }
++}
++
++static int resolve_server_name(tlsuv_engine_t self, struct tls_context_s* ctx, int status) {
++    struct openssl_engine* e = (struct openssl_engine*)self;
++    if (!e->is_server || e->server_name_state != SERVER_NAME_PENDING) {
++        return -1;
++    }
++
++    if (status == 0 && ctx != NULL) {
++        struct openssl_ctx* c = (struct openssl_ctx*)ctx;
++        if (c->pkey == NULL || c->store == NULL ||
++            SSL_set_SSL_CTX(e->ssl, c->ctx) == NULL ||
++            tls_set_cert_internal(e->ssl, c->store, c->pkey) != 0) {
++            status = -1;
++        } else {
++            setup_client_auth(c, e->ssl);
++        }
++    }
++
++    e->server_name_state = status == 0 ? SERVER_NAME_RESOLVED : SERVER_NAME_FAILED;
++    return status == 0 ? 0 : -1;
++}
++
++static void set_alpn_select_cb(tlsuv_engine_t self, tlsuv_alpn_select_cb cb, void* ctx) {
++    struct openssl_engine* e = (struct openssl_engine*)self;
++    e->alpn_cb = cb;
++    e->alpn_ctx = ctx;
++}
++
++static const char* get_server_name(tlsuv_engine_t self) {
++    struct openssl_engine* e = (struct openssl_engine*)self;
++    return e->is_server ? SSL_get_servername(e->ssl, TLSEXT_NAMETYPE_host_name) : NULL;
++}
++
+ // Selects the first protocol from the server's supported list that the client
+ // also offered. Deliberately hand-rolled: before OpenSSL 3.4
+ // SSL_select_next_proto() falls back to the client's first protocol when there
+@@ -1118,6 +1205,19 @@
+ static int alpn_select_cb(SSL *ssl, const unsigned char **out, unsigned char *outlen,
+                           const unsigned char *in, unsigned int inlen, void *arg) {
+     struct openssl_engine *e = SSL_get_app_data(ssl);
++    if (e != NULL && e->alpn_cb != NULL) {
++        const unsigned char* selected = NULL;
++        unsigned char selected_len = 0;
++        int rc = e->alpn_cb(&e->api, SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name),
++                            in, inlen, &selected, &selected_len, e->alpn_ctx);
++        if (rc != 0 || selected == NULL || selected_len == 0) {
++            return SSL_TLSEXT_ERR_ALERT_FATAL;
++        }
++        memcpy(e->alpn_selected, selected, selected_len);
++        *out = e->alpn_selected;
++        *outlen = selected_len;
++        return SSL_TLSEXT_ERR_OK;
++    }
+     if (e == NULL || e->alpn_protocols == NULL) {
+         return SSL_TLSEXT_ERR_NOACK; // no ALPN configured, proceed without it
+     }
+@@ -1407,6 +1507,10 @@
+         return TLS_HS_ERROR;
+     }
+ 
++    if (err == SSL_ERROR_WANT_X509_LOOKUP) {
++        return TLS_HS_PENDING;
++    }
++
+     if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) {
+         return TLS_HS_CONTINUE;
+     }
+diff --git a/src/tlsuv.c b/src/tlsuv.c
+--- a/src/tlsuv.c
++++ b/src/tlsuv.c
+@@ -100,6 +100,43 @@
+     return TLSUV_VERS;
+ }
+ 
++static void process_connect(tlsuv_stream_t *clt, int status);
++
++static void stream_server_name_cb(tlsuv_engine_t engine, const char *server_name, void *ctx) {
++    tlsuv_stream_t *clt = ctx;
++    clt->in_server_name_cb = 1;
++    clt->server_name_cb(clt, server_name);
++    clt->in_server_name_cb = 0;
++}
++
++static int stream_alpn_cb(tlsuv_engine_t engine, const char *server_name,
++                          const unsigned char *offered, size_t offered_len,
++                          const unsigned char **selected, unsigned char *selected_len, void *ctx) {
++    tlsuv_stream_t *clt = ctx;
++    return clt->alpn_cb(clt, server_name, offered, offered_len, selected, selected_len);
++}
++
++const char *tlsuv_stream_get_server_name(tlsuv_stream_t *clt) {
++    if (clt->tls_engine == NULL || clt->tls_engine->get_server_name == NULL) {
++        return NULL;
++    }
++    return clt->tls_engine->get_server_name(clt->tls_engine);
++}
++
++int tlsuv_stream_resolve_server_name(tlsuv_stream_t *clt, tls_context *tls, int status) {
++    if (clt->tls_engine == NULL || clt->tls_engine->resolve_server_name == NULL) {
++        return UV_ENOTSUP;
++    }
++    int rc = clt->tls_engine->resolve_server_name(clt->tls_engine, tls, status);
++    if (rc == 0 && tls != NULL) {
++        clt->tls = tls;
++    }
++    if (!clt->in_server_name_cb && clt->conn_req != NULL) {
++        process_connect(clt, 0);
++    }
++    return rc == 0 ? 0 : UV_EINVAL;
++}
++
+ int tlsuv_stream_init(uv_loop_t *l, tlsuv_stream_t *clt, tls_context *tls) {
+     void *data = clt->data; // callers may set it before init, as libuv allows
+     *clt = (tlsuv_stream_t){0};
+@@ -396,6 +433,12 @@
+         if (clt->alpn_protocols) {
+             clt->tls_engine->set_protocols(clt->tls_engine, clt->alpn_protocols, clt->alpn_count);
+         }
++        if (server && clt->server_name_cb && clt->tls_engine->set_server_name_cb) {
++            clt->tls_engine->set_server_name_cb(clt->tls_engine, stream_server_name_cb, clt);
++        }
++        if (server && clt->alpn_cb && clt->tls_engine->set_alpn_select_cb) {
++            clt->tls_engine->set_alpn_select_cb(clt->tls_engine, stream_alpn_cb, clt);
++        }
+         clt->tls_engine->set_io_fd(clt->tls_engine, (tlsuv_sock_t) clt->sock);
+ 
+         if (clt->tls_engine->setup_async) {
+@@ -418,6 +461,11 @@
+         return;
+     }
+ 
++    if (rc == TLS_HS_PENDING) {
++        uv_poll_stop(&clt->watcher);
++        return;
++    }
++
+     if (rc == TLS_HS_COMPLETE) {
+         TLS_LOG(DEBG, "handshake completed");
+         clt->conn_req = NULL;
