@@ -69,6 +69,7 @@ runs:
       run: |
         case "${{ inputs.os_type }}" in
           linux-glibc)
+            echo "/usr/lib/llvm-${{ inputs.version }}/bin" >> "$GITHUB_PATH"
             echo "cc=clang-${{ inputs.version }}" >> $GITHUB_OUTPUT
             echo "cxx=clang++-${{ inputs.version }}" >> $GITHUB_OUTPUT
             echo "ar=llvm-ar-${{ inputs.version }}" >> $GITHUB_OUTPUT
@@ -88,6 +89,7 @@ runs:
             ;;
           macos)
             LLVM_PREFIX=$(brew --prefix "llvm@${{ inputs.version }}")
+            echo "$LLVM_PREFIX/bin" >> "$GITHUB_PATH"
             echo "cc=$LLVM_PREFIX/bin/clang" >> $GITHUB_OUTPUT
             echo "cxx=$LLVM_PREFIX/bin/clang++" >> $GITHUB_OUTPUT
             echo "ar=$LLVM_PREFIX/bin/llvm-ar" >> $GITHUB_OUTPUT

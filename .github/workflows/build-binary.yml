@@ -10,7 +10,14 @@ on:
       build_timestamp:
         required: true
         type: string
+      binary_only:
+        description: Build only the Ant executable for a downstream test job
+        type: boolean
+        default: false
     outputs:
+      binary_artifact_id:
+        description: Uploaded Ant executable artifact ID
+        value: ${{ jobs.build.outputs.binary_artifact_id }}
       version:
         description: Build version
         value: ${{ jobs.build.outputs.version }}
@@ -21,6 +28,7 @@ on:
 jobs:
   build:
     outputs:
+      binary_artifact_id: ${{ steps.binary.outputs.artifact-id }}
       version: ${{ steps.build.outputs.version }}
       bench_v8_score: ${{ steps.bench_v8.outputs.score }}
     # runs-on/container/shell must be hardcoded
@@ -175,6 +183,7 @@ jobs:
           static_link: ${{ steps.config.outputs.static_link }}
           extra_meson_args: ${{ steps.config.outputs.extra_meson_args }}
           binary_name: ${{ steps.config.outputs.binary_name }}
+          runtime_binary: ${{ inputs.binary_only && 'disabled' || 'enabled' }}
 
       - name: Test cron scheduler backend
         if: inputs.platform != 'macos-x64'
@@ -211,7 +220,7 @@ jobs:
 
       - name: Run bench-v8
         id: bench_v8
-        if: inputs.platform != 'macos-x64'
+        if: ${{ !inputs.binary_only && inputs.platform != 'macos-x64' }}
         uses: ./.github/actions/bench-v8
         with:
           platform: ${{ inputs.platform }}
@@ -220,12 +229,15 @@ jobs:
       # === PREBUILT EMBEDDING LIBRARY ===
       - name: Build prebuilt embedding library
         id: prebuilt
-        if: steps.config.outputs.rust_target != ''
+        if: ${{ !inputs.binary_only && steps.config.outputs.rust_target != '' }}
         continue-on-error: true
         shell: bash
         run: |
           set -euo pipefail
           meson compile -C build embed_prebuilt
+          archive=build/libant-prebuilt/lib/libant.a
+          test "$("${{ steps.llvm.outputs.ar }}" t "$archive")" = libant.o
+          "${{ steps.llvm.outputs.nm }}" --no-llvm-bc -g --defined-only "$archive" | grep -E ' _?Ant_Embed_Create$'
           tar -czf "libant-${{ steps.config.outputs.rust_target }}.tar.gz" -C build/libant-prebuilt lib
 
       - name: Upload prebuilt embedding library
@@ -238,7 +250,7 @@ jobs:
 
       # === UPLOAD ARTIFACTS ===
       - name: Attest build provenance
-        if: github.event_name != 'pull_request'
+        if: ${{ !inputs.binary_only && github.event_name != 'pull_request' }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
         with:
           subject-path: |
@@ -247,14 +259,17 @@ jobs:
             build/ant-runtime.exe
 
       - name: Upload binary
+        id: binary
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: ${{ steps.config.outputs.artifact_name }}
+          retention-days: ${{ inputs.binary_only && 1 || 0 }}
           path: |
             build/${{ steps.config.outputs.binary_name }}
             build/*.dll
 
       - name: Upload runtime
+        if: ${{ !inputs.binary_only }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: ${{ steps.config.outputs.runtime_artifact_name }}
@@ -264,14 +279,14 @@ jobs:
             build/ant-runtime.exe
 
       - name: Save version info
-        if: inputs.platform != 'macos-x64'
+        if: ${{ !inputs.binary_only && inputs.platform != 'macos-x64' }}
         shell: bash
         run: |
           echo "${{ steps.build.outputs.version }}" > version.txt
           echo "${{ inputs.build_timestamp }}" > build-timestamp.txt
 
       - name: Upload version info
-        if: inputs.platform != 'macos-x64'
+        if: ${{ !inputs.binary_only && inputs.platform != 'macos-x64' }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: version-${{ steps.config.outputs.artifact_name }}

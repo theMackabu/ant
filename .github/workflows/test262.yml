@@ -8,9 +8,7 @@ on:
 
 permissions:
   actions: read
-  attestations: write
   contents: read
-  id-token: write
 
 concurrency:
   group: test262-${{ github.ref }}
@@ -31,6 +29,7 @@ jobs:
     uses: ./.github/workflows/build-binary.yml
     with:
       platform: linux-glibc-aarch64
+      binary_only: true
       build_timestamp: ${{ needs.prepare.outputs.timestamp }}
 
   test262:
@@ -93,3 +92,16 @@ jobs:
 
       - name: Summarize
         run: build/ant tools/test262/compare.mjs test262-results.json previous/test262-results.json "$GITHUB_STEP_SUMMARY"
+
+  cleanup:
+    needs: [build, test262]
+    if: always() && needs.build.outputs.binary_artifact_id != ''
+    runs-on: ubuntu-26.04
+    permissions:
+      actions: write
+    steps:
+      - name: Delete temporary Ant binary
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.build.outputs.binary_artifact_id }}
+        run: gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID"

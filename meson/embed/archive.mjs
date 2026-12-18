@@ -9,7 +9,7 @@ const MERGERS = {
   libtool: (tool, output, archives) => run([tool, '-static', '-o', output, ...archives]),
   lib: (tool, output, archives) => run([tool, '/NOLOGO', '/OUT:' + output, ...archives]),
   mri: (tool, output, archives) => {
-    const script = archives.map(a => `ADDLIB ${a}\n`).join('');
+    const script = archives.map(a => `${a.endsWith('.o') ? 'ADDMOD' : 'ADDLIB'} ${a}\n`).join('');
     run([tool, '-M'], { input: `CREATE ${output}\n${script}SAVE\nEND\n`, stdio: ['pipe', 'inherit', 'inherit'] });
   },
 };

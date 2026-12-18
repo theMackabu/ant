@@ -133,6 +133,10 @@ last successful run's uploaded results to the job summary. A newly failing
 test fails the run, and keeps failing it until the test passes again, because
 a failed run never becomes the baseline.
 
+The build job passes only the Ant executable to the test job. Cleanup deletes
+that artifact even if the suite fails and keeps `test262-results`. To retry
+after cleanup, rerun all jobs so the build job supplies a fresh executable.
+
 ## Verifying operand-stack depth
 
 The bytecode compiler computes each function's maximum operand depth from

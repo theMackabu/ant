@@ -351,18 +351,18 @@ endif
 subdir('meson/tests')
 
 if host_machine.system() == 'darwin'
-  embed_archiver = find_program('llvm-libtool-darwin', 'libtool', required: false)
+  embed_archiver = find_program('llvm-libtool-darwin', required: false)
   embed_archiver_style = 'libtool'
 elif cc.get_argument_syntax() == 'msvc'
-  embed_archiver = find_program('llvm-lib', 'lib', required: false)
+  embed_archiver = find_program('llvm-lib', required: false)
   embed_archiver_style = 'lib'
 else
-  embed_archiver = find_program('llvm-ar', 'ar', required: false)
+  embed_archiver = find_program('llvm-ar', required: false)
   embed_archiver_style = 'mri'
 endif
 
-embed_nm = find_program(get_option('llvm_nm'), 'nm', required: false)
-embed_objcopy = find_program('llvm-objcopy', 'objcopy', required: false)
+embed_nm = find_program(get_option('llvm_nm'), required: false)
+embed_objcopy = find_program('llvm-objcopy', required: false)
 
 if embed_archiver.found() and embed_nm.found()
   embed_target_args = ['--system', host_machine.system(), '--cpu', host_machine.cpu_family()]
@@ -378,7 +378,7 @@ if embed_archiver.found() and embed_nm.found()
   if not get_option('b_lto') and get_option('b_staticpic')
     embed_target_args += ['--shared']
     foreach arg : cpp.cmd_array()
-      embed_target_args += ['--cxx', arg]
+      embed_target_args += ['--cxx=' + arg]
     endforeach
     if host_machine.system() == 'darwin'
       embed_target_args += ['--extra=' + deployment_flag]
@@ -406,7 +406,7 @@ if embed_archiver.found() and embed_nm.found()
   if cpp.get_argument_syntax() != 'msvc'
     embed_prebuilt_args = []
     foreach arg : cpp.cmd_array()
-      embed_prebuilt_args += ['--cxx', arg]
+      embed_prebuilt_args += ['--cxx=' + arg]
     endforeach
     if embed_objcopy.found()
       embed_prebuilt_args += ['--objcopy', embed_objcopy.full_path()]
@@ -430,10 +430,10 @@ if embed_archiver.found() and embed_nm.found()
 
   embed_example_args = []
   foreach arg : cc.cmd_array()
-    embed_example_args += ['--cc', arg]
+    embed_example_args += ['--cc=' + arg]
   endforeach
   foreach arg : cpp.cmd_array()
-    embed_example_args += ['--cxx', arg]
+    embed_example_args += ['--cxx=' + arg]
   endforeach
   if host_machine.system() == 'darwin'
     embed_example_args += ['--extra=' + deployment_flag]

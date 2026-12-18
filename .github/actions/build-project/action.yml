@@ -58,6 +58,10 @@ inputs:
     description: Output binary name (ant or ant.exe)
     required: false
     default: 'ant'
+  runtime_binary:
+    description: Meson runtime_binary feature setting
+    required: false
+    default: enabled
 
 runs:
   using: composite
@@ -141,7 +145,7 @@ runs:
           -Db_lto=true
           -Db_lto_mode=default
           --buildtype=release
-          -Druntime_binary=enabled
+          "-Druntime_binary=${{ inputs.runtime_binary }}"
           "-Dbuild_timestamp=${{ inputs.build_timestamp }}"
           "-Dc_args=-DANT_CANARY=$ANT_CANARY"
           "-Ddeps_prefix_cmake=$DEPS_PREFIX"
@@ -149,7 +153,6 @@ runs:
         )
 
         if [[ -n "${{ inputs.cross_file }}" ]]; then
-          export PATH="$(dirname "$CC"):$PATH"
           export CC_FOR_BUILD="$CC"
           export CXX_FOR_BUILD="$CXX"
           export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
@@ -210,7 +213,11 @@ runs:
       shell: bash
       run: |
         EXPECTED_ARCH="${{ inputs.platform == 'macos-x64' && 'x86_64' || 'arm64' }}"
-        for bin in build/${{ inputs.binary_name }} build/ant-runtime; do
+        binaries=(build/${{ inputs.binary_name }})
+        if [[ "${{ inputs.runtime_binary }}" == "enabled" ]]; then
+          binaries+=(build/ant-runtime)
+        fi
+        for bin in "${binaries[@]}"; do
           [[ "$(lipo -archs "$bin")" == "$EXPECTED_ARCH" ]]
           NON_SYSTEM_DYLIBS=$(otool -L "$bin" \
             | tail -n +2 \
