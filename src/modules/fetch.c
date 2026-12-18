@@ -351,8 +351,27 @@ typedef struct {
   bool has_accept_language;
   bool has_sec_fetch_mode;
   bool has_accept_encoding;
-  bool has_content_length;
+  const char *content_length;
+  const char *error;
 } fetch_header_builder_t;
+
+static bool fetch_header_is(const char *name, const char *expected) {
+  return name && strcasecmp(name, expected) == 0;
+}
+
+static bool fetch_parse_content_length(const char *value, size_t *out) {
+  size_t length = 0;
+  if (!value || !*value) return false;
+
+  for (const char *p = value; *p; p++) {
+    if (*p < '0' || *p > '9') return false;
+    if (length > (SIZE_MAX - (size_t)(*p - '0')) / 10) return false;
+    length = length * 10 + (size_t)(*p - '0');
+  }
+
+  *out = length;
+  return true;
+}
 
 static void fetch_collect_header(const char *name, const char *value, void *ctx) {
   fetch_header_builder_t *builder = (fetch_header_builder_t *)ctx;
@@ -364,7 +383,18 @@ static void fetch_collect_header(const char *name, const char *value, void *ctx)
   if (name && strcasecmp(name, "accept-language") == 0) builder->has_accept_language = true;
   if (name && strcasecmp(name, "sec-fetch-mode") == 0) builder->has_sec_fetch_mode = true;
   if (name && strcasecmp(name, "accept-encoding") == 0) builder->has_accept_encoding = true;
-  if (name && strcasecmp(name, "content-length") == 0) builder->has_content_length = true;
+
+  if (fetch_header_is(name, "connection")) return;
+  if (fetch_header_is(name, "content-length")) {
+    if (builder->content_length && strcmp(builder->content_length, value ? value : "") != 0)
+      builder->error = "invalid content-length header";
+    builder->content_length = value ? value : "";
+    return;
+  }
+
+  if (fetch_header_is(name, "transfer-encoding")) builder->error = "invalid transfer-encoding header";
+  else if (fetch_header_is(name, "keep-alive")) builder->error = "invalid keep-alive header";
+  else if (fetch_header_is(name, "upgrade")) builder->error = "invalid upgrade header";
 
   header = calloc(1, sizeof(ant_http_header_t));
   if (!header) {
@@ -412,9 +442,10 @@ static bool fetch_append_header(fetch_header_builder_t *builder, const char *nam
   return true;
 }
 
-static ant_http_header_t *fetch_build_http_headers(ant_value_t request_obj) {
+static ant_http_header_t *fetch_build_http_headers(ant_value_t request_obj, const char **error) {
   fetch_header_builder_t builder = {0};
   request_data_t *request = request_get_data(request_obj);
+  bool sized_body = request && request->has_body && !request->body_is_stream;
 
   char user_agent[256] = {0};
   char content_length[32] = {0};
@@ -423,7 +454,15 @@ static ant_http_header_t *fetch_build_http_headers(ant_value_t request_obj) {
   headers_data_for_each(
     headers_get_data(request_get_headers(request_obj)), fetch_collect_header, &builder);
 
-  if (builder.failed) {
+  if (builder.content_length && !builder.error) {
+    size_t declared = 0;
+    if (!fetch_parse_content_length(builder.content_length, &declared)) builder.error = "invalid content-length header";
+    else if (sized_body && declared != request->body_size)
+      builder.error = "Request body length does not match content-length header";
+  }
+
+  if (builder.failed || builder.error) {
+    *error = builder.error;
     ant_http_headers_free(builder.head);
     return NULL;
   }
@@ -444,7 +483,7 @@ static ant_http_header_t *fetch_build_http_headers(ant_value_t request_obj) {
     ant_http_headers_free(builder.head);
     return NULL;
   }
-  if (request && request->has_body && !request->body_is_stream && !builder.has_content_length) {
+  if (sized_body) {
     snprintf(content_length, sizeof(content_length), "%zu", request->body_size);
     if (!fetch_append_header(&builder, "content-length", content_length)) {
       ant_http_headers_free(builder.head);
@@ -951,10 +990,11 @@ void fetch_start_http(fetch_request_t *req) {
     return;
   }
 
-  headers = fetch_build_http_headers(req->request_obj);
+  const char *header_error = NULL;
+  headers = fetch_build_http_headers(req->request_obj, &header_error);
   if (!headers) {
     free(url);
-    fetch_reject(req, fetch_type_error(req->js, "out of memory"));
+    fetch_reject(req, fetch_type_error(req->js, header_error ? header_error : "out of memory"));
     fetch_request_release(req);
     return;
   }

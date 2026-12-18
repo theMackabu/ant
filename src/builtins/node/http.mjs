@@ -331,11 +331,16 @@ function createAbortError(message) {
   return error;
 }
 
+function isFetchFramingHeader(name) {
+  return name === 'connection' || name === 'content-length' || name === 'keep-alive' || name === 'transfer-encoding';
+}
+
 function buildRequestHeadersObject(headers) {
   const normalized = createHeadersObject();
 
   if (!headers) return normalized;
   Object.keys(headers).forEach(name => {
+    if (isFetchFramingHeader(name)) return;
     const value = headers[name];
     normalized[name] = Array.isArray(value) ? value.join(', ') : String(value);
   });
