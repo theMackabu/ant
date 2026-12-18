@@ -62,6 +62,8 @@ jobs:
           key: test262-suites-${{ hashFiles('tools/test262/run.sh') }}
 
       - name: Run test262
+        env:
+          PIP_DISABLE_PIP_VERSION_CHECK: '1'
         run: |
           chmod +x build/ant
           build/ant --version
