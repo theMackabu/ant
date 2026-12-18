@@ -32,18 +32,23 @@ constexpr size_t ScratchHeapKeep = 1024 * 1024;
 constexpr size_t DeepSubjectMin = 4096;
 constexpr size_t EagerSubject = 1024;
 
-enum : uint8_t { LineNone, LinePending, LineReady, LineFailed };
+enum : uint8_t { VariantNone, VariantPending, VariantReady, VariantFailed };
 
 struct State {
   pcre2_code *code = nullptr;
   pcre2_code *line_code = nullptr;
   char *line_text = nullptr;
   size_t line_length = 0;
-  uint8_t line_state = LineNone;
+  uint8_t line_state = VariantNone;
   bool jit_ready = false;
   bool jit_pending = false;
   bool line_jit_ready = false;
   bool caseless = false;
+  pcre2_code *sticky_code = nullptr;
+  size_t sticky_length = 0;
+  uint8_t sticky_state = VariantNone;
+
+  char *sticky_text() { return reinterpret_cast<char *>(this + 1); }
   uint8_t interpreted = 0;
 };
 
@@ -88,7 +93,7 @@ struct CompileContext {
   }
 };
 
-pcre2_code *build(const char *text, size_t length, bool lines, bool caseless) {
+pcre2_code *build(const char *text, size_t length, bool lines, bool caseless, bool anchored) {
   static thread_local CompileContext contexts[2];
   pcre2_compile_context *context = contexts[caseless].get(caseless);
   if (!context) return nullptr;
@@ -96,7 +101,7 @@ pcre2_code *build(const char *text, size_t length, bool lines, bool caseless) {
   int error;
   PCRE2_SIZE offset;
   uint32_t options = PCRE2_UTF | PCRE2_MATCH_UNSET_BACKREF | PCRE2_DOLLAR_ENDONLY | (lines ? PCRE2_ALT_CIRCUMFLEX : 0) |
-    (caseless ? PCRE2_CASELESS : 0);
+    (caseless ? PCRE2_CASELESS : 0) | (anchored ? PCRE2_ANCHORED : 0);
   return pcre2_compile(reinterpret_cast<PCRE2_SPTR>(text), length, options, &error, &offset, context);
 }
 
@@ -145,22 +150,42 @@ bool line_breaks(const char *subject, size_t length) {
 }
 
 bool line_prepare(State &state) {
-  if (state.line_state == LineReady) return true;
-  if (state.line_state != LinePending) return false;
+  if (state.line_state == VariantReady) return true;
+  if (state.line_state != VariantPending) return false;
 
   uint32_t captures = 0, line_captures = 0;
-  pcre2_code *code = build(state.line_text, state.line_length, true, state.caseless);
+  pcre2_code *code = build(state.line_text, state.line_length, true, state.caseless, false);
   pcre2_pattern_info(state.code, PCRE2_INFO_CAPTURECOUNT, &captures);
   if (code) pcre2_pattern_info(code, PCRE2_INFO_CAPTURECOUNT, &line_captures);
   if (!code || captures != line_captures) {
     pcre2_code_free(code);
-    state.line_state = LineFailed;
+    state.line_state = VariantFailed;
     return false;
   }
 
   state.line_code = code;
   state.line_jit_ready = pcre2_jit_compile(code, PCRE2_JIT_COMPLETE) == 0;
-  state.line_state = LineReady;
+  state.line_state = VariantReady;
+  return true;
+}
+
+[[gnu::noinline]] bool sticky_prepare(State &state, size_t length) {
+  if (state.sticky_state == VariantReady) return true;
+  if (state.sticky_state != VariantPending) return false;
+  if (state.interpreted == 0 && length < EagerSubject) return false;
+
+  uint32_t captures = 0, sticky_captures = 0;
+  pcre2_code *code = build(state.sticky_text(), state.sticky_length, false, state.caseless, true);
+  pcre2_pattern_info(state.code, PCRE2_INFO_CAPTURECOUNT, &captures);
+  if (code) pcre2_pattern_info(code, PCRE2_INFO_CAPTURECOUNT, &sticky_captures);
+  if (!code || captures != sticky_captures || pcre2_jit_compile(code, PCRE2_JIT_COMPLETE) != 0) {
+    pcre2_code_free(code);
+    state.sticky_state = VariantFailed;
+    return false;
+  }
+
+  state.sticky_code = code;
+  state.sticky_state = VariantReady;
   return true;
 }
 
@@ -168,7 +193,7 @@ bool line_prepare(State &state) {
   if (state.interpreted == 0 && length < EagerSubject) return false;
   state.jit_pending = false;
   state.jit_ready = pcre2_jit_compile(state.code, PCRE2_JIT_COMPLETE) == 0;
-  if (state.jit_ready && state.line_state == LineNone) re->lean = state.code;
+  if (state.jit_ready && state.line_state == VariantNone) re->lean = state.code;
   return state.jit_ready;
 }
 
@@ -230,28 +255,38 @@ void *scratch_create(const ant_regexp_t *re) {
 bool pcre2_attach(ant_regexp_t &re, const Pattern &pattern, const char *source, size_t length) {
   Translation exact;
   pcre2_code *code;
+  const char *text = source;
+  size_t text_length = length;
   if (source && passes_through(source, length, pattern.flags, exact)) {
     exact.caseless = (pattern.flags & FlagIgnoreCase) != 0;
     bool rewritten = exact.text.size() != 0;
-    code = build(rewritten ? exact.text.data() : source, rewritten ? exact.text.size() : length, false, exact.caseless);
+    if (rewritten) text = exact.text.data(), text_length = exact.text.size();
+    code = build(text, text_length, false, exact.caseless, false);
   } else {
     exact.text.truncate(0);
     translate(pattern, false, exact);
-    code = build(exact.text.data(), exact.text.size(), false, exact.caseless);
+    text = exact.text.data(), text_length = exact.text.size();
+    code = build(text, text_length, false, exact.caseless, false);
   }
   if (!code) return false;
 
-  State *state = new (allocate(nullptr, sizeof(State))) State();
+  bool sticky = (re.flags & ANT_REGEXP_STICKY) && !exact.line_anchors;
+  State *state = new (allocate(nullptr, sizeof(State) + (sticky ? text_length : 0))) State();
   state->code = code;
   state->caseless = exact.caseless;
   state->jit_pending = true;
+  if (sticky) {
+    state->sticky_length = text_length;
+    memcpy(state->sticky_text(), text, text_length);
+    state->sticky_state = VariantPending;
+  }
   if (exact.line_anchors) {
     Translation plain;
     translate(pattern, true, plain);
     state->line_length = plain.text.size();
     state->line_text = static_cast<char *>(allocate(nullptr, state->line_length + 1));
     memcpy(state->line_text, plain.text.data(), state->line_length);
-    state->line_state = LinePending;
+    state->line_state = VariantPending;
   }
 
   uint32_t first_type = 0;
@@ -267,6 +302,7 @@ void pcre2_detach(ant_regexp_t &re) {
   State *state = static_cast<State *>(re.engine);
   pcre2_match_data_free(static_cast<pcre2_match_data *>(re.scratch));
   re.scratch = nullptr;
+  pcre2_code_free(state->sticky_code);
   pcre2_code_free(state->line_code);
   pcre2_code_free(state->code);
   free(state->line_text);
@@ -418,7 +454,13 @@ int Ant_RegExp_MatchSlow(
   uint32_t options = sticky ? PCRE2_ANCHORED : 0;
   pcre2_code *code = state.code;
   bool jit_ready = state.jit_ready;
-  if (state.line_state != LineNone) {
+  bool anchored = sticky && state.sticky_state != VariantNone && sticky_prepare(state, length);
+  if (anchored) {
+    options = 0;
+    code = state.sticky_code;
+    jit_ready = true;
+  }
+  if (state.line_state != VariantNone) {
     if (!scope->checked) {
       scope->line = !context.line_breaks(subject, length) && line_prepare(state);
       scope->checked = true;
@@ -430,13 +472,13 @@ int Ant_RegExp_MatchSlow(
   }
 
   int rc;
-  if ((jit_ready && !sticky) || (state.jit_pending && !sticky && code == state.code && tier_up(re, state, length))) {
+  if (options == 0 && (jit_ready || (state.jit_pending && code == state.code && tier_up(re, state, length)))) {
     if (length >= DeepSubjectMin && length >= re->lean_limit) {
       rc = deep_match(context, re, code, subject, length, start, options, data);
     } else {
       rc = pcre2_jit_match_lean(code, text, length, start, data, match, &scope->ovector, &scope->ovcount);
       if (rc != PCRE2_ERROR_JIT_STACKLIMIT) {
-        scope->lean = code;
+        if (!anchored) scope->lean = code;
         return rc;
       }
       if (length >= DeepSubjectMin && length < re->lean_limit) re->lean_limit = length;

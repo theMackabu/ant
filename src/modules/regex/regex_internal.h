@@ -491,6 +491,7 @@ static inline uint32_t regexp_engine_flags(uint8_t flags_mask) {
   if (flags_mask & REGEXP_FLAG_DOTALL) flags |= ANT_REGEXP_DOT_ALL;
   if (flags_mask & REGEXP_FLAG_UNICODE) flags |= ANT_REGEXP_UNICODE;
   if (flags_mask & REGEXP_FLAG_UNICODE_SET) flags |= ANT_REGEXP_UNICODE_SETS;
+  if (flags_mask & REGEXP_FLAG_STICKY) flags |= ANT_REGEXP_STICKY;
   return flags;
 }
 

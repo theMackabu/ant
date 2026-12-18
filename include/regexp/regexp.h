@@ -14,6 +14,7 @@ enum {
   ANT_REGEXP_DOT_ALL      = 1 << 2,
   ANT_REGEXP_UNICODE      = 1 << 3,
   ANT_REGEXP_UNICODE_SETS = 1 << 4,
+  ANT_REGEXP_STICKY       = 1 << 5,
 };
 
 enum {

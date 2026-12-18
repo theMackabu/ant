@@ -3,6 +3,7 @@
 using namespace ant::regexp;
 
 const char *Ant_RegExp_SyntaxError(const char *source, size_t length, uint32_t flags) {
+  flags &= ~static_cast<uint32_t>(ANT_REGEXP_STICKY);
   Pattern pattern;
   return message(parse(pattern, source, length, flags, false));
 }
@@ -51,6 +52,7 @@ const char *Ant_RegExp_Init(ant_regexp_t *re, const char *source, size_t length,
   memset(re, 0, sizeof(*re));
   re->lean_limit = ~static_cast<size_t>(0);
   re->flags = static_cast<uint8_t>(flags);
+  flags &= ~static_cast<uint32_t>(ANT_REGEXP_STICKY);
 
   bool described = false, refused = false;
   if (!names_property(source, length, flags)) {
