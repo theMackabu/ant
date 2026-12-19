@@ -197,7 +197,6 @@
       "src/main_runtime.c",
       "src/primordials.c",
       "src/reactor.c",
-      "src/snapshot.c",
       "src/tty_ctrl.c",
       "src/utils.c",
       "src/vfs_bundle.c",

@@ -1,7 +1,5 @@
 ant_help_flags = "<bold>Flags:</>\n"
 ant_command_extra = "\n  <pad=18><command> <bold+cyan>--help</></pad> Print help text for command.\n"
-
-snapshot_warn = "{warn}: <bold>Failed to load snapshot:</> %s\n"
 unknown_flag_warn = "{warn}: <bold>Unknown ANT_DEBUG flag: \"%s\"</>\n"
 invalid_hash_seed_warn = "{warn}: <bold>Ignoring ANT_DEBUG hash-seed \"%s\"</>: expected a non-zero integer\n"
 

@@ -249,7 +249,7 @@ interface AntStatic {
 
   signal(signum: number, handler: (signum: number) => void): void;
   serve(options: AntServeOptions): AntServer;
-  cron: AntCron;
+  readonly cron: AntCron;
 }
 
 declare const Ant: AntStatic;

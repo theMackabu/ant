@@ -2526,7 +2526,6 @@ void init_cron_module(ant_t *js) {
   js_set(js, js->Ant, "cron", Ant_Function_CreateWithArity(cron_call, 3));
   ant_value_t function = js_cfunc_promote(js, js_get(js, js->Ant, "cron"));
   js_set(js, js->Ant, "cron", function);
-  js_set_descriptor(js, js_as_obj(js->Ant), "cron", 4, JS_DESC_W | JS_DESC_E);
   js_set(js, function, "parse", Ant_Function_CreateWithArity(cron_parse, 1));
   js_set(js, function, "remove", Ant_Function_CreateWithArity(cron_remove_os, 1));
 }

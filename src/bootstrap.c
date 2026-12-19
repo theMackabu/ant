@@ -1,12 +1,10 @@
 #include <compat.h> // IWYU pragma: keep
-#include <stdio.h>
-#include <crprintf.h>
 
 #include "ant.h"
 #include "bootstrap.h"
-#include "snapshot.h"
+#include "gc/objects.h"
+#include "internal.h"
 #include "primordials.h"
-#include "messages.h"
 
 #include "modules/builtin.h"
 #include "modules/buffer.h"
@@ -101,6 +99,12 @@ bool ant_bootstrap_bare(ant_t *js) {
   return !Ant_Exception_Pending(js);
 }
 
+static inline void finish_bootstrap(ant_t *js) {
+  if (is_err(ant_capture_primordials(js))) return;
+  gc_pin_existing_objects(js);
+  builtin_object_freeze(js, &js->Ant, 1, Ant_Value_Undefined, Ant_Value_Undefined, Ant_Value_Undefined);
+}
+
 void ant_bootstrap_modules(ant_t *js) {
   init_symbol_module(js);
   js_init_function_has_instance(js);
@@ -158,8 +162,5 @@ void ant_bootstrap_modules(ant_t *js) {
   init_localstorage_module(js);
   init_navigator_module(js);
   init_observable_module(js);
-
-  ant_value_t snapshot_result = ant_load_snapshot(js);
-  if (vtype(snapshot_result) == kTypeError) crfprintf(stderr, msg.snapshot_warn, js_str(js, snapshot_result));
-  js_set_descriptor(js, js_as_obj(js->Ant), "cron", 4, JS_DESC_W | JS_DESC_E);
+  finish_bootstrap(js);
 }

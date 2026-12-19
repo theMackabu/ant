@@ -111,7 +111,7 @@ focused [runtime invariants](docs/repo/runtime-invariants.md) reference.
   `include/modules/intl_icu.h`. The build generates compressed English data
   by feature. The Rust provider inflates each group and caches typed records
   on demand. Non-English locales resolve to the default.
-- `src/builtins/` holds the JavaScript bootstrap, bundled shims, and
+- `src/builtins/` holds bundled shims and
   Node-compatible modules. `src/builtins/ant/shell.mjs` exposes `ant:shell`.
   The first tagged template loads the parser and compiler synchronously so
   syntax errors surface at the call site. Execution loads `runtime.mjs` in
@@ -140,15 +140,16 @@ retain their prototype and original `next` method in an isolate-owned registry;
 dispatch uses the fast path only when both identities match the captured method.
 
 Native and embedded startup initialize Symbol, core intrinsic symbol properties,
-Iterator, and Generator in that order, before primordial capture and snapshot
-execution. Symbol initialization does not initialize the other modules.
-`ant_runtime_init` creates the Ant object; `init_builtin_module` installs its
-properties, including its tag, after Symbol initialization.
+Iterator, and Generator in that order, before primordial capture.
+Symbol initialization does not initialize the other modules.
+`ant_runtime_init` creates the Ant object. After Symbol initialization,
+`init_builtin_module` installs its tag, build metadata, and methods in C.
+Full runtime startup captures primordials, pins the initial objects, and
+freezes Ant before any user JavaScript runs.
 
 ### Tooling and generated inputs
 
-- `src/tools/gen_builtins.js` generates both the JavaScript bootstrap snapshot
-  and the independently loadable builtin-module bundle.
+- `src/tools/gen_builtins.js` bundles independently loadable JavaScript modules.
 - `src/cli/messages.toml` stores the runtime and command-line message catalog.
 - `src/pkg/` is the package manager's Ant layer: registry config, `ants.land`
   compatibility, lifecycle scripts, global installs, the `ant.lockb`

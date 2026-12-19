@@ -62,6 +62,8 @@ endif
 add_project_arguments(
   '-DANT_VERSION="' + ant_version + '"',
   '-DANT_BUILD_TIMESTAMP=' + timestamp,
+  '-DANT_BUILD_TIMESTAMP_STR="' + timestamp + '"',
+  '-DANT_HOST_SYSTEM="' + host_machine.system() + '"',
   '-DANT_CANARY=' + canary,
   '-DANT_GIT_HASH="' + git_hash + '"',
   '-DANT_GIT_LONGHASH="' + git_longhash + '"',

@@ -46,5 +46,6 @@ bool io_print_error_header(ant_t *js, ant_output_stream_t *out, ant_value_t err,
 bool io_print_error_props(ant_t *js, ant_output_stream_t *out, ant_value_t err, bool plain);
 bool io_print_error_stack(ant_t *js, ant_output_stream_t *out, ant_value_t err, ant_value_t stack, bool plain);
 
+ant_value_t js_console_inspect(ant_params_t);
 ant_value_t console_emit(ant_t *js, bool use_stderr, const char *prefix, ant_args_t);
 ant_value_t console_emit_current(ant_t *js, ant_value_t call_this, bool use_stderr, const char *prefix, ant_args_t);

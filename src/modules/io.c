@@ -1499,7 +1499,7 @@ void inspect_object(ant_t *js, ant_value_t obj, FILE *stream, int depth, inspect
   fprintf(stream, "}");
 }
 
-static ant_value_t js_console_inspect(ant_params_t) {
+ant_value_t js_console_inspect(ant_params_t) {
   FILE *stream = stdout;
   inspect_visited_t visited = {0};
   

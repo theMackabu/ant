@@ -14,10 +14,9 @@
 #include <sys/resource.h>
 #endif
 
-#include "ant.h"
+#include "gc.h"
 #include "cfunc.h"
 #include "hash.h"
-#include "gc.h"
 #include "crash.h"
 #include "errors.h"
 #include "runtime.h"
@@ -28,6 +27,8 @@
 
 #include "silver/vm.h"
 #include "silver/engine.h"
+
+#include "modules/io.h"
 #include "modules/builtin.h"
 #include "modules/bigint.h"
 #include "modules/buffer.h"
@@ -70,6 +71,39 @@ static ant_value_t js_signal(ant_params_t) {
 // Ant.raw.stack()
 static ant_value_t js_raw_stack(ant_params_t) {
   return js_capture_raw_stack(js);
+}
+
+static ant_value_t js_ant_typeof(ant_params_t) {
+  #define TYPE_NAME(s) { s, sizeof(s) - 1 }
+  static const struct { const char *name; size_t len; } names[kTypeSentinel + 1] = {
+    [kTypeObject]       = TYPE_NAME("object"),
+    [kTypeString]       = TYPE_NAME("string"),
+    [kTypeArray]        = TYPE_NAME("array"),
+    [kTypeFunction]     = TYPE_NAME("function"),
+    [kTypeBuiltin]      = TYPE_NAME("cfunc"),
+    [kTypePromise]      = TYPE_NAME("promise"),
+    [kTypeGenerator]    = TYPE_NAME("generator"),
+    [kTypeUndefined]    = TYPE_NAME("undefined"),
+    [kTypeNull]         = TYPE_NAME("null"),
+    [kTypeBool]         = TYPE_NAME("boolean"),
+    [kTypeNumber]       = TYPE_NAME("number"),
+    [kTypeBigInt]       = TYPE_NAME("bigint"),
+    [kTypeSymbol]       = TYPE_NAME("symbol"),
+    [kTypeError]        = TYPE_NAME("err"),
+    [kTypeTypedArray]   = TYPE_NAME("typedarray"),
+    [kTypeFunctionInfo] = TYPE_NAME("functioninfo"),
+    [kTypeMap]          = TYPE_NAME("map"),
+    [kTypeSet]          = TYPE_NAME("set"),
+    [kTypeWeakMap]      = TYPE_NAME("weakmap"),
+    [kTypeWeakSet]      = TYPE_NAME("weakset"),
+    [kTypeSourceCode]   = TYPE_NAME("sourcecode"),
+  };
+  #undef TYPE_NAME
+
+  ant_value_type_t type = nargs ? vtype(args[0]) : kTypeUndefined;
+  if (!names[type].name) return Ant_String_FromLiteral(js, "??");
+
+  return js_mkstr(js, names[type].name, names[type].len);
 }
 
 // Ant.raw.typeof(t: unknown)
@@ -491,4 +525,11 @@ void init_builtin_module(ant_t *js) {
   js_set(js, raw_obj, "gcMarkProfileEnable", Ant_Function_Create(js_raw_gc_mark_profile_enable));
   js_set(js, raw_obj, "gcMarkProfileReset", Ant_Function_Create(js_raw_gc_mark_profile_reset));
   js_set(js, ant_obj, "raw", raw_obj);
+
+  js_set_exact(js, ant_obj, "target", Ant_String_FromLiteral(js, ANT_TARGET_TRIPLE));
+  js_set_exact(js, ant_obj, "revision", Ant_String_FromLiteral(js, ANT_GIT_LONGHASH));
+  js_set_exact(js, ant_obj, "buildDate", Ant_String_FromLiteral(js, ANT_BUILD_TIMESTAMP_STR));
+  js_set_exact(js, ant_obj, "host", Ant_String_FromLiteral(js, ANT_HOST_SYSTEM));
+  js_set_exact(js, ant_obj, "typeof", Ant_Function_CreateWithArity(js_ant_typeof, 1));
+  js_set_exact(js, ant_obj, "inspect", Ant_Function_Create(js_console_inspect));
 }

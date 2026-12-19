@@ -8,7 +8,12 @@ assert.strictEqual(typeof Ant.cron.parse, 'function');
 assert.strictEqual(Ant.cron.parse.length, 1);
 assert.strictEqual(typeof Ant.cron.remove, 'function');
 assert.strictEqual(Ant.cron.remove.length, 1);
-assert.strictEqual(Object.getOwnPropertyDescriptor(Ant, 'cron').writable, true);
+assert.deepStrictEqual(Object.getOwnPropertyDescriptor(Ant, 'cron'), {
+  value: Ant.cron,
+  writable: false,
+  enumerable: true,
+  configurable: false,
+});
 
 const utc = { tz: 'UTC' };
 const at = value => new Date(value);

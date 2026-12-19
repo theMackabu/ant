@@ -28,6 +28,9 @@ static ant_t *Create(void) {
   ant_runtime_init(js, 1, argv0, NULL);
   ant_bootstrap_modules(js);
   assert(!Ant_Exception_Pending(js));
+  // No JavaScript should be parsed or compiled before the first module load.
+  assert(parse_arena_get_memory(js) == 0);
+  assert(code_arena_get_memory(js) == 0);
   return js;
 }
 

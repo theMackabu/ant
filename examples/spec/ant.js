@@ -1,4 +1,4 @@
-import { test, summary } from './helpers.js';
+import { test, testThrows, summary } from './helpers.js';
 
 console.log('Ant Global Tests\n');
 
@@ -48,6 +48,26 @@ test(
 test('typeof null', Ant.typeof(null), 'null');
 test('typeof undefined', Ant.typeof(undefined), 'undefined');
 test('typeof boolean', Ant.typeof(true), 'boolean');
+test('typeof missing argument', Ant.typeof(), 'undefined');
+test('typeof bigint', Ant.typeof(1n), 'bigint');
+test('typeof symbol', Ant.typeof(Symbol()), 'symbol');
+test('typeof native function', Ant.typeof(Ant.stats), 'cfunc');
+test('typeof promise', Ant.typeof(Promise.resolve()), 'promise');
+test('typeof generator', Ant.typeof((function* () {})()), 'generator');
+test('typeof arity', Ant.typeof.length, 1);
+test('raw typeof requires an argument', typeof Ant.raw.typeof(0), 'number');
+testThrows('raw typeof missing argument', () => Ant.raw.typeof());
+test('Ant is frozen', Object.isFrozen(Ant), true);
+test('Ant.cron rejects reassignment', Reflect.set(Ant, 'cron', null), false);
+test('inspect arity', Ant.inspect.length, 0);
+
+const originalInspect = console.inspect;
+try {
+  console.inspect = () => { throw new Error('unexpected console.inspect call'); };
+  test('Ant.inspect uses the native inspector directly', Ant.inspect(), undefined);
+} finally {
+  console.inspect = originalInspect;
+}
 
 test('stats is function', typeof Ant.stats, 'function');
 test('c is not top-level', typeof Ant.c, 'undefined');
