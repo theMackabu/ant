@@ -12,7 +12,7 @@ typedef enum {
   CHILD_STREAM_STDERR = 2,
 } child_stream_kind_t;
 
-typedef enum {
+typedef enum: uint8_t {
   STDIO_PIPE = 0,
   STDIO_INHERIT,
   STDIO_IGNORE,
@@ -43,6 +43,8 @@ void child_free_env(char **env);
 void child_free_args(char **args, int count);
 void child_stdio_spec_init(stdio_spec_t *spec);
 void child_sync_outcome_init(sync_outcome_t *o);
+void try_free_child(child_process_t *cp);
+void close_child_pipe(child_process_t *cp, child_stream_kind_t kind, bool stop_read);
 
 char **child_parse_env(ant_t *js, ant_value_t env_obj);
 char **child_parse_args(ant_t *js, ant_value_t arr, int *count);
@@ -51,6 +53,8 @@ int child_stdio_spec_source_fd(const stdio_spec_t *spec, int index);
 void child_sync_output_encoding(ant_t *js, ant_value_t options_arg, char out[SYNC_ENCODING_CAP]);
 bool child_sync_value_bytes(ant_t *js, ant_value_t value, const char **out, size_t *len);
 
+ant_value_t child_end_impl(child_process_t *cp);
+ant_value_t child_write_impl(ant_t *js, child_process_t *cp, ant_value_t data_arg, ant_value_t callback);
 ant_value_t child_process_options_arg(ant_args_t);
 ant_value_t child_parse_stdio_option(ant_t *js, ant_value_t stdio_val, stdio_spec_t *spec);
 ant_value_t child_sync_make_output(ant_t *js, const char *bytes, size_t len, const char *encoding);
