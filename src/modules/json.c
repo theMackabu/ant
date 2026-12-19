@@ -4,11 +4,11 @@
 #include <stdint.h>
 #include <string.h>
 #include <math.h>
+#include <float.h>
 #include <yyjson.h>
 
 #include "cfunc.h"
 #include "utf8.h"
-#include "numbers.h"
 #include "hash.h"
 #include "errors.h"
 #include "internal.h"
@@ -17,6 +17,21 @@
 #include "gc/roots.h"
 #include "silver/call.h"
 #include "modules/json.h"
+
+typedef struct {
+  const char *key;
+  uint32_t slot;
+} json_slot_key_t;
+
+typedef struct {
+  const ant_shape_t *shape;
+  json_slot_key_t *keys;
+  uint32_t key_count;
+  uint32_t next;
+  uint32_t count;
+  bool wrote_any;
+  bool keyed;
+} json_frame_t;
 
 static inline bool json_value_needs_temp_root(ant_value_t value) {
   if (!is_tagged(value)) return false;
@@ -71,6 +86,14 @@ static inline bool json_read_hex4(const char *p, uint32_t *out) {
 
 static constexpr uint8_t JSON_MARK_LEN = 3;
 static constexpr uint8_t JSON_PLAN_SLOTS = 16;
+static constexpr size_t JSON_NUMERIC_ARRAY_MIN = 4;
+static constexpr uint32_t JSON_FIXED_DIGITS = 6;
+static constexpr uint64_t JSON_FIXED_UNITS = 1000000;
+static constexpr double JSON_FIXED_SCALE = 1e6;
+static constexpr double JSON_FIXED_LIMIT = 1e15;
+static constexpr int JSON_CYCLE_STRIDE = 32;
+static constexpr int JSON_CYCLE_PAIRS = 4096;
+static constexpr size_t JSON_CYCLE_BYTES = 64 * 1024;
 
 static inline bool json_is_mark(const char *p) {
   return (unsigned char)p[0] == 0xEF && (unsigned char)p[1] == 0xBF && (unsigned char)p[2] == 0xBF;
@@ -352,6 +375,25 @@ static bool json_prepare_object(
   return true;
 }
 
+static inline ant_value_t json_number_value(yyjson_val *val) {
+  if (yyjson_is_sint(val)) {
+    int64_t number = yyjson_get_sint(val);
+    return Ant_Value_FromNumber(number == 0 ? -0.0 : (double)number);
+  }
+  if (yyjson_is_uint(val)) return Ant_Value_FromNumber((double)yyjson_get_uint(val));
+  return Ant_Value_FromNumber(yyjson_get_real(val));
+}
+
+static inline bool json_array_is_numeric(yyjson_val *val, size_t count) {
+  if (count < JSON_NUMERIC_ARRAY_MIN || count > UINT32_MAX) return false;
+  if (!unsafe_yyjson_arr_is_flat(val)) return false;
+
+  yyjson_val *item = unsafe_yyjson_get_first(val);
+  for (size_t i = 0; i < count; i++)
+    if (unsafe_yyjson_get_type(item + i) != YYJSON_TYPE_NUM) return false;
+  return true;
+}
+
 static ant_value_t yyjson_to_jsval(
   ant_t *js, yyjson_val *val, gc_temp_root_scope_t *roots, ant_shape_t *expected
 ) {
@@ -369,21 +411,25 @@ static ant_value_t yyjson_to_jsval(
     return str;
   }
   
-  case YYJSON_TYPE_NUM: {
-    if (yyjson_is_sint(val)) {
-      int64_t number = yyjson_get_sint(val);
-      return Ant_Value_FromNumber(number == 0 ? -0.0 : (double)number);
-    }
-    if (yyjson_is_uint(val)) return Ant_Value_FromNumber((double)yyjson_get_uint(val));
-    return Ant_Value_FromNumber(yyjson_get_real(val));
-  }
+  case YYJSON_TYPE_NUM: return json_number_value(val);
   
   case YYJSON_TYPE_ARR: {
+    size_t count = yyjson_arr_size(val);
+    if (json_array_is_numeric(val, count)) {
+      ant_value_t *data;
+      ant_value_t numbers = Ant_Array_CreateUninit(js, (uint32_t)count, (uint32_t)count, &data);
+      if (is_err(numbers)) return numbers;
+
+      yyjson_val *item = unsafe_yyjson_get_first(val);
+      for (size_t i = 0; i < count; i++) data[i] = json_number_value(item + i);
+      if (!json_temp_pin(roots, numbers)) return json_parse_oom(js);
+      return numbers;
+    }
+
     ant_value_t arr = Ant_Array_Create(js);
     if (is_err(arr)) return arr;
     if (!json_temp_pin(roots, arr)) return json_parse_oom(js);
 
-    size_t count = yyjson_arr_size(val);
     if (count > MAX_DENSE_INITIAL_CAP) js_arr_reserve(js, arr, (uint32_t)count);
 
     size_t idx, max;
@@ -491,9 +537,18 @@ typedef struct {
   struct json_plan_slot *plans;
   struct json_plan *plans_retired;
 
+  json_frame_t *frames;
+
+  bool has_replacer;
+  bool quick;
+  bool eager;
+  uint32_t clean_epoch;
+  ant_value_t clean_proto[2];
+
   char cycle_key[128];
   char indent[64];
   ant_value_t stack_inline[32];
+  json_frame_t frames_inline[32];
 } json_cycle_ctx;
 
 static inline bool json_has_abort(json_cycle_ctx *ctx) {
@@ -530,6 +585,7 @@ typedef struct {
   size_t len;
   size_t cap;
   bool oom;
+  uint8_t high;
   char inline_buf[512];
 } json_out_t;
 
@@ -558,6 +614,31 @@ static inline bool json_out_reserve(json_out_t *o, size_t extra) {
   return o->len + extra <= o->cap || json_out_grow(o, extra);
 }
 
+typedef struct {
+  char *p;
+  char *limit;
+} json_cursor_t;
+
+static constexpr size_t JSON_CURSOR_ROOM = 160;
+static constexpr size_t JSON_CURSOR_KEY_MAX = 32;
+
+static inline void json_cursor_load(json_cursor_t *c, const json_out_t *o) {
+  c->p = o->buf + o->len;
+  c->limit = o->buf + o->cap;
+}
+
+static inline void json_cursor_save(const json_cursor_t *c, json_out_t *o) {
+  o->len = (size_t)(c->p - o->buf);
+}
+
+static inline bool json_cursor_room(json_cursor_t *c, json_out_t *o) {
+  if (__builtin_expect((size_t)(c->limit - c->p) >= JSON_CURSOR_ROOM, 1)) return true;
+  json_cursor_save(c, o);
+  if (!json_out_grow(o, JSON_CURSOR_ROOM)) return false;
+  json_cursor_load(c, o);
+  return true;
+}
+
 static bool json_out_write(json_out_t *o, const char *src, size_t n) {
   if (!json_out_reserve(o, n)) return false;
   memcpy(o->buf + o->len, src, n);
@@ -572,10 +653,115 @@ static bool json_out_char(json_out_t *o, char c) {
 }
 
 static bool json_out_quoted_raw(json_out_t *o, const char *str, size_t byte_len) {
-  if (byte_len > (SIZE_MAX - 2) / 6) { o->oom = true; return false; }
-  if (!json_out_reserve(o, byte_len * 6 + 2)) return false;
-  o->len += utf8_json_quote_into(o->buf + o->len, str, byte_len);
+  if (byte_len > SIZE_MAX / 8) { o->oom = true; return false; }
+  if (!json_out_reserve(o, utf8_json_quote_bound(byte_len))) return false;
+  o->len += utf8_json_quote_into(o->buf + o->len, str, byte_len, &o->high);
   return true;
+}
+
+static inline uint64_t json_word_special(uint64_t word) {
+  const uint64_t ones = 0x0101010101010101ull;
+  return (
+    (word - ones * 0x20) | ((word ^ (ones * '"')) - ones) |
+    ((word ^ (ones * '\\')) - ones) | word
+  ) & (ones * 0x80);
+}
+
+static const uint8_t json_escape_class[256] = {
+  [0x00 ... 0x1f] = 1, ['"'] = 1, ['\\'] = 1, [0xED] = 1,
+};
+
+static inline uint64_t json_word_escapes(uint64_t word) {
+  const uint64_t ones = 0x0101010101010101ull;
+  uint64_t quote = word ^ (ones * '"');
+  uint64_t slash = word ^ (ones * '\\');
+  uint64_t lead = word ^ (ones * 0xED);
+  return (
+    ((word - ones * 0x20) & ~word) | ((quote - ones) & ~quote) |
+    ((slash - ones) & ~slash) | ((lead - ones) & ~lead)
+  ) & (ones * 0x80);
+}
+
+static __attribute__((noinline)) bool json_text_escapes(const char *text, size_t len) {
+  uint64_t found = 0;
+  uint64_t word;
+
+  for (size_t i = 0; i + 8 <= len; i += 8) {
+    memcpy(&word, text + i, 8);
+    found |= json_word_escapes(word);
+  }
+  memcpy(&word, text + len - 8, 8);
+  return (found | json_word_escapes(word)) != 0;
+}
+
+static __attribute__((noinline)) bool json_out_key_slow(json_out_t *o, const char *key, size_t key_len) {
+  if (key_len > SIZE_MAX / 8) { o->oom = true; return false; }
+  if (!json_out_reserve(o, utf8_json_quote_bound(key_len) + 1)) return false;
+
+  char *p = o->buf + o->len;
+  size_t quoted = utf8_json_quote_into(p, key, key_len, &o->high);
+  p[quoted] = ':';
+  o->len += quoted + 1;
+  return true;
+}
+
+static inline __attribute__((always_inline)) char *json_cursor_text(json_cursor_t *c, const char *text, size_t len, uint8_t *high) {
+  char *p = c->p;
+  char *dst = p + 1;
+  uint64_t special = 0;
+  p[0] = '"';
+
+  if (len >= 8) {
+    uint64_t word;
+    for (size_t i = 0; i + 8 <= len; i += 8) {
+      memcpy(&word, text + i, 8);
+      memcpy(dst + i, &word, 8);
+      special |= json_word_special(word);
+    }
+    memcpy(&word, text + len - 8, 8);
+    memcpy(dst + len - 8, &word, 8);
+    special |= json_word_special(word);
+  } else if (len >= 4) {
+    uint32_t head, tail;
+    memcpy(&head, text, 4);
+    memcpy(&tail, text + len - 4, 4);
+    memcpy(dst, &head, 4);
+    memcpy(dst + len - 4, &tail, 4);
+    uint64_t word = head | (uint64_t)tail << 32;
+    if (__builtin_expect(json_word_special(word) != 0, 0)) {
+      if (json_word_escapes(word)) return NULL;
+      *high = 0x80;
+    }
+  } else if (len) {
+    uint8_t first = (uint8_t)text[0], middle = (uint8_t)text[len >> 1], last = (uint8_t)text[len - 1];
+    dst[0] = (char)first;
+    dst[len >> 1] = (char)middle;
+    dst[len - 1] = (char)last;
+    if (json_escape_class[first] | json_escape_class[middle] | json_escape_class[last]) return NULL;
+    *high |= first | middle | last;
+  }
+
+  if (__builtin_expect(special != 0, 0)) {
+    if (json_text_escapes(text, len)) return NULL;
+    *high = 0x80;
+  }
+
+  dst[len] = '"';
+  return dst + len + 1;
+}
+
+static inline __attribute__((always_inline)) bool json_cursor_key(json_cursor_t *c, json_out_t *o, const char *key, size_t key_len) {
+  char *end = key_len <= JSON_CURSOR_KEY_MAX ? json_cursor_text(c, key, key_len, &o->high) : NULL;
+  if (__builtin_expect(end != NULL, 1)) {
+    *end = ':';
+    c->p = end + 1;
+    return true;
+  }
+
+  json_cursor_save(c, o);
+  if (!json_out_key_slow(o, key, key_len)) return false;
+  json_cursor_load(c, o);
+  return json_cursor_room(c, o);
 }
 
 static bool json_out_quoted(ant_t *js, json_out_t *o, ant_value_t value) {
@@ -585,45 +771,137 @@ static bool json_out_quoted(ant_t *js, json_out_t *o, ant_value_t value) {
   return json_out_quoted_raw(o, str, byte_len);
 }
 
-static bool json_out_number(json_out_t *o, double num) {
-  if (isnan(num) || isinf(num)) return json_out_write(o, "null", 4);
-  if (!json_out_reserve(o, 48)) return false;
-  char *p = o->buf + o->len;
+static inline uint64_t json_digits_8(uint32_t value) {
+  uint64_t v = value;
+  v += (0x100000000ull - 10000) * ((v * 0x68DB8BBull) >> 40);
+  v += (0x10000ull - 100) * (((v * 0x147Bull) >> 19) & 0x7F0000007Full);
+  v += (0x100ull - 10) * (((v * 0x67ull) >> 10) & 0xF000F000F000Full);
+  return v;
+}
 
-  if (
-    num >= -9007199254740992.0 &&
-    num <= 9007199254740992.0 && 
-    (double)(int64_t)num == num
-  ) {
-    int64_t as_int = (int64_t)num;
-    uint64_t u;
-    
-    if (as_int < 0) {
-      *p++ = '-';
-      u = (uint64_t)(-(as_int + 1)) + 1u;
-    } else u = (uint64_t)as_int;
+static inline uint32_t json_digit_count(uint32_t value) {
+  static const uint32_t powers[9] = { 0, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000 };
+  uint32_t guess = ((32 - (uint32_t)__builtin_clz(value | 1)) * 1233) >> 12;
+  return guess + (value >= powers[guess]);
+}
 
-    char tmp[20];
-    size_t n = 0;
-    do { tmp[n++] = (char)('0' + (u % 10)); u /= 10; } while (u);
-    while (n) *p++ = tmp[--n];
-
-    o->len = (size_t)(p - o->buf);
-    return true;
+static inline char *json_write_uint(char *p, uint64_t u) {
+  const uint64_t zeros = 0x3030303030303030ull;
+  if (u < 10) {
+    *p = (char)('0' + u);
+    return p + 1;
   }
 
-  o->len += ant_number_to_shortest(num, p, 48);
+  uint32_t head = (uint32_t)u;
+  bool wide = u >= 100000000;
+  if (__builtin_expect(wide, 0)) head = (uint32_t)(u / 100000000);
+
+  uint32_t count = json_digit_count(head);
+  uint64_t text = (__builtin_bswap64(json_digits_8(head)) >> (8 * (8 - count))) + zeros;
+  memcpy(p, &text, 8);
+  if (__builtin_expect(!wide, 1)) return p + count;
+
+  uint64_t tail = __builtin_bswap64(json_digits_8((uint32_t)(u % 100000000))) + zeros;
+  memcpy(p + count, &tail, 8);
+  return p + count + 8;
+}
+
+static inline __attribute__((always_inline)) bool json_cursor_integer(json_cursor_t *c, double num) {
+  if (!(fabs(num) <= 9007199254740992.0 && (double)(int64_t)num == num)) return false;
+
+  char *p = c->p;
+  int64_t as_int = (int64_t)num;
+  uint64_t u = (uint64_t)as_int;
+
+  if (as_int < 0) {
+    *p++ = '-';
+    u = 0 - u;
+  }
+
+  c->p = json_write_uint(p, u);
   return true;
 }
 
-static int json_cycle_check(json_cycle_ctx *ctx, ant_value_t val, const char *key) {
-  for (int i = 0; i < ctx->stack_size; i++) if (ctx->stack[i] == val) {
-    ctx->has_cycle = 1;
-    ctx->cycle_start = val;
-    snprintf(ctx->cycle_key, sizeof(ctx->cycle_key), "%s", key ? key : "");
-    return 1;
+static __attribute__((noinline)) char *json_write_double(char *p, double num) {
+  double magnitude = fabs(num);
+  if (!(magnitude <= DBL_MAX)) {
+    memcpy(p, "null", 4);
+    return p + 4;
   }
-  return 0;
+
+  double scaled = magnitude * JSON_FIXED_SCALE;
+  if (scaled < JSON_FIXED_LIMIT && (double)(uint64_t)scaled == scaled && scaled / JSON_FIXED_SCALE == magnitude) {
+    uint64_t units = (uint64_t)scaled;
+    uint64_t fraction = json_digits_8((uint32_t)(units % JSON_FIXED_UNITS)) << 16;
+    uint32_t zeros = ((uint32_t)__builtin_ctzll(fraction) >> 3) - 2;
+
+    *p = '-';
+    p = json_write_uint(p + (num < 0), units / JSON_FIXED_UNITS);
+    *p++ = '.';
+
+    fraction = __builtin_bswap64(fraction) + 0x3030303030303030ull;
+    memcpy(p, &fraction, 8);
+    return p + JSON_FIXED_DIGITS - zeros;
+  }
+
+  yyjson_val number = { .tag = YYJSON_TYPE_NUM | YYJSON_SUBTYPE_REAL, .uni.f64 = num };
+  char *end = yyjson_write_number(&number, p);
+
+  if (magnitude >= 1e21 || magnitude < 1e-6) {
+    char *exponent = end - 2;
+    while (*exponent != 'e') exponent--;
+    if (exponent[1] == '-') return end;
+
+    memmove(exponent + 2, exponent + 1, (size_t)(end - exponent - 1));
+    exponent[1] = '+';
+    return end + 1;
+  }
+
+  return magnitude >= 9007199254740992.0 ? end - 2 : end;
+}
+
+static inline __attribute__((always_inline)) void json_cursor_number(json_cursor_t *c, double num) {
+  if (__builtin_expect(json_cursor_integer(c, num), 1)) return;
+  c->p = json_write_double(c->p, num);
+}
+
+static inline bool json_out_number(json_out_t *o, double num) {
+  json_cursor_t c;
+  json_cursor_load(&c, o);
+  if (!json_cursor_room(&c, o)) return false;
+
+  json_cursor_number(&c, num);
+  json_cursor_save(&c, o);
+  return true;
+}
+
+static inline size_t json_key_text(const char *key, size_t key_len, char *index_buf, size_t index_cap, const char **out) {
+  if (key) {
+    *out = key;
+    return key_len;
+  }
+  *out = index_buf;
+  return uint_to_str(index_buf, index_cap, (uint64_t)key_len);
+}
+
+static inline bool json_cycle_seen(json_cycle_ctx *ctx, ant_value_t val) {
+  for (int i = 0; i < ctx->stack_size; i++) if (ctx->stack[i] == val) return true;
+  return false;
+}
+
+static __attribute__((noinline)) int json_cycle_found(json_cycle_ctx *ctx, ant_value_t val, const char *key, size_t key_len) {
+  char index[32];
+  const char *text;
+  size_t len = json_key_text(key, key_len, index, sizeof(index), &text);
+
+  ctx->has_cycle = 1;
+  ctx->cycle_start = val;
+  snprintf(ctx->cycle_key, sizeof(ctx->cycle_key), "%.*s", (int)(len < sizeof(ctx->cycle_key) ? len : sizeof(ctx->cycle_key) - 1), text);
+  return 1;
+}
+
+static inline int json_cycle_check(json_cycle_ctx *ctx, ant_value_t val, const char *key, size_t key_len) {
+  return json_cycle_seen(ctx, val) ? json_cycle_found(ctx, val, key, key_len) : 0;
 }
 
 static ant_value_t json_cycle_error(ant_t *js, const json_cycle_ctx *ctx) {
@@ -641,7 +919,7 @@ static ant_value_t json_cycle_error(ant_t *js, const json_cycle_ctx *ctx) {
 }
 
 static __attribute__((noinline)) bool json_cycle_grow(json_cycle_ctx *ctx) {
-  int cap = ctx->stack_cap * 2;
+  int cap = ctx->stack_cap * 4;
   bool on_heap = ctx->stack != ctx->stack_inline;
   
   ant_value_t *next = on_heap
@@ -655,8 +933,20 @@ static __attribute__((noinline)) bool json_cycle_grow(json_cycle_ctx *ctx) {
   
   if (!on_heap) memcpy(next, ctx->stack, (size_t)ctx->stack_size * sizeof(*next));
   ctx->stack = next;
+
+  json_frame_t *frames = on_heap
+    ? realloc(ctx->frames, (size_t)cap * sizeof(*frames))
+    : malloc((size_t)cap * sizeof(*frames));
+
+  if (!frames) {
+    json_set_error(ctx, json_stringify_oom(ctx->js));
+    return false;
+  }
+
+  if (!on_heap) memcpy(frames, ctx->frames, (size_t)ctx->stack_size * sizeof(*frames));
+  ctx->frames = frames;
   ctx->stack_cap = cap;
-  
+
   return true;
 }
 
@@ -679,7 +969,8 @@ static inline ant_value_t json_snapshot_keys(ant_t *js, ant_value_t value) {
   return js_own_property_keys(js, value, false, true);
 }
 
-typedef enum { 
+typedef enum {
+  JSON_W_FALLBACK = -1,
   JSON_W_OK,
   JSON_W_SKIP,
   JSON_W_ABORT
@@ -688,6 +979,13 @@ typedef enum {
 // circular dependencies
 static json_write_t json_write_with_key(json_cycle_ctx *ctx, json_out_t *out, const char *key, size_t key_len, ant_value_t val, int in_array, int depth);
 static ant_value_t apply_reviver(ant_t *js, ant_value_t holder, const char *key, size_t key_len, ant_value_t reviver, gc_temp_root_scope_t *roots);
+
+static ant_value_t json_key_arg(ant_t *js, const char *key, size_t key_len) {
+  char index[32];
+  const char *text;
+  size_t len = json_key_text(key, key_len, index, sizeof(index), &text);
+  return js_mkstr(js, text, len);
+}
 
 static ant_prop_loc_t json_tojson_find_proto(ant_t *js, json_cycle_ctx *ctx, ant_value_t proto, bool *cacheable, bool *generic) {
   ant_value_t cur = proto;
@@ -714,17 +1012,19 @@ static ant_prop_loc_t json_tojson_find_proto(ant_t *js, json_cycle_ctx *ctx, ant
   return ANT_PROP_LOC_NONE;
 }
 
-static ant_prop_loc_t json_tojson_lookup_proto(ant_t *js, json_cycle_ctx *ctx, ant_value_t proto, bool *generic) {
+static ant_prop_loc_t json_tojson_lookup_proto(ant_t *js, json_cycle_ctx *ctx, ant_value_t proto, bool *generic, bool *cached) {
   if (ctx->tojson_epoch != js->ic.epoch) {
     ctx->tojson_epoch = js->ic.epoch;
     ctx->tojson_count = 0;
   }
 
+  *cached = true;
   for (uint8_t i = 0; i < ctx->tojson_count; i++)
     if (ctx->tojson_cache[i].proto == proto) return ctx->tojson_cache[i].loc;
 
   bool cacheable = true;
   ant_prop_loc_t loc = json_tojson_find_proto(js, ctx, proto, &cacheable, generic);
+  *cached = cacheable;
   if (!cacheable) return loc;
 
   uint8_t slot = ctx->tojson_count < 4 ? ctx->tojson_count++ : (ctx->tojson_next++ & 3);
@@ -747,7 +1047,16 @@ static ant_value_t json_apply_tojson(ant_t *js, const char *key, size_t key_len,
 
     if (!found.obj) {
       ant_value_t proto = js_get_proto(js, val);
-      if (is_object_type(proto)) found = json_tojson_lookup_proto(js, ctx, proto, &needs_generic);
+      bool cached = false;
+      if (is_object_type(proto)) found = json_tojson_lookup_proto(js, ctx, proto, &needs_generic, &cached);
+
+      if (cached && !found.obj && !needs_generic && vtype(val) != kTypeFunction) {
+        if (ctx->clean_epoch != js->ic.epoch) {
+          ctx->clean_epoch = js->ic.epoch;
+          ctx->clean_proto[0] = ctx->clean_proto[1] = Ant_Value_Undefined;
+        }
+        ctx->clean_proto[vtype(val) == kTypeArray] = proto;
+      }
     }
 
     if (found.obj) {
@@ -767,7 +1076,7 @@ static ant_value_t json_apply_tojson(ant_t *js, const char *key, size_t key_len,
   }
 
   if (!is_callable(toJSON)) return val;
-  ant_value_t key_arg = js_mkstr(js, key, key_len);
+  ant_value_t key_arg = json_key_arg(js, key, key_len);
   if (is_err(key_arg)) {
     json_capture_error(ctx, key_arg);
     return Ant_Value_Undefined;
@@ -798,8 +1107,8 @@ static ant_value_t json_apply_replacer(
   ant_value_t val,
   json_cycle_ctx *ctx
 ) {
-  if (!is_callable(ctx->replacer_func)) return val;
-  ant_value_t key_arg = js_mkstr(js, key, key_len);
+  if (!ctx->has_replacer) return val;
+  ant_value_t key_arg = json_key_arg(js, key, key_len);
   if (is_err(key_arg)) {
     json_capture_error(ctx, key_arg);
     return Ant_Value_Undefined;
@@ -830,8 +1139,80 @@ static inline ant_value_t json_create_root_holder(ant_t *js, ant_value_t value, 
   return holder;
 }
 
+static inline __attribute__((always_inline)) json_write_t json_cursor_scalar(
+  json_cycle_ctx *ctx, json_cursor_t *c, json_out_t *out, ant_value_t val, int in_array
+) {
+  uint8_t type = vtype(val);
+  bool ok;
+
+  if (__builtin_expect(type == kTypeNumber, 1)) {
+    json_cursor_number(c, Ant_Value_AsNumberUnchecked(val));
+    return JSON_W_OK;
+  }
+
+  switch (type) {
+    case kTypeString: {
+      const ant_flat_string_t *flat = ant_str_flat_ptr(val);
+      if (!flat && str_is_heap_rope(val)) flat = ant_str_flat_ptr(rope_cached_flat(val));
+
+      char *end = flat && flat->len <= JSON_CURSOR_KEY_MAX ? json_cursor_text(c, flat->bytes, flat->len, &out->high) : NULL;
+      if (end) {
+        c->p = end;
+        return JSON_W_OK;
+      }
+
+      json_cursor_save(c, out);
+      ok = flat ? json_out_quoted_raw(out, flat->bytes, flat->len) : json_out_quoted(ctx->js, out, val);
+      json_cursor_load(c, out);
+      return ok ? JSON_W_OK : JSON_W_ABORT;
+    }
+
+    case kTypeBool:
+      if (val != Ant_Value_True) {
+        memcpy(c->p, "false", 5);
+        c->p += 5;
+        return JSON_W_OK;
+      }
+      memcpy(c->p, "true", 4);
+      c->p += 4;
+      return JSON_W_OK;
+
+    case kTypeUndefined:
+    case kTypeSymbol:
+      if (!in_array) return JSON_W_SKIP;
+      [[fallthrough]];
+
+    case kTypeNull:
+      memcpy(c->p, "null", 4);
+      c->p += 4;
+      return JSON_W_OK;
+
+    default: return JSON_W_FALLBACK;
+  }
+}
+
+static inline json_write_t json_write_scalar(json_cycle_ctx *ctx, json_out_t *out, ant_value_t val, int in_array) {
+  json_cursor_t c;
+  json_cursor_load(&c, out);
+  if (!json_cursor_room(&c, out)) return JSON_W_ABORT;
+
+  json_write_t result = json_cursor_scalar(ctx, &c, out, val, in_array);
+  json_cursor_save(&c, out);
+  return result;
+}
+
+static bool json_write_indent(json_cycle_ctx *ctx, json_out_t *out, int depth);
+
+static __attribute__((noinline)) bool json_cursor_indent(json_cycle_ctx *ctx, json_cursor_t *c, json_out_t *out, int depth) {
+  json_cursor_save(c, out);
+  if (!json_write_indent(ctx, out, depth)) return false;
+  json_cursor_load(c, out);
+  return json_cursor_room(c, out);
+}
+
 static bool json_write_indent(json_cycle_ctx *ctx, json_out_t *out, int depth) {
   if (!ctx->indent_len) return true;
+  out->high = 0x80;
   if (!json_out_char(out, '\n')) return false;
   for (int i = 0; i < depth; i++)
     if (!json_out_write(out, ctx->indent, ctx->indent_len)) return false;
@@ -846,26 +1227,31 @@ static json_write_t json_write_array(
   ant_value_t saved_holder = ctx->holder;
 
   if (!json_out_char(out, '[')) return JSON_W_ABORT;
-  json_set_holder(ctx, val);
-  bool has_replacer = is_callable(ctx->replacer_func);
+  if (ctx->has_replacer) json_set_holder(ctx, val);
+  ant_object_t *fast = vtype(val) == kTypeArray ? array_obj_ptr(val) : NULL;
 
   for (ant_offset_t i = 0; i < length; i++) {
-    char idxstr[32];
-    size_t idx_len = 0;
-
     if (i && !json_out_char(out, ',')) goto abort;
     if (!json_write_indent(ctx, out, depth + 1)) goto abort;
-    ant_value_t elem = js_arr_get(js, val, i);
+    ant_value_t elem;
 
-    if (is_err(elem) || Ant_Exception_Pending(js)) {
-      json_capture_error(ctx, elem);
-      goto abort;
+    if (
+      fast && fast->flags.fast_array && fast->u.array.data &&
+      i < (ant_offset_t)fast->u.array.len && i < (ant_offset_t)fast->u.array.cap &&
+      !is_empty_slot(elem = fast->u.array.data[i])
+    ) {
+      json_write_t scalar = ctx->has_replacer ? JSON_W_FALLBACK : json_write_scalar(ctx, out, elem, 1);
+      if (scalar == JSON_W_ABORT) goto abort;
+      if (scalar != JSON_W_FALLBACK) continue;
+    } else {
+      elem = js_arr_get(js, val, i);
+      if (is_err(elem) || Ant_Exception_Pending(js)) {
+        json_capture_error(ctx, elem);
+        goto abort;
+      }
     }
 
-    if (has_replacer || is_special_object(elem) || vtype(elem) == kTypeBigInt) idx_len = uint_to_str(idxstr, sizeof(idxstr), (uint64_t)i);
-    else idxstr[0] = '\0';
-
-    json_write_t w = json_write_with_key(ctx, out, idxstr, idx_len, elem, 1, depth + 1);
+    json_write_t w = json_write_with_key(ctx, out, NULL, (size_t)i, elem, 1, depth + 1);
     if (w == JSON_W_ABORT) goto abort;
     if (w == JSON_W_SKIP && !json_out_write(out, "null", 4)) goto abort;
   }
@@ -873,21 +1259,17 @@ static json_write_t json_write_array(
   if (length && !json_write_indent(ctx, out, depth)) goto abort;
   if (!json_out_char(out, ']')) goto abort;
 
-  json_set_holder(ctx, saved_holder);
+  if (ctx->has_replacer) json_set_holder(ctx, saved_holder);
   return JSON_W_OK;
 
 abort:
-  json_set_holder(ctx, saved_holder);
+  if (ctx->has_replacer) json_set_holder(ctx, saved_holder);
   return JSON_W_ABORT;
 }
 
-typedef struct {
-  const char *key;
-  uint32_t slot;
-} json_slot_key_t;
 
 static bool json_collect_own_keys(
-  ant_t *js, ant_value_t val, json_slot_key_t **out_keys, size_t *out_count,
+  ant_t *js, ant_value_t val, uint32_t first_slot, json_slot_key_t **out_keys, size_t *out_count,
   json_slot_key_t *inline_keys, size_t inline_cap
 ) {
   if (vtype(val) != kTypeObject || is_proxy(val)) return false;
@@ -908,14 +1290,14 @@ static bool json_collect_own_keys(
   own_index_list_init(&indices);
   size_t n = 0;
 
-  for (uint32_t i = 0; i < count; i++) {
+  for (uint32_t i = first_slot; i < count; i++) {
     const ant_shape_prop_t *prop = ant_shape_prop_at(ptr->shape, i);
     if (!prop || prop->type != ANT_SHAPE_KEY_STRING) continue;
     if (!(prop->attrs & ANT_PROP_ATTR_ENUMERABLE)) continue;
 
     unsigned long index = 0;
     const char *key = prop->key.interned;
-    if (!own_key_is_array_index(key, intern_length(key), &index)) {
+    if ((unsigned char)key[0] - '0' >= 10 || !own_key_is_array_index(key, intern_length(key), &index)) {
       keys[n++] = (json_slot_key_t){ key, i };
       continue;
     }
@@ -944,65 +1326,104 @@ static bool json_collect_own_keys(
   return true;
 }
 
-static json_write_t json_write_object_fast(
-  json_cycle_ctx *ctx, json_out_t *out, ant_value_t val, int depth,
-  const json_slot_key_t *keys, size_t key_count
+typedef struct {
+  const char *name;
+  size_t len;
+  const char *quoted;
+  size_t quoted_len;
+} json_member_key_t;
+
+typedef struct {
+  int depth;
+  bool pretty;
+  bool has_replacer;
+  bool wrote_any;
+  size_t mark;
+} json_object_writer_t;
+
+static inline __attribute__((always_inline)) json_write_t json_cursor_member(
+  json_cycle_ctx *ctx, json_cursor_t *c, json_out_t *out, json_object_writer_t *writer,
+  json_member_key_t key, ant_value_t value
 ) {
-  ant_t *js = ctx->js;
-  ant_value_t saved_holder = ctx->holder;
-  ant_object_t *ptr = js_obj_ptr(js_as_obj(val));
-  bool wrote_any = false;
+  uint8_t type = vtype(value);
+  if (!writer->has_replacer && (type == kTypeUndefined || type == kTypeSymbol)) return JSON_W_SKIP;
 
-  if (!json_out_char(out, '{')) return JSON_W_ABORT;
-  json_set_holder(ctx, val);
+  if (!json_cursor_room(c, out)) return JSON_W_ABORT;
+  writer->mark = (size_t)(c->p - out->buf);
+  if (writer->wrote_any) *c->p++ = ',';
+  if (writer->pretty && !json_cursor_indent(ctx, c, out, writer->depth)) return JSON_W_ABORT;
 
-  for (size_t i = 0; i < key_count; i++) {
-    const char *key = keys[i].key;
-    size_t key_len = intern_length(key);
+  if (key.quoted) {
+    json_cursor_save(c, out);
+    if (!json_out_write(out, key.quoted, key.quoted_len)) return JSON_W_ABORT;
+    json_cursor_load(c, out);
+    if (!json_cursor_room(c, out)) return JSON_W_ABORT;
+  } else if (!json_cursor_key(c, out, key.name, key.len)) return JSON_W_ABORT;
 
-    ant_prop_loc_t loc = { ptr, keys[i].slot };
-    const ant_shape_prop_t *meta = ant_shape_prop_at(ptr->shape, loc.slot);
+  if (writer->pretty) *c->p++ = ' ';
+  if (writer->has_replacer) return JSON_W_FALLBACK;
 
-    if (!meta || meta->type != ANT_SHAPE_KEY_STRING || meta->key.interned != key) {
-      loc = lkp_interned(val, key);
-      if (!loc.obj) continue;
-      meta = ant_shape_prop_at(loc.obj->shape, loc.slot);
-    }
+  json_write_t result = json_cursor_scalar(ctx, c, out, value, 0);
+  if (result == JSON_W_OK) writer->wrote_any = true;
+  return result;
+}
 
-    ant_value_t prop;
-    if (meta && (meta->has_getter || meta->has_setter)) {
-      prop = js_getprop_fallback_len(js, val, key, key_len);
-      if (is_err(prop)) {
-        json_capture_error(ctx, prop);
-        goto abort;
-      }
-    } else prop = js_prop_load(loc);
+static inline bool json_finish_member(json_object_writer_t *writer, json_out_t *out, json_write_t result) {
+  if (result == JSON_W_ABORT) return false;
+  if (result == JSON_W_SKIP) out->len = writer->mark;
+  else writer->wrote_any = true;
+  return true;
+}
 
-    if (!json_ctx_pin_value(ctx, prop)) goto abort;
-    size_t mark = out->len;
+static bool json_write_member(
+  json_cycle_ctx *ctx, json_out_t *out, json_object_writer_t *writer, json_member_key_t key, ant_value_t value
+) {
+  json_cursor_t c;
+  json_cursor_load(&c, out);
+  json_write_t result = json_cursor_member(ctx, &c, out, writer, key, value);
+  if (result == JSON_W_ABORT) return false;
+  json_cursor_save(&c, out);
+  if (result != JSON_W_FALLBACK) return true;
 
-    if (wrote_any && !json_out_char(out, ',')) goto abort;
-    if (!json_write_indent(ctx, out, depth + 1)) goto abort;
-    if (!json_out_quoted_raw(out, key, key_len)) goto abort;
-    if (!json_out_char(out, ':')) goto abort;
-    if (ctx->indent_len && !json_out_char(out, ' ')) goto abort;
+  if (!json_ctx_pin_value(ctx, value)) return false;
+  result = json_write_with_key(ctx, out, key.name, key.len, value, 0, writer->depth);
+  return json_finish_member(writer, out, result);
+}
 
-    json_write_t w = json_write_with_key(ctx, out, key, key_len, prop, 0, depth + 1);
-    if (w == JSON_W_ABORT) goto abort;
-    if (w == JSON_W_SKIP) { out->len = mark; continue; }
-
-    wrote_any = true;
+static json_write_t json_load_member(
+  json_cycle_ctx *ctx, ant_value_t val, ant_object_t *ptr, uint32_t slot, json_member_key_t key, ant_value_t *out
+) {
+  ant_prop_loc_t loc = { ptr, slot };
+  const ant_shape_prop_t *meta = ant_shape_prop_at(ptr->shape, slot);
+  if (!meta || meta->type != ANT_SHAPE_KEY_STRING || meta->key.interned != key.name) {
+    loc = lkp_interned(val, key.name);
+    if (!loc.obj) return JSON_W_SKIP;
+    meta = ant_shape_prop_at(loc.obj->shape, loc.slot);
   }
 
-  if (wrote_any && !json_write_indent(ctx, out, depth)) goto abort;
-  if (!json_out_char(out, '}')) goto abort;
-
-  json_set_holder(ctx, saved_holder);
+  if (meta && (meta->has_getter || meta->has_setter)) {
+    *out = js_getprop_fallback_len(ctx->js, val, key.name, key.len);
+    if (is_err(*out)) {
+      json_capture_error(ctx, *out);
+      return JSON_W_ABORT;
+    }
+  } else *out = js_prop_load(loc);
   return JSON_W_OK;
+}
 
-abort:
-  json_set_holder(ctx, saved_holder);
-  return JSON_W_ABORT;
+static bool json_write_object_slots(
+  json_cycle_ctx *ctx, json_out_t *out, json_object_writer_t *writer, ant_value_t val,
+  const json_slot_key_t *keys, size_t count
+) {
+  ant_object_t *ptr = js_obj_ptr(js_as_obj(val));
+  for (size_t i = 0; i < count; i++) {
+    json_member_key_t key = { .name = keys[i].key, .len = intern_length(keys[i].key) };
+    ant_value_t value;
+    json_write_t loaded = json_load_member(ctx, val, ptr, keys[i].slot, key, &value);
+    if (loaded == JSON_W_SKIP) continue;
+    if (loaded == JSON_W_ABORT || !json_write_member(ctx, out, writer, key, value)) return false;
+  }
+  return true;
 }
 
 typedef struct {
@@ -1021,6 +1442,7 @@ typedef struct json_plan {
   uint32_t key_count;
   uint32_t in_use;
   bool usable;
+  uint8_t high;
   char *quoted;
   json_plan_key_t keys[];
 } json_plan_t;
@@ -1040,7 +1462,7 @@ static json_plan_t *json_plan_build(ant_t *js, ant_value_t val, ant_object_t *pt
   json_slot_key_t *keys = NULL;
   size_t key_count = 0;
   
-  if (!json_collect_own_keys(js, val, &keys, &key_count, inline_keys, 24)) return NULL;
+  if (!json_collect_own_keys(js, val, 0, &keys, &key_count, inline_keys, 24)) return NULL;
   defer { if (keys != inline_keys) free(keys); }
 
   json_plan_t *plan = calloc(1, sizeof(*plan) + key_count * sizeof(json_plan_key_t));
@@ -1057,7 +1479,7 @@ static json_plan_t *json_plan_build(ant_t *js, ant_value_t val, ant_object_t *pt
   for (size_t i = 0; i < key_count; i++) {
     const ant_shape_prop_t *meta = ant_shape_prop_at(ptr->shape, keys[i].slot);
     if (!meta || meta->has_getter || meta->has_setter) plan->usable = false;
-    quoted_cap += (size_t)intern_length(keys[i].key) * 6 + 3;
+    quoted_cap += utf8_json_quote_bound(intern_length(keys[i].key)) + 1;
   }
   if (!plan->usable) return plan;
 
@@ -1067,7 +1489,7 @@ static json_plan_t *json_plan_build(ant_t *js, ant_value_t val, ant_object_t *pt
   size_t pos = 0;
   for (size_t i = 0; i < key_count; i++) {
     size_t key_len = intern_length(keys[i].key);
-    size_t quoted_len = utf8_json_quote_into(plan->quoted + pos, keys[i].key, key_len);
+    size_t quoted_len = utf8_json_quote_into(plan->quoted + pos, keys[i].key, key_len, &plan->high);
     plan->quoted[pos + quoted_len++] = ':';
     plan->keys[i] = (json_plan_key_t){
       keys[i].key, (uint32_t)key_len, keys[i].slot, (uint32_t)pos, (uint32_t)quoted_len
@@ -1141,154 +1563,95 @@ static json_plan_t *json_plan_for(json_cycle_ctx *ctx, ant_value_t val) {
   return plan->usable ? plan : NULL;
 }
 
-static bool json_plan_load_moved(
-  json_cycle_ctx *ctx, ant_value_t val, ant_object_t *ptr, const json_plan_key_t *entry, ant_value_t *out
+static bool json_write_object_plan(
+  json_cycle_ctx *ctx, json_out_t *out, json_object_writer_t *writer, ant_value_t val, json_plan_t *plan
 ) {
-  ant_prop_loc_t loc = { ptr, entry->slot };
-  const ant_shape_prop_t *meta = ant_shape_prop_at(ptr->shape, loc.slot);
-
-  if (!meta || meta->type != ANT_SHAPE_KEY_STRING || meta->key.interned != entry->key) {
-    loc = lkp_interned(val, entry->key);
-    if (!loc.obj) return false;
-    meta = ant_shape_prop_at(loc.obj->shape, loc.slot);
-  }
-
-  if (!meta || (!meta->has_getter && !meta->has_setter)) {
-    *out = js_prop_load(loc);
-    return true;
-  }
-
-  *out = js_getprop_fallback_len(ctx->js, val, entry->key, entry->key_len);
-  if (is_err(*out)) json_capture_error(ctx, *out);
-  return true;
-}
-
-static json_write_t json_write_object_plan(
-  json_cycle_ctx *ctx, json_out_t *out, ant_value_t val, int depth, json_plan_t *plan
-) {
-  ant_t *js = ctx->js;
-  ant_value_t saved_holder = ctx->holder;
   ant_object_t *ptr = js_obj_ptr(js_as_obj(val));
-  bool wrote_any = false;
-
-  if (!json_out_char(out, '{')) return JSON_W_ABORT;
-  json_set_holder(ctx, val);
   plan->in_use++;
+  defer { plan->in_use--; }
+  out->high |= plan->high;
 
   for (uint32_t i = 0; i < plan->key_count; i++) {
     const json_plan_key_t *entry = &plan->keys[i];
-    ant_value_t prop;
-
-    if (ptr->shape == plan->shape && js->ic.epoch == plan->epoch) prop = js_prop_load((ant_prop_loc_t){ ptr, entry->slot });
-    else if (!json_plan_load_moved(ctx, val, ptr, entry, &prop)) continue;
-    else if (json_has_abort(ctx)) goto abort;
-
-    if (!json_ctx_pin_value(ctx, prop)) goto abort;
-    size_t mark = out->len;
-
-    if (wrote_any && !json_out_char(out, ',')) goto abort;
-    if (!json_write_indent(ctx, out, depth + 1)) goto abort;
-    if (!json_out_write(out, plan->quoted + entry->quoted_off, entry->quoted_len)) goto abort;
-    if (ctx->indent_len && !json_out_char(out, ' ')) goto abort;
-
-    json_write_t w = json_write_with_key(ctx, out, entry->key, entry->key_len, prop, 0, depth + 1);
-    if (w == JSON_W_ABORT) goto abort;
-    if (w == JSON_W_SKIP) { out->len = mark; continue; }
-
-    wrote_any = true;
+    json_member_key_t key = {
+      .name = entry->key, .len = entry->key_len,
+      .quoted = plan->quoted + entry->quoted_off, .quoted_len = entry->quoted_len
+    };
+    ant_value_t value;
+    if (ptr->shape == plan->shape && ctx->js->ic.epoch == plan->epoch) {
+      value = js_prop_load((ant_prop_loc_t){ ptr, entry->slot });
+    } else {
+      json_write_t loaded = json_load_member(ctx, val, ptr, entry->slot, key, &value);
+      if (loaded == JSON_W_SKIP) continue;
+      if (loaded == JSON_W_ABORT) return false;
+    }
+    if (!json_write_member(ctx, out, writer, key, value)) return false;
   }
-
-  if (wrote_any && !json_write_indent(ctx, out, depth)) goto abort;
-  if (!json_out_char(out, '}')) goto abort;
-
-  plan->in_use--;
-  json_set_holder(ctx, saved_holder);
-  return JSON_W_OK;
-
-abort:
-  plan->in_use--;
-  json_set_holder(ctx, saved_holder);
-  return JSON_W_ABORT;
+  return true;
 }
 
-static json_write_t json_write_object_keys(
-  json_cycle_ctx *ctx, json_out_t *out, ant_value_t val, int depth, ant_value_t keys
+static bool json_write_object_keys(
+  json_cycle_ctx *ctx, json_out_t *out, json_object_writer_t *writer, ant_value_t val, ant_value_t keys
 ) {
   ant_t *js = ctx->js;
-  ant_value_t saved_holder = ctx->holder;
-  bool wrote_any = false;
-
-  if (!json_out_char(out, '{')) return JSON_W_ABORT;
-  json_set_holder(ctx, val);
-
-  ant_offset_t key_count = js_arr_len(js, keys);
-  for (ant_offset_t i = 0; i < key_count; i++) {
+  ant_offset_t count = js_arr_len(js, keys);
+  for (ant_offset_t i = 0; i < count; i++) {
     ant_value_t key_val = js_arr_get(js, keys, i);
-    size_t key_len = 0;
-    char *key = js_getstr(js, key_val, &key_len);
-    if (!key) continue;
+    size_t len = 0;
+    const char *name = js_getstr(js, key_val, &len);
+    if (!name) continue;
 
-    ant_value_t prop = js_getprop_fallback_len(js, val, key, key_len);
-    if (is_err(prop)) {
-      json_capture_error(ctx, prop);
-      goto abort;
+    ant_value_t value = js_getprop_fallback_len(js, val, name, len);
+    if (is_err(value)) {
+      json_capture_error(ctx, value);
+      return false;
     }
-    if (!json_ctx_pin_value(ctx, prop)) goto abort;
+    json_member_key_t key = { .name = name, .len = len };
+    if (!json_write_member(ctx, out, writer, key, value)) return false;
+  }
+  return true;
+}
 
-    size_t mark = out->len;
+static bool json_write_object_members(
+  json_cycle_ctx *ctx, json_out_t *out, json_object_writer_t *writer, ant_value_t val
+) {
+  if (vtype(ctx->property_list) != kTypeUndefined)
+    return json_write_object_keys(ctx, out, writer, val, ctx->property_list);
 
-    if (wrote_any && !json_out_char(out, ',')) goto abort;
-    if (!json_write_indent(ctx, out, depth + 1)) goto abort;
-    if (!json_out_quoted_raw(out, key, key_len)) goto abort;
-    if (!json_out_char(out, ':')) goto abort;
-    if (ctx->indent_len && !json_out_char(out, ' ')) goto abort;
+  json_plan_t *plan = json_plan_for(ctx, val);
+  if (plan) return json_write_object_plan(ctx, out, writer, val, plan);
 
-    json_write_t w = json_write_with_key(ctx, out, key, key_len, prop, 0, depth + 1);
-    if (w == JSON_W_ABORT) goto abort;
-    if (w == JSON_W_SKIP) { out->len = mark; continue; }
-
-    wrote_any = true;
+  json_slot_key_t inline_keys[24];
+  json_slot_key_t *slots = NULL;
+  size_t count = 0;
+  if (json_collect_own_keys(ctx->js, val, 0, &slots, &count, inline_keys, 24)) {
+    defer { if (slots != inline_keys) free(slots); }
+    return json_write_object_slots(ctx, out, writer, val, slots, count);
   }
 
-  if (wrote_any && !json_write_indent(ctx, out, depth)) goto abort;
-  if (!json_out_char(out, '}')) goto abort;
-
-  json_set_holder(ctx, saved_holder);
-  return JSON_W_OK;
-
-abort:
-  json_set_holder(ctx, saved_holder);
-  return JSON_W_ABORT;
+  ant_value_t keys = json_snapshot_keys(ctx->js, val);
+  if (is_err(keys)) {
+    json_capture_error(ctx, keys);
+    return false;
+  }
+  if (!json_ctx_pin_value(ctx, keys)) return false;
+  return json_write_object_keys(ctx, out, writer, val, keys);
 }
 
 static json_write_t json_write_object(
   json_cycle_ctx *ctx, json_out_t *out, ant_value_t val, int depth
 ) {
-  ant_t *js = ctx->js;
-  if (vtype(ctx->property_list) != kTypeUndefined)
-    return json_write_object_keys(ctx, out, val, depth, ctx->property_list);
+  if (!json_out_char(out, '{')) return JSON_W_ABORT;
+  ant_value_t saved_holder = ctx->holder;
+  if (ctx->has_replacer) json_set_holder(ctx, val);
+  defer { if (ctx->has_replacer) json_set_holder(ctx, saved_holder); }
 
-  json_plan_t *plan = json_plan_for(ctx, val);
-  if (plan) return json_write_object_plan(ctx, out, val, depth, plan);
-
-  json_slot_key_t inline_keys[24];
-  json_slot_key_t *fast_keys = NULL;
-  size_t fast_count = 0;
-
-  if (json_collect_own_keys(js, val, &fast_keys, &fast_count, inline_keys, 24)) {
-    json_write_t w = json_write_object_fast(ctx, out, val, depth, fast_keys, fast_count);
-    if (fast_keys != inline_keys) free(fast_keys);
-    return w;
-  }
-
-  ant_value_t keys = json_snapshot_keys(js, val);
-  if (is_err(keys)) {
-    json_capture_error(ctx, keys);
-    return JSON_W_ABORT;
-  }
-  
-  if (!json_ctx_pin_value(ctx, keys)) return JSON_W_ABORT;
-  return json_write_object_keys(ctx, out, val, depth, keys);
+  json_object_writer_t writer = {
+    .depth = depth + 1, .pretty = ctx->indent_len != 0, .has_replacer = ctx->has_replacer
+  };
+  if (!json_write_object_members(ctx, out, &writer, val)) return JSON_W_ABORT;
+  if (writer.wrote_any && !json_write_indent(ctx, out, depth)) return JSON_W_ABORT;
+  return json_out_char(out, '}') ? JSON_W_OK : JSON_W_ABORT;
 }
 
 static constexpr uint32_t JSON_RAW_NATIVE_TAG = Ant_NativeTag("RAWJ");
@@ -1303,11 +1666,12 @@ static __attribute__((noinline)) json_write_t json_write_raw(json_cycle_ctx *ctx
 
   size_t len = 0;
   const char *bytes = js_getstr(ctx->js, text, &len);
+  out->high = 0x80;
   return json_out_write(out, bytes, len) ? JSON_W_OK : JSON_W_ABORT;
 }
 
 static json_write_t json_write_impl(
-  json_cycle_ctx *ctx, json_out_t *out, const char *key,
+  json_cycle_ctx *ctx, json_out_t *out, const char *key, size_t key_len,
   ant_value_t val, int in_array, int depth
 ) {
   json_write_t result;
@@ -1363,7 +1727,7 @@ static json_write_t json_write_impl(
     return JSON_W_ABORT;
   }
 
-  if (json_cycle_check(ctx, val, key)) return JSON_W_ABORT;
+  if (json_cycle_check(ctx, val, key, key_len)) return JSON_W_ABORT;
   if (!json_cycle_push(ctx, val)) return JSON_W_ABORT;
 
   result = is_array_value(val)
@@ -1374,17 +1738,343 @@ static json_write_t json_write_impl(
   return result;
 }
 
-static json_write_t json_write_with_key(
+static inline bool json_object_is_simple(json_cycle_ctx *ctx, const ant_shape_t *shape, uint32_t count) {
+  for (uint32_t slot = 0; slot < count; slot++) {
+    const ant_shape_prop_t *prop = ant_shape_prop_at(shape, slot);
+    if (!prop || prop->type != ANT_SHAPE_KEY_STRING) continue;
+
+    const char *name = prop->key.interned;
+    if (name == ctx->tojson_key || prop->has_getter || prop->has_setter || (unsigned char)name[0] - '0' < 10) return false;
+  }
+  return true;
+}
+
+static void json_clean_protos_load(ant_t *js, json_cycle_ctx *ctx) {
+  uint32_t epoch = js->ic.epoch;
+
+  if (js->json_chain_plain_epoch != epoch) {
+    bool generic = false, cached_object = false, cached_array = false;
+    bool found =
+      json_tojson_lookup_proto(js, ctx, js->sym.object_proto, &generic, &cached_object).obj ||
+      json_tojson_lookup_proto(js, ctx, js->sym.array_proto, &generic, &cached_array).obj;
+    if (found || generic || !cached_object || !cached_array || js->ic.epoch != epoch) return;
+    js->json_chain_plain_epoch = epoch;
+  }
+
+  ctx->clean_epoch = epoch;
+  ctx->clean_proto[0] = js->sym.object_proto;
+  ctx->clean_proto[1] = js->sym.array_proto;
+}
+
+typedef enum {
+  JSON_QUICK_NO,
+  JSON_QUICK_ENTERED,
+  JSON_QUICK_ABORT,
+} json_quick_t;
+
+static inline json_quick_t json_quick_enter(
+  json_cycle_ctx *ctx, const ant_shape_t **simple,
+  const char *key, size_t key_len, ant_value_t val, int depth, bool check
+) {
+  uint8_t type = vtype(val);
+  if (type != kTypeObject && type != kTypeArray) return JSON_QUICK_NO;
+  if (ctx->clean_epoch != ctx->js->ic.epoch || depth >= 2000) return JSON_QUICK_NO;
+
+  ant_object_t *ptr = js_obj_ptr(val);
+  const ant_shape_t *shape = ptr ? ptr->shape : NULL;
+  if (!shape || ptr->flags.is_exotic) return JSON_QUICK_NO;
+
+  uint32_t count;
+  if (type == kTypeArray) {
+    if (ptr->type_tag != kTypeArray || ptr->flags.arguments_object) return JSON_QUICK_NO;
+    if (ant_shape_count(shape) != 0 || ant_shape_proto(shape) != ctx->clean_proto[1]) return JSON_QUICK_NO;
+    count = ptr->u.array.len;
+    shape = NULL;
+  } else {
+    if (ptr->extra_slots || ant_shape_proto(shape) != ctx->clean_proto[0]) return JSON_QUICK_NO;
+    count = ant_shape_count(shape);
+    if (count > ptr->prop_count) return JSON_QUICK_NO;
+
+    if (shape != *simple) {
+      if (!json_object_is_simple(ctx, shape, count)) return JSON_QUICK_NO;
+      *simple = shape;
+    }
+  }
+
+  if ((check || ctx->eager) && json_cycle_check(ctx, val, key, key_len)) return JSON_QUICK_ABORT;
+  if (!json_cycle_push(ctx, val)) return JSON_QUICK_ABORT;
+
+  ctx->frames[ctx->stack_size - 1] = (json_frame_t){ .shape = shape, .count = count };
+  return JSON_QUICK_ENTERED;
+}
+
+static int json_cycle_repeat(json_cycle_ctx *ctx, int verified) {
+  int size = ctx->stack_size;
+
+  if ((size - verified) <= JSON_CYCLE_PAIRS / size) {
+    for (int at = verified; at < size; at++)
+      for (int prior = 0; prior < at; prior++) if (ctx->stack[prior] == ctx->stack[at]) return at;
+    return 0;
+  }
+
+  uint32_t cap = 64;
+  while (cap < (uint32_t)size * 4) cap <<= 1;
+  ant_value_t *table = calloc(cap, sizeof(*table));
+  if (!table) return -1;
+
+  int repeat = 0;
+  for (int at = 0; at < size && !repeat; at++) {
+    ant_value_t val = ctx->stack[at];
+    uint32_t slot = (uint32_t)((val * 0x9E3779B97F4A7C15ull) >> 32) & (cap - 1);
+    while (table[slot] && table[slot] != val) slot = (slot + 1) & (cap - 1);
+    if (table[slot] == val) repeat = at;
+    else table[slot] = val;
+  }
+
+  free(table);
+  return repeat;
+}
+
+static __attribute__((noinline)) bool json_quick_verify(json_cycle_ctx *ctx, int *verified) {
+  int repeat = json_cycle_repeat(ctx, *verified);
+  if (repeat < 0) {
+    json_set_error(ctx, json_stringify_oom(ctx->js));
+    return false;
+  }
+  if (!repeat) {
+    *verified = ctx->stack_size;
+    return true;
+  }
+
+  const json_frame_t *parent = &ctx->frames[repeat - 1];
+  const ant_shape_prop_t *prop = parent->shape ? ant_shape_prop_at(parent->shape, parent->next - 1) : NULL;
+
+  if (prop) json_cycle_found(ctx, ctx->stack[repeat], prop->key.interned, intern_length(prop->key.interned));
+  else json_cycle_found(ctx, ctx->stack[repeat], NULL, parent->next - 1);
+  return false;
+}
+
+static bool json_quick_expose(json_cycle_ctx *ctx, int *exposed, int *verified) {
+  if (*verified < ctx->stack_size && !json_quick_verify(ctx, verified)) return false;
+  ctx->eager = true;
+
+  for (int at = *exposed; at < ctx->stack_size; at++) {
+    json_frame_t *frame = &ctx->frames[at];
+    if (!json_ctx_pin_value(ctx, ctx->stack[at])) return false;
+    if (!frame->shape) continue;
+
+    size_t count = 0;
+    if (!json_collect_own_keys(ctx->js, ctx->stack[at], frame->next, &frame->keys, &count, NULL, 0)) {
+      json_set_error(ctx, json_stringify_oom(ctx->js));
+      return false;
+    }
+    frame->key_count = (uint32_t)count;
+    frame->keyed = true;
+  }
+
+  *exposed = ctx->stack_size;
+  return true;
+}
+
+static json_write_t json_write_slow(
+  json_cycle_ctx *ctx, json_out_t *out, const char *key, size_t key_len,
+  ant_value_t val, int in_array, int depth
+);
+
+static json_write_t json_write_quick(
   json_cycle_ctx *ctx, json_out_t *out, const char *key, size_t key_len,
   ant_value_t val, int in_array, int depth
 ) {
+  json_write_t scalar = json_write_scalar(ctx, out, val, in_array);
+  if (scalar != JSON_W_FALLBACK) return scalar;
+
+  ant_t *js = ctx->js;
+  const ant_shape_t *simple = NULL;
+  int base = ctx->stack_size;
+  int exposed = base;
+  int verified = base + 1;
+  int limit = base + JSON_CYCLE_STRIDE;
+  size_t checked = out->cap < JSON_CYCLE_BYTES ? JSON_CYCLE_BYTES : out->cap;
+  bool opened = true;
+  const bool pretty = ctx->indent_len != 0;
+
+  json_cursor_t c;
+  json_cursor_load(&c, out);
+
+  json_quick_t entered = json_quick_enter(ctx, &simple, key, key_len, val, depth, true);
+  if (entered == JSON_QUICK_NO) return JSON_W_FALLBACK;
+  if (entered == JSON_QUICK_ABORT) goto abort;
+
+  for (;;) {
+    int top = ctx->stack_size - 1;
+    int level = depth + (top - base);
+    json_frame_t *frame = &ctx->frames[top];
+    ant_value_t self = ctx->stack[top];
+    ant_object_t *ptr = js_obj_ptr(self);
+
+    if (!json_cursor_room(&c, out)) goto abort;
+    if (opened) {
+      opened = false;
+      *c.p++ = frame->shape ? '{' : '[';
+
+      if (ctx->eager) verified = ctx->stack_size;
+      else if (__builtin_expect(ctx->stack_size >= limit || out->cap > checked, 0)) {
+        if (!json_quick_verify(ctx, &verified)) goto abort;
+        if (ctx->stack_size >= limit) limit = ctx->stack_size * 4;
+        if (out->cap > checked) checked = out->cap;
+      }
+    }
+
+    if (!frame->shape) {
+      uint32_t count = frame->count;
+
+      for (uint32_t i = frame->next; i < count; i++) {
+        if (!json_cursor_room(&c, out)) goto abort;
+        if (i) *c.p++ = ',';
+        if (pretty && !json_cursor_indent(ctx, &c, out, level + 1)) goto abort;
+        ant_value_t elem;
+
+        if (
+          ptr->flags.fast_array && ptr->u.array.data &&
+          i < ptr->u.array.len && i < ptr->u.array.cap &&
+          !is_empty_slot(elem = ptr->u.array.data[i])
+        ) {
+          scalar = json_cursor_scalar(ctx, &c, out, elem, 1);
+          if (scalar == JSON_W_ABORT) goto abort;
+          if (scalar != JSON_W_FALLBACK) continue;
+
+          frame->next = i + 1;
+          json_quick_t nested = json_quick_enter(ctx, &simple, NULL, i, elem, level + 1, false);
+          if (nested == JSON_QUICK_ENTERED) goto enter;
+          if (nested == JSON_QUICK_ABORT || !json_quick_expose(ctx, &exposed, &verified)) goto abort;
+        } else {
+          frame->next = i + 1;
+          if (!json_quick_expose(ctx, &exposed, &verified)) goto abort;
+          elem = js_arr_get(js, self, i);
+          if (is_err(elem) || Ant_Exception_Pending(js)) {
+            json_capture_error(ctx, elem);
+            goto abort;
+          }
+        }
+
+        simple = NULL;
+        if (!json_ctx_pin_value(ctx, elem)) goto abort;
+
+        json_cursor_save(&c, out);
+        json_write_t w = json_write_slow(ctx, out, NULL, i, elem, 1, level + 1);
+        if (w == JSON_W_ABORT) goto abort;
+        if (w == JSON_W_SKIP && !json_out_write(out, "null", 4)) goto abort;
+
+        json_cursor_load(&c, out);
+        frame = &ctx->frames[top];
+      }
+
+      if (!json_cursor_room(&c, out)) goto abort;
+      if (pretty && count && !json_cursor_indent(ctx, &c, out, level)) goto abort;
+      *c.p++ = ']';
+      goto pop;
+    }
+
+    const ant_shape_t *shape = frame->shape;
+    uint32_t count = frame->count;
+    json_object_writer_t writer = { .depth = level + 1, .pretty = pretty, .wrote_any = frame->wrote_any };
+    if (frame->keyed) {
+      json_slot_key_t *keys = frame->keys;
+      frame->keyed = false;
+      json_cursor_save(&c, out);
+      bool ok = json_write_object_slots(ctx, out, &writer, self, keys, frame->key_count);
+      free(keys);
+      if (!ok) goto abort;
+      json_cursor_load(&c, out);
+      goto close_object;
+    }
+
+    for (uint32_t slot = frame->next; slot < count; slot++) {
+      const ant_shape_prop_t *prop = ant_shape_prop_at(shape, slot);
+      if (!prop || prop->type != ANT_SHAPE_KEY_STRING || !(prop->attrs & ANT_PROP_ATTR_ENUMERABLE)) continue;
+
+      ant_value_t value = js_prop_load((ant_prop_loc_t){ ptr, slot });
+      const char *name = prop->key.interned;
+      json_member_key_t member = { .name = name, .len = intern_length(name) };
+      json_write_t result = json_cursor_member(ctx, &c, out, &writer, member, value);
+      if (result == JSON_W_ABORT) goto abort;
+      if (result != JSON_W_FALLBACK) continue;
+
+      frame->next = slot + 1;
+      json_quick_t nested = json_quick_enter(ctx, &simple, name, member.len, value, writer.depth, false);
+      if (nested == JSON_QUICK_ABORT) goto abort;
+      if (nested == JSON_QUICK_ENTERED) {
+        ctx->frames[top].wrote_any = true;
+        goto enter;
+      }
+
+      simple = NULL;
+      if (!json_quick_expose(ctx, &exposed, &verified) || !json_ctx_pin_value(ctx, value)) goto abort;
+
+      json_cursor_save(&c, out);
+      result = json_write_slow(ctx, out, name, member.len, value, 0, writer.depth);
+      if (!json_finish_member(&writer, out, result)) goto abort;
+      ctx->frames[top].wrote_any = writer.wrote_any;
+      json_cursor_load(&c, out);
+      goto next;
+    }
+
+  close_object:
+    if (!json_cursor_room(&c, out)) goto abort;
+    if (pretty && writer.wrote_any && !json_cursor_indent(ctx, &c, out, level)) goto abort;
+    *c.p++ = '}';
+
+  pop:
+    json_cycle_pop(ctx);
+    if (ctx->stack_size == base) {
+      json_cursor_save(&c, out);
+      return JSON_W_OK;
+    }
+    if (exposed > ctx->stack_size) exposed = ctx->stack_size;
+    if (verified > ctx->stack_size) verified = ctx->stack_size;
+    if (limit > base + JSON_CYCLE_STRIDE && ctx->stack_size * 4 < limit) {
+      limit = ctx->stack_size * 4;
+      if (limit < base + JSON_CYCLE_STRIDE) limit = base + JSON_CYCLE_STRIDE;
+    }
+    continue;
+
+  enter:
+    opened = true;
+  next:;
+  }
+
+abort:
+  while (ctx->stack_size > base) {
+    json_frame_t *frame = &ctx->frames[ctx->stack_size - 1];
+    if (frame->keyed) free(frame->keys);
+    json_cycle_pop(ctx);
+  }
+  return JSON_W_ABORT;
+}
+
+static json_write_t json_write_slow(
+  json_cycle_ctx *ctx, json_out_t *out, const char *key, size_t key_len,
+  ant_value_t val, int in_array, int depth
+) {
+  ctx->eager = true;
   val = json_apply_tojson(ctx->js, key, key_len, val, ctx);
   if (json_has_abort(ctx)) return JSON_W_ABORT;
 
   val = json_apply_replacer(ctx->js, key, key_len, val, ctx);
   if (json_has_abort(ctx)) return JSON_W_ABORT;
 
-  return json_write_impl(ctx, out, key, val, in_array, depth);
+  return json_write_impl(ctx, out, key, key_len, val, in_array, depth);
+}
+
+static json_write_t json_write_with_key(
+  json_cycle_ctx *ctx, json_out_t *out, const char *key, size_t key_len,
+  ant_value_t val, int in_array, int depth
+) {
+  if (ctx->quick) {
+    json_write_t quick = json_write_quick(ctx, out, key, key_len, val, in_array, depth);
+    if (quick != JSON_W_FALLBACK) return quick;
+  }
+  return json_write_slow(ctx, out, key, key_len, val, in_array, depth);
 }
 
 static ant_value_t apply_reviver_call(
@@ -1735,6 +2425,7 @@ ant_value_t js_json_stringify(ant_params_t) {
   out.len = 0;
   out.cap = sizeof(out.inline_buf);
   out.oom = false;
+  out.high = 0;
   
   json_cycle_ctx ctx;
   memset(&ctx, 0, offsetof(json_cycle_ctx, cycle_key));
@@ -1745,8 +2436,10 @@ ant_value_t js_json_stringify(ant_params_t) {
   ctx.error = Ant_Value_Undefined;
   ctx.holder = Ant_Value_Undefined;
   ctx.cycle_start = Ant_Value_Undefined;
+  ctx.clean_proto[0] = ctx.clean_proto[1] = Ant_Value_Undefined;
   ctx.stack_cap = 32;
   ctx.stack = ctx.stack_inline;
+  ctx.frames = ctx.frames_inline;
   
   ant_value_t value = nargs > 0 ? args[0] : Ant_Value_Undefined;
   ctx.tojson_key = js->intern.to_json;
@@ -1765,6 +2458,7 @@ ant_value_t js_json_stringify(ant_params_t) {
     json_plans_free(&ctx);
     if (out.buf != out.inline_buf) free(out.buf);
     if (ctx.stack != ctx.stack_inline) free(ctx.stack);
+    if (ctx.frames != ctx.frames_inline) free(ctx.frames);
     gc_temp_root_scope_end(&ctx.temp_roots);
   }
   
@@ -1776,7 +2470,10 @@ ant_value_t js_json_stringify(ant_params_t) {
     return is_err(error) ? error : js_throw(js, error);
   }
 
-  if (is_callable(ctx.replacer_func)) {
+  ctx.has_replacer = is_callable(ctx.replacer_func);
+  ctx.quick = !ctx.has_replacer && vtype(ctx.property_list) == kTypeUndefined;
+  if (ctx.quick) json_clean_protos_load(js, &ctx);
+  if (ctx.has_replacer) {
     ant_value_t root_holder = json_create_root_holder(js, value, &ctx);
     if (is_err(root_holder) || ctx.has_error) return is_err(root_holder) ? root_holder : ctx.error;
     json_set_holder(&ctx, root_holder);
@@ -1793,7 +2490,8 @@ ant_value_t js_json_stringify(ant_params_t) {
   if (out.oom) return json_stringify_oom(js);
   if (root == JSON_W_SKIP) return Ant_Value_Undefined;
 
-  return js_mkstr(js, out.buf, out.len);
+  if (out.len == 0) return js_mkstr(js, out.buf, 0);
+  return (out.high & 0x80) ? js_mkstr(js, out.buf, out.len) : js_mkstr_ascii(js, out.buf, out.len);
 }
 
 ant_value_t json_stringify_value(ant_t *js, ant_value_t value) {

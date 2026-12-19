@@ -54,7 +54,7 @@ size_t wtf8_to_utf8(const char *str, size_t byte_len, char *dst);
 size_t utf8_valid_prefix(const char *str, size_t byte_len, bool *out_ascii);
 size_t utf8_copy_valid_prefix(char *dst, const char *src, size_t byte_len, bool *out_ascii);
 size_t utf8_truncated_tail(const char *str, size_t byte_len);
-size_t utf8_json_quote_into(char *dst, const char *str, size_t byte_len);
+size_t utf8_json_quote_into(char *dst, const char *str, size_t byte_len, uint8_t *high);
 
 char *latin1_to_utf8(const uint8_t *src, size_t len, size_t *out_len);
 char *wtf8_to_utf8_dup(const char *str, size_t *byte_len);
@@ -81,6 +81,10 @@ int utf8_full_case_map(
   const utf8proc_uint8_t *src, utf8proc_ssize_t len, utf8proc_ssize_t pos,
   utf8proc_ssize_t n, utf8proc_int32_t cp, bool upper, utf8proc_int32_t out[3]
 );
+
+static inline size_t utf8_json_quote_bound(size_t byte_len) {
+  return byte_len * 6 + 2 + 16;
+}
 
 static inline uint32_t utf16_units_for_utf8_byte(unsigned char c) {
   if ((c & 0xC0) == 0x80) return 0;

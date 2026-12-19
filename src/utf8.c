@@ -9,6 +9,8 @@
 
 #if defined(__aarch64__) && defined(__ARM_NEON)
 #include <arm_neon.h>
+#elif defined(__SSE2__)
+#include <emmintrin.h>
 #endif
 
 static inline void utf16_scan_decode(
@@ -83,6 +85,8 @@ static inline size_t utf16_lead_units(unsigned char c) {
 }
 
 static constexpr size_t UTF16_POS_WAYS = 8;
+static constexpr size_t UTF16_BULK_MIN = 48;
+static constexpr size_t UTF16_BULK_BLOCK = 32;
 static constexpr size_t UTF16_INDEX_CHUNK = 32;
 static constexpr size_t UTF16_INDEX_MIN_BYTES = 256;
 
@@ -568,34 +572,158 @@ static inline char *utf8_json_u_escape(char *p, uint32_t code_unit) {
   return p + 6;
 }
 
-size_t utf8_json_quote_into(char *dst, const char *str, size_t byte_len) {
+static inline char *utf8_json_ascii_escape(char *p, unsigned char c) {
+  char action = json_ascii_escape_action[c];
+  if (action == 'u') return utf8_json_u_escape(p, c);
+  p[0] = '\\';
+  p[1] = action;
+  return p + 2;
+}
+
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#define UTF8_JSON_BLOCK 16
+typedef uint8x16_t utf8_json_block_t;
+
+static inline utf8_json_block_t utf8_json_block_zero(void) {
+  return vdupq_n_u8(0);
+}
+
+static inline uint8_t utf8_json_block_high(utf8_json_block_t seen) {
+  return vmaxvq_u8(seen);
+}
+
+static inline void utf8_json_blocks(
+  const unsigned char *s, size_t byte_len, size_t *at, char **out, utf8_json_block_t *seen
+) {
+  static const uint8_t lanes[16] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
+  const uint8x16_t iota = vld1q_u8(lanes);
+  size_t i = *at;
+  char *p = *out;
+
+  while (byte_len - i >= UTF8_JSON_BLOCK) {
+    uint8x16_t bytes = vld1q_u8(s + i);
+    vst1q_u8((uint8_t *)p, bytes);
+    *seen = vorrq_u8(*seen, bytes);
+
+    uint8x16_t following = vextq_u8(bytes, vdupq_n_u8(0xFF), 1);
+    uint8x16_t surrogate = vandq_u8(vceqq_u8(bytes, vdupq_n_u8(0xED)), vcgeq_u8(following, vdupq_n_u8(0xA0)));
+    uint8x16_t special = vorrq_u8(
+      vorrq_u8(vcltq_u8(bytes, vdupq_n_u8(0x20)), vceqq_u8(bytes, vdupq_n_u8('"'))),
+      vorrq_u8(vceqq_u8(bytes, vdupq_n_u8('\\')), surrogate)
+    );
+    uint64_t mask = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(special), 4)), 0);
+    size_t left = UTF8_JSON_BLOCK;
+
+    while (mask) {
+      size_t plain = (size_t)__builtin_ctzll(mask) >> 2;
+      unsigned char c = s[i + plain];
+
+      if (json_quote_class[c] != 1) {
+        *at = i + plain;
+        *out = p + plain;
+        return;
+      }
+
+      p = utf8_json_ascii_escape(p + plain, c);
+      i += plain + 1;
+      left -= plain + 1;
+
+      bytes = vqtbl1q_u8(bytes, vaddq_u8(iota, vdupq_n_u8((uint8_t)(plain + 1))));
+      vst1q_u8((uint8_t *)p, bytes);
+      mask = left ? mask >> (4 * (plain + 1)) : 0;
+    }
+
+    i += left;
+    p += left;
+  }
+
+  *at = i;
+  *out = p;
+}
+#elif defined(__SSE2__)
+#define UTF8_JSON_BLOCK 16
+typedef __m128i utf8_json_block_t;
+
+static inline utf8_json_block_t utf8_json_block_zero(void) {
+  return _mm_setzero_si128();
+}
+
+static inline uint8_t utf8_json_block_high(utf8_json_block_t seen) {
+  return _mm_movemask_epi8(seen) ? 0x80 : 0;
+}
+
+static inline void utf8_json_blocks(
+  const unsigned char *s, size_t byte_len, size_t *at, char **out, utf8_json_block_t *seen
+) {
+  size_t i = *at;
+  char *p = *out;
+
+  while (byte_len - i >= UTF8_JSON_BLOCK) {
+    __m128i bytes = _mm_loadu_si128((const __m128i *)(s + i));
+    _mm_storeu_si128((__m128i *)p, bytes);
+    *seen = _mm_or_si128(*seen, bytes);
+
+    __m128i following = _mm_or_si128(_mm_srli_si128(bytes, 1), _mm_slli_si128(_mm_set1_epi8((char)0xFF), 15));
+    __m128i surrogate = _mm_and_si128(
+      _mm_cmpeq_epi8(bytes, _mm_set1_epi8((char)0xED)),
+      _mm_cmpeq_epi8(_mm_max_epu8(following, _mm_set1_epi8((char)0xA0)), following)
+    );
+    __m128i special = _mm_or_si128(
+      _mm_or_si128(
+        _mm_cmpeq_epi8(_mm_min_epu8(bytes, _mm_set1_epi8(0x1f)), bytes),
+        _mm_cmpeq_epi8(bytes, _mm_set1_epi8('"'))
+      ),
+      _mm_or_si128(_mm_cmpeq_epi8(bytes, _mm_set1_epi8('\\')), surrogate)
+    );
+    unsigned mask = (unsigned)_mm_movemask_epi8(special);
+    size_t plain = mask ? (size_t)__builtin_ctz(mask) : UTF8_JSON_BLOCK;
+
+    i += plain;
+    p += plain;
+    if (plain == UTF8_JSON_BLOCK) continue;
+    if (json_quote_class[s[i]] != 1) break;
+    p = utf8_json_ascii_escape(p, s[i++]);
+  }
+
+  *at = i;
+  *out = p;
+}
+#endif
+
+size_t utf8_json_quote_into(char *dst, const char *str, size_t byte_len, uint8_t *high) {
   const unsigned char *s = (const unsigned char *)str;
   char *p = dst;
-  size_t run = 0;
   size_t i = 0;
+  uint8_t seen = 0;
+
+#ifdef UTF8_JSON_BLOCK
+  utf8_json_block_t blocks = utf8_json_block_zero();
+#endif
 
   *p++ = '"';
   for (;;) {
-    while (i < byte_len && !json_quote_class[s[i]]) i++;
+#ifdef UTF8_JSON_BLOCK
+    utf8_json_blocks(s, byte_len, &i, &p, &blocks);
+#endif
+
+    while (i < byte_len && !json_quote_class[s[i]]) {
+      seen |= s[i];
+      *p++ = (char)s[i++];
+    }
     if (i == byte_len) break;
 
-    uint8_t cls = json_quote_class[s[i]];
-    if (cls == 2 && (i + 1 == byte_len || s[i + 1] < 0xA0)) { i++; continue; }
-
-    memcpy(p, str + run, i - run);
-    p += i - run;
-
-    if (cls == 1) {
-      char action = json_ascii_escape_action[s[i]];
-      if (action == 'u') p = utf8_json_u_escape(p, s[i]);
-      else { *p++ = '\\'; *p++ = action; }
-      run = ++i;
+    if (json_quote_class[s[i]] == 1) {
+      p = utf8_json_ascii_escape(p, s[i++]);
       continue;
     }
 
+    seen |= 0x80;
     uint32_t cp, cp2;
-    size_t n = wtf8_decode_at(str, byte_len, i, &cp);
-    if (!n) { run = i++; continue; }
+    size_t n = i + 1 < byte_len && s[i + 1] >= 0xA0 ? wtf8_decode_at(str, byte_len, i, &cp) : 0;
+    if (!n) {
+      *p++ = (char)s[i++];
+      continue;
+    }
 
     size_t n2 = wtf8_is_high_surrogate(cp) && i + n < byte_len ? wtf8_decode_at(str, byte_len, i + n, &cp2) : 0;
     if (n2 && wtf8_is_low_surrogate(cp2)) {
@@ -605,13 +733,14 @@ size_t utf8_json_quote_into(char *dst, const char *str, size_t byte_len) {
       p = utf8_json_u_escape(p, cp);
       i += n;
     }
-    run = i;
   }
 
-  memcpy(p, str + run, byte_len - run);
-  p += byte_len - run;
+#ifdef UTF8_JSON_BLOCK
+  seen |= utf8_json_block_high(blocks);
+#endif
+
   *p++ = '"';
-  
+  *high |= seen;
   return (size_t)(p - dst);
 }
 
@@ -701,9 +830,27 @@ size_t utf16_strlen_valid_utf8(const char *str, size_t byte_len) {
   return units;
 }
 
-size_t utf16_strlen(const char *str, size_t byte_len) {
-  const unsigned char *p = (const unsigned char *)str;
-  const unsigned char *end = p + byte_len;
+static inline bool utf16_word_formed(uint64_t word, uint64_t valid, uint64_t *carry, size_t *units) {
+  uint64_t high = word & 0x8080808080808080ull;
+  uint64_t lead = high & (word << 1);
+  uint64_t cont = high & ~(word << 1);
+  uint64_t three = lead & (word << 2);
+  uint64_t four = three & (word << 3);
+  bool formed = ((*carry | lead << 8 | three << 16 | four << 24) & valid) == cont && !(four & (word << 4));
+
+  *carry = lead >> 56 | three >> 48 | four >> 40;
+  *units += (size_t)__builtin_popcountll(four);
+  *units -= (size_t)__builtin_popcountll(cont);
+  return formed;
+}
+
+static inline bool utf16_block_ascii(const unsigned char *p) {
+  uint64_t words[4];
+  memcpy(words, p, sizeof(words));
+  return !((words[0] | words[1] | words[2] | words[3]) & 0x8080808080808080ull);
+}
+
+static inline size_t utf16_strlen_walk(const unsigned char *p, const unsigned char *end) {
   size_t utf16_len = 0;
 
   while (p < end) {
@@ -726,6 +873,55 @@ size_t utf16_strlen(const char *str, size_t byte_len) {
   }
 
   return utf16_len;
+}
+
+static __attribute__((noinline)) size_t utf16_strlen_bulk(const unsigned char *p, size_t byte_len) {
+  const uint64_t tops = 0x8080808080808080ull;
+  size_t units = byte_len, i = 0;
+  size_t clean = 0, clean_units = byte_len;
+  uint64_t carry = 0;
+
+  if ((p[0] & 0xC0) == 0x80) goto walk;
+  while (byte_len - i >= 8) {
+    uint64_t word;
+    memcpy(&word, p + i, sizeof(word));
+
+    if (!(word & tops) && !carry) {
+      i += 8;
+      while (byte_len - i >= UTF16_BULK_BLOCK && utf16_block_ascii(p + i)) i += UTF16_BULK_BLOCK;
+      continue;
+    }
+
+    if (!carry) {
+      clean = i;
+      clean_units = units;
+    }
+    if (!utf16_word_formed(word, UINT64_MAX, &carry, &units)) goto walk;
+    i += 8;
+  }
+
+  if (i < byte_len) {
+    unsigned shift = 8 * (unsigned)(8 - (byte_len - i));
+    uint64_t word;
+    memcpy(&word, p + byte_len - 8, sizeof(word));
+
+    if (!carry) {
+      clean = i;
+      clean_units = units;
+    }
+    if (!utf16_word_formed(word >> shift, UINT64_MAX >> shift, &carry, &units)) goto walk;
+  }
+
+  return units;
+
+walk:
+  return clean_units - (byte_len - clean) + utf16_strlen_walk(p + clean, p + byte_len);
+}
+
+size_t utf16_strlen(const char *str, size_t byte_len) {
+  const unsigned char *p = (const unsigned char *)str;
+  if (byte_len < UTF16_BULK_MIN) return utf16_strlen_walk(p, p + byte_len);
+  return utf16_strlen_bulk(p, byte_len);
 }
 
 static bool utf8_validate_impl(const char *str, size_t len, bool allow_surrogates) {
