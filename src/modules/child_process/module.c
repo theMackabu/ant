@@ -409,14 +409,36 @@ static void on_process_close(ant_process_stage_t *process) {
   if (cp) try_free_child(cp);
 }
 
+static constexpr size_t CHILD_READ_MAX = 1u << 30;
+
 static void alloc_buffer(uv_handle_t *handle, size_t suggested_size, uv_buf_t *buf) {
-  (void)handle;
+  child_process_t *cp = handle->data;
+
+  if (cp->collect_output) {
+    bool is_stdout = handle == (uv_handle_t *)&cp->stdout_pipe;
+    char *acc = is_stdout ? cp->stdout_buf : cp->stderr_buf;
+    size_t acc_len = is_stdout ? cp->stdout_len : cp->stderr_len;
+    size_t room = (is_stdout ? cp->stdout_cap : cp->stderr_cap) - acc_len;
+
+    if (room > 0) {
+      *buf = uv_buf_init(acc + acc_len, (unsigned int)(room < CHILD_READ_MAX ? room : CHILD_READ_MAX));
+      return;
+    }
+  }
+
   buf->base = malloc(suggested_size);
 #ifdef _WIN32
   buf->len = buf->base ? (ULONG)(suggested_size > (size_t)ULONG_MAX ? ULONG_MAX : suggested_size) : 0;
 #else
   buf->len = buf->base ? suggested_size : 0;
 #endif
+}
+
+static bool child_stream_has_reader(child_process_t *cp, ant_value_t obj) {
+  if (!cp->collect_output) return true;
+  return
+    eventemitter_listener_count(cp->js, obj, "data") > 0 ||
+    eventemitter_listener_count(cp->js, obj, "readable") > 0;
 }
 
 static void on_child_read(
@@ -432,9 +454,11 @@ static void on_child_read(
   size_t *acc_len = is_stdout ? &cp->stdout_len : &cp->stderr_len;
   size_t *acc_cap = is_stdout ? &cp->stdout_cap : &cp->stderr_cap;
   ant_value_t obj = child_stream_obj(cp, kind);
+  bool in_place = *acc_len < *acc_cap && buf->base == *acc + *acc_len;
 
   if (nread > 0) {
-    if (cp->collect_output && *acc_len + nread > *acc_cap) {
+    if (in_place) *acc_len += (size_t)nread;
+    else if (cp->collect_output && *acc_len + nread > *acc_cap) {
       size_t new_cap = *acc_cap == 0 ? 4096 : *acc_cap * 2;
       while (new_cap < *acc_len + nread) new_cap *= 2;
       char *new_buf = realloc(*acc, new_cap);
@@ -443,12 +467,12 @@ static void on_child_read(
         *acc_cap = new_cap;
       }
     }
-    if (cp->collect_output && *acc && *acc_len + (size_t)nread <= *acc_cap) {
+    if (!in_place && cp->collect_output && *acc && *acc_len + (size_t)nread <= *acc_cap) {
       memcpy(*acc + *acc_len, buf->base, nread);
       *acc_len += nread;
     }
 
-    if (vtype(obj) == kTypeObject) {
+    if (vtype(obj) == kTypeObject && child_stream_has_reader(cp, obj)) {
       ant_value_t chunk = make_buffer_chunk(cp->js, buf->base, (size_t)nread);
       if (is_err(chunk)) {
         GC_ROOT_SAVE(root_mark, cp->js);
@@ -461,7 +485,7 @@ static void on_child_read(
         close_child_pipe(cp, kind, true);
         check_completion(cp);
 
-        if (buf->base) free(buf->base);
+        if (!in_place) free(buf->base);
         return;
       }
 
@@ -475,7 +499,7 @@ static void on_child_read(
     }
   }
 
-  if (buf->base) free(buf->base);
+  if (!in_place) free(buf->base);
 
   if (nread < 0) {
     if (nread != UV_EOF) {
@@ -1814,6 +1838,17 @@ ant_value_t child_sync_make_output(ant_t *js, const char *bytes, size_t len, con
   if (!buffer) return Ant_Error_CreateOutOfMemory(js);
   if (bytes && len > 0) memcpy(buffer->data, bytes, len);
 
+  return create_typed_array(js, TYPED_ARRAY_UINT8, buffer, 0, len, js->builtins.buffer_proto);
+}
+
+ant_value_t child_sync_take_output(ant_t *js, ArrayBufferData **block, size_t len, const char *encoding) {
+  if (encoding[0] || !*block) return child_sync_make_output(js, *block ? (const char *)(*block + 1) : NULL, len, encoding);
+
+  ArrayBufferData *fitted = realloc(*block, sizeof(ArrayBufferData) + len);
+  if (!fitted) return Ant_Error_CreateOutOfMemory(js);
+
+  *block = NULL;
+  ArrayBufferData *buffer = buffer_adopt_inline_block(js, fitted, len);
   return create_typed_array(js, TYPED_ARRAY_UINT8, buffer, 0, len, js->builtins.buffer_proto);
 }
 

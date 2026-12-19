@@ -111,6 +111,7 @@ const void *buffer_typedarray_exotic_ops(void);
 const char *buffer_typedarray_type_name(TypedArrayType type);
 
 ArrayBufferData *create_array_buffer_data(ant_t *js, size_t length);
+ArrayBufferData *buffer_adopt_inline_block(ant_t *js, ArrayBufferData *block, size_t length);
 ArrayBufferData *buffer_get_arraybuffer_data(ant_value_t value);
 TypedArrayData *buffer_get_typedarray_data(ant_value_t value);
 DataViewData *buffer_get_dataview_data(ant_value_t value);

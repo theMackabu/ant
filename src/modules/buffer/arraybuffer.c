@@ -223,6 +223,19 @@ ArrayBufferData *create_array_buffer_data(ant_t *js, size_t length) {
   return data;
 }
 
+ArrayBufferData *buffer_adopt_inline_block(ant_t *js, ArrayBufferData *block, size_t length) {
+  *block = (ArrayBufferData){
+    .data = (uint8_t *)(block + 1),
+    .length = length,
+    .capacity = length,
+    .ref_count = 1,
+    .storage = ARRAY_BUFFER_STORAGE_INLINE,
+  };
+
+  register_buffer(js, block);
+  return block;
+}
+
 static ArrayBufferData *create_shared_array_buffer_data(size_t length) {
   ArrayBufferData *data = alloc_array_buffer_data(length);
   if (data) data->is_shared = 1;

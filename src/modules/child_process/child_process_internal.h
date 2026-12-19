@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "types.h"
+#include "modules/buffer.h"
 
 typedef enum {
   CHILD_STREAM_STDIN = 0,
@@ -58,6 +59,7 @@ ant_value_t child_write_impl(ant_t *js, child_process_t *cp, ant_value_t data_ar
 ant_value_t child_process_options_arg(ant_args_t);
 ant_value_t child_parse_stdio_option(ant_t *js, ant_value_t stdio_val, stdio_spec_t *spec);
 ant_value_t child_sync_make_output(ant_t *js, const char *bytes, size_t len, const char *encoding);
+ant_value_t child_sync_take_output(ant_t *js, ArrayBufferData **block, size_t len, const char *encoding);
 ant_value_t child_sync_error_result(ant_t *js, ant_value_t error, sync_outcome_t *o);
 ant_value_t child_syscall_error(ant_t *js, int uv_code, const char *syscall, const char *path);
 ant_value_t child_spawn_sync(ant_native_params_t, bool force_shell, sync_outcome_t *outcome);
