@@ -24,11 +24,11 @@ bool is_simple(json_cycle_ctx *ctx, const ant_shape_t *shape, uint32_t count) {
 
 inline Enter enter(
   json_cycle_ctx *ctx, const ant_shape_t **simple,
-  const char *key, size_t key_len, ant_value_t val, int depth, bool check
+  const char *key, size_t key_len, ant_value_t val, bool check
 ) {
   uint8_t type = vtype(val);
   if (type != kTypeObject && type != kTypeArray) return Enter::No;
-  if (ctx->clean_epoch != ctx->js->ic.epoch || depth >= MaxDepth) return Enter::No;
+  if (ctx->clean_epoch != ctx->js->ic.epoch) return Enter::No;
 
   ant_object_t *ptr = js_obj_ptr(val);
   const ant_shape_t *shape = ptr ? ptr->shape : nullptr;
@@ -78,7 +78,7 @@ int cycle_repeat(json_cycle_ctx *ctx, int verified) {
   int repeat = 0;
   for (int at = 0; at < size && !repeat; at++) {
     ant_value_t val = ctx->stack[at];
-    uint32_t slot = static_cast<uint32_t>((val * 0x9E3779B97F4A7C15ull) >> 32) & (cap - 1);
+    uint32_t slot = static_cast<uint32_t>(ant_hash_word(val) >> 32) & (cap - 1);
     while (table[slot] && table[slot] != val) slot = (slot + 1) & (cap - 1);
     if (table[slot] == val) repeat = at;
     else table[slot] = val;
@@ -162,7 +162,7 @@ template <bool Pretty>
   bool opened = true;
   Sink sink(out);
 
-  Enter entered = enter(ctx, &simple, key, key_len, val, depth, true);
+  Enter entered = enter(ctx, &simple, key, key_len, val, true);
   if (entered == Enter::No) return JSON_W_FALLBACK;
   if (entered == Enter::Abort) goto abort;
 
@@ -207,7 +207,7 @@ template <bool Pretty>
           if (scalar != JSON_W_FALLBACK) continue;
 
           frame->next = i + 1;
-          Enter nested = enter(ctx, &simple, nullptr, i, elem, level + 1, limit == JSON_CYCLE_EAGER);
+          Enter nested = enter(ctx, &simple, nullptr, i, elem, limit == JSON_CYCLE_EAGER);
           if (nested == Enter::Entered) goto descend;
           if (nested == Enter::Abort || !expose(ctx, &exposed, &verified, &limit)) goto abort;
         } else {
@@ -263,7 +263,7 @@ template <bool Pretty>
         if (result != JSON_W_FALLBACK) continue;
 
         frame->next = slot + 1;
-        Enter nested = enter(ctx, &simple, member.name, member.len, value, members.depth, limit == JSON_CYCLE_EAGER);
+        Enter nested = enter(ctx, &simple, member.name, member.len, value, limit == JSON_CYCLE_EAGER);
         if (nested == Enter::Abort) goto abort;
         if (nested == Enter::Entered) {
           ctx->frames[top].wrote_any = true;

@@ -333,4 +333,55 @@ function escapeReference(text) {
   assert.deepStrictEqual(JSON.parse(JSON.stringify(many)), many);
 }
 
+{
+  const nest = (depth, array, tail) => {
+    const root = array ? [] : {};
+    let cur = root;
+    for (let i = 1; i < depth; i++) {
+      const next = array ? [] : {};
+      if (array) cur.push(next);
+      else cur.a = next;
+      cur = next;
+    }
+    if (tail) {
+      if (array) cur.push(tail(root));
+      else cur.a = tail(root);
+    }
+    return root;
+  };
+
+  for (const depth of [2001, 5000, 150000]) {
+    assert.strictEqual(
+      JSON.stringify(nest(depth, false)),
+      '{"a":'.repeat(depth - 1) + '{}' + '}'.repeat(depth - 1),
+      `objects nested ${depth} deep`
+    );
+    assert.strictEqual(
+      JSON.stringify(nest(depth, true)),
+      '['.repeat(depth) + ']'.repeat(depth),
+      `arrays nested ${depth} deep`
+    );
+  }
+
+  for (const depth of [2001, 5000]) {
+    assert.throws(() => JSON.stringify(nest(depth, false, (root) => root)), TypeError, `object cycle ${depth} deep`);
+    assert.throws(() => JSON.stringify(nest(depth, true, (root) => root)), TypeError, `array cycle ${depth} deep`);
+  }
+
+  for (const depth of [40, 3000]) {
+    const holder = { first: { toJSON: () => 1 } };
+    holder.rest = nest(depth, false, () => holder);
+    assert.throws(() => JSON.stringify(holder), TypeError, `cycle ${depth} deep after toJSON`);
+
+    const clean = { first: { toJSON: () => 1 }, rest: nest(depth, true) };
+    assert.strictEqual(
+      JSON.stringify(clean),
+      '{"first":1,"rest":' + '['.repeat(depth) + ']'.repeat(depth) + '}',
+      `nesting ${depth} deep after toJSON`
+    );
+  }
+
+  assert.throws(() => JSON.stringify({ toJSON: function self() { return { next: { toJSON: self } }; } }), RangeError);
+}
+
 console.log('ok');

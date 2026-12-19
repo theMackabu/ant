@@ -1,4 +1,3 @@
-#include "hash.h"
 #include "json_internal.h"
 
 static inline bool json_read_hex4(const char *p, uint32_t *out) {

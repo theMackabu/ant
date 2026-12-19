@@ -17,7 +17,6 @@ extern "C" {
 
 namespace ant::json {
 
-constexpr int MaxDepth = 2000;
 constexpr size_t InlineKeys = 24;
 
 template <class F>

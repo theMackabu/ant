@@ -17,6 +17,11 @@ void json_capture_error(json_cycle_ctx *ctx, ant_value_t value) {
 
 __attribute__((noinline)) bool json_out_grow(json_out_t *o, size_t extra) {
   if (o->oom) return false;
+  if (o->len + extra > JSON_OUT_MAX_BYTES) {
+    o->oom = o->too_long = true;
+    return false;
+  }
+
   size_t want = o->cap;
   
   while (want < o->len + extra) {
@@ -138,6 +143,24 @@ __attribute__((noinline)) bool json_cycle_grow(json_cycle_ctx *ctx) {
   ctx->stack_cap = cap;
 
   return true;
+}
+
+__attribute__((noinline)) bool json_seen_build(json_cycle_ctx *ctx) {
+  size_t cap = 64;
+  while (cap < (size_t)ctx->stack_size * 4) cap <<= 1;
+
+  free(ctx->seen);
+  ctx->seen = calloc(cap, sizeof(*ctx->seen));
+  if (!ctx->seen) return false;
+
+  ctx->seen_mask = cap - 1;
+  for (int i = 0; i < ctx->stack_size; i++) *json_seen_find(ctx, ctx->stack[i]) = ctx->stack[i];
+  return true;
+}
+
+__attribute__((noinline)) void json_seen_add(json_cycle_ctx *ctx, ant_value_t val) {
+  if ((size_t)ctx->stack_size * 2 > ctx->seen_mask) json_seen_build(ctx);
+  else *json_seen_find(ctx, val) = val;
 }
 
 __attribute__((noinline)) bool json_cursor_indent(json_cycle_ctx *ctx, json_cursor_t *c, json_out_t *out, int depth) {

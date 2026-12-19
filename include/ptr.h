@@ -88,7 +88,7 @@ static inline bool js_check_native_tag(ant_value_t obj, uint32_t tag) {
 }
 
 static inline uint32_t ant_ptr_pair_hash(uintptr_t key_a, uintptr_t key_b) {
-  return (uint32_t)ant_hash_mix(key_a ^ 0x9E3779B97F4A7C15ull, key_b ^ 0xC2B2AE3D27D4EB4Full);
+  return (uint32_t)ant_hash_mix(key_a ^ ANT_HASH_GOLDEN, key_b ^ ANT_HASH_PRIME);
 }
 
 static inline bool ant_ptr_pair_get(

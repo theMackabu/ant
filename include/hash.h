@@ -25,6 +25,11 @@
 #endif
 #endif
 
+static constexpr uint64_t ANT_HASH_GOLDEN = UINT64_C(0x9E3779B97F4A7C15);
+static constexpr uint64_t ANT_HASH_PRIME = UINT64_C(0xC2B2AE3D27D4EB4F);
+
+static inline uint64_t ant_hash_word(uint64_t key) { return key * ANT_HASH_GOLDEN; }
+
 static inline uint64_t ant_hash_mix(uint64_t a, uint64_t b) {
 #ifdef __SIZEOF_INT128__
   __uint128_t r = (__uint128_t)a * b;

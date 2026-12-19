@@ -14,6 +14,7 @@
 // IWYU pragma: begin_exports
 #include "cfunc.h"
 #include "utf8.h"
+#include "hash.h"
 #include "errors.h"
 #include "internal.h"
 #include "keys.h"
@@ -33,11 +34,15 @@ static constexpr double JSON_FIXED_LIMIT = 1e15;
 static constexpr int JSON_CYCLE_STRIDE = 32;
 static constexpr int JSON_CYCLE_EAGER = INT_MAX;
 static constexpr int JSON_CYCLE_PAIRS = 4096;
+static constexpr int JSON_CYCLE_SCAN = 32;
+
 
 static constexpr size_t JSON_NUMERIC_ARRAY_MIN = 4;
 static constexpr size_t JSON_CYCLE_BYTES = 64 * 1024;
 static constexpr size_t JSON_CURSOR_ROOM = 160;
 static constexpr size_t JSON_CURSOR_KEY_MAX = 32;
+static constexpr size_t JSON_OUT_MAX_UNITS = (size_t)ANT_STRING_MAX_LENGTH;
+static constexpr size_t JSON_OUT_MAX_BYTES = JSON_OUT_MAX_UNITS * 3;
 
 static constexpr uint32_t JSON_RAW_NATIVE_TAG = Ant_NativeTag("RAWJ");
 
@@ -91,6 +96,8 @@ typedef struct {
   struct json_plan *plans_retired;
 
   json_frame_t *frames;
+  ant_value_t *seen;
+  size_t seen_mask;
 
   bool has_replacer;
   bool quick;
@@ -109,6 +116,7 @@ typedef struct {
   size_t len;
   size_t cap;
   bool oom;
+  bool too_long;
   uint8_t high;
   char inline_buf[512];
 } json_out_t;
@@ -136,6 +144,8 @@ __attribute__((noinline)) char *json_write_double(char *p, double num);
 __attribute__((noinline)) int json_cycle_found(json_cycle_ctx *ctx, ant_value_t val, const char *key, size_t key_len);
 
 __attribute__((noinline)) bool json_cycle_grow(json_cycle_ctx *ctx);
+__attribute__((noinline)) bool json_seen_build(json_cycle_ctx *ctx);
+__attribute__((noinline)) void json_seen_add(json_cycle_ctx *ctx, ant_value_t val);
 __attribute__((noinline)) bool json_cursor_indent(json_cycle_ctx *ctx, json_cursor_t *c, json_out_t *out, int depth);
 
 bool json_write_indent(json_cycle_ctx *ctx, json_out_t *out, int depth);
@@ -432,7 +442,18 @@ static inline size_t json_key_text(const char *key, size_t key_len, char *index_
   return uint_to_str(index_buf, index_cap, (uint64_t)key_len);
 }
 
+static inline size_t json_seen_slot(const json_cycle_ctx *ctx, ant_value_t val) {
+  return (size_t)(ant_hash_word(val) >> 32) & ctx->seen_mask;
+}
+
+static inline ant_value_t *json_seen_find(const json_cycle_ctx *ctx, ant_value_t val) {
+  size_t slot = json_seen_slot(ctx, val);
+  while (ctx->seen[slot] && ctx->seen[slot] != val) slot = (slot + 1) & ctx->seen_mask;
+  return &ctx->seen[slot];
+}
+
 static inline bool json_cycle_seen(json_cycle_ctx *ctx, ant_value_t val) {
+  if (ctx->seen || (ctx->stack_size > JSON_CYCLE_SCAN && json_seen_build(ctx))) return *json_seen_find(ctx, val) == val;
   for (int i = 0; i < ctx->stack_size; i++) if (ctx->stack[i] == val) return true;
   return false;
 }
@@ -444,11 +465,14 @@ static inline int json_cycle_check(json_cycle_ctx *ctx, ant_value_t val, const c
 static inline bool json_cycle_push(json_cycle_ctx *ctx, ant_value_t val) {
   if (ctx->stack_size >= ctx->stack_cap && !json_cycle_grow(ctx)) return false;
   ctx->stack[ctx->stack_size++] = val;
+  if (__builtin_expect(ctx->seen != NULL, 0)) json_seen_add(ctx, val);
   return true;
 }
 
 static inline void json_cycle_pop(json_cycle_ctx *ctx) {
-  if (ctx->stack_size > 0) ctx->stack_size--;
+  if (ctx->stack_size <= 0) return;
+  ant_value_t val = ctx->stack[--ctx->stack_size];
+  if (__builtin_expect(ctx->seen != NULL, 0)) *json_seen_find(ctx, val) = 0;
 }
 
 static inline ant_value_t json_snapshot_keys(ant_t *js, ant_value_t value) {

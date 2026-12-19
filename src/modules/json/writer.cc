@@ -197,8 +197,8 @@ json_write_t write_value(
     if (plain->flags.is_exotic && is_proxy(val) && is_callable(val)) return absent(out, in_array);
   }
 
-  if (depth >= MaxDepth) {
-    json_capture_error(ctx, js_mkerr_typed(ctx->js, JS_ERR_RANGE, "Maximum call stack size exceeded"));
+  if (__builtin_expect(sv_check_c_stack_overflow(ctx->js), 0)) {
+    json_capture_error(ctx, Ant_Error_CreateStackOverflow(ctx->js));
     return JSON_W_ABORT;
   }
 

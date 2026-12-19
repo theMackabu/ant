@@ -60,7 +60,7 @@ static constexpr size_t SET_STRIDE = sizeof(set_entry_t);
 
 static constexpr uint32_t COLLECTION_MIN_CAPACITY = 8;
 static constexpr uint32_t COLLECTION_MAX_CAPACITY = UINT32_C(1) << 30;
-static constexpr uint64_t COLLECTION_BIGINT_SIGN = UINT64_C(0x9e3779b97f4a7c15);
+static constexpr uint64_t COLLECTION_BIGINT_SIGN = ANT_HASH_GOLDEN;
 
 static constexpr ant_value_t COLLECTION_RAW_PROBE = Ant_SentinelTag("PROB");
 static constexpr ant_value_t COLLECTION_CANONICAL_NAN = UINT64_C(0x7FF8000000000000);

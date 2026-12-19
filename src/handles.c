@@ -3,6 +3,7 @@
 #include "value.h"
 #include "realm.h"
 #include "ptr.h"
+#include "hash.h"
 
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -69,7 +70,7 @@ static void handles_lock_release(void) { pthread_mutex_unlock(&handles_lock); }
 #endif
 
 static inline size_t registry_bucket(uintptr_t key) {
-  return (size_t)(((uint64_t)key * 0x9E3779B97F4A7C15ull) >> (64 - REGISTRY_BUCKET_BITS));
+  return (size_t)(ant_hash_word((uint64_t)key) >> (64 - REGISTRY_BUCKET_BITS));
 }
 
 static ant_cfunc_entry_t *cfunc_find_source(size_t bucket, const ant_cfunc_meta_t *meta) {

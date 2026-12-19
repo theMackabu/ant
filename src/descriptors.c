@@ -75,7 +75,7 @@ uint64_t make_desc_key(ant_value_t obj, const char *key, size_t klen) {
   uintptr_t obj_off = (uintptr_t)vdata(obj);
   uint64_t key_hash = Ant_Hash_Keyed(key, klen);
   uint64_t h = (uint64_t)obj_off ^ ((uint64_t)obj_off >> 33);
-  h ^= key_hash + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+  h ^= key_hash + ANT_HASH_GOLDEN + (h << 6) + (h >> 2);
   return h;
 }
 
@@ -85,7 +85,7 @@ uint64_t make_sym_desc_key(ant_value_t obj, ant_offset_t sym_off) {
   uintptr_t obj_off = (uintptr_t)vdata(obj);
   uint64_t h = (uint64_t)obj_off ^ ((uint64_t)obj_off >> 33);
   h ^= ((uint64_t)sym_off << 1) | 1u;
-  h += 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+  h += ANT_HASH_GOLDEN + (h << 6) + (h >> 2);
   return h;
 }
 
