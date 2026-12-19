@@ -57,7 +57,29 @@ Ant targets the [WinterTC Minimum Common API](https://min-common-api.proposal.wi
 | ------------ | --------- | ----------------------------------------- |
 | compat-table | **100%**  | 1509/1509 (ES1–ES5, ES6, ES2016+, ESNext) |
 | Temporal     | **100%**  | 4603/4603 at revision 2026-08-10          |
-| test262      | ~91.5%    | 49033/53578 run on 2026-11-30             |
+| test262      | 93.15%    | 49906/53578                               |
+
+<details>
+<summary>test262 results by group</summary>
+
+The run used test262 [`3655e7464de3`](https://github.com/tc39/test262/commit/3655e7464de3d52643ecddd4b5f9f4f3e7f62398) and the javascript-zoo runner [`a17d4e0aabe5`](https://github.com/ivankra/javascript-zoo/commit/a17d4e0aabe52719fab1074f4b566d16d08a563c).
+Groups starting with `ex-` exclude the listed categories.
+
+| Group                                  | Passed | Failed | Pass rate |
+| -------------------------------------- | -----: | -----: | --------: |
+| `all`                                  |  49906 |   3672 |    93.15% |
+| `esnext`                               |   7528 |    740 |    91.05% |
+| `intl`                                 |   3220 |    137 |    95.92% |
+| `staging`                              |   1302 |    181 |    87.80% |
+| `annexb`                               |    888 |    198 |    81.77% |
+| `ex-intl`                              |  46686 |   3535 |    92.96% |
+| `ex-staging`                           |  48604 |   3491 |    93.30% |
+| `ex-staging-intl`                      |  45384 |   3354 |    93.12% |
+| `ex-staging-intl-annexb`               |  44496 |   3156 |    93.38% |
+| `ex-staging-intl-annexb-esnext`        |  39106 |   2474 |    94.05% |
+| `ex-staging-intl-annexb-esnext-$262`   |  38692 |   2300 |    94.39% |
+
+</details>
 
 ## Benchmarks
 
