@@ -233,6 +233,70 @@ export async function resolveWrap(wrap, vendor, cache, mesonVersion, root) {
   }
 }
 
+const cargoInputs = [
+  { attr: "rustCargoDeps", input: "src/rust/Cargo.lock", name: "ant-rust-cargo-deps" },
+  { attr: "rustStdCargoDeps", input: "src/rust/rust-toolchain.toml", name: "ant-rust-std-cargo-deps" },
+];
+
+const fakeHash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+
+export function cargoHashFromError(stderr, name) {
+  const mismatch = stderr.match(
+    /hash mismatch in fixed-output derivation '([^']+)':\s+specified:\s+(\S+)\s+got:\s+(sha256-[A-Za-z0-9+/]{43}=)/,
+  );
+  if (mismatch?.[1].endsWith(`-${name}-vendor-staging.drv`) && mismatch[2] === fakeHash) return mismatch[3];
+}
+
+function cargoHash(root, cache, { attr, input, name }) {
+  const key = createHash("sha256")
+    .update(`v1\0${name}\0`)
+    .update(fs.readFileSync(path.join(root, "flake.lock")))
+    .update(fs.readFileSync(path.join(root, input)))
+    .digest("hex");
+  const cached = path.join(cache, `${attr}-${key}`);
+  if (fs.existsSync(cached)) {
+    const hash = fs.readFileSync(cached, "utf8");
+    if (/^sha256-[A-Za-z0-9+/]{43}=$/.test(hash)) {
+      console.log(`Cached ${attr}`);
+      return hash;
+    }
+  }
+
+  const expr = `
+    let
+      flake = builtins.getFlake ("git+file://" + toString ./.);
+      ant = flake.packages.\${builtins.currentSystem}.ant;
+    in ant.${attr}.vendorStaging.overrideAttrs {
+      outputHash = "${fakeHash}";
+    }
+  `;
+  console.log(`Fetching ${attr}...`);
+  try {
+    execFileSync("nix", ["build", "--no-link", "--impure", "--expr", expr], {
+      cwd: root,
+      encoding: "utf8",
+      stdio: "pipe",
+    });
+  } catch (error) {
+    const hash = cargoHashFromError(error.stderr ?? "", name);
+    if (!hash) throw error;
+    fs.writeFileSync(cached, hash);
+    return hash;
+  }
+  throw new Error(`Nix unexpectedly accepted the placeholder hash for ${attr}`);
+}
+
+export function replaceCargoHash(source, attr, hash) {
+  const pattern = new RegExp(
+    String.raw`^([ \t]*${attr}\s*=\s*rustPlatform\.fetchCargoVendor\s*\{[^{}]*?^[ \t]*hash\s*=\s*)"[^"]*"`,
+    "gm",
+  );
+  if (source.match(pattern)?.length !== 1) {
+    throw new Error(`Expected exactly one hash for ${attr} in packages/nix/package.nix`);
+  }
+  return source.replace(pattern, (_, prefix) => `${prefix}"${hash}"`);
+}
+
 export async function main() {
   const root = git(process.cwd(), "rev-parse", "--show-toplevel").trim();
   const version = execFileSync("meson", ["--version"], { encoding: "utf8" }).trim();
@@ -277,8 +341,19 @@ export async function main() {
       return `${prefix}"${newHash}"`;
     });
     if (count !== 1) throw new Error("Expected exactly one outputHash in packages/nix/vendor.nix");
+    const packageNix = path.join(root, "packages/nix/package.nix");
+    const originalPackage = fs.readFileSync(packageNix, "utf8");
+    let updatedPackage = originalPackage;
+    const hashes = {};
+    for (const input of cargoInputs) {
+      const hash = cargoHash(root, cache, input);
+      hashes[input.attr] = hash;
+      updatedPackage = replaceCargoHash(updatedPackage, input.attr, hash);
+    }
     if (updated !== original) fs.writeFileSync(vendorNix, updated);
+    if (updatedPackage !== originalPackage) fs.writeFileSync(packageNix, updatedPackage);
     console.log(`packages/nix/vendor.nix -> ${newHash}`);
+    for (const [attr, hash] of Object.entries(hashes)) console.log(`packages/nix/package.nix ${attr} -> ${hash}`);
   } finally {
     fs.rmSync(snapshot, { recursive: true, force: true });
   }

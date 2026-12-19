@@ -68,7 +68,7 @@ let
     src = ../..;
     inherit cargoRoot;
     name = "ant-rust-cargo-deps";
-    hash = "sha256-NSAgqkrCg8w/K8258eE3E0ANayectpN/bUo3p/9aKxw=";
+    hash = "sha256-O2n/w7a+BZcsPhNXQELAoSKhvk4RFVBSAua2550zKhc=";
   };
   intlSources = linkFarm "ant-intl-sources" (lib.mapAttrsToList (name: source: {
     inherit name;
@@ -143,6 +143,7 @@ antStdenv.mkDerivation (finalAttrs: {
 
   buildInputs = lib.optionals stdenv.hostPlatform.isDarwin [ libiconv ];
   cargoDeps = rustBuildCargoDeps;
+  passthru = { inherit rustCargoDeps rustStdCargoDeps; };
 
   inherit cargoRoot;
 
