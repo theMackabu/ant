@@ -365,7 +365,7 @@ static inline ant_value_t sv_super_call(
   vm->sp = base;
   if (is_err(effective_this)) return effective_this;
 
-  if (frame) frame->this = effective_this;
+  if (frame) frame->this_val = effective_this;
   vm->stack[vm->sp++] = effective_this;
   
   return effective_this;

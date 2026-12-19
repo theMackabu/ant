@@ -1380,7 +1380,7 @@ static void opt_cg_frame_push(opt_cg_t *cg, const opt_cg_frame_regs_t *r) {
   masm_load64(m, r->frame, asm_addr(r->vm, (int32_t)offsetof(sv_vm_t, frames)));
   masm_mul32_imm(m, r->s, r->fp, (uint32_t)sizeof(sv_frame_t));
   masm_add64(m, r->frame, r->frame, r->s);
-  masm_store64(m, asm_addr(r->frame, (int32_t)offsetof(sv_frame_t, this)), r->value);
+  masm_store64(m, asm_addr(r->frame, (int32_t)offsetof(sv_frame_t, this_val)), r->value);
   opt_cg_move_cage(cg, r->s);
   masm_sub64(m, r->value, r->closure, r->s);
   masm_move_imm64(m, r->s, NANBOX_TAG(kTypeFunction));
@@ -3321,7 +3321,7 @@ static void opt_cg_call_super(opt_cg_t *cg, ir_node_id_t node_id) {
     asm_label_t frameless = masm_new_label(m);
     masm_load64(m, scratch, opt_cg_entry_field(cg, offsetof(opt_entry_t, frame)));
     masm_branch64_imm(m, ASM_COND_EQUAL, scratch, 0, frameless);
-    masm_store64(m, asm_addr(scratch, (int32_t)offsetof(sv_frame_t, this)), result);
+    masm_store64(m, asm_addr(scratch, (int32_t)offsetof(sv_frame_t, this_val)), result);
     masm_bind(m, frameless);
   }
 }

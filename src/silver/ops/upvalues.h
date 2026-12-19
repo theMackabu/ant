@@ -322,7 +322,7 @@ static ant_value_t sv_op_closure(
   uint32_t idx = sv_get_u32(ip + 1);
   sv_func_t *child = (sv_func_t *)vptr(func->constants[idx]);
 
-  sv_closure_t *closure = sv_closure_init(js, child, frame->this);
+  sv_closure_t *closure = sv_closure_init(js, child, frame->this_val);
   if (!closure) return Ant_Exception_Current(js);
 
   for (int i = 0; i < child->upvalue_count; i++) {

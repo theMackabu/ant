@@ -580,7 +580,7 @@ ant_value_t js_eval_in_frame(
 
   GC_ROOT_SCOPE(root_mark, js);
   js_eval_scope_t scope = {
-    .this_val = frame->this, .env = Ant_Value_Undefined,
+    .this_val = frame->this_val, .env = Ant_Value_Undefined,
     .new_target = new_target, .layout = layout,
   };
   GC_ROOT_PIN(js, scope.env);

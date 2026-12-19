@@ -104,8 +104,7 @@ static inline ant_value_t *sv_prepend_bound_args(
 ) {
   int total = closure->bound_argc + argc;
   ant_value_t *combined = total <= SV_CALL_INLINE_ARGS_CAP
-    ? inline_args
-    : malloc(sizeof(ant_value_t) * (size_t)total);
+    ? inline_args : (ant_value_t *)malloc(sizeof(ant_value_t) * (size_t)total);
 
   if (!combined) { 
     *out_total = argc; 

@@ -469,7 +469,7 @@ __attribute__((noinline)) ant_value_t sv_jit_try_osr(
   vm->jit.osr_marks = &osr_mark;
   
   ant_value_t result = sv_jit_invoke(js, SV_JIT_FROM_INTERP, jit, vm, &(sv_call_ctx_t){
-    .this_val = frame->this,
+    .this_val = frame->this_val,
     .new_target = frame->new_target,
     .super_val = frame->super_val,
     .args = frame->bp,
@@ -528,7 +528,7 @@ __attribute__((noinline)) ant_value_t sv_jit_try_catch_entry(
   vm->jit.osr_marks = &osr_mark;
 
   ant_value_t result = sv_jit_invoke(js, SV_JIT_FROM_INTERP, func->jit_code, vm, &(sv_call_ctx_t){
-    .this_val = frame->this,
+    .this_val = frame->this_val,
     .new_target = frame->new_target,
     .super_val = frame->super_val,
     .args = frame->bp,
@@ -568,7 +568,7 @@ __attribute__((noinline)) ant_value_t sv_jit_await_resume(
   vm->jit.osr_marks = &osr_mark;
   
   ant_value_t result = sv_jit_invoke(js, SV_JIT_FROM_INTERP, func->jit_code, vm, &(sv_call_ctx_t){
-    .this_val = frame->this,
+    .this_val = frame->this_val,
     .new_target = frame->new_target,
     .super_val = frame->super_val,
     .args = frame->bp,

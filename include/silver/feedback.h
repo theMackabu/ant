@@ -396,7 +396,7 @@ static inline void sv_tfb_record_elem_type(sv_func_t *func, uint8_t *site, Typed
   sv_func_sidecar_t *sidecar = sv_func_ensure_sidecar(func);
   
   if (!sidecar) return;
-  if (!sidecar->elem_types && !(sidecar->elem_types = calloc((size_t)func->code_len, sizeof(*sidecar->elem_types)))) return;
+  if (!sidecar->elem_types && !(sidecar->elem_types = (uint16_t *)calloc((size_t)func->code_len, sizeof(*sidecar->elem_types)))) return;
   
   uint16_t *slot = &sidecar->elem_types[bc_off];
   uint16_t next = (uint16_t)(*slot | 1u << type);
@@ -528,12 +528,12 @@ static inline bool sv_tfb_put_needs_tagged_old_guard(uint8_t feedback) {
 static inline void sv_tfb_ensure(sv_func_t *fn) {
   if (sv_debug_unlikely(SV_DEBUG_JITLESS)) return;
   if (!sv_func_type_feedback(fn) && fn->code_len > 0) {
-    uint8_t *type_feedback = calloc((size_t)fn->code_len, 1);
+    uint8_t *type_feedback = (uint8_t *)calloc((size_t)fn->code_len, 1);
     if (sv_func_has_sidecar(fn)) sv_func_sidecar(fn)->type_feedback = type_feedback;
     else fn->type_feedback = type_feedback;
   }
   if (!fn->local_type_feedback && fn->max_locals > 0)
-    fn->local_type_feedback = calloc((size_t)fn->max_locals, 1);
+    fn->local_type_feedback = (uint8_t *)calloc((size_t)fn->max_locals, 1);
 }
 
 static inline void sv_tfb_record_call_target(sv_func_t *func, int bc_off, sv_func_t *callee) {
@@ -563,7 +563,7 @@ static inline void sv_tfb_record_call_target(sv_func_t *func, int bc_off, sv_fun
   
   if (count >= SV_CALL_FB_MAX_SLOTS) return;
   if (!fb) {
-    fb = calloc(SV_CALL_FB_MAX_SLOTS, sizeof(sv_call_target_fb_t));
+    fb = (sv_call_target_fb_t *)calloc(SV_CALL_FB_MAX_SLOTS, sizeof(sv_call_target_fb_t));
     if (!fb) return;
     func->call_target_fb = fb;
   }

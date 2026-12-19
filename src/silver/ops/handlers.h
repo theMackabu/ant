@@ -794,7 +794,7 @@ L_CALL: {
       func = closure->func;
       frame->func = func;
       frame->callee = call_func;
-      frame->this = call_this;
+      frame->this_val = call_this;
       frame->new_target = Ant_Value_Undefined;
       frame->super_val = closure->super_val;
       frame->prev_sp = vm->sp;
@@ -819,7 +819,7 @@ L_CALL: {
       frame->lp = call_lp;
       frame->upvalues = closure->upvalues;
       frame->upvalue_count = closure->func->upvalue_count;
-      frame->this = sv_normalize_this_for_frame(js, func, frame->this);
+      frame->this_val = sv_normalize_this_for_frame(js, func, frame->this_val);
       lp = frame->lp;
 
       ip = func->code;
@@ -913,7 +913,7 @@ L_CALL_METHOD: {
       func = closure->func;
       frame->func = func;
       frame->callee = call_func;
-      frame->this = call_this;
+      frame->this_val = call_this;
       frame->new_target = Ant_Value_Undefined;
       frame->super_val = closure->super_val;
       frame->prev_sp = vm->sp;
@@ -938,7 +938,7 @@ L_CALL_METHOD: {
       frame->lp = call_lp;
       frame->upvalues = closure->upvalues;
       frame->upvalue_count = closure->func->upvalue_count;
-      frame->this = sv_normalize_this_for_frame(js, func, frame->this);
+      frame->this_val = sv_normalize_this_for_frame(js, func, frame->this_val);
       lp = frame->lp;
       ip = func->code;
       DISPATCH();
@@ -1268,7 +1268,7 @@ tail_call_inline: {
   func = closure->func;
   frame->func = func;
   frame->callee = call_func;
-  frame->this = tc_this;
+  frame->this_val = tc_this;
   frame->new_target = Ant_Value_Undefined;
   frame->super_val = Ant_Value_Undefined;
   frame->argc = tc_argc;
@@ -1282,7 +1282,7 @@ tail_call_inline: {
   frame->lp = new_lp;
   frame->upvalues = closure->upvalues;
   frame->upvalue_count = closure->func->upvalue_count;
-  frame->this = sv_normalize_this_for_frame(js, func, frame->this);
+  frame->this_val = sv_normalize_this_for_frame(js, func, frame->this_val);
 
   lp = frame->lp;
   ip = func->code;
@@ -1344,7 +1344,7 @@ L_NEW: {
     func = new_callee;
     frame->func = func;
     frame->callee = new_func;
-    frame->this = new_obj;
+    frame->this_val = new_obj;
     frame->new_target = effective_new_target;
     frame->super_val = Ant_Value_Undefined;
     frame->prev_sp = vm->sp;

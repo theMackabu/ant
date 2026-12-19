@@ -966,7 +966,7 @@ typedef struct sv_frame {
   
   sv_func_t *func;
   ant_value_t callee;
-  ant_value_t this;
+  ant_value_t this_val;
   ant_value_t new_target;
   ant_value_t super_val;
   

@@ -642,7 +642,7 @@ ant_value_t opt_rt_enter_frame(sv_vm_t *vm, opt_entry_t *entry, const opt_code_t
   frame->lp = lp;
   frame->func = func;
   frame->callee = sv_closure_heap_value(js, closure);
-  frame->this = this_val;
+  frame->this_val = this_val;
   frame->new_target = entry->new_target;
   frame->super_val = entry->super_val;
   frame->prev_sp = prev_sp;
@@ -739,7 +739,7 @@ ant_value_t opt_rt_resume(
     sv_rebase_open_upvalues(&vm->open_upvalues, frame->bp, params, code->param_count);
     sv_rebase_open_upvalues(&vm->open_upvalues, frame->lp, locals, code->local_count);
     if (is_object_type(frame->arguments_obj)) arguments = frame->arguments_obj;
-    if (code->func->is_derived_ctor) this_val = frame->this;
+    if (code->func->is_derived_ctor) this_val = frame->this_val;
     frame->arguments_obj = Ant_Value_Undefined;
     opt_rt_leave_frame(0, vm, entry);
   }
@@ -766,7 +766,7 @@ static bool opt_push_waiting_frame(sv_vm_t *vm, sv_func_t *func, ant_value_t cal
     .lp = &vm->stack[vm->sp],
     .func = func,
     .callee = callee,
-    .this = undefined,
+    .this_val = undefined,
     .new_target = new_target,
     .super_val = undefined,
     .prev_sp = vm->sp,
@@ -802,7 +802,7 @@ ant_value_t opt_rt_exit_frames(sv_vm_t *vm, opt_code_t *code, const opt_site_t *
     sv_rebase_open_upvalues(&vm->open_upvalues, frame->bp, root->params, params);
     sv_rebase_open_upvalues(&vm->open_upvalues, frame->lp, root->locals, locals);
     if (is_object_type(frame->arguments_obj)) arguments = frame->arguments_obj;
-    if (func->is_derived_ctor) root_this = frame->this;
+    if (func->is_derived_ctor) root_this = frame->this_val;
     frame->arguments_obj = Ant_Value_Undefined;
     opt_rt_leave_frame(0, vm, entry);
   }
@@ -846,7 +846,7 @@ ant_value_t opt_rt_exit_frames(sv_vm_t *vm, opt_code_t *code, const opt_site_t *
     vm->jit.resume.throwing = throwing;
     if (k == count - 1) {
       vm->jit.resume.arguments_obj = arguments;
-      if (host && func->is_derived_ctor) host->this = root_this;
+      if (host && func->is_derived_ctor) host->this_val = root_this;
       result = host
         ? sv_frame_resume(vm, host, (int)bc_off, frame->stack, (int)depth, frame->params, (int)params, frame->locals, (int)locals, frame->finally)
         : jit_resume_in_interpreter(
@@ -926,7 +926,7 @@ ant_value_t opt_rt_super_call(sv_vm_t *vm, ant_value_t this_val, ant_value_t fun
   int call_argc = forward ? frame->argc : (int)argc - 1;
   ant_value_t effective_this = sv_super_construct(vm, vm->js, func, this_val, call_args, call_argc, args[0]);
   if (is_err(effective_this)) return effective_this;
-  frame->this = effective_this;
+  frame->this_val = effective_this;
   return effective_this;
 }
 
@@ -934,7 +934,7 @@ ant_value_t opt_rt_super_apply(sv_vm_t *vm, ant_value_t this_val, ant_value_t fu
   sv_frame_t *frame = &vm->frames[vm->fp];
   ant_value_t effective_this = jit_helper_super_apply(vm, vm->js, func, this_val, args + 1, (int)argc - 1, args[0]);
   if (is_err(effective_this)) return effective_this;
-  frame->this = effective_this;
+  frame->this_val = effective_this;
   return effective_this;
 }
 
@@ -942,7 +942,7 @@ ant_value_t opt_rt_super_spread(sv_vm_t *vm, ant_value_t this_val, ant_value_t f
   sv_frame_t *frame = &vm->frames[vm->fp];
   ant_value_t effective_this = jit_helper_super_spread(vm, vm->js, func, this_val, args + 1, (int)argc - 1, args[0]);
   if (is_err(effective_this)) return effective_this;
-  frame->this = effective_this;
+  frame->this_val = effective_this;
   return effective_this;
 }
 

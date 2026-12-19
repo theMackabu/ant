@@ -85,7 +85,7 @@ static inline ant_value_t sv_capture_tla_module_ctx(ant_t *js, coroutine_t *coro
   if (!js || !coro || !js->modules.module_stack || vtype(js->modules.module_stack->module_ns) != kTypeObject)
     return Ant_Value_Undefined;
 
-  ant_module_t *ctx = calloc(1, sizeof(ant_module_t));
+  ant_module_t *ctx = (ant_module_t *)calloc(1, sizeof(ant_module_t));
   if (!ctx) return js_mkerr(js, "out of memory for TLA module context");
 
   *ctx = *js->modules.module_stack;

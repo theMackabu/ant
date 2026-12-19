@@ -8,7 +8,7 @@ bool js_termination_pending(ant_t *js);
 void sv_jit_arm_interrupts(ant_t *js);
 
 static inline bool js_interrupt_pending(ant_t *js) {
-  return __builtin_expect(atomic_load_explicit(&js->interrupt_pending, memory_order_relaxed), 0);
+  return __builtin_expect(__c11_atomic_load(&js->interrupt_pending, __ATOMIC_RELAXED), 0);
 }
 
 static inline bool js_terminating_error(ant_t *js, ant_value_t value) {

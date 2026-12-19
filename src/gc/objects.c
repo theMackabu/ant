@@ -1121,7 +1121,7 @@ static void gc_scan_frame_span(
     sv_frame_t *frame = &frames[f];
     gc_mark_func(js, frame->func);
     gc_mark_value(js, frame->callee);
-    gc_mark_value(js, frame->this);
+    gc_mark_value(js, frame->this_val);
     gc_mark_value(js, frame->new_target);
     gc_mark_value(js, frame->super_val);
     gc_mark_value(js, frame->completion.value);

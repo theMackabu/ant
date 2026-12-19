@@ -1281,7 +1281,7 @@ static inline ant_value_t sv_execute_entry_common(
   ant_realm_t *prev_realm = ant_realm_switch(js, func->realm);
   ant_value_t result = sv_execute_frame(vm, func, this_val, super_val, args, argc);
   
-  if (out_this) *out_this = vm->frames[vm->fp].this;
+  if (out_this) *out_this = vm->frames[vm->fp].this_val;
   if (func->is_derived_ctor && !is_err(result) && vtype(result) != kTypeUndefined &&
       !sv_is_construct_result(result))
     result = js_mkerr_typed(js, JS_ERR_TYPE, SV_DERIVED_CTOR_RETURN_ERROR);
@@ -1405,7 +1405,7 @@ ant_value_t sv_execute_closure_entry(
 }
 
 static inline __attribute__((always_inline)) ant_value_t sv_frame_return_value(const sv_frame_t *frame, ant_value_t value) {
-  return vtype(frame->new_target) != kTypeUndefined && !sv_is_construct_result(value) ? frame->this : value;
+  return vtype(frame->new_target) != kTypeUndefined && !sv_is_construct_result(value) ? frame->this_val : value;
 }
 
 static const sv_try_table_t sv_no_try_regions = { .count = 0 };
@@ -1667,7 +1667,7 @@ static __attribute__((noinline)) ant_value_t sv_async_inline_ensure_coro(sv_vm_t
 
   sv_frame_t *frame = &vm->frames[entry->fp];
   sv_async_init_activation(
-    coro, js, promise, frame->this,
+    coro, js, promise, frame->this_val,
     frame->super_val, Ant_Value_Undefined, frame->callee, frame->argc
   );
   
@@ -1852,7 +1852,7 @@ static __attribute__((noinline)) ant_value_t sv_async_inline_call(
   sv_frame_t *frame = &vm->frames[vm->fp];
   frame->func = func;
   frame->callee = call_func;
-  frame->this = call_this;
+  frame->this_val = call_this;
   frame->new_target = Ant_Value_Undefined;
   frame->super_val = closure->super_val;
   frame->prev_sp = vm->sp;
@@ -1883,7 +1883,7 @@ static __attribute__((noinline)) ant_value_t sv_async_inline_call(
   frame->upvalues = closure->upvalues;
   frame->upvalue_count = func->upvalue_count;
   
-  frame->this = sv_normalize_this_for_frame(js, func, frame->this);
+  frame->this_val = sv_normalize_this_for_frame(js, func, frame->this_val);
   vm->async_inline.records[vm->async_inline.len++] = (sv_async_inline_t){ .fp = vm->fp };
   
   return Ant_Value_Undefined;
@@ -1968,7 +1968,7 @@ ant_value_t sv_execute_frame(sv_vm_t *vm, sv_func_t *func, ant_value_t this, ant
 
   sv_frame_t *frame = &vm->frames[vm->fp];
   if (!resuming) {
-    frame->this = this;
+    frame->this_val = this;
     frame->super_val = super_val;
     
     if (vtype(frame->arguments_obj) != kTypeUndefined) {
@@ -2054,7 +2054,7 @@ ant_value_t sv_execute_frame(sv_vm_t *vm, sv_func_t *func, ant_value_t this, ant
     sv_clear_jit_resume(vm);
   }
 
-  if (!resuming) frame->this = sv_normalize_this_for_frame(js, func, frame->this);
+  if (!resuming) frame->this_val = sv_normalize_this_for_frame(js, func, frame->this_val);
 
   static const void *dispatch[OP__COUNT] = {
     #define OP_DEF(name, size, n_pop, n_push, f) [OP_##name] = &&L_##name,
@@ -2218,7 +2218,7 @@ ant_value_t sv_resume_suspended(sv_vm_t *vm) {
   }
 
   ant_realm_t *prev_realm = ant_realm_switch(vm->js, frame->func->realm);
-  ant_value_t result = sv_execute_frame(vm, frame->func, frame->this, frame->super_val, NULL, frame->argc);
+  ant_value_t result = sv_execute_frame(vm, frame->func, frame->this_val, frame->super_val, NULL, frame->argc);
   ant_realm_restore(vm->js, prev_realm);
 
   if (!vm->suspend.active) {

@@ -185,7 +185,7 @@ static inline ant_value_t proxy_aware_length(ant_t *js, ant_value_t obj, ant_off
 }
 
 static inline const ant_value_t *array_dense_view(const ant_object_t *ptr, int *len_out) {
-  static const ant_value_t empty[1];
+  static const ant_value_t empty[1] = {0};
   if (!ptr || !ptr->flags.fast_array || ptr->flags.is_exotic) return NULL;
 
   ant_offset_t len = ptr->u.array.len;

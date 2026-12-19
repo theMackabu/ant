@@ -64,7 +64,7 @@ static inline void sv_op_false(sv_vm_t *vm) {
 }
 
 static inline void sv_op_this(sv_vm_t *vm, sv_frame_t *frame) {
-  vm->stack[vm->sp++] = frame->this;
+  vm->stack[vm->sp++] = frame->this_val;
 }
 
 static inline void sv_op_global(sv_vm_t *vm, ant_t *js) {
