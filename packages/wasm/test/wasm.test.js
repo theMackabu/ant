@@ -28,6 +28,29 @@ test('ships the reviewed reactor import and export contract', async () => {
   );
 });
 
+test('initializes object hashing when WASI cannot supply the seed', async t => {
+  const instantiate = WebAssembly.instantiate;
+  let seedRequested = false;
+  t.mock.method(WebAssembly, 'instantiate', (module, imports) => {
+    const wasi = imports.wasi_snapshot_preview1;
+    const random = wasi.random_get;
+    wasi.random_get = (pointer, length) => {
+      if (length !== 8) return random(pointer, length);
+      seedRequested = true;
+      return 21; // WASI ERRNO_FAULT
+    };
+    return instantiate(module, imports);
+  });
+
+  const ant = await Ant.create();
+  try {
+    assert.ok(seedRequested);
+    assert.equal(await ant.eval('const obj = { answer: 42 }; obj["ans" + "wer"]'), 42);
+  } finally {
+    ant.dispose();
+  }
+});
+
 test('provides writable WASI output sinks for shared error formatting', async t => {
   const instantiate = WebAssembly.instantiate;
   const output = [];

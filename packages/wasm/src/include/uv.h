@@ -5,6 +5,8 @@
 #include <stdint.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
+#include <wasi/api.h>
 
 static constexpr int UV_ENOSYS =-52;
 
@@ -18,12 +20,14 @@ typedef struct uv_handle_s uv_handle_t;
 typedef struct uv_timer_s uv_timer_t;
 typedef struct uv_async_s uv_async_t;
 typedef struct uv_work_s uv_work_t;
+typedef struct uv_random_s uv_random_t;
 
 typedef void (*uv_close_cb)(uv_handle_t *handle);
 typedef void (*uv_timer_cb)(uv_timer_t *handle);
 typedef void (*uv_async_cb)(uv_async_t *handle);
 typedef void (*uv_work_cb)(uv_work_t *req);
 typedef void (*uv_after_work_cb)(uv_work_t *req, int status);
+typedef void (*uv_random_cb)(uv_random_t *req, int status, void *buf, size_t buflen);
 
 #define UV_HANDLE_FIELDS \
   void *data;            \
@@ -40,14 +44,22 @@ static inline const char *uv_strerror(int err) {
 }
 
 static inline int uv_queue_work(
-  uv_loop_t *loop, uv_work_t *req, 
-  uv_work_cb work_cb, uv_after_work_cb after_work_cb
+  uv_loop_t *loop, uv_work_t *req,  uv_work_cb work_cb, uv_after_work_cb after_work_cb
 ) {
-  (void)loop;
-  (void)req;
-  (void)work_cb;
-  (void)after_work_cb;
+  (void)loop; (void)req; (void)work_cb; (void)after_work_cb;
   return UV_ENOSYS;
+}
+
+static inline int uv_random(
+  uv_loop_t *loop, uv_random_t *req, void *buf, size_t buflen, unsigned flags, uv_random_cb cb
+) {
+  (void)loop; (void)req;
+  if (cb || flags) return UV_ENOSYS;
+  return -(int)__wasi_random_get(buf, buflen);
+}
+
+static inline pid_t uv_os_getpid(void) {
+  return getpid();
 }
 
 static inline uint64_t uv_hrtime(void) {
