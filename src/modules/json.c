@@ -5,6 +5,7 @@
 #include <string.h>
 #include <math.h>
 #include <float.h>
+#include <limits.h>
 #include <yyjson.h>
 
 #include "cfunc.h"
@@ -92,6 +93,7 @@ static constexpr uint64_t JSON_FIXED_UNITS = 1000000;
 static constexpr double JSON_FIXED_SCALE = 1e6;
 static constexpr double JSON_FIXED_LIMIT = 1e15;
 static constexpr int JSON_CYCLE_STRIDE = 32;
+static constexpr int JSON_CYCLE_EAGER = INT_MAX;
 static constexpr int JSON_CYCLE_PAIRS = 4096;
 static constexpr size_t JSON_CYCLE_BYTES = 64 * 1024;
 
@@ -1801,7 +1803,7 @@ static inline json_quick_t json_quick_enter(
     }
   }
 
-  if ((check || ctx->eager) && json_cycle_check(ctx, val, key, key_len)) return JSON_QUICK_ABORT;
+  if (check && json_cycle_check(ctx, val, key, key_len)) return JSON_QUICK_ABORT;
   if (!json_cycle_push(ctx, val)) return JSON_QUICK_ABORT;
 
   ctx->frames[ctx->stack_size - 1] = (json_frame_t){ .shape = shape, .count = count };
@@ -1854,9 +1856,10 @@ static __attribute__((noinline)) bool json_quick_verify(json_cycle_ctx *ctx, int
   return false;
 }
 
-static bool json_quick_expose(json_cycle_ctx *ctx, int *exposed, int *verified) {
-  if (*verified < ctx->stack_size && !json_quick_verify(ctx, verified)) return false;
+static bool json_quick_expose(json_cycle_ctx *ctx, int *exposed, int *verified, int *limit) {
+  if (!ctx->eager && *verified < ctx->stack_size && !json_quick_verify(ctx, verified)) return false;
   ctx->eager = true;
+  *limit = JSON_CYCLE_EAGER;
 
   for (int at = *exposed; at < ctx->stack_size; at++) {
     json_frame_t *frame = &ctx->frames[at];
@@ -1893,7 +1896,8 @@ static json_write_t json_write_quick(
   int base = ctx->stack_size;
   int exposed = base;
   int verified = base + 1;
-  int limit = base + JSON_CYCLE_STRIDE;
+  int limit = ctx->eager ? JSON_CYCLE_EAGER : base + JSON_CYCLE_STRIDE;
+  int low = 0;
   size_t checked = out->cap < JSON_CYCLE_BYTES ? JSON_CYCLE_BYTES : out->cap;
   bool opened = true;
   const bool pretty = ctx->indent_len != 0;
@@ -1917,10 +1921,12 @@ static json_write_t json_write_quick(
       opened = false;
       *c.p++ = frame->shape ? '{' : '[';
 
-      if (ctx->eager) verified = ctx->stack_size;
-      else if (__builtin_expect(ctx->stack_size >= limit || out->cap > checked, 0)) {
-        if (!json_quick_verify(ctx, &verified)) goto abort;
-        if (ctx->stack_size >= limit) limit = ctx->stack_size * 4;
+      if (__builtin_expect(ctx->stack_size >= limit || out->cap > checked, 0)) {
+        if (limit != JSON_CYCLE_EAGER && !json_quick_verify(ctx, &verified)) goto abort;
+        if (ctx->stack_size >= limit) {
+          limit = ctx->stack_size * 4;
+          low = limit / 8;
+        }
         if (out->cap > checked) checked = out->cap;
       }
     }
@@ -1944,12 +1950,12 @@ static json_write_t json_write_quick(
           if (scalar != JSON_W_FALLBACK) continue;
 
           frame->next = i + 1;
-          json_quick_t nested = json_quick_enter(ctx, &simple, NULL, i, elem, level + 1, false);
+          json_quick_t nested = json_quick_enter(ctx, &simple, NULL, i, elem, level + 1, limit == JSON_CYCLE_EAGER);
           if (nested == JSON_QUICK_ENTERED) goto enter;
-          if (nested == JSON_QUICK_ABORT || !json_quick_expose(ctx, &exposed, &verified)) goto abort;
+          if (nested == JSON_QUICK_ABORT || !json_quick_expose(ctx, &exposed, &verified, &limit)) goto abort;
         } else {
           frame->next = i + 1;
-          if (!json_quick_expose(ctx, &exposed, &verified)) goto abort;
+          if (!json_quick_expose(ctx, &exposed, &verified, &limit)) goto abort;
           elem = js_arr_get(js, self, i);
           if (is_err(elem) || Ant_Exception_Pending(js)) {
             json_capture_error(ctx, elem);
@@ -1982,9 +1988,11 @@ static json_write_t json_write_quick(
       json_slot_key_t *keys = frame->keys;
       frame->keyed = false;
       json_cursor_save(&c, out);
-      bool ok = json_write_object_slots(ctx, out, &writer, self, keys, frame->key_count);
+      json_object_writer_t keyed = writer;
+      bool ok = json_write_object_slots(ctx, out, &keyed, self, keys, frame->key_count);
       free(keys);
       if (!ok) goto abort;
+      writer.wrote_any = keyed.wrote_any;
       json_cursor_load(&c, out);
       goto close_object;
     }
@@ -2001,7 +2009,7 @@ static json_write_t json_write_quick(
       if (result != JSON_W_FALLBACK) continue;
 
       frame->next = slot + 1;
-      json_quick_t nested = json_quick_enter(ctx, &simple, name, member.len, value, writer.depth, false);
+      json_quick_t nested = json_quick_enter(ctx, &simple, name, member.len, value, writer.depth, limit == JSON_CYCLE_EAGER);
       if (nested == JSON_QUICK_ABORT) goto abort;
       if (nested == JSON_QUICK_ENTERED) {
         ctx->frames[top].wrote_any = true;
@@ -2009,7 +2017,7 @@ static json_write_t json_write_quick(
       }
 
       simple = NULL;
-      if (!json_quick_expose(ctx, &exposed, &verified) || !json_ctx_pin_value(ctx, value)) goto abort;
+      if (!json_quick_expose(ctx, &exposed, &verified, &limit) || !json_ctx_pin_value(ctx, value)) goto abort;
 
       json_cursor_save(&c, out);
       result = json_write_slow(ctx, out, name, member.len, value, 0, writer.depth);
@@ -2032,9 +2040,13 @@ static json_write_t json_write_quick(
     }
     if (exposed > ctx->stack_size) exposed = ctx->stack_size;
     if (verified > ctx->stack_size) verified = ctx->stack_size;
-    if (limit > base + JSON_CYCLE_STRIDE && ctx->stack_size * 4 < limit) {
-      limit = ctx->stack_size * 4;
-      if (limit < base + JSON_CYCLE_STRIDE) limit = base + JSON_CYCLE_STRIDE;
+    if (__builtin_expect(ctx->stack_size < low, 0)) {
+      low = 0;
+      if (limit != JSON_CYCLE_EAGER) {
+        limit = ctx->stack_size * 4;
+        if (limit <= base + JSON_CYCLE_STRIDE) limit = base + JSON_CYCLE_STRIDE;
+        else low = limit / 8;
+      }
     }
     continue;
 
