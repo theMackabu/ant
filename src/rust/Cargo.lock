@@ -1251,7 +1251,6 @@ dependencies = [
 name = "sf-nano-core"
 version = "0.7.0"
 dependencies = [
- "filetime",
  "sf-nano-tracked-alloc",
 ]
 
