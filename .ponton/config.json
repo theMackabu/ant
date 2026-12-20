@@ -1,0 +1,13 @@
+{
+  "jobs": {
+    "repo-knowledge": { "label": "Repo Knowledge" },
+    "publish-crate": {
+      "label": "Publish rusty_ant",
+      "manual": true,
+      "inputs": {
+        "dry_run": { "default": "true" }
+      }
+    },
+    "release": { "label": "Draft release", "manual": true }
+  }
+}
