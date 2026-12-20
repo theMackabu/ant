@@ -9,22 +9,6 @@
 #include "modules/async_context.h"
 #include "modules/async_hooks.h"
 
-static ant_value_t Instance_Create(ant_t *js, ant_value_t new_target, int brand) {
-  ant_value_t proto = js_instance_proto_from_new_target(js, js->sym.object_proto, new_target);
-  if (is_err(proto)) return proto;
-
-  GC_ROOT_SCOPE(root_mark, js);
-  GC_ROOT_PIN(js, proto);
-
-  ant_value_t obj = Ant_Object_CreateBare(js);
-  if (is_err(obj)) return obj;
-  if (is_special_object(proto)) js_set_proto_init(obj, proto);
-
-  js_obj_extra_reserve(js_obj_ptr(obj), 3);
-  js_set_slot(obj, SLOT_BRAND, Ant_Value_FromNumber((double)brand));
-  return obj;
-}
-
 static ant_value_t Captured_Run(ant_params_t) {
   if (nargs < 1 || !is_callable(args[0]))
     return js_mkerr_typed(js, JS_ERR_TYPE, "The \"fn\" argument must be of type function");
@@ -62,7 +46,7 @@ static ant_value_t AsyncLocalStorage_Construct(ant_params_t) {
   } else if (vtype(options) != kTypeUndefined)
     return js_mkerr_typed(js, JS_ERR_TYPE, "The \"options\" argument must be of type object");
 
-  ant_value_t storage = Instance_Create(js, call_new_target, BRAND_ASYNC_LOCAL_STORAGE);
+  ant_value_t storage = Ant_AsyncContext_CreateInstance(js, js->sym.object_proto, call_new_target, BRAND_ASYNC_LOCAL_STORAGE);
   if (is_err(storage)) return storage;
 
   js_set_slot_wb(js, storage, SLOT_AUX, name);
@@ -160,7 +144,7 @@ static ant_value_t AsyncResource_Construct(ant_params_t) {
   if (vtype(call_new_target) == kTypeUndefined)
     return js_mkerr_typed(js, JS_ERR_TYPE, "Class constructor AsyncResource cannot be invoked without 'new'");
 
-  ant_value_t resource = Instance_Create(js, call_new_target, BRAND_ASYNC_RESOURCE);
+  ant_value_t resource = Ant_AsyncContext_CreateInstance(js, js->sym.object_proto, call_new_target, BRAND_ASYNC_RESOURCE);
   if (is_err(resource)) return resource;
 
   js_set_slot_wb(js, resource, SLOT_DATA, js->async_context);

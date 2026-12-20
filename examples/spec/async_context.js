@@ -69,6 +69,10 @@ test('wrap length', wrapped.length, 3);
 testDeep('wrap forwards this and arguments', wrapped.call('self', 1), ['self', 'wrap', 1]);
 test('wrap restores', variable.get(), 'default');
 test('wrap of a builtin', variable.run(1, () => AsyncContext.Snapshot.wrap(Math.max))(1, 5), 5);
+test('wrap reads a builtin length', AsyncContext.Snapshot.wrap(Math.max).length, 2);
+Object.defineProperty(Math.min, 'length', { value: 7, configurable: true });
+test('wrap reads a redefined builtin length', AsyncContext.Snapshot.wrap(Math.min).length, 7);
+Object.defineProperty(Math.min, 'length', { value: 2, configurable: true });
 
 function* numbers() {
   yield variable.get();
@@ -169,6 +173,22 @@ results.nestedAsync = await variable.run('nested', async () => {
   return [first, second, variable.get()];
 });
 
+async function* slow() {
+  await delay(2);
+  yield 1;
+  yield 2;
+}
+const queued = variable.run('queued-gen', () => slow());
+const queuedFirst = variable.run('queued-first', () => queued.next());
+const queuedSecond = variable.run('queued-second', () => queued.return({
+  then(resolve) {
+    results.queuedReturn = variable.get();
+    resolve('done');
+  },
+}));
+await queuedFirst;
+await queuedSecond;
+
 const lateSnapshot = variable.run('late', () => new AsyncContext.Snapshot());
 results.snapshotAsync = await lateSnapshot.run(async () => {
   await delay(1);
@@ -198,6 +218,7 @@ test('Promise.all', results.all, 'all');
 test('Promise.race', results.race, 'race');
 testDeep('async generators keep their creation context', results.asyncGenerator, ['agen', 'agen']);
 testDeep('nested async functions', results.nestedAsync, ['nested', 'deeper', 'nested']);
+test('queued async generator requests keep their own context', results.queuedReturn, 'queued-second');
 test('snapshot across await', results.snapshotAsync, 'late');
 test('nothing leaks to the top level', results.isolated, 'default');
 

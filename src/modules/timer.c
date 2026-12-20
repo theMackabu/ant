@@ -107,6 +107,7 @@ static void timer_release_args(timer_entry_t *entry) {
 static void timer_release_callback_args(timer_entry_t *entry) {
   if (!entry) return;
   entry->callback = Ant_Value_Undefined;
+  entry->async_context = Ant_Value_Undefined;
   timer_release_args(entry);
 }
 
@@ -354,7 +355,7 @@ static void timer_callback(uv_timer_t *handle) {
   
   ant_async_scope_t async_scope;
   Ant_AsyncContext_Enter(js, &async_scope, entry->async_context);
-  
+
   for (int i = 0; i < entry->nargs; i++) GC_ROOT_PIN(js, entry->args[i]);
   sv_vm_call(js->vm, js, callback, self, entry->args, entry->nargs, NULL, Ant_Value_Undefined);
   Ant_AsyncContext_Leave(js, &async_scope);
@@ -381,9 +382,10 @@ static ant_value_t js_timer_refresh(ant_params_t) {
       if (!is_callable(entry->callback)) return call_this;
       if (timer_copy_args_from_object(js, entry, call_this) != 0)
         return js_mkerr(js, "failed to allocate timer args");
-      timer_entry_hold_young(js, entry);
     }
     
+    entry->async_context = js->async_context;
+    timer_entry_hold_young(js, entry);
     entry->active = 1;
     js->timers.active_timer_count++;
     

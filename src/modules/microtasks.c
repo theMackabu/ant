@@ -493,7 +493,7 @@ static bool drain_pending(ant_t *js, ant_timer_state_t *t) {
   return completed;
 }
 
-__attribute__((noinline)) 
+__attribute__((noinline))
 static void process_microtasks_internal(ant_t *js, bool check_unhandled_rejections) {
   if (!js || js->microtasks_draining || js->destroying) return;
 
@@ -506,7 +506,7 @@ static void process_microtasks_internal(ant_t *js, bool check_unhandled_rejectio
 
   js->microtasks_draining = false;
   if (!at_job_boundary) return;
-  
+
   gc_weak_clear_kept_alive(js);
   if (__builtin_expect(js->weak_gc.finalization_pending, 0)) js_finalization_run(js);
 }

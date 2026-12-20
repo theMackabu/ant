@@ -89,6 +89,39 @@ results.resourceLater = await new Promise((resolve) => {
   setTimeout(() => resolve(later.runInAsyncScope(() => requests.getStore())), 1);
 });
 
+results.refreshActive = await new Promise((resolve) => {
+  const timer = requests.run('initial', () => setTimeout(() => resolve(requests.getStore()), 3));
+  requests.run('refresh', () => timer.refresh());
+});
+
+results.refreshExpired = await new Promise((resolve) => {
+  let fired = 0;
+  const timer = requests.run('initial', () => setTimeout(() => {
+    if (++fired === 2) return resolve(requests.getStore());
+    setTimeout(() => requests.run('refresh', () => timer.refresh()), 1);
+  }, 1));
+});
+
+function* entering() {
+  requests.enterWith('generator');
+  yield requests.getStore();
+  yield requests.getStore();
+}
+results.generatorEnter = requests.run('caller', () => {
+  const generator = entering();
+  return [generator.next().value, generator.next().value];
+});
+
+async function* enteringAsync() {
+  requests.enterWith('async-generator');
+  yield requests.getStore();
+  yield requests.getStore();
+}
+results.asyncGeneratorEnter = await requests.run('caller', async () => {
+  const generator = enteringAsync();
+  return [(await generator.next()).value, (await generator.next()).value];
+});
+
 results.beforeEnter = requests.getStore();
 
 await (async () => {
@@ -123,6 +156,10 @@ test('then on a settled promise', results.then, 'then');
 test('then on a pending promise uses the registration store', results.pending, 'registered');
 test('exit across await', results.exitAsync, undefined);
 test('resource used from a later tick', results.resourceLater, 'later');
+test('refresh of an active timer keeps its store', results.refreshActive, 'initial');
+test('refresh of an expired timer captures the current store', results.refreshExpired, 'refresh');
+testDeep('enterWith in a generator persists across yields', results.generatorEnter, ['generator', 'generator']);
+testDeep('enterWith in an async generator persists across yields', results.asyncGeneratorEnter, ['async-generator', 'async-generator']);
 test('store before enterWith', results.beforeEnter, undefined);
 test('enterWith applies synchronously', results.enterSync, 'entered');
 test('enterWith persists across await', results.enterAfterAwait, 'entered');

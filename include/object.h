@@ -47,8 +47,12 @@ typedef struct promise_handler {
   };
 } promise_handler_t;
 
+static inline bool promise_handler_has_context(const promise_handler_t *handler) {
+  return is_tagged(handler->async_context);
+}
+
 static inline struct coroutine *promise_handler_waiter(const promise_handler_t *handler) {
-  return is_tagged(handler->async_context) ? NULL : handler->await_coro;
+  return promise_handler_has_context(handler) ? NULL : handler->await_coro;
 }
 
 typedef struct promise_handler_list {

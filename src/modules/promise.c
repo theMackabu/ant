@@ -89,11 +89,11 @@ static void promise_handler_remove(ant_promise_state_t *pd, promise_handler_t *h
 }
 
 static promise_handler_t *promise_find_waiter(ant_promise_state_t *pd, const coroutine_t *coro) {
-  if (pd->has_inline_handler) return pd->inline_handler.await_coro == coro ? &pd->inline_handler : NULL;
+  if (pd->has_inline_handler) return promise_handler_waiter(&pd->inline_handler) == coro ? &pd->inline_handler : NULL;
   if (!pd->handlers) return NULL;
 
   for (promise_handler_t *h = utarray_front(pd->handlers); h; h = utarray_next(pd->handlers, h))
-    if (h->await_coro == coro) return h;
+    if (promise_handler_waiter(h) == coro) return h;
   return NULL;
 }
 
@@ -305,7 +305,7 @@ void Ant_Promise_ClearAwaitCoroutine(ant_t *js, ant_value_t promise, coroutine_t
   if (!pd || promise_handler_count(pd) == 0) return;
 
   if (pd->has_inline_handler) {
-    if (pd->inline_handler.await_coro == coro) pd->inline_handler.await_coro = NULL;
+    if (promise_handler_waiter(&pd->inline_handler) == coro) pd->inline_handler.await_coro = NULL;
     return;
   }
 
@@ -313,7 +313,7 @@ void Ant_Promise_ClearAwaitCoroutine(ant_t *js, ant_value_t promise, coroutine_t
   promise_handler_t *h = NULL;
   
   while ((h = (promise_handler_t *)utarray_next(pd->handlers, h)))
-    if (h->await_coro == coro) h->await_coro = NULL;
+    if (promise_handler_waiter(h) == coro) h->await_coro = NULL;
 }
 
 void Ant_Promise_RemoveWaiter(ant_t *js, ant_value_t promise, coroutine_t *coro) {
@@ -351,18 +351,18 @@ ant_value_t js_promise_tail_await(ant_t *js, ant_value_t value) {
   ant_promise_state_t *pd = js_promise_data(js, value, false);
   bool pending = pd->state == 0;
 
-  promise_handler_t h = { 
-    Ant_Value_Undefined, Ant_Value_Undefined, 
-    result, .async_context = js->async_context 
+  promise_handler_t h = {
+    Ant_Value_Undefined, Ant_Value_Undefined,
+    result, .async_context = js->async_context
   };
-  
+
   bool queued =
     pending ? promise_handler_append(pd, &h) :
     pd->state == 1 ? queue_promise_resolve_job(js, result, pd->value) :
     queue_promise_reaction_job(js, Ant_Value_Undefined, result, pd->value, false);
 
   if (!queued) return js_mkerr(js, "out of memory queuing await");
-  
+
   if (pending) {
     promise_context_barrier(js, value, h.async_context);
     gc_write_barrier(js, js_obj_ptr(js_as_obj(value)), result);
@@ -504,7 +504,7 @@ void js_process_promise_handlers(ant_t *js, ant_value_t promise) {
     if (!h) continue;
     promise_handler_t handler = *h;
     
-    if (!is_tagged(handler.async_context)) {
+    if (!promise_handler_has_context(&handler)) {
       coroutine_t *await_coro = handler.await_coro;
       if (!await_coro) continue;
       h->await_coro = NULL;
@@ -522,7 +522,7 @@ void js_process_promise_handlers(ant_t *js, ant_value_t promise) {
     }
     
     js->async_context = handler.async_context;
-    
+
     if (handler.nextPromise == PROMISE_ALL_ELEMENT) {
       Ant_Promise_SettleAllElement(js, handler.onFulfilled, handler.onRejected, val, state == 1);
       continue;
@@ -693,7 +693,7 @@ void js_process_promise_thenable_job(
       promise_context_barrier(js, thenable, handler.async_context);
       gc_write_barrier(js, js_obj_ptr(js_as_obj(thenable)), promise);
     }
-    
+
     js_mark_promise_handled(js, thenable);
     return;
   }

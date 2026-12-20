@@ -192,7 +192,7 @@ static inline sv_await_result_t sv_await_register(
     }
 
     coro->async_context = js->async_context;
-    
+
     if (!(deferred ? queue_await_defer_job(coro, value) : queue_await_resume_job(coro, value))) {
       out.state = SV_AWAIT_ERROR;
       out.value = js_mkerr(js, "out of memory queuing await resume");
@@ -228,7 +228,7 @@ static inline sv_await_result_t sv_await_register(
 
   coro->async_context = js->async_context;
   js_await_result_t await_result = js_promise_await_coroutine(js, value, coro, deferred);
-  
+
   if (await_result.state == JS_AWAIT_ERROR) {
     out.state = SV_AWAIT_ERROR;
     out.value = js_throw(js, await_result.value);

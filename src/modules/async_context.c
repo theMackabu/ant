@@ -112,6 +112,7 @@ static ant_value_t Bound_Call(ant_params_t) {
 
 static ant_value_t Bound_Length(ant_t *js, ant_value_t fn, double *out) {
   *out = 0;
+  if (vtype(fn) == kTypeBuiltin) fn = js_cfunc_lookup_promoted(js, fn);
   if (vtype(fn) == kTypeBuiltin) {
     ant_value_t length = js_cfunc_length_value(fn);
     if (vtype(length) == kTypeNumber) *out = Ant_Value_AsNumberUnchecked(length);
@@ -171,7 +172,7 @@ ant_value_t Ant_AsyncContext_Bind(ant_t *js, ant_value_t context, ant_value_t fn
   return is_err(defined) ? defined : wrapped;
 }
 
-static ant_value_t Instance_Create(ant_t *js, ant_value_t fallback_proto, ant_value_t new_target, int brand) {
+ant_value_t Ant_AsyncContext_CreateInstance(ant_t *js, ant_value_t fallback_proto, ant_value_t new_target, int brand) {
   ant_value_t proto = js_instance_proto_from_new_target(js, fallback_proto, new_target);
   if (is_err(proto)) return proto;
 
@@ -217,7 +218,7 @@ static ant_value_t Variable_Construct(ant_params_t) {
     if (is_err(default_value)) return default_value;
   }
 
-  ant_value_t variable = Instance_Create(
+  ant_value_t variable = Ant_AsyncContext_CreateInstance(
     js, js->builtins.async_context_variable_proto,
     call_new_target, BRAND_ASYNC_CONTEXT_VARIABLE
   );
@@ -262,7 +263,7 @@ static ant_value_t Snapshot_Construct(ant_params_t) {
   if (vtype(call_new_target) == kTypeUndefined)
     return js_mkerr_typed(js, JS_ERR_TYPE, "AsyncContext.Snapshot constructor requires 'new'");
 
-  ant_value_t snapshot = Instance_Create(
+  ant_value_t snapshot = Ant_AsyncContext_CreateInstance(
     js, js->builtins.async_context_snapshot_proto,
     call_new_target, BRAND_ASYNC_CONTEXT_SNAPSHOT
   );
