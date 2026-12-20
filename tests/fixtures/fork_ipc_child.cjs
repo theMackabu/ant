@@ -32,3 +32,26 @@ if (mode === 'advanced') {
     else process.send({ tag: Object.prototype.toString.call(message), buffer: Buffer.isBuffer(message), back: message });
   });
 }
+
+if (mode === 'handles') {
+  const net = require('node:net');
+  let server;
+  process.on('message', (message, handle) => {
+    if (message === 'server') {
+      server = handle;
+      server.on('connection', socket => socket.end('from-child'));
+      process.send({ got: 'server', server: handle instanceof net.Server, port: handle.address().port });
+    } else if (message && message.kind === 'socket') {
+      let data = '';
+      handle.on('data', chunk => {
+        data += chunk;
+        if (data.includes('\n')) handle.end(`echo:${data.trim()}:${message.id}`);
+      });
+      process.send({ got: 'socket', socket: handle instanceof net.Socket, id: message.id });
+    } else if (message === 'plain') process.send({ got: 'plain', handle: handle === undefined });
+    else if (message === 'bye') {
+      if (server) server.close();
+      process.disconnect();
+    }
+  });
+}

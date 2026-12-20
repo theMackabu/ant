@@ -3,6 +3,7 @@ const path = require('node:path');
 const os = require('node:os');
 const fs = require('node:fs');
 const { fork, spawn, spawnSync } = require('node:child_process');
+const net = require('node:net');
 
 const childPath = path.join(__dirname, 'fixtures', 'fork_ipc_child.cjs');
 
@@ -205,6 +206,66 @@ async function advancedSerialization() {
   assert.equal(code, 0);
 }
 
+function request(port, payload) {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(port, '127.0.0.1');
+    let data = '';
+    if (payload) socket.write(payload);
+    socket.on('data', chunk => { data += chunk; });
+    socket.on('error', reject);
+    socket.on('close', () => resolve(data));
+  });
+}
+
+function listen(server) {
+  return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
+}
+
+async function handlePassing(serialization) {
+  const child = fork(childPath, ['handles'], { serialization });
+
+  const shared = net.createServer(socket => socket.end('from-parent'));
+  const sharedPort = await listen(shared);
+  child.send('server', shared);
+  assert.deepEqual(await nextMessage(child), { got: 'server', server: true, port: sharedPort });
+
+  await new Promise(resolve => shared.close(resolve));
+  assert.equal(await request(sharedPort), 'from-child');
+  assert.equal(await request(sharedPort), 'from-child');
+
+  let nextId = 0;
+  const messages = [];
+  child.on('message', message => messages.push(message));
+
+  const front = net.createServer({ pauseOnConnect: true }, socket => {
+    const id = ++nextId;
+    assert.equal(child.send({ kind: 'socket', id }, socket), id === 1);
+    child.send('plain');
+  });
+
+  const frontPort = await listen(front);
+  const replies = await Promise.all([request(frontPort, 'a\n'), request(frontPort, 'b\n'), request(frontPort, 'c\n')]);
+  assert.deepEqual(replies.map(reply => reply.replace(/:\d$/, '')).sort(), ['echo:a', 'echo:b', 'echo:c']);
+  assert.deepEqual(replies.map(reply => reply.slice(-1)).sort(), ['1', '2', '3']);
+
+  while (messages.length < 6) await nextMessage(child);
+  assert.equal(messages.filter(message => message.got === 'socket' && message.socket).length, 3);
+  assert.equal(messages.filter(message => message.got === 'plain' && message.handle).length, 3);
+  await new Promise(resolve => front.close(resolve));
+
+  const kept = net.createServer({ pauseOnConnect: true }, socket => {
+    child.send({ kind: 'socket', id: 9 }, socket, { keepOpen: true });
+    socket.write('parent-first|', () => socket.destroy());
+  });
+  const keptPort = await listen(kept);
+  assert.equal(await request(keptPort, 'k\n'), 'parent-first|echo:k:9');
+  await new Promise(resolve => kept.close(resolve));
+
+  child.send('bye');
+  const [code] = await once(child, 'exit');
+  assert.equal(code, 0);
+}
+
 async function spawnFailureOrdering() {
   const child = spawn(path.join(os.tmpdir(), 'fork-ipc-missing-binary'));
   const order = [];
@@ -219,6 +280,8 @@ async function spawnFailureOrdering() {
 (async () => {
   await roundTrip();
   await advancedSerialization();
+  await handlePassing('json');
+  await handlePassing('advanced');
   await spawnFailureOrdering();
   await childEnvironment();
   await optionsInPlaceOfArgs();

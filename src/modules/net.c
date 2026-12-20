@@ -134,6 +134,13 @@ int net_socket_fileno(ant_value_t value) {
 #endif
 }
 
+net_handle_kind_t net_handle_kind(ant_value_t value) {
+  if (!is_object_type(value)) return NET_HANDLE_NONE;
+  if (net_socket_data(value)) return NET_HANDLE_SOCKET;
+  if (net_server_data(value)) return NET_HANDLE_SERVER;
+  return NET_HANDLE_NONE;
+}
+
 static void net_add_active_server(net_server_t *server) {
   Ant_List_Insert(&server->js->net_servers, server);
 }
@@ -870,12 +877,6 @@ static int net_socket_open_fd(net_socket_t *socket, int fd, bool readable) {
   return 0;
 }
 
-ant_value_t net_socket_from_fd(ant_t *js, int fd) {
-  net_socket_t *socket = net_socket_create(js, false, Ant_Value_Undefined);
-  if (!socket || net_socket_open_fd(socket, fd, true) != 0) return Ant_Value_Null;
-  return socket->obj;
-}
-
 static ant_value_t js_net_socket_ctor(ant_params_t) {
   net_socket_t *socket = NULL;
   ant_value_t fd = Ant_Value_Undefined;
@@ -1043,6 +1044,14 @@ static ant_value_t js_net_socket_end(ant_params_t) {
   return call_this;
 }
 
+static void net_socket_close_now(net_socket_t *socket) {
+  socket->destroyed = true;
+  socket->connecting = false;
+
+  net_socket_sync_state(socket);
+  if (socket->conn && !ant_conn_is_closing(socket->conn)) ant_conn_close(socket->conn);
+}
+
 static ant_value_t js_net_socket_destroy(ant_params_t) {
   net_socket_t *socket = net_require_socket(js, call_this);
   if (!socket) return Ant_Exception_Current(js);
@@ -1054,13 +1063,13 @@ static ant_value_t js_net_socket_destroy(ant_params_t) {
     eventemitter_emit_args(js, socket->obj, "error", &err, 1);
   }
 
-  socket->destroyed = true;
-  socket->connecting = false;
-  
-  net_socket_sync_state(socket);
-  if (socket->conn && !ant_conn_is_closing(socket->conn)) ant_conn_close(socket->conn);
-  
+  net_socket_close_now(socket);
   return call_this;
+}
+
+void net_socket_release(ant_value_t value) {
+  net_socket_t *socket = net_socket_data(value);
+  if (socket && !socket->destroyed) net_socket_close_now(socket);
 }
 
 static ant_value_t net_socket_connect_parsed(ant_t *js, net_socket_t *socket, const net_connect_args_t *parsed) {
@@ -1260,6 +1269,16 @@ static ant_value_t net_server_emit_listening(ant_params_t) {
   return Ant_Value_Undefined;
 }
 
+static void net_server_fill_callbacks(ant_listener_callbacks_t *callbacks) {
+  callbacks->on_accept = net_server_on_accept;
+  callbacks->on_read = net_socket_on_read;
+  callbacks->on_end = net_socket_on_end;
+  callbacks->on_error = net_socket_on_error;
+  callbacks->on_timeout = net_socket_on_timeout;
+  callbacks->on_conn_close = net_server_on_conn_close;
+  callbacks->on_listener_close = net_server_on_listener_close;
+}
+
 static ant_value_t js_net_server_listen(ant_params_t) {
   net_server_t *server = net_require_server(js, call_this);
   ant_listener_callbacks_t callbacks = {0};
@@ -1291,13 +1310,7 @@ static ant_value_t js_net_server_listen(ant_params_t) {
   server->fd = parsed.fd;
   server->backlog = parsed.backlog > 0 ? parsed.backlog : server->backlog;
 
-  callbacks.on_accept = net_server_on_accept;
-  callbacks.on_read = net_socket_on_read;
-  callbacks.on_end = net_socket_on_end;
-  callbacks.on_error = net_socket_on_error;
-  callbacks.on_timeout = net_socket_on_timeout;
-  callbacks.on_conn_close = net_server_on_conn_close;
-  callbacks.on_listener_close = net_server_on_listener_close;
+  net_server_fill_callbacks(&callbacks);
 
   GC_ROOT_SAVE(root_mark, js);
   GC_ROOT_PIN(js, parsed.callback);
@@ -1556,6 +1569,39 @@ ant_value_t net_library(ant_t *js) {
   js_set_tostringtag(js, lib, js_mkstr(js, "net", 3));
   
   return lib;
+}
+
+ant_value_t net_socket_from_fd(ant_t *js, int fd) {
+  net_init_constructors(js);
+  net_socket_t *socket = net_socket_create(js, false, Ant_Value_Undefined);
+  if (!socket || net_socket_open_fd(socket, fd, true) != 0) return Ant_Value_Null;
+  return socket->obj;
+}
+
+ant_value_t net_server_from_fd(ant_t *js, int fd) {
+  net_init_constructors(js);
+  net_server_t *server = net_server_create(js, Ant_Value_Undefined);
+  if (!server) return Ant_Value_Null;
+
+  ant_listener_callbacks_t callbacks = {0};
+  net_listen_args_t parsed = { .fd = fd, .port = 0 };
+  net_server_fill_callbacks(&callbacks);
+
+  server->fd = fd;
+  net_add_active_server(server);
+
+  if (net_server_bind_fd(server, &parsed, &callbacks) != 0) {
+  #ifndef _WIN32
+    if (!server->listener.opened) close(fd);
+  #endif
+    ant_listener_abort(&server->listener);
+    return Ant_Value_Null;
+  }
+
+  server->port = ant_listener_port(&server->listener);
+  server->listening = true;
+  net_server_sync_state(server);
+  return server->obj;
 }
 
 void cleanup_net_module(ant_t *js) {

@@ -83,7 +83,7 @@ static void ant_listener_accept_cb(uv_stream_t *server_stream, int status) {
   if (listener->callbacks.on_accept)
     listener->callbacks.on_accept(listener, conn, listener->user_data);
 
-  ant_conn_start(conn);
+  if (!conn->read_paused) ant_conn_start(conn);
 }
 
 int ant_listener_listen_tcp(

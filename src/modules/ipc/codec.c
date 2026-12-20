@@ -9,7 +9,7 @@
 
 #include "esm/loader.h"
 #include "gc/roots.h"
-#include "silver/call.h"
+#include "silver/vm.h"
 #include "modules/buffer.h"
 #include "modules/json.h"
 #include "ipc_internal.h"
@@ -160,7 +160,7 @@ static size_t Codec_TakeFrames(ant_ipc_channel_t *ch) {
 void IPC_Codec_Consume(ant_ipc_channel_t *ch, const char *data, size_t len) {
   size_t scan = ch->len;
   if (!Codec_Append(ch, data, len)) {
-    IPC_Channel_Emit(ch, "error", Ant_Error_CreateOutOfMemory(ch->js));
+    IPC_Channel_Emit(ch, "error", Ant_Error_CreateOutOfMemory(ch->js), Ant_Value_Undefined);
     return;
   }
 

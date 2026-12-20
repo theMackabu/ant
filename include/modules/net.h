@@ -6,8 +6,19 @@
 __attribute__((cold, minsize)) 
 ant_value_t net_library(ant_t *js);
 void cleanup_net_module(ant_t *js);
+
+typedef enum {
+  NET_HANDLE_NONE = 0,
+  NET_HANDLE_SOCKET,
+  NET_HANDLE_SERVER,
+} net_handle_kind_t;
+
 int net_socket_fileno(ant_value_t value);
+net_handle_kind_t net_handle_kind(ant_value_t value);
+void net_socket_release(ant_value_t value);
+
 ant_value_t net_socket_from_fd(ant_t *js, int fd);
+ant_value_t net_server_from_fd(ant_t *js, int fd);
 
 typedef struct net_listen_args_s {
   const char *host;
