@@ -147,8 +147,10 @@ Holders and where they keep the captured mapping:
   instead of reading `await_coro` directly.
 - A coroutine keeps it in `coroutine_t.async_context`, stored at every await
   and installed when the await resumes. A generator also captures it at
-  creation; `generator_resume_kind_inner` installs it for the body and puts the
-  resumer's mapping back from `generator_data_t.resumer_context`.
+  creation; `generator_resume_kind_inner` enters it for the body, saves the
+  body's mapping back to the coroutine when it suspends, and leaves to the
+  resumer's mapping. A queued async-generator request carries its own mapping
+  in `generator_request_t.async_context`.
 - A microtask job keeps it in `microtask_job.async_context`. Trigger and await
   jobs (`kind >= MT_CONTEXT_FREE_FIRST`) leave that word unwritten: do not read
   or mark it for those kinds.

@@ -25,6 +25,19 @@ test('exit clears the store', requests.run(1, () => requests.exit(() => requests
 test('exit forwards arguments', requests.run(1, () => requests.exit((a, b) => a + b, 2, 3)), 5);
 test('exit restores afterwards', requests.run(1, () => { requests.exit(() => {}); return requests.getStore(); }), 1);
 
+const other = new AsyncLocalStorage();
+requests.run('scoped', () => other.enterWith('entered'));
+testDeep('enterWith on another instance survives run', [requests.getStore(), other.getStore()], [undefined, 'entered']);
+other.disable();
+
+test('enterWith on the same instance is undone by run', (requests.run('scoped', () => requests.enterWith('inner')), requests.getStore()), undefined);
+test('an inner run of another instance keeps an outer enterWith', requests.run('outer', () => {
+  other.run('inner', () => requests.enterWith('changed'));
+  return requests.getStore();
+}), 'changed');
+test('exit keeps changes to other instances', (requests.exit(() => other.enterWith('via-exit')), other.getStore()), 'via-exit');
+other.disable();
+
 let restored = 'unset';
 try {
   requests.run('thrown', () => { throw new Error('boom'); });
@@ -102,6 +115,30 @@ results.refreshExpired = await new Promise((resolve) => {
   }, 1));
 });
 
+results.refreshInCallback = await new Promise((resolve) => {
+  let fired = 0;
+  const timer = requests.run('initial', () => setTimeout(() => {
+    if (++fired === 2) return resolve(requests.getStore());
+    requests.run('refresh', () => timer.refresh());
+  }, 1));
+});
+
+const refreshLater = (defer) => new Promise((resolve) => {
+  let fired = 0;
+  const timer = requests.run('initial', () => setTimeout(() => {
+    if (++fired === 2) return resolve(requests.getStore());
+    requests.run('refresh', () => defer(() => timer.refresh()));
+  }, 1));
+});
+
+results.refreshMicrotask = await refreshLater((refresh) => queueMicrotask(refresh));
+results.refreshThen = await refreshLater((refresh) => Promise.resolve().then(refresh));
+results.refreshNextTick = await refreshLater((refresh) => process.nextTick(refresh));
+results.refreshAwait = await refreshLater(async (refresh) => {
+  await null;
+  refresh();
+});
+
 function* entering() {
   requests.enterWith('generator');
   yield requests.getStore();
@@ -158,6 +195,11 @@ test('exit across await', results.exitAsync, undefined);
 test('resource used from a later tick', results.resourceLater, 'later');
 test('refresh of an active timer keeps its store', results.refreshActive, 'initial');
 test('refresh of an expired timer captures the current store', results.refreshExpired, 'refresh');
+test('refresh inside the callback keeps the original store', results.refreshInCallback, 'initial');
+test('refresh from a microtask captures the current store', results.refreshMicrotask, 'refresh');
+test('refresh from a promise reaction captures the current store', results.refreshThen, 'refresh');
+test('refresh from nextTick captures the current store', results.refreshNextTick, 'refresh');
+test('refresh after await captures the current store', results.refreshAwait, 'refresh');
 testDeep('enterWith in a generator persists across yields', results.generatorEnter, ['generator', 'generator']);
 testDeep('enterWith in an async generator persists across yields', results.asyncGeneratorEnter, ['async-generator', 'async-generator']);
 test('store before enterWith', results.beforeEnter, undefined);

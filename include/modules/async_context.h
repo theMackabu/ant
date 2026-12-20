@@ -11,6 +11,7 @@ typedef struct {
 
 void init_async_context_module(ant_t *js);
 
+bool Ant_AsyncContext_Find(ant_value_t context, ant_value_t key, ant_value_t *value);
 ant_value_t Ant_AsyncContext_Lookup(ant_t *js, ant_value_t key, ant_value_t fallback);
 ant_value_t Ant_AsyncContext_Extend(ant_t *js, ant_value_t context, ant_value_t key, ant_value_t value);
 ant_value_t Ant_AsyncContext_Without(ant_t *js, ant_value_t context, ant_value_t key);

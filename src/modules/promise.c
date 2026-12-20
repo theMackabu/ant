@@ -12,6 +12,7 @@
 #include "silver/engine.h"
 #include "silver/glue.h"
 #include "modules/promise.h"
+#include "modules/async_context.h"
 #include "modules/process.h"
 
 static const UT_icd promise_handler_icd = {
@@ -224,6 +225,19 @@ static void promise_track_rejection(ant_t *js, ant_value_t promise) {
 
   if (js->pending_rejections.len < js->pending_rejections.cap)
     js->pending_rejections.items[js->pending_rejections.len++] = promise;
+}
+
+static __attribute__((noinline)) void promise_capture_rejection_context(ant_t *js, ant_value_t promise) {
+  js_set_slot_wb(js, promise, SLOT_ASYNC_CONTEXT, js->async_context);
+  js->pending_rejections.contextual = true;
+}
+
+static ant_value_t promise_take_rejection_context(ant_t *js, ant_value_t promise) {
+  if (__builtin_expect(!js->pending_rejections.contextual, 1)) return Ant_Value_Undefined;
+
+  ant_value_t context = js_get_slot(promise, SLOT_ASYNC_CONTEXT);
+  if (context != Ant_Value_Undefined) js_set_slot(promise, SLOT_ASYNC_CONTEXT, Ant_Value_Undefined);
+  return context;
 }
 
 void js_mark_promise_handled(ant_t *js, ant_value_t promise) {
@@ -604,6 +618,7 @@ void js_reject_promise(ant_t *js, ant_value_t p, ant_value_t val) {
   gc_write_barrier(js, js_obj_ptr(js_as_obj(p)), val);
   pd->unhandled_reported = false;
   promise_track_rejection(js, p);
+  if (__builtin_expect(js->async_context != Ant_Value_Undefined, 0)) promise_capture_rejection_context(js, p);
 
   if (promise_has_handlers(pd)) queue_promise_trigger(js, p);
 }
@@ -2080,12 +2095,16 @@ void js_check_unhandled_rejections(ant_t *js) {
     ant_value_t reason = pd->value;
     GC_ROOT_PIN(js, p); GC_ROOT_PIN(js, reason);
 
+    ant_async_scope_t async_scope;
+    Ant_AsyncContext_Enter(js, &async_scope, Ant_Value_Undefined);
     pd->handled_report_pending = false;
     process_report_rejection_handled(js, p, reason);
+    Ant_AsyncContext_Leave(js, &async_scope);
   }
 
   for (size_t i = 0; i < js->pending_rejections.len; i++) {
     ant_value_t p = js->pending_rejections.items[i];
+    ant_value_t context = promise_take_rejection_context(js, p);
     ant_promise_state_t *pd = js_promise_data(js, p, false);
     if (!pd || pd->is_handled || pd->unhandled_reported) continue;
     
@@ -2101,12 +2120,22 @@ void js_check_unhandled_rejections(ant_t *js) {
 
     GC_ROOT_SCOPE(root_mark, js);
     ant_value_t reason = pd->value;
-    GC_ROOT_PIN(js, p); GC_ROOT_PIN(js, reason);
-    
+    GC_ROOT_PIN(js, p); GC_ROOT_PIN(js, reason); GC_ROOT_PIN(js, context);
+
+    ant_async_scope_t async_scope;
+    Ant_AsyncContext_Enter(js, &async_scope, context);
     pd->unhandled_reported = true;
     report_unhandled_rejection(js, p, reason);
+    Ant_AsyncContext_Leave(js, &async_scope);
+  }
+
+  for (size_t i = 0; i < js->pending_rejections.len; i++) {
+    ant_value_t p = js->pending_rejections.items[i];
+    ant_promise_state_t *pd = js_promise_data(js, p, false);
+    if (pd && pd->handled_report_pending) js->pending_rejections.items[keep++] = p;
   }
   
   js->pending_rejections.len = keep;
-  js->pending_rejections.traced = keep;
+  js->pending_rejections.traced = 0;
+  js->pending_rejections.contextual = false;
 }

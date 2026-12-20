@@ -5,6 +5,7 @@
 #include "descriptors.h"
 
 #include "gc/roots.h"
+#include "silver/call.h"
 #include "silver/engine.h"
 #include "modules/async_context.h"
 #include "modules/async_hooks.h"
@@ -66,11 +67,31 @@ static ant_value_t AsyncLocalStorage_RunWith(
     return js_mkerr_typed(js, JS_ERR_TYPE, "The \"fn\" argument must be of type function");
 
   GC_ROOT_SCOPE(root_mark, js);
-  ant_value_t context = Ant_AsyncContext_Extend(js, js->async_context, storage, store);
-  if (is_err(context)) return context;
-  GC_ROOT_PIN(js, context);
+  ant_value_t outer = js->async_context;
+  ant_value_t result = Ant_Value_Undefined;
+  GC_ROOT_PIN(js, outer);
+  GC_ROOT_PIN(js, result);
 
-  return Ant_AsyncContext_Run(js, context, fn, Ant_Value_Undefined, args, nargs);
+  ant_value_t entered = Ant_AsyncContext_Extend(js, outer, storage, store);
+  if (is_err(entered)) return entered;
+  GC_ROOT_PIN(js, entered);
+
+  js->async_context = entered;
+  result = sv_call_value(js, fn, Ant_Value_Undefined, args, nargs);
+
+  if (js->async_context == entered) {
+    js->async_context = outer;
+    return result;
+  }
+
+  ant_value_t previous = Ant_Value_Undefined;
+  ant_value_t restored = Ant_AsyncContext_Find(outer, storage, &previous)
+    ? Ant_AsyncContext_Extend(js, js->async_context, storage, previous)
+    : Ant_AsyncContext_Without(js, js->async_context, storage);
+  if (is_err(restored)) return restored;
+
+  js->async_context = restored;
+  return result;
 }
 
 static ant_value_t AsyncLocalStorage_Run(ant_params_t) {

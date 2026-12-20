@@ -30,14 +30,23 @@ static inline const ant_value_t *Mapping_Entries(ant_value_t context, ant_offset
   return ptr->u.array.data;
 }
 
-ant_value_t Ant_AsyncContext_Lookup(ant_t *js, ant_value_t key, ant_value_t fallback) {
+bool Ant_AsyncContext_Find(ant_value_t context, ant_value_t key, ant_value_t *value) {
   ant_offset_t len;
-  const ant_value_t *entries = Mapping_Entries(js->async_context, &len);
+  const ant_value_t *entries = Mapping_Entries(context, &len);
 
-  for (ant_offset_t i = 0; i + 1 < len; i += 2)
-    if (entries[i] == key) return entries[i + 1];
+  for (ant_offset_t i = 0; i + 1 < len; i += 2) {
+    if (entries[i] != key) continue;
+    *value = entries[i + 1];
+    return true;
+  }
 
-  return fallback;
+  return false;
+}
+
+ant_value_t Ant_AsyncContext_Lookup(ant_t *js, ant_value_t key, ant_value_t fallback) {
+  ant_value_t value = fallback;
+  Ant_AsyncContext_Find(js->async_context, key, &value);
+  return value;
 }
 
 static ant_value_t Mapping_Copy(ant_t *js, ant_value_t context, ant_value_t key, ant_value_t *out) {

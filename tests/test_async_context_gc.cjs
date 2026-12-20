@@ -82,9 +82,23 @@ function refreshedTimerKeepsItsStore() {
   });
 }
 
+function selfRefreshedTimerKeepsItsStore() {
+  return new Promise((resolve) => {
+    let fired = 0;
+    const timer = storage.run({ id: 'initial' }, () => setTimeout(() => {
+      if (++fired === 2) return resolve(storage.getStore().id);
+      storage.enterWith({ id: 'replaced' });
+      for (let i = 0; i < 2000; i++) churn(i);
+      timer.refresh();
+      for (let i = 0; i < 2000; i++) churn(i);
+    }, 1));
+  });
+}
+
 async function main() {
   agedGeneratorKeepsResumerStore();
   assert.strictEqual(await refreshedTimerKeepsItsStore(), 'refresh');
+  assert.strictEqual(await selfRefreshedTimerKeepsItsStore(), 'initial');
 
   const pending = [];
   for (let id = 0; id < TASKS; id++) {

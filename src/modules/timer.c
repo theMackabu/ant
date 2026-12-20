@@ -349,20 +349,29 @@ static void timer_callback(uv_timer_t *handle) {
   }
 
   ant_value_t self = entry->obj;
+  ant_value_t context = entry->async_context;
   GC_ROOT_SAVE(root_mark, js);
   GC_ROOT_PIN(js, callback);
   GC_ROOT_PIN(js, self);
+  if (context != Ant_Value_Undefined) GC_ROOT_PIN(js, context);
   
   ant_async_scope_t async_scope;
-  Ant_AsyncContext_Enter(js, &async_scope, entry->async_context);
+  Ant_AsyncContext_Enter(js, &async_scope, context);
 
+  GC_ROOT_SAVE(args_mark, js);
   for (int i = 0; i < entry->nargs; i++) GC_ROOT_PIN(js, entry->args[i]);
   sv_vm_call(js->vm, js, callback, self, entry->args, entry->nargs, NULL, Ant_Value_Undefined);
+  GC_ROOT_RESTORE(js, args_mark);
+
+  if (__builtin_expect(Ant_Exception_Pending(js), 0)) {
+    if (!entry->is_interval && !entry->active) timer_release_callback_args(entry);
+    process_report_uncaught_exception_if_pending(js);
+  }
+
   Ant_AsyncContext_Leave(js, &async_scope);
   GC_ROOT_RESTORE(js, root_mark);
   
   if (!entry->is_interval && !entry->active) timer_release_callback_args(entry);
-  process_report_uncaught_exception_if_pending(js);
   process_microtasks(js);
 }
 
@@ -372,20 +381,23 @@ static void timer_start(ant_t *js, timer_entry_t *entry, uint64_t timeout, uint6
 }
 
 static ant_value_t js_timer_refresh(ant_params_t) {
-  
   timer_entry_t *entry = timer_open_entry_of(call_this);
   if (!entry) return call_this;
 
   if (!entry->active) {
-    if (vtype(entry->callback) == kTypeUndefined) {
+    bool released = vtype(entry->callback) == kTypeUndefined;
+    if (released) {
       entry->callback = js_get(js, call_this, "callback");
       if (!is_callable(entry->callback)) return call_this;
       if (timer_copy_args_from_object(js, entry, call_this) != 0)
         return js_mkerr(js, "failed to allocate timer args");
     }
+
+    if (released || js->microtasks_draining) {
+      entry->async_context = js->async_context;
+      timer_entry_hold_young(js, entry);
+    }
     
-    entry->async_context = js->async_context;
-    timer_entry_hold_young(js, entry);
     entry->active = 1;
     js->timers.active_timer_count++;
     
@@ -934,9 +946,9 @@ void process_immediates(ant_t *js) {
       Ant_AsyncContext_Enter(js, &async_scope, entry->async_context);
       for (int i = 0; i < entry->argc; i++) GC_ROOT_PIN(js, entry->argv[i]);
       sv_vm_call(js->vm, js, entry->callback, self, entry->argv, entry->argc, NULL, Ant_Value_Undefined);
+      process_report_uncaught_exception_if_pending(js);
       Ant_AsyncContext_Leave(js, &async_scope);
       GC_ROOT_RESTORE(js, root_mark);
-      process_report_uncaught_exception_if_pending(js);
       process_microtasks(js);
     }
     
