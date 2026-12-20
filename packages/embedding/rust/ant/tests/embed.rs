@@ -461,6 +461,18 @@ fn bare_isolate_with_loader() -> Result<()> {
 
 #[test]
 fn uncaught_handler() -> Result<()> {
+    if std::env::var_os("ANT_TEST_UNCAUGHT_CHILD").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "uncaught_handler"])
+            .env("ANT_TEST_UNCAUGHT_CHILD", "1")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{}\n{stderr}", String::from_utf8_lossy(&output.stdout));
+        assert!(stderr.contains("Error: expected on stderr"), "{stderr}");
+        return Ok(());
+    }
+
     let seen = Rc::new(RefCell::new(Vec::new()));
 
     {

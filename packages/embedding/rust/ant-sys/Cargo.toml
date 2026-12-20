@@ -8,7 +8,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-readme = "../README.md"
+readme.workspace = true
 keywords.workspace = true
 categories = ["external-ffi-bindings"]
 

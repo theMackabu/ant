@@ -95,13 +95,45 @@ jobs:
           set -euo pipefail
           if [[ "$DRY_RUN" == "true" ]]; then
             cargo package --workspace --allow-dirty --no-verify
-          else
-            packages=()
-            for crate in prebuilt/*/; do
-              packages+=("rusty_ant_$(basename "$crate" | tr - _)")
-            done
-            for package in "${packages[@]}" rusty_ant_sys rusty_ant; do
-              cargo publish --package "$package" --allow-dirty --no-verify
-            done
+            ls -l target/package/*.crate
+            exit 0
           fi
-          ls -l target/package/*.crate
+
+          packages=()
+          for crate in prebuilt/*/; do
+            packages+=("rusty_ant_$(basename "$crate" | tr - _)")
+          done
+          for package in "${packages[@]}" rusty_ant_sys rusty_ant; do
+            index="$RUNNER_TEMP/$package.index"
+            status=$(curl -sS --retry 3 --max-time 30 -o "$index" -w '%{http_code}' \
+              "https://index.crates.io/ru/st/$package")
+            if [[ "$status" == 200 ]]; then
+              published=$(jq -r --arg core "$core" '
+                select((.vers | split("+")[0]) == $core) |
+                if .yanked then error("version is yanked: " + .vers) else .vers end
+              ' "$index")
+              if [[ "$published" == "$version" ]]; then
+                echo "Skipping $package v$version (already published)"
+                continue
+              elif [[ -n "$published" ]]; then
+                echo "::error::$package v$published conflicts with v$version"
+                exit 1
+              fi
+            elif [[ "$status" != 404 ]]; then
+              echo "::error::Failed to check $package on crates.io (HTTP $status)"
+              exit 1
+            fi
+
+            publish=(cargo publish --package "$package" --allow-dirty --no-verify)
+            log="$RUNNER_TEMP/publish.log"
+            if ! "${publish[@]}" 2>&1 | tee "$log"; then
+              grep -q 'status 429' "$log" || exit 1
+              reset=$(sed -n 's/.*Please try again after \(.* GMT\).*/\1/p' "$log")
+              [[ -n "$reset" ]] || exit 1
+              retry_at=$(date -d "$reset" +%s)
+              delay=$((retry_at - $(date +%s) + 1))
+              echo "Rate limited on $package. Retrying once after $reset"
+              if (( delay > 0 )); then sleep "$delay"; fi
+              "${publish[@]}"
+            fi
+          done

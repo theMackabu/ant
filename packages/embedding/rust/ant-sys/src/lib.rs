@@ -4,6 +4,15 @@
 use std::ffi::{c_char, c_int, c_void};
 use std::marker::{PhantomData, PhantomPinned};
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use rusty_ant_aarch64_apple_darwin as _;
+#[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "aarch64"))]
+use rusty_ant_aarch64_unknown_linux_gnu as _;
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+use rusty_ant_x86_64_apple_darwin as _;
+#[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
+use rusty_ant_x86_64_unknown_linux_gnu as _;
+
 #[repr(C)]
 pub struct ant_t {
     _data: [u8; 0],
