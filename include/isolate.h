@@ -160,6 +160,7 @@ struct ant_isolate_t {
   eventsource_state_t *active_eventsources;
   websocket_state_t *active_websockets;
   child_process_t *active_children;
+  ant_ipc_channel_t *ipc_channels;
   dns_channel_t *dns_channels;
   dns_channel_t *dns_default_channel;
   dns_request_t *dns_requests;

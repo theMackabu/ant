@@ -16,13 +16,15 @@
 #include "watch.h"
 #include "reactor.h"
 #include "runtime.h"
+#include "messages.h"
 #include "isolate.h"
 #include "inspector.h"
 #include "esm/remote.h"
 #include "silver/vm.h"
+
 #include "gc.h"
 #include "gc/parallel.h"
-#include "messages.h"
+
 #include "cli/commands.h"
 #include "cli/daemon.h"
 #include "cli/entry.h"
@@ -30,9 +32,12 @@
 #include "cli/pkg.h"
 #include "cli/preload.h"
 #include "cli/startup.h"
+
 #include "sandbox/host.h"
 #include "sandbox/transport.h"
 #include "sandbox/vm.h"
+
+#include "modules/ipc.h"
 #include "modules/process.h"
 #include "modules/url.h"
 
@@ -254,6 +259,7 @@ static int run_runtime(const ant_cli_t *cli, run_plan_t *plan, bool crash_report
 #endif
 
   ant_bootstrap_modules(js);
+  Ant_IPC_AdoptParentChannel(js);
 
   if (watch) ant_watch_attach(watch, js);
   int code = run_in_runtime(js, cli, plan, crash_report, watch);

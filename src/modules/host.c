@@ -13,6 +13,7 @@
 #include "modules/fetch.h"
 #include "modules/fs.h"
 #include "modules/http.h"
+#include "modules/ipc.h"
 #include "modules/isolate.h"
 #include "modules/message_port.h"
 #include "modules/napi.h"
@@ -50,6 +51,7 @@ void Ant_Host_Stop(ant_t *js) {
   ant_http_pool_free(js->http_pool);
   js->http_pool = NULL;
 
+  cleanup_ipc_module(js);
   cleanup_child_process_module(js);
   cleanup_fs_module(js);
   cleanup_readline_module(js);

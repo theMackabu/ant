@@ -51,6 +51,7 @@
 #include "esm/commonjs.h"
 
 #include "modules/events.h"
+#include "modules/ipc.h"
 #include "modules/process.h"
 #include "sandbox/sandbox.h"
 #include "modules/tty.h"
@@ -2490,53 +2491,49 @@ static ant_value_t process_next_tick(ant_params_t) {
   return Ant_Value_Undefined;
 }
 
-static bool process_event_key_is(
-  ant_t *js,
-  ant_value_t key,
-  const char *expected
-) {
-  const char *value = NULL;
-  size_t len = 0;
-  size_t expected_len = strlen(expected);
+static void process_object_listener_change(ant_t *js, ant_value_t process_obj, const char *event, bool listening) {
+  int signum = process_signal_number(event);
+  if (signum > 0) {
+    if (listening) start_signal_watch(js, signum);
+    else stop_signal_watch(js, signum);
+    return;
+  }
 
-  if (vtype(key) != kTypeString) return false;
-  value = js_getstr(js, key, &len);
-  return value && len == expected_len && memcmp(value, expected, len) == 0;
+  if (strcmp(event, "workerMessage") == 0) {
+    if (listening) ant_worker_messaging_listen(js);
+    return;
+  }
+
+  if (strcmp(event, "message") == 0 || strcmp(event, "disconnect") == 0)
+    Ant_IPC_ProcessListenersChanged(js, process_obj);
+}
+
+static void process_stdin_listener_change(ant_t *js, ant_process_state_t *ps, const char *event, bool listening) {
+  if (strcmp(event, "keypress") != 0) return;
+  if (listening) ps->stdin_state.paused = false;
+  stdin_update_reading(js);
+}
+
+static void process_stdout_listener_change(ant_t *js, const char *event, bool listening) {
+  if (strcmp(event, "resize") != 0) return;
+  if (listening) start_sigwinch_handler(js);
+  else stop_sigwinch_handler(js);
 }
 
 static void process_listener_change(
-  ant_t *js,
-  ant_value_t target,
-  ant_value_t key,
-  ant_offset_t listener_count,
-  void *context
+  ant_t *js, ant_value_t target, ant_value_t key, ant_offset_t listener_count, void *context
 ) {
   ant_process_state_t *ps = (ant_process_state_t *)context;
   if (!ps || vtype(key) != kTypeString) return;
 
-  if (target == ps->process_obj) {
-    const char *event = js_getstr(js, key, NULL);
-    int signum = event ? process_signal_number(event) : -1;
-    if (signum > 0) {
-      if (listener_count > 0) start_signal_watch(js, signum);
-      else stop_signal_watch(js, signum);
-    } else if (listener_count > 0 && process_event_key_is(js, key, "workerMessage")) ant_worker_messaging_listen(js);
-    return;
-  }
+  size_t len = 0;
+  const char *event = js_getstr(js, key, &len);
+  if (!event || strlen(event) != len) return;
+  bool listening = listener_count > 0;
 
-  if (target == ps->stdin_obj && process_event_key_is(js, key, "keypress")) {
-    if (listener_count > 0) ps->stdin_state.paused = false;
-    stdin_update_reading(js);
-    return;
-  }
-
-  if (
-    target == ps->stdout_obj &&
-    process_event_key_is(js, key, "resize")
-  ) {
-    if (listener_count > 0) start_sigwinch_handler(js);
-    else stop_sigwinch_handler(js);
-  }
+  if (target == ps->process_obj) process_object_listener_change(js, target, event, listening);
+  else if (target == ps->stdin_obj) process_stdin_listener_change(js, ps, event, listening);
+  else if (target == ps->stdout_obj) process_stdout_listener_change(js, event, listening);
 }
 
 static ant_value_t process_get_builtin_module(ant_params_t) {

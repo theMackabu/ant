@@ -18,6 +18,7 @@ typedef enum: uint8_t {
   STDIO_INHERIT,
   STDIO_IGNORE,
   STDIO_FD,
+  STDIO_IPC,
 } stdio_mode_t;
 
 static constexpr uint8_t CHILD_STDIO_MAX = 64;
@@ -27,6 +28,7 @@ typedef struct {
   stdio_mode_t mode[CHILD_STDIO_MAX];
   int fd[CHILD_STDIO_MAX];
   int count;
+  int ipc;
 } stdio_spec_t;
 
 typedef struct {
@@ -57,7 +59,7 @@ bool child_sync_value_bytes(ant_t *js, ant_value_t value, const char **out, size
 ant_value_t child_end_impl(child_process_t *cp);
 ant_value_t child_write_impl(ant_t *js, child_process_t *cp, ant_value_t data_arg, ant_value_t callback);
 ant_value_t child_process_options_arg(ant_args_t);
-ant_value_t child_parse_stdio_option(ant_t *js, ant_value_t stdio_val, stdio_spec_t *spec);
+ant_value_t child_parse_stdio_option(ant_t *js, ant_value_t stdio_val, stdio_spec_t *spec, bool allow_ipc);
 ant_value_t child_sync_make_output(ant_t *js, const char *bytes, size_t len, const char *encoding);
 ant_value_t child_sync_take_output(ant_t *js, ArrayBufferData **block, size_t len, const char *encoding);
 ant_value_t child_sync_error_result(ant_t *js, ant_value_t error, sync_outcome_t *o);
