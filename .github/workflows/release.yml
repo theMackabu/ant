@@ -21,6 +21,12 @@ jobs:
       GH_REPO: ${{ github.repository }}
       RUN_ID: ${{ inputs.run_id }}
     steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/release-manifest.cjs
+          sparse-checkout-cone-mode: false
+
       - name: Resolve run
         run: |
           set -euo pipefail
@@ -62,4 +68,5 @@ jobs:
             exit 1
           fi
           sha=$(gh run view "$RUN_ID" --json headSha -q .headSha)
+          node .github/release-manifest.cjs dist "$tag" "$sha" > dist/latest.json
           gh release create "$tag" dist/* --draft --target "$sha" --title "$tag" --notes ""

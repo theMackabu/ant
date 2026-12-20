@@ -4,8 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Published release tag to publish rusty_ant for, for example v17.2.e0ad9358.0'
-        required: true
+        description: 'Release tag for rusty_ant. Defaults to the latest published release.'
+        required: false
         type: string
       dry_run:
         description: 'Build and package without uploading to crates.io'
@@ -25,24 +25,37 @@ jobs:
         shell: bash
         working-directory: packages/embedding/rust
     env:
-      TAG: ${{ inputs.tag }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
-        with:
-          ref: ${{ inputs.tag }}
-
-      - name: Stamp version
+      - name: Resolve release
+        working-directory: .
+        env:
+          TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
+          if [[ -z "$TAG" ]]; then
+            TAG=$(gh release view --json tagName -q .tagName)
+          fi
           if [[ ! "$TAG" =~ ^v([0-9]+)\.([0-9]+)\.([0-9a-f]+)\.([0-9]+)$ ]]; then
             echo "::error::$TAG is not a release tag of the form v<major>.<minor>.<hash>.<patch>"
             exit 1
           fi
           core="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[4]}"
-          version="$core+${BASH_REMATCH[3]}"
+          {
+            echo "TAG=$TAG"
+            echo "core=$core"
+            echo "version=$core+${BASH_REMATCH[3]}"
+          } >> "$GITHUB_ENV"
+
+      - name: Checkout
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: refs/tags/${{ env.TAG }}
+
+      - name: Stamp version
+        run: |
+          set -euo pipefail
           sed -i -e "s/^version = \"0\.0\.0\"$/version = \"$version\"/" \
                  -e "s/version = \"=0\.0\.0\"/version = \"=$core\"/" Cargo.toml
           grep -q "^version = \"$version\"$" Cargo.toml

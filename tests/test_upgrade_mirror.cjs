@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const releaseManifest = require('../.github/release-manifest.cjs');
 
 const sourceAnt = path.resolve(process.execPath);
 const executable = fs.readFileSync(sourceAnt);
@@ -29,6 +30,26 @@ const targets = [
   'windows-x64',
 ];
 
+const dist = path.join(root, 'dist');
+fs.mkdirSync(dist);
+for (const target of targets) {
+  const name = 'ant-' + target + (target.startsWith('windows-') ? '.exe' : '');
+  fs.writeFileSync(path.join(dist, name), 'binary');
+}
+fs.writeFileSync(path.join(dist, 'ant-sandbox-x64.img'), 'sandbox');
+fs.writeFileSync(path.join(dist, 'ant-kernel-aarch64.img'), 'kernel');
+fs.writeFileSync(path.join(dist, 'libant-x86_64-unknown-linux-gnu.tar.gz'), 'library');
+const manifest = releaseManifest(dist, 'theMackabu/ant', 'v999.0.fixture.0', 'fixture');
+assert.deepStrictEqual(manifest.ant.map(item => item.target).sort(), targets);
+assert.strictEqual(manifest.sandbox[0].arch, 'x64');
+assert.strictEqual(manifest.kernel[0].arch, 'aarch64');
+for (const entry of manifest.ant) {
+  const suffix = entry.target.startsWith('windows-') ? '.exe' : '';
+  assert.strictEqual(entry.download_url,
+    `https://github.com/theMackabu/ant/releases/download/v999.0.fixture.0/ant-${entry.target}${suffix}`);
+  assert.strictEqual(entry.artifact.size_in_bytes, 6);
+}
+
 const requests = [];
 let base = '';
 
@@ -46,16 +67,7 @@ const server = http.createServer((req, res) => {
     case '/latest/download/latest.json':
       return send(res, 302, { location: '../../assets/latest.json' });
     case '/assets/latest.json':
-      return send(res, 200, { 'content-type': 'application/json' }, JSON.stringify({
-        schema: 1,
-        ant: targets.map(target => ({
-          target,
-          available: true,
-          version: '999.0.fixture.0',
-          build_timestamp: null,
-          download_url: `${base}/download/ant`,
-        })),
-      }));
+      return send(res, 200, { 'content-type': 'application/json' }, JSON.stringify(manifest));
     case '/download/ant':
       return send(res, 301, { location: `${base}/assets/ant` });
     case '/assets/ant':
@@ -113,6 +125,11 @@ async function main() {
     server.listen(0, '127.0.0.1', resolve);
   });
   base = `http://127.0.0.1:${server.address().port}`;
+
+  for (const entry of manifest.ant) {
+    entry.download_url = `${base}/download/ant`;
+    entry.artifact.size_in_bytes = executable.length;
+  }
 
   try {
     await check(['--stable'], `${base}/latest/download/latest.json`, 0, /Upgraded successfully to Ant 999\.0\.fixture\.0/, [
