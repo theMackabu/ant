@@ -3,7 +3,7 @@ import path from 'node:path';
 import { definedSymbols, mergeArchives } from './archive.mjs';
 import { linkerFlags, loadTarget } from './introspect.mjs';
 import { ABI_SYMBOL_RE } from './shared.mjs';
-import { fail, realpath, run, writeFile } from './util.mjs';
+import { capture, fail, realpath, run, writeFile } from './util.mjs';
 
 const EXPORT_FLAGS = {
   darwin: exportsFile => [`-Wl,-exported_symbols_list,${exportsFile}`],
@@ -35,7 +35,15 @@ export function prelink(args) {
 
   if (!(system in EXPORT_FLAGS)) {
     if (!args.objcopy) fail('no objcopy was found to hide the symbols outside the embedding ABI');
-    run([args.objcopy, `--keep-global-symbols=${exportsFile}`, object]);
+    const flags = [`--keep-global-symbols=${exportsFile}`];
+    if (system === 'linux') {
+      const sections = capture(['readelf', '-SW', object]);
+      if (sections.status !== 0) fail(sections.error?.message || sections.stderr);
+      if (/\s\.llvm\.call-graph-profile\s+(?:\S+\s+){4}00\s/.test(sections.stdout)) {
+        flags.push('--remove-section=.llvm.call-graph-profile');
+      }
+    }
+    run([args.objcopy, ...flags, object]);
   }
 
   mergeArchives(args['archiver-style'], args.archiver, path.join(libDir, path.basename(manifest.archive)), [object]);

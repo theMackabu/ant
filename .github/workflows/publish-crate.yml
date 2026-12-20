@@ -75,6 +75,10 @@ jobs:
             tar -xzf "$archive" -C "$crate"
             test -f "$crate/lib/libant.a"
             test -f "$crate/lib/libant.json"
+            if [[ "$target" == x86_64-unknown-linux-gnu ]] && \
+               readelf -SW "$crate/lib/libant.a" | grep -E ' \.llvm\.call-graph-profile +([^ ]+ +){4}00 ' >/dev/null; then
+              objcopy --remove-section=.llvm.call-graph-profile "$crate/lib/libant.a"
+            fi
           done
 
       - name: Test against the prebuilt library
@@ -89,17 +93,15 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
-          packages=()
-          for crate in prebuilt/*/; do
-            packages+=("rusty_ant_$(basename "$crate" | tr - _)")
-          done
-          packages+=(rusty_ant_sys rusty_ant)
-
-          for package in "${packages[@]}"; do
-            if [[ "$DRY_RUN" == "true" ]]; then
-              cargo package --package "$package" --allow-dirty --no-verify
-            else
+          if [[ "$DRY_RUN" == "true" ]]; then
+            cargo package --workspace --allow-dirty --no-verify
+          else
+            packages=()
+            for crate in prebuilt/*/; do
+              packages+=("rusty_ant_$(basename "$crate" | tr - _)")
+            done
+            for package in "${packages[@]}" rusty_ant_sys rusty_ant; do
               cargo publish --package "$package" --allow-dirty --no-verify
-            fi
-          done
+            done
+          fi
           ls -l target/package/*.crate
