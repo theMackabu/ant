@@ -16,13 +16,21 @@
 #include "interrupt.h"
 #include "bootstrap.h"
 
+#include "base64.h"
 #include "gc/roots.h"
 #include "gc/modules.h"
 #include "esm/loader.h"
 #include "esm/library.h"
 #include "silver/vm.h"
 #include "modules/atomics.h"
+#include "modules/crypto.h"
+#include "modules/crypto/crypto_internal.h"
 #include "modules/microtasks.h"
+#include "modules/structured-clone.h"
+#include "streams/compression.h"
+#include "streams/readable.h"
+#include "streams/transform.h"
+#include "streams/writable.h"
 
 static constexpr uint32_t EMBED_FUNCTION_TAG = Ant_NativeTag("EMBF");
 static constexpr uint32_t EMBED_EXTERNAL_TAG = Ant_NativeTag("EMBX");
@@ -411,6 +419,10 @@ bool Ant_Embed_IsError(ant_value_t value) {
   return vtype(value) == kTypeObject && js_get_slot(value, SLOT_ERROR_BRAND) == Ant_Value_True;
 }
 
+bool Ant_Embed_IsProxy(ant_value_t value) {
+  return is_proxy(value);
+}
+
 bool Ant_Embed_StrictEquals(ant_t *js, ant_value_t left, ant_value_t right) {
   return strict_eq_values(js, left, right);
 }
@@ -563,6 +575,40 @@ bool Ant_Embed_EvalModule(ant_t *js, const char *name, size_t name_len, const ch
 
 bool Ant_Embed_Import(ant_t *js, const char *specifier, size_t len, ant_value_t *out) {
   return Finish(js, js_esm_import_sync_cstr(js, specifier ? specifier : "", len), out);
+}
+
+// Only expose libraries that do not grant host I/O, process or module-loading authority.
+static bool Embed_BuiltinAllowed(const ant_library_entry_t *lib) {
+  if (lib->name_len == 2 && memcmp(lib->name, "vm", 2) == 0) return true;
+  if (lib->name_len == 6 && memcmp(lib->name, "crypto", 6) == 0) return true;
+  return false;
+}
+
+bool Ant_Embed_GetBuiltinModule(ant_t *js, const char *specifier, size_t len, ant_value_t *out) {
+  if (!specifier) return Finish(js, js_mkerr(js, "builtin module name is required"), out);
+
+  ant_builtin_name_kind_t kind = ANT_BUILTIN_NAME_NONE;
+  const ant_library_entry_t *lib = ant_library_find(specifier, len, &kind);
+  if (!lib || !lib->standard || kind == ANT_BUILTIN_NAME_ANT || !Embed_BuiltinAllowed(lib))
+    return Finish(js, js_mkerr(js, "builtin module is not available for embedding"), out);
+
+  if (lib->name_len == 6 && memcmp(lib->name, "crypto", 6) == 0) crypto_keys_init(js);
+  return Finish(js, ant_library_load(js, lib), out);
+}
+
+bool Ant_Embed_InitWebGlobals(ant_t *js) {
+  if (!js) return false;
+
+  ant_value_t global = js_glob(js);
+  init_crypto_module(js);
+  init_structured_clone_module(js);
+  js_base64_init_globals(js, global);
+  init_readable_stream_module(js);
+  init_writable_stream_module(js);
+  init_transform_stream_module(js);
+  init_compression_stream_module(js);
+
+  return Finish(js, Ant_Value_Undefined, NULL);
 }
 
 bool Ant_Embed_Construct(ant_t *js, ant_value_t constructor, const ant_value_t *args, size_t nargs, ant_value_t *out) {

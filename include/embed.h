@@ -99,6 +99,7 @@ ant_embed_type_t Ant_Embed_TypeOf(ant_value_t value);
 bool Ant_Embed_IsArray(ant_value_t value);
 bool Ant_Embed_IsPromise(ant_value_t value);
 bool Ant_Embed_IsError(ant_value_t value);
+bool Ant_Embed_IsProxy(ant_value_t value);
 bool Ant_Embed_StrictEquals(ant_t *js, ant_value_t left, ant_value_t right);
 
 bool Ant_Embed_ToBoolean(ant_t *js, ant_value_t value);
@@ -129,6 +130,8 @@ void Ant_Embed_ArrayPush(ant_t *js, ant_value_t array, ant_value_t value);
 bool Ant_Embed_Eval(ant_t *js, const char *source, size_t len, ant_value_t *out);
 bool Ant_Embed_EvalModule(ant_t *js, const char *name, size_t name_len, const char *source, size_t len, ant_value_t *out);
 bool Ant_Embed_Import(ant_t *js, const char *specifier, size_t len, ant_value_t *out);
+bool Ant_Embed_InitWebGlobals(ant_t *js);
+bool Ant_Embed_GetBuiltinModule(ant_t *js, const char *specifier, size_t len, ant_value_t *out);
 bool Ant_Embed_Construct(ant_t *js, ant_value_t constructor, const ant_value_t *args, size_t nargs, ant_value_t *out);
 
 bool Ant_Embed_Call(

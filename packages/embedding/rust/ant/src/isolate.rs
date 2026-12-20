@@ -239,6 +239,22 @@ impl Isolate {
         self.finish(ok, out)
     }
 
+    pub fn init_web_globals(&self) -> Result<()> {
+        if unsafe { sys::Ant_Embed_InitWebGlobals(self.raw()) } {
+            Ok(())
+        } else {
+            Err(Error::new("failed to initialize web globals"))
+        }
+    }
+
+    pub fn get_builtin_module(&self, specifier: &str) -> Result<Value<'_>> {
+        let mut out = 0;
+        let ok = unsafe {
+            sys::Ant_Embed_GetBuiltinModule(self.raw(), specifier.as_ptr().cast(), specifier.len(), &mut out)
+        };
+        self.finish(ok, out)
+    }
+
     pub fn register_module(&self, specifier: &str, source: &str) -> Result<()> {
         let ok = unsafe {
             sys::Ant_Embed_RegisterModule(

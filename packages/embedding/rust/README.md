@@ -116,6 +116,25 @@ fn main() -> Result<()> {
 `examples/embed.rs` covers host functions, objects, errors, modules, the event
 loop, a sandboxed isolate with a host module loader, and stopping a script.
 
+## Bare web globals
+
+Bare isolates start with the JavaScript language and core intrinsics. Call
+`init_web_globals()` to add the safe web APIs: `crypto`, `structuredClone`,
+`atob`, `btoa`, `ReadableStream`, `WritableStream`, `TransformStream`,
+`CompressionStream`, and `DecompressionStream`.
+
+`get_builtin_module()` returns the safe built-in libraries `vm` and `crypto`
+without adding a module loader or exposing Node host APIs.
+
+```rust
+use rusty_ant::Isolate;
+
+let js = Isolate::bare()?;
+js.init_web_globals()?;
+let vm = js.get_builtin_module("vm")?;
+let crypto = js.get_builtin_module("crypto")?;
+```
+
 ## Stopping a script
 
 An isolate created with `Options { interruptible: true, .. }` (or

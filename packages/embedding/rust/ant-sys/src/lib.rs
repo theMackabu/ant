@@ -140,6 +140,7 @@ extern "C" {
     pub fn Ant_Embed_IsArray(value: ant_value_t) -> bool;
     pub fn Ant_Embed_IsPromise(value: ant_value_t) -> bool;
     pub fn Ant_Embed_IsError(value: ant_value_t) -> bool;
+    pub fn Ant_Embed_IsProxy(value: ant_value_t) -> bool;
     pub fn Ant_Embed_StrictEquals(js: *mut ant_t, left: ant_value_t, right: ant_value_t) -> bool;
 
     pub fn Ant_Embed_ToBoolean(js: *mut ant_t, value: ant_value_t) -> bool;
@@ -215,6 +216,13 @@ extern "C" {
         out: *mut ant_value_t,
     ) -> bool;
     pub fn Ant_Embed_Import(js: *mut ant_t, specifier: *const c_char, len: usize, out: *mut ant_value_t) -> bool;
+    pub fn Ant_Embed_InitWebGlobals(js: *mut ant_t) -> bool;
+    pub fn Ant_Embed_GetBuiltinModule(
+        js: *mut ant_t,
+        specifier: *const c_char,
+        len: usize,
+        out: *mut ant_value_t,
+    ) -> bool;
     pub fn Ant_Embed_Construct(
         js: *mut ant_t,
         constructor: ant_value_t,
