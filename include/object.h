@@ -42,6 +42,7 @@ typedef struct promise_handler {
   ant_value_t onRejected;
   ant_value_t nextPromise;
   struct coroutine *await_coro;
+  ant_value_t async_context;
 } promise_handler_t;
 
 typedef struct promise_handler_list {
@@ -75,8 +76,8 @@ typedef struct ant_promise_state {
 } ant_promise_state_t;
 
 static_assert(
-  sizeof(void *) != 8 || sizeof(ant_promise_state_t) == 80,
-  "promise state no longer fits an 80-byte allocation"
+  sizeof(void *) != 8 || sizeof(ant_promise_state_t) == 88,
+  "promise state no longer fits an 88-byte allocation"
 );
 
 typedef struct {

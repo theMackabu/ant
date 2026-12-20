@@ -37,6 +37,7 @@
 #include "modules/navigator.h"
 #include "modules/observable.h"
 #include "modules/collections.h"
+#include "modules/microtasks.h"
 #include "modules/iterator.h"
 #include "modules/generator.h"
 #include "modules/websocket.h"
@@ -81,6 +82,21 @@ void ant_bootstrap_realm_intrinsics(ant_t *js) {
   init_uri_module(js);
 }
 
+static ant_value_t bare_get_async_context(ant_params_t) {
+  return js->async_context;
+}
+
+static ant_value_t bare_set_async_context(ant_params_t) {
+  js->async_context = nargs ? args[0] : Ant_Value_Undefined;
+  return Ant_Value_Undefined;
+}
+
+static ant_value_t bare_queue_next_tick(ant_params_t) {
+  if (nargs < 1 || !is_callable(args[0])) return js_mkerr(js, "next tick requires a callback");
+  queue_next_tick(js, args[0]);
+  return Ant_Value_Undefined;
+}
+
 bool ant_bootstrap_bare(ant_t *js) {
   js->primordials = Ant_Value_Undefined;
   for (size_t i = 0; i < ANT_PRIMORDIAL_COUNT; i++) js->primordial_values[i] = Ant_Value_Undefined;
@@ -96,6 +112,9 @@ bool ant_bootstrap_bare(ant_t *js) {
   if (is_err(ant_capture_primordials(js))) return false;
 
   init_console_module(js);
+  js_set_global_builtin(js, "__antGetAsyncContext", Ant_Function_Create(bare_get_async_context));
+  js_set_global_builtin(js, "__antSetAsyncContext", Ant_Function_Create(bare_set_async_context));
+  js_set_global_builtin(js, "__antQueueNextTick", Ant_Function_Create(bare_queue_next_tick));
   return !Ant_Exception_Pending(js);
 }
 

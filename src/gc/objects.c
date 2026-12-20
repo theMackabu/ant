@@ -1415,6 +1415,7 @@ void gc_mark_coroutine(ant_t *js, coroutine_t *c) {
   gc_mark_value(js, c->async_func);
   gc_mark_value(js, c->async_promise);
   gc_mark_value(js, c->awaited_promise);
+  gc_mark_value(js, c->async_context);
   gc_mark_value(js, c->owner_gen);
   gc_mark_value(js, c->super_val);
   gc_mark_value(js, c->new_target);
@@ -1478,6 +1479,7 @@ static inline void gc_mark_promise_handler(ant_t *js, const promise_handler_t *h
   gc_mark_value(js, h->onFulfilled);
   gc_mark_value(js, h->onRejected);
   gc_mark_value(js, h->nextPromise);
+  gc_mark_value(js, h->async_context);
   
   if (h->await_coro) gc_mark_coroutine(js, h->await_coro);
 }
@@ -1547,6 +1549,7 @@ static void gc_mark_roots(ant_t *js) {
   gc_mark_value(js, js->global);
   gc_mark_value(js, js->global_this);
   gc_mark_value(js, js->global_sandbox);
+  gc_mark_value(js, js->async_context);
   ant_realm_mark(js, gc_mark_value);
 
   for (uint32_t i = 0; i < js->global_lexical_count; i++)

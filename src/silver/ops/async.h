@@ -71,6 +71,7 @@ static inline void sv_async_init_activation(
     .owner_gen = Ant_Value_Undefined,
     .args = NULL,
     .awaited_promise = Ant_Value_Undefined,
+    .async_context = js->async_context,
     .async_promise = promise,
     .active_parent = NULL,
     .is_generator = false,
@@ -182,6 +183,7 @@ static inline sv_await_result_t sv_await_register(
   };
 
   coroutine_t *coro = js->active_async_coro;
+  if (coro) coro->async_context = js->async_context;
   ant_value_type_t value_type = vtype(value);
   
   if (value_type != kTypePromise && sv_await_type_is_primitive(value_type)) {

@@ -40,6 +40,7 @@ enum {
 
 struct microtask_job {
   ant_value_t callback;
+  ant_value_t async_context;
   union {
     ant_value_t promise;
     ant_value_t this_val;
@@ -149,11 +150,12 @@ static bool job_set_args(microtask_queue_t *q, microtask_job_t *job, ant_args_t)
   return true;
 }
 
-static void queue_callback(microtask_queue_t *q, ant_value_t callback, ant_args_t) {
+static void queue_callback(ant_t *js, microtask_queue_t *q, ant_value_t callback, ant_args_t) {
   microtask_job_t *job = microtask_queue_push(q);
   if (!job) return;
 
   job->callback = callback;
+  job->async_context = js->async_context;
   job->u.promise = Ant_Value_Undefined;
   job->kind = MT_CALLBACK;
   job->argc = 0;
@@ -161,7 +163,7 @@ static void queue_callback(microtask_queue_t *q, ant_value_t callback, ant_args_
 }
 
 void queue_microtask(ant_t *js, ant_value_t callback) {
-  queue_callback(job_queue(js), callback, NULL, 0);
+  queue_callback(js, job_queue(js), callback, NULL, 0);
 }
 
 ant_value_t js_queue_microtask(ant_params_t) {
@@ -171,15 +173,15 @@ ant_value_t js_queue_microtask(ant_params_t) {
 }
 
 void queue_microtask_with_args(ant_t *js, ant_value_t callback, ant_args_t) {
-  queue_callback(job_queue(js), callback, args, nargs);
+  queue_callback(js, job_queue(js), callback, args, nargs);
 }
 
 void queue_next_tick(ant_t *js, ant_value_t callback) {
-  queue_callback(&js->timers.next_ticks, callback, NULL, 0);
+  queue_callback(js, &js->timers.next_ticks, callback, NULL, 0);
 }
 
 void queue_next_tick_with_args(ant_t *js, ant_value_t callback, ant_args_t) {
-  queue_callback(&js->timers.next_ticks, callback, args, nargs);
+  queue_callback(js, &js->timers.next_ticks, callback, args, nargs);
 }
 
 static inline microtask_job_t *queue_job(ant_t *js, uint8_t kind) {
@@ -188,6 +190,7 @@ static inline microtask_job_t *queue_job(ant_t *js, uint8_t kind) {
 
   job->kind = kind;
   job->argc = 0;
+  job->async_context = js->async_context;
 
   return job;
 }
@@ -295,6 +298,7 @@ static bool queue_coro_job(coroutine_t *coro, ant_value_t value, uint8_t kind) {
   job->callback = value;
   job->u.coro = coro;
   job->a.id = ++js->timers.last_job_id;
+  job->async_context = coro->async_context;
 
   coroutine_retain(coro);
   coro->await_resume_job = job->a.id;
@@ -318,7 +322,7 @@ bool queue_await_defer_settle_job(coroutine_t *coro, ant_value_t value, bool is_
   return queue_coro_job(coro, value, is_error ? MT_AWAIT_DEFER_THROW : MT_AWAIT_DEFER);
 }
 
-static void process_job(ant_t *js, const microtask_job_t *job) {
+static void process_job_inner(ant_t *js, const microtask_job_t *job) {
   switch (job->kind) {
   case MT_PROMISE_TRIGGER: {
     GC_ROOT_SAVE(root_mark, js);
@@ -448,6 +452,18 @@ static void process_job(ant_t *js, const microtask_job_t *job) {
   free(spilled);
   process_report_uncaught_exception_if_pending(js);
 }
+
+static void process_job(ant_t *js, const microtask_job_t *queued) {
+  // Callbacks can grow the queue, so do not keep a pointer into its storage.
+  microtask_job_t job = *queued;
+  GC_ROOT_SCOPE(context_roots, js);
+  ant_value_t previous = js->async_context;
+  GC_ROOT_PIN(js, previous);
+  GC_ROOT_PIN(js, job.async_context);
+  js->async_context = job.async_context;
+  _Defer js->async_context = previous;
+  process_job_inner(js, &job);
+}
  
 __attribute__((noinline)) 
 static bool drain_queue(ant_t *js, microtask_queue_t *q) {
@@ -555,6 +571,7 @@ static void gc_mark_queue(ant_t *js, microtask_queue_t *q, gc_mark_fn mark) {
   for (uint32_t i = q->tail - count; i != q->tail; i++) {
     const microtask_job_t *job = &q->jobs[i & (q->capacity - 1)];
     mark(js, job->callback);
+    mark(js, job->async_context);
     if (job->kind >= MT_AWAIT_FIRST) {
       gc_mark_coroutine(js, job->u.coro);
       continue;

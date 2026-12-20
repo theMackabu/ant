@@ -43,14 +43,18 @@ coroutine_t *coroutine_alloc_detached(ant_t *js) {
 
 coroutine_t *coroutine_alloc(ant_t *js) {
   coroutine_t *coro = js->coro_free;
-  if (!coro) return calloc(1, sizeof(coroutine_t));
+  if (!coro) {
+    coro = calloc(1, sizeof(coroutine_t));
+    if (!coro) return NULL;
+  } else {
+    js->coro_free = coro->active_parent;
+    js->coro_free_count--;
+
+    sv_activation_t *act = coro->act;
+    *coro = (coroutine_t){ .act = act };
+  }
   
-  js->coro_free = coro->active_parent;
-  js->coro_free_count--;
-  
-  sv_activation_t *act = coro->act;
-  *coro = (coroutine_t){ .act = act };
-  
+  coro->async_context = Ant_Value_Undefined;
   return coro;
 }
 
@@ -267,6 +271,13 @@ static void resume_coroutine_if_suspended(
   ant_t *js, coroutine_t *coro, ant_value_t value, bool is_error
 ) {
   if (!coro) return;
+  GC_ROOT_SCOPE(context_roots, js);
+  ant_value_t previous = js->async_context;
+  ant_value_t context = coro->async_context;
+  GC_ROOT_PIN(js, previous);
+  GC_ROOT_PIN(js, context);
+  js->async_context = context;
+  _Defer js->async_context = previous;
   
   if (coro->tail_await) {
     settle_tail_await(js, coro, value, is_error);

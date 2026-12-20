@@ -25,6 +25,7 @@ typedef struct coroutine {
   ant_value_t *args;
 
   ant_value_t awaited_promise;
+  ant_value_t async_context;
   ant_value_t async_promise;
   ant_module_t *module_eval_ctx;
 
