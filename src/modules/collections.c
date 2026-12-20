@@ -20,6 +20,7 @@
 
 #include "modules/bigint.h"
 #include "modules/collections.h"
+#include "modules/async_context.h"
 #include "modules/microtasks.h"
 #include "modules/process.h"
 #include "modules/symbol.h"
@@ -1998,6 +1999,7 @@ static ant_value_t builtin_FinalizationRegistry(ant_params_t) {
   
   js_set_slot_wb(js, fr_obj, SLOT_MAP, Ant_Array_Create(js));
   js_set_slot_wb(js, fr_obj, SLOT_DATA, args[0]);
+  js_set_slot_wb(js, fr_obj, SLOT_AUX, js->async_context);
   
   ant_value_t registries = js_get_slot(js->builtins.finreg_proto, SLOT_DATA);
   ant_value_t cell = finreg_weak_cell(js, fr_obj);
@@ -2084,6 +2086,7 @@ static void finreg_collect(ant_t *js, ant_value_t registry, ant_value_t jobs) {
   if (vtype(registrations) != kTypeArray) return;
   
   ant_value_t callback = js_get_slot(registry, SLOT_DATA);
+  ant_value_t context = js_get_slot(registry, SLOT_AUX);
   ant_offset_t len = js_arr_len(js, registrations);
   ant_offset_t kept = 0;
   
@@ -2097,6 +2100,7 @@ static void finreg_collect(ant_t *js, ant_value_t registry, ant_value_t jobs) {
     ant_offset_t at = js_arr_len(js, jobs);
     js_arr_set_index(js, jobs, at, callback);
     js_arr_set_index(js, jobs, at + 1, js_arr_get(js, entry, FINREG_ENTRY_HELD));
+    js_arr_set_index(js, jobs, at + 2, context);
   }
   
   finreg_truncate(js, registrations, kept, len);
@@ -2124,9 +2128,10 @@ void js_finalization_run(ant_t *js) {
   finreg_truncate(js, registries, kept, len);
   
   ant_offset_t count = js_arr_len(js, jobs);
-  for (ant_offset_t i = 0; i + 1 < count; i += 2) {
+  for (ant_offset_t i = 0; i + 2 < count; i += 3) {
     ant_value_t held = js_arr_get(js, jobs, i + 1);
-    ant_value_t result = sv_call_value(js, js_arr_get(js, jobs, i), Ant_Value_Undefined, &held, 1);
+    ant_value_t context = js_arr_get(js, jobs, i + 2);
+    ant_value_t result = Ant_AsyncContext_Run(js, context, js_arr_get(js, jobs, i), Ant_Value_Undefined, &held, 1);
     if (is_err(result)) process_report_uncaught_exception_if_pending(js);
   }
   

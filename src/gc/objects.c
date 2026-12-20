@@ -1415,6 +1415,7 @@ void gc_mark_coroutine(ant_t *js, coroutine_t *c) {
   gc_mark_value(js, c->async_func);
   gc_mark_value(js, c->async_promise);
   gc_mark_value(js, c->awaited_promise);
+  if (vtype(c->async_context) == kTypeArray) gc_mark_value(js, c->async_context);
   gc_mark_value(js, c->owner_gen);
   gc_mark_value(js, c->super_val);
   gc_mark_value(js, c->new_target);
@@ -1478,8 +1479,10 @@ static inline void gc_mark_promise_handler(ant_t *js, const promise_handler_t *h
   gc_mark_value(js, h->onFulfilled);
   gc_mark_value(js, h->onRejected);
   gc_mark_value(js, h->nextPromise);
+  if (vtype(h->async_context) == kTypeArray) gc_mark_value(js, h->async_context);
   
-  if (h->await_coro) gc_mark_coroutine(js, h->await_coro);
+  coroutine_t *waiter = promise_handler_waiter(h);
+  if (waiter) gc_mark_coroutine(js, waiter);
 }
 
 static inline void gc_mark_promise_handlers(ant_t *js, ant_promise_state_t *pd, bool untraced_only) {
@@ -1547,6 +1550,7 @@ static void gc_mark_roots(ant_t *js) {
   gc_mark_value(js, js->global);
   gc_mark_value(js, js->global_this);
   gc_mark_value(js, js->global_sandbox);
+  gc_mark_value(js, js->async_context);
   ant_realm_mark(js, gc_mark_value);
 
   for (uint32_t i = 0; i < js->global_lexical_count; i++)
@@ -1749,7 +1753,7 @@ ant_promise_state_t *gc_promise_state_alloc(ant_t *js) {
 }
 
 static void gc_promise_abandon_waiter(const ant_object_t *obj, promise_handler_t *handler) {
-  coroutine_t *coro = handler->await_coro;
+  coroutine_t *coro = promise_handler_waiter(handler);
   if (!coro || !coro->await_registered || vtype(coro->awaited_promise) != kTypePromise) return;
   if (js_obj_ptr(js_as_obj(coro->awaited_promise)) != obj) return;
 
@@ -1758,9 +1762,9 @@ static void gc_promise_abandon_waiter(const ant_object_t *obj, promise_handler_t
 }
 
 static bool gc_promise_has_waiter(ant_promise_state_t *pd) {
-  if (pd->has_inline_handler) return pd->inline_handler.await_coro != NULL;
+  if (pd->has_inline_handler) return promise_handler_waiter(&pd->inline_handler) != NULL;
   if (pd->handlers) for (promise_handler_t *h = utarray_front(pd->handlers); h; h = utarray_next(pd->handlers, h))
-    if (h->await_coro) return true;
+    if (promise_handler_waiter(h)) return true;
   return false;
 }
 
@@ -1800,9 +1804,9 @@ static void gc_abandon_dead_promise_waiters(ant_t *js, ant_object_t *head) {
 
 static void gc_promise_state_release(ant_t *js, ant_promise_state_t *pd) {
   if (js->destroying) {
-    if (pd->has_inline_handler) coroutine_abandon_await(pd->inline_handler.await_coro);
+    if (pd->has_inline_handler) coroutine_abandon_await(promise_handler_waiter(&pd->inline_handler));
     if (pd->handlers) for (promise_handler_t *h = utarray_front(pd->handlers); h; h = utarray_next(pd->handlers, h))
-      coroutine_abandon_await(h->await_coro);
+      coroutine_abandon_await(promise_handler_waiter(h));
   }
   if (pd->handlers) utarray_free(pd->handlers);
   fixed_arena_free_elem(&js->promise_arena, pd);

@@ -11,6 +11,7 @@
 #include "tsconfig.h"
 #include "registry.h"
 
+#include "modules/async_context.h"
 #include "modules/json.h"
 #include "modules/napi.h"
 #include "modules/uri.h"
@@ -2037,7 +2038,11 @@ static ant_value_t esm_execute_module_function(ant_t *js, ant_module_t *eval_ctx
   js_set_filename(js, js_module_ctx_filename(eval_ctx->module_ctx));
   js_module_eval_ctx_push(js, eval_ctx);
 
+  ant_async_scope_t async_scope;
+  Ant_AsyncContext_Enter(js, &async_scope, Ant_Value_Undefined);
+
   ant_value_t result = js_execute_compiled_module(js, func);
+  Ant_AsyncContext_Leave(js, &async_scope);
   result = esm_handle_module_promise(js, eval_ctx->module_ns, result);
 
   js_module_eval_ctx_pop(js, eval_ctx);

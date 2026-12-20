@@ -32,18 +32,19 @@ typedef struct generator_request {
 
 typedef struct generator_data {
   coroutine_t *coro;
-  generator_state_t state;
   generator_request_t *queue_head;
   generator_request_t *queue_tail;
+  ant_value_t resumer_context;
+  generator_state_t state;
   bool is_async;
   bool awaiting_return;
 } generator_data_t;
 
 static void generator_process_queue(ant_t *js, ant_value_t gen);
 
-static ant_value_t generator_resume_kind(
-  ant_t *js, ant_value_t gen,
-  ant_value_t resume_value, sv_resume_kind_t resume_kind
+static ant_value_t generator_resume_kind_raw(
+  ant_t *js, ant_value_t gen, ant_value_t resume_value,
+  sv_resume_kind_t resume_kind, bool *raw_done, generator_data_t *data
 );
 
 static inline ant_value_t generator_out(ant_t *js, bool *raw_done, bool done, ant_value_t value) {
@@ -170,7 +171,7 @@ static void generator_finish_return(
   GC_ROOT_PIN(js, settled);
 
   if (data->coro) data->coro->async_promise = promise;
-  ant_value_t result = generator_resume_kind(js, gen, settled, kind);
+  ant_value_t result = generator_resume_kind_raw(js, gen, settled, kind, NULL, data);
   GC_ROOT_PIN(js, result);
 
   if (vtype(result) != kTypePromise || result != promise) {
@@ -286,7 +287,7 @@ static void generator_process_queue(ant_t *js, ant_value_t gen) {
       coroutine_t *coro = data->coro;
       if (coro) coro->async_promise = promise;
 
-      ant_value_t result = generator_resume_kind(js, gen, value, kind);
+      ant_value_t result = generator_resume_kind_raw(js, gen, value, kind, NULL, generator_data(gen));
       GC_ROOT_PIN(js, result);
 
       if (vtype(result) != kTypePromise || result != promise) {
@@ -327,6 +328,7 @@ coroutine_t *generator_get_coro_for_gc(ant_value_t gen) {
 void generator_mark_for_gc(ant_t *js, ant_value_t gen) {
   generator_data_t *data = generator_data(gen);
   if (!data) return;
+  if (vtype(data->resumer_context) == kTypeArray) gc_mark_value(js, data->resumer_context);
   for (generator_request_t *req = data->queue_head; req; req = req->next) {
     gc_mark_value(js, req->value);
     gc_mark_value(js, req->promise);
@@ -374,6 +376,7 @@ bool generator_resume_pending_request(ant_t *js, coroutine_t *coro, ant_value_t 
   ant_value_t gen = coro->owner_gen;
   generator_data_t *data = generator_data(gen);
   if (!data || !data->is_async) return false;
+  coro->async_context = js->async_context;
 
   GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, gen);
@@ -499,6 +502,9 @@ static ant_value_t generator_resume_kind_inner(
   js->active_async_coro = coro;
   coroutine_hold(coro, CORO_HOLD_ACTIVE);
 
+  data->resumer_context = js->async_context;
+  js->async_context = coro->async_context;
+
   sv_vm_t *exec_vm = js->vm;
   ant_value_t result;
   coro->yield_raw = false;
@@ -539,6 +545,7 @@ static ant_value_t generator_resume_kind_inner(
   
   js->active_async_coro = saved_active;
   if (saved_active) saved_active->active_prev = NULL;
+  js->async_context = data->resumer_context;
   
   coro->active_parent = NULL;
   coro->active_prev = NULL;
@@ -585,9 +592,8 @@ static ant_value_t generator_resume_kind_inner(
 
 static ant_value_t generator_resume_kind_raw(
   ant_t *js, ant_value_t gen, ant_value_t resume_value,
-  sv_resume_kind_t resume_kind, bool *raw_done
+  sv_resume_kind_t resume_kind, bool *raw_done, generator_data_t *data
 ) {
-  generator_data_t *data = generator_data(gen);
   coroutine_t *coro = data ? data->coro : NULL;
   if (coro) coroutine_retain(coro);
   
@@ -595,16 +601,6 @@ static ant_value_t generator_resume_kind_raw(
   if (coro) coroutine_release(coro);
 
   return result;
-}
-
-static ant_value_t generator_resume_kind(
-  ant_t *js, ant_value_t gen, ant_value_t resume_value, sv_resume_kind_t resume_kind
-) {
-  return generator_resume_kind_raw(js, gen, resume_value, resume_kind, NULL);
-}
-
-static ant_value_t generator_resume(ant_t *js, ant_value_t gen, ant_value_t resume_value) {
-  return generator_resume_kind(js, gen, resume_value, SV_RESUME_NEXT);
 }
 
 static ant_value_t generator_next(ant_params_t) {
@@ -617,7 +613,7 @@ static ant_value_t generator_next(ant_params_t) {
     return js_mkerr_typed(js, JS_ERR_TYPE, "Generator is already running");
 
   ant_value_t resume_value = nargs > 0 ? args[0] : Ant_Value_Undefined;
-  ant_value_t result = generator_resume(js, call_this, resume_value);
+  ant_value_t result = generator_resume_kind_raw(js, call_this, resume_value, SV_RESUME_NEXT, NULL, data);
   return is_async && vtype(result) != kTypePromise ? generator_async_wrap_result(js, result) : result;
 }
 
@@ -642,7 +638,7 @@ static ant_value_t generator_return(ant_params_t) {
     return promise;
   }
 
-  ant_value_t result = generator_resume_kind(js, call_this, value, SV_RESUME_RETURN);
+  ant_value_t result = generator_resume_kind_raw(js, call_this, value, SV_RESUME_RETURN, NULL, data);
   return is_async && vtype(result) != kTypePromise ? generator_async_wrap_result(js, result) : result;
 }
 
@@ -655,7 +651,7 @@ static ant_value_t generator_throw(ant_params_t) {
     return js_mkerr_typed(js, JS_ERR_TYPE, "Generator is already running");
     
   ant_value_t value = nargs > 0 ? args[0] : Ant_Value_Undefined;
-  ant_value_t result = generator_resume_kind(js, call_this, value, SV_RESUME_THROW);
+  ant_value_t result = generator_resume_kind_raw(js, call_this, value, SV_RESUME_THROW, NULL, generator_data(call_this));
   
   if (generator_is_async(call_this) && vtype(result) == kTypePromise) return result;
   return generator_is_async(call_this) ? generator_async_wrap_result(js, result) : result;
@@ -682,7 +678,7 @@ ant_value_t js_generator_resume_sync(
 ) {
   if (js_interrupt_pending(js)) return js_interrupt_raise(js);
   if (sv_check_c_stack_overflow(js)) return Ant_Error_CreateStackOverflow(js);
-  return Ant_Silver_FinishNativeCall(js, generator_resume_kind_raw(js, gen, value, kind, out_done));
+  return Ant_Silver_FinishNativeCall(js, generator_resume_kind_raw(js, gen, value, kind, out_done, generator_data(gen)));
 }
 
 static bool generator_iter_advance(ant_t *js, iterator_t *it, ant_value_t *out) {
@@ -773,10 +769,12 @@ ant_value_t sv_call_generator_closure_dispatch(
   coro->args = copied_args;
   coro->nargs = argc;
   coro->async_promise = Ant_Value_Undefined;
+  coro->async_context = js->async_context;
   coroutine_hold(coro, CORO_HOLD_GENERATOR);
 
   *data = (generator_data_t){
     .coro = coro,
+    .resumer_context = Ant_Value_Undefined,
     .state = GEN_SUSPENDED_START,
     .is_async = closure->func->is_async,
   };

@@ -130,6 +130,42 @@ Node writable `done(error)` uses null and undefined to signal success. Preserve
 synchronous `_write()` throws as thrown completions rather than passing their
 values through `done`; otherwise a nullish throw becomes a successful write.
 
+## Async Context Propagation
+
+`js->async_context` is the agent's current AsyncContext mapping. It is either
+`undefined` (empty) or a dense array of key/value pairs that is never mutated
+after creation; `Ant_AsyncContext_Extend` and `Ant_AsyncContext_Without` build
+a new array. `AsyncContext.Variable`, `AsyncLocalStorage` and `AsyncResource`
+all read and replace this one slot, so a new holder of deferred work only has
+to copy the slot when the work is queued and install it when the work runs.
+
+Holders and where they keep the captured mapping:
+
+- A promise reaction keeps it in the fourth word of `promise_handler_t`. That
+  word is a union with the awaiting coroutine pointer: tagged means mapping,
+  untagged means coroutine (or a cleared waiter). Use `promise_handler_waiter`
+  instead of reading `await_coro` directly.
+- A coroutine keeps it in `coroutine_t.async_context`, stored at every await
+  and installed when the await resumes. A generator also captures it at
+  creation; `generator_resume_kind_inner` installs it for the body and puts the
+  resumer's mapping back from `generator_data_t.resumer_context`.
+- A microtask job keeps it in `microtask_job.async_context`. Trigger and await
+  jobs (`kind >= MT_CONTEXT_FREE_FIRST`) leave that word unwritten: do not read
+  or mark it for those kinds.
+- Timers, immediates and FinalizationRegistry cleanup keep their own copy.
+
+A microtask drain installs each job's mapping without restoring in between and
+puts the outer mapping back once, when the drain ends. Other callers that run
+a callback under a different mapping use `Ant_AsyncContext_Enter` and
+`Ant_AsyncContext_Leave`, which root the outer mapping only when it is not
+empty.
+
+Every site that stores a mapping must mark it for GC, and a store into an old
+object needs a write barrier. Skip both when the mapping is `undefined`: a
+barrier or mark call per empty word cost up to 2.6% on promise workloads.
+Host callbacks that do not capture a mapping run under whatever the event loop
+left in the slot, which is the top-level mapping.
+
 ## JIT Fallback Must Preserve Effects
 
 An inline fallback that calls the whole callee can run only before observable

@@ -649,6 +649,7 @@ struct ant_isolate_t {
   ant_timer_state_t timers;
   bool microtasks_draining;
   uint32_t microtask_siblings;
+  ant_value_t async_context;
   
   bool destroying;
   bool process_exiting;

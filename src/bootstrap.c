@@ -37,6 +37,7 @@
 #include "modules/navigator.h"
 #include "modules/observable.h"
 #include "modules/collections.h"
+#include "modules/async_context.h"
 #include "modules/iterator.h"
 #include "modules/generator.h"
 #include "modules/websocket.h"
@@ -75,6 +76,7 @@ void ant_bootstrap_realm_intrinsics(ant_t *js) {
   #endif
   init_regex_module(js);
   init_collections_module(js);
+  init_async_context_module(js);
   init_atomics_module(js);
   init_json_module(js);
   init_reflect_module(js);
@@ -131,6 +133,7 @@ void ant_bootstrap_modules(ant_t *js) {
   #endif
   init_regex_module(js);
   init_collections_module(js);
+  init_async_context_module(js);
   init_queuing_strategies_module(js);
   init_readable_stream_module(js);
   init_writable_stream_module(js);

@@ -272,7 +272,7 @@ static ant_t *probe;
 
 static void LoadsInBare(const char *name, void *data) {
   char specifier[128];
-  snprintf(specifier, sizeof(specifier), "node:%s", name);
+  snprintf(specifier, sizeof(specifier), esm_has_builtin_scheme(name) ? "%s" : "node:%s", name);
 
   ant_value_t ns = Ant_Module_ImportBuiltin(probe, specifier);
   if (strcmp(name, "process") == 0) {
@@ -332,8 +332,32 @@ static void BareBuiltinsLoad(void) {
   puts("PASS every builtin loads in a bare isolate without adding globals");
 }
 
+static void BareAsyncContext(void) {
+  ant_t *js = CreateBare();
+
+  Run(js, "user/async-context.mjs",
+    "const variable = new AsyncContext.Variable({ defaultValue: 'none' });"
+    "const seen = [];"
+    "async function task(id) {"
+    "  await 0;"
+    "  await Promise.resolve();"
+    "  seen.push(id + ':' + variable.get());"
+    "}"
+    "variable.run('a', () => task(1));"
+    "variable.run('b', () => task(2));"
+    "task(3);"
+    "variable.run('c', () => Promise.resolve().then(() => task(4)));"
+    "globalThis.finish = () => { globalThis.asyncContext = seen.sort().join(','); };");
+  Run(js, "user/async-context-check.mjs", "finish();");
+  assert(GlobalIs(js, "asyncContext", "1:a,2:b,3:none,4:c"));
+
+  Ant_Destroy(js);
+  puts("PASS a bare isolate propagates AsyncContext through promises and await");
+}
+
 int main(void) {
   BareHasNoLoader();
+  BareAsyncContext();
 
   ant_t *bare = CreateBare();
   HostLoader(bare);

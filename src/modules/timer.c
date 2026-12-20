@@ -20,6 +20,7 @@
 #include "gc/modules.h"
 
 #include "modules/abort.h"
+#include "modules/async_context.h"
 #include "modules/timer.h"
 #include "modules/microtasks.h"
 #include "modules/process.h"
@@ -27,16 +28,17 @@
 
 typedef struct timer_entry {
   struct timer_entry *next;
+  struct timer_entry *prev;
   ant_value_t obj;
   ant_value_t callback;
+  ant_value_t async_context;
   ant_value_t *args;
   int nargs;
   int active;
-  bool young;
-  struct timer_entry *prev;
   int timer_id;
   int closed;
   int is_interval;
+  bool young;
   bool handle_closed;
   bool detached;
   uint64_t timeout_ms;
@@ -45,12 +47,13 @@ typedef struct timer_entry {
 
 typedef struct immediate_entry {
   ant_value_t callback;
-  int immediate_id;
-  int active;
-  bool refed;
+  ant_value_t async_context;
   ant_value_t handle;
   struct immediate_entry *next;
+  int immediate_id;
+  int active;
   int argc;
+  bool refed;
   ant_value_t argv[];
 } immediate_entry_t;
 
@@ -349,8 +352,12 @@ static void timer_callback(uv_timer_t *handle) {
   GC_ROOT_PIN(js, callback);
   GC_ROOT_PIN(js, self);
   
+  ant_async_scope_t async_scope;
+  Ant_AsyncContext_Enter(js, &async_scope, entry->async_context);
+  
   for (int i = 0; i < entry->nargs; i++) GC_ROOT_PIN(js, entry->args[i]);
   sv_vm_call(js->vm, js, callback, self, entry->args, entry->nargs, NULL, Ant_Value_Undefined);
+  Ant_AsyncContext_Leave(js, &async_scope);
   GC_ROOT_RESTORE(js, root_mark);
   
   if (!entry->is_interval && !entry->active) timer_release_callback_args(entry);
@@ -408,6 +415,7 @@ static ant_value_t js_set_timeout(ant_params_t) {
   uv_timer_init(js->loop, &entry->handle);
   entry->handle.data = entry;
   entry->callback = callback;
+  entry->async_context = js->async_context;
   entry->timer_id = js->timers.next_timer_id++;
   entry->active = 1;
   entry->closed = 0;
@@ -443,6 +451,7 @@ static ant_value_t js_set_interval(ant_params_t) {
   uv_timer_init(js->loop, &entry->handle);
   entry->handle.data = entry;
   entry->callback = callback;
+  entry->async_context = js->async_context;
   entry->timer_id = js->timers.next_timer_id++;
   entry->active = 1;
   entry->closed = 0;
@@ -489,6 +498,7 @@ static ant_value_t js_set_immediate(ant_params_t) {
   }
   
   entry->callback = callback;
+  entry->async_context = js->async_context;
   entry->argc = argc;
   for (int i = 0; i < argc; i++) entry->argv[i] = args[i + 1];
   entry->immediate_id = js->timers.next_immediate_id++;
@@ -918,8 +928,11 @@ void process_immediates(ant_t *js) {
       GC_ROOT_SAVE(root_mark, js);
       GC_ROOT_PIN(js, entry->callback);
       GC_ROOT_PIN(js, self);
+      ant_async_scope_t async_scope;
+      Ant_AsyncContext_Enter(js, &async_scope, entry->async_context);
       for (int i = 0; i < entry->argc; i++) GC_ROOT_PIN(js, entry->argv[i]);
       sv_vm_call(js->vm, js, entry->callback, self, entry->argv, entry->argc, NULL, Ant_Value_Undefined);
+      Ant_AsyncContext_Leave(js, &async_scope);
       GC_ROOT_RESTORE(js, root_mark);
       process_report_uncaught_exception_if_pending(js);
       process_microtasks(js);
@@ -1066,6 +1079,7 @@ void gc_mark_timers(ant_t *js, gc_mark_fn mark) {
     if (!t->active) continue;
     if (is_object_type(t->obj)) mark(js, t->obj);
     mark(js, t->callback);
+    if (vtype(t->async_context) == kTypeArray) mark(js, t->async_context);
     for (int i = 0; i < t->nargs; i++) mark(js, t->args[i]);
   }
   
@@ -1082,6 +1096,7 @@ void gc_mark_timers(ant_t *js, gc_mark_fn mark) {
   
   for (int l = 0; l < 2; l++) for (immediate_entry_t *i = immediate_lists[l]; i; i = i->next) {
     mark(js, i->callback);
+    if (vtype(i->async_context) == kTypeArray) mark(js, i->async_context);
     mark(js, i->handle);
     for (int a = 0; a < i->argc; a++) mark(js, i->argv[a]);
   }

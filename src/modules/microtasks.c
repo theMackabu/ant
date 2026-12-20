@@ -11,6 +11,7 @@
 #include "silver/vm.h"
 
 #include "modules/microtasks.h"
+#include "modules/async_context.h"
 #include "modules/collections.h"
 #include "modules/process.h"
 #include "modules/generator.h"
@@ -21,7 +22,6 @@
 
 enum {
   MT_CALLBACK = 0,
-  MT_PROMISE_TRIGGER,
   MT_THENABLE_JOB,
   MT_GENERATOR_YIELD,
   MT_GENERATOR_RETURN,
@@ -31,15 +31,18 @@ enum {
   MT_PROMISE_REACTION_REJECTED,
   MT_PROMISE_ALL_FULFILLED,
   MT_PROMISE_ALL_REJECTED,
+  MT_PROMISE_TRIGGER,
   MT_AWAIT_RESUME,
   MT_AWAIT_RESUME_THROW,
   MT_AWAIT_DEFER,
   MT_AWAIT_DEFER_THROW,
   MT_AWAIT_FIRST = MT_AWAIT_RESUME,
+  MT_CONTEXT_FREE_FIRST = MT_PROMISE_TRIGGER,
 };
 
 struct microtask_job {
   ant_value_t callback;
+  ant_value_t async_context;
   union {
     ant_value_t promise;
     ant_value_t this_val;
@@ -149,11 +152,12 @@ static bool job_set_args(microtask_queue_t *q, microtask_job_t *job, ant_args_t)
   return true;
 }
 
-static void queue_callback(microtask_queue_t *q, ant_value_t callback, ant_args_t) {
+static void queue_callback(ant_t *js, microtask_queue_t *q, ant_value_t callback, ant_args_t) {
   microtask_job_t *job = microtask_queue_push(q);
   if (!job) return;
 
   job->callback = callback;
+  job->async_context = js->async_context;
   job->u.promise = Ant_Value_Undefined;
   job->kind = MT_CALLBACK;
   job->argc = 0;
@@ -161,7 +165,7 @@ static void queue_callback(microtask_queue_t *q, ant_value_t callback, ant_args_
 }
 
 void queue_microtask(ant_t *js, ant_value_t callback) {
-  queue_callback(job_queue(js), callback, NULL, 0);
+  queue_callback(js, job_queue(js), callback, NULL, 0);
 }
 
 ant_value_t js_queue_microtask(ant_params_t) {
@@ -171,15 +175,15 @@ ant_value_t js_queue_microtask(ant_params_t) {
 }
 
 void queue_microtask_with_args(ant_t *js, ant_value_t callback, ant_args_t) {
-  queue_callback(job_queue(js), callback, args, nargs);
+  queue_callback(js, job_queue(js), callback, args, nargs);
 }
 
 void queue_next_tick(ant_t *js, ant_value_t callback) {
-  queue_callback(&js->timers.next_ticks, callback, NULL, 0);
+  queue_callback(js, &js->timers.next_ticks, callback, NULL, 0);
 }
 
 void queue_next_tick_with_args(ant_t *js, ant_value_t callback, ant_args_t) {
-  queue_callback(&js->timers.next_ticks, callback, args, nargs);
+  queue_callback(js, &js->timers.next_ticks, callback, args, nargs);
 }
 
 static inline microtask_job_t *queue_job(ant_t *js, uint8_t kind) {
@@ -192,8 +196,14 @@ static inline microtask_job_t *queue_job(ant_t *js, uint8_t kind) {
   return job;
 }
 
+static inline microtask_job_t *queue_context_job(ant_t *js, uint8_t kind) {
+  microtask_job_t *job = queue_job(js, kind);
+  if (job) job->async_context = js->async_context;
+  return job;
+}
+
 bool queue_promise_thenable_job(ant_t *js, ant_value_t promise, ant_value_t thenable, ant_value_t then_fn) {
-  microtask_job_t *job = queue_job(js, MT_THENABLE_JOB);
+  microtask_job_t *job = queue_context_job(js, MT_THENABLE_JOB);
   if (!job) return false;
 
   job->callback = then_fn;
@@ -205,7 +215,7 @@ bool queue_promise_thenable_job(ant_t *js, ant_value_t promise, ant_value_t then
 }
 
 bool queue_generator_yield_job(ant_t *js, ant_value_t gen, ant_value_t value) {
-  microtask_job_t *job = queue_job(js, MT_GENERATOR_YIELD);
+  microtask_job_t *job = queue_context_job(js, MT_GENERATOR_YIELD);
   if (!job) return false;
 
   job->callback = value;
@@ -215,7 +225,7 @@ bool queue_generator_yield_job(ant_t *js, ant_value_t gen, ant_value_t value) {
 }
 
 bool queue_generator_return_job(ant_t *js, ant_value_t gen, ant_value_t promise, ant_value_t value) {
-  microtask_job_t *job = queue_job(js, MT_GENERATOR_RETURN);
+  microtask_job_t *job = queue_context_job(js, MT_GENERATOR_RETURN);
   if (!job) return false;
 
   job->callback = value;
@@ -227,7 +237,7 @@ bool queue_generator_return_job(ant_t *js, ant_value_t gen, ant_value_t promise,
 }
 
 bool queue_dispose_continue_job(ant_t *js, ant_value_t state, bool empty_checkpoint) {
-  microtask_job_t *job = queue_job(js, MT_DISPOSE_CONTINUE);
+  microtask_job_t *job = queue_context_job(js, MT_DISPOSE_CONTINUE);
   if (!job) return false;
 
   job->callback = Ant_Value_FromBool(empty_checkpoint);
@@ -237,7 +247,7 @@ bool queue_dispose_continue_job(ant_t *js, ant_value_t state, bool empty_checkpo
 }
 
 bool queue_promise_resolve_job(ant_t *js, ant_value_t promise, ant_value_t value) {
-  microtask_job_t *job = queue_job(js, MT_PROMISE_RESOLVE);
+  microtask_job_t *job = queue_context_job(js, MT_PROMISE_RESOLVE);
   if (!job) return false;
 
   job->callback = value;
@@ -249,7 +259,7 @@ bool queue_promise_resolve_job(ant_t *js, ant_value_t promise, ant_value_t value
 bool queue_promise_reaction_job(
   ant_t *js, ant_value_t callback, ant_value_t next_promise, ant_value_t value, bool fulfilled
 ) {
-  microtask_job_t *job = queue_job(js, fulfilled ? MT_PROMISE_REACTION_FULFILLED : MT_PROMISE_REACTION_REJECTED);
+  microtask_job_t *job = queue_context_job(js, fulfilled ? MT_PROMISE_REACTION_FULFILLED : MT_PROMISE_REACTION_REJECTED);
   if (!job) return false;
 
   job->callback = callback;
@@ -263,7 +273,7 @@ bool queue_promise_reaction_job(
 bool queue_promise_all_element_job(
   ant_t *js, ant_value_t tracker, ant_value_t index, ant_value_t value, bool fulfilled
 ) {
-  microtask_job_t *job = queue_job(js, fulfilled ? MT_PROMISE_ALL_FULFILLED : MT_PROMISE_ALL_REJECTED);
+  microtask_job_t *job = queue_context_job(js, fulfilled ? MT_PROMISE_ALL_FULFILLED : MT_PROMISE_ALL_REJECTED);
   if (!job) return false;
 
   job->callback = value;
@@ -334,6 +344,7 @@ static void process_job(ant_t *js, const microtask_job_t *job) {
 
   case MT_PROMISE_REACTION_FULFILLED:
   case MT_PROMISE_REACTION_REJECTED: {
+    js->async_context = job->async_context;
     GC_ROOT_SAVE(root_mark, js);
     ant_value_t callback = job->callback;
     ant_value_t next_promise = job->u.promise;
@@ -351,6 +362,7 @@ static void process_job(ant_t *js, const microtask_job_t *job) {
 
   case MT_PROMISE_ALL_FULFILLED:
   case MT_PROMISE_ALL_REJECTED:
+    js->async_context = job->async_context;
     Ant_Promise_SettleAllElement(
       js, job->u.this_val, job->a.arg,
       job->callback, job->kind == MT_PROMISE_ALL_FULFILLED
@@ -358,22 +370,27 @@ static void process_job(ant_t *js, const microtask_job_t *job) {
     return;
 
   case MT_GENERATOR_YIELD:
+    js->async_context = job->async_context;
     Ant_Generator_SettleYield(js, job->u.this_val, job->callback);
     return;
 
   case MT_DISPOSE_CONTINUE:
+    js->async_context = job->async_context;
     Ant_Using_ResumeDispose(js, job->u.this_val, job->callback == Ant_Value_True);
     return;
 
   case MT_GENERATOR_RETURN:
+    js->async_context = job->async_context;
     Ant_Generator_FinishReturn(js, job->u.this_val, job->a.arg, job->callback);
     return;
 
   case MT_THENABLE_JOB:
+    js->async_context = job->async_context;
     js_process_promise_thenable_job(js, job->a.arg, job->u.this_val, job->callback);
     return;
 
   case MT_PROMISE_RESOLVE: {
+    js->async_context = job->async_context;
     GC_ROOT_SAVE(root_mark, js);
     ant_value_t promise = job->u.promise;
     ant_value_t value = job->callback;
@@ -396,6 +413,7 @@ static void process_job(ant_t *js, const microtask_job_t *job) {
     bool is_error = job->kind == MT_AWAIT_DEFER_THROW;
 
     GC_ROOT_PIN(js, value);
+    js->async_context = coro->async_context;
 
     if (
       coro->await_registered && coro->await_resume_job == job->a.id &&
@@ -416,6 +434,7 @@ static void process_job(ant_t *js, const microtask_job_t *job) {
     coroutine_t *coro = job->u.coro;
 
     GC_ROOT_PIN(js, value);
+    js->async_context = coro->async_context;
 
     if (coro->await_registered && coro->await_resume_job == job->a.id)
       Ant_Coroutine_ResumeAwaitJob(js, coro, value, job->kind == MT_AWAIT_RESUME_THROW);
@@ -429,7 +448,7 @@ static void process_job(ant_t *js, const microtask_job_t *job) {
   default: break;
   }
 
-  ant_value_t this_val = Ant_Value_Undefined;
+  js->async_context = job->async_context;
   GC_ROOT_SAVE(root_mark, js);
 
   uint32_t argc = job->argc;
@@ -439,10 +458,8 @@ static void process_job(ant_t *js, const microtask_job_t *job) {
   ant_value_t *argv = spilled ? spilled : &arg;
 
   GC_ROOT_PIN(js, callback);
-  GC_ROOT_PIN(js, this_val);
-
   for (uint32_t i = 0; i < argc; i++) GC_ROOT_PIN(js, argv[i]);
-  sv_vm_call(js->vm, js, callback, this_val, argv, argc, NULL, Ant_Value_Undefined);
+  sv_vm_call(js->vm, js, callback, Ant_Value_Undefined, argv, argc, NULL, Ant_Value_Undefined);
 
   GC_ROOT_RESTORE(js, root_mark);
   free(spilled);
@@ -458,14 +475,11 @@ static bool drain_queue(ant_t *js, microtask_queue_t *q) {
   return true;
 }
 
-__attribute__((noinline)) 
-static void process_microtasks_internal(ant_t *js, bool check_unhandled_rejections) {
-  if (!js || js->microtasks_draining || js->destroying) return;
-
-  ant_timer_state_t *t = &js->timers;
-  bool at_job_boundary = js->vm_exec_depth == 0;
+__attribute__((noinline))
+static bool drain_pending(ant_t *js, ant_timer_state_t *t) {
   bool completed = true;
-  js->microtasks_draining = true;
+  ant_async_scope_t async_scope;
+  Ant_AsyncContext_Enter(js, &async_scope, js->async_context);
 
   while (completed && has_pending_microtasks(js)) {
     completed = drain_queue(js, &t->next_ticks);
@@ -474,11 +488,25 @@ static void process_microtasks_internal(ant_t *js, bool check_unhandled_rejectio
 
   microtask_queue_settle(&t->next_ticks);
   microtask_queue_settle(&t->microtasks);
+  Ant_AsyncContext_Leave(js, &async_scope);
 
+  return completed;
+}
+
+__attribute__((noinline)) 
+static void process_microtasks_internal(ant_t *js, bool check_unhandled_rejections) {
+  if (!js || js->microtasks_draining || js->destroying) return;
+
+  bool at_job_boundary = js->vm_exec_depth == 0;
+  bool completed = true;
+  js->microtasks_draining = true;
+
+  if (has_pending_microtasks(js)) completed = drain_pending(js, &js->timers);
   if (check_unhandled_rejections && completed) js_check_unhandled_rejections(js);
 
   js->microtasks_draining = false;
   if (!at_job_boundary) return;
+  
   gc_weak_clear_kept_alive(js);
   if (__builtin_expect(js->weak_gc.finalization_pending, 0)) js_finalization_run(js);
 }
@@ -487,10 +515,14 @@ void ant_realm_run_microtasks(ant_t *js, ant_realm_t *realm) {
   if (realm->microtasks_draining) return;
   realm->microtasks_draining = true;
 
+  ant_async_scope_t async_scope;
+  Ant_AsyncContext_Enter(js, &async_scope, js->async_context);
+
   microtask_queue_t *q = &realm->microtasks;
   while (q->head != q->tail) process_job(js, microtask_queue_shift(q));
 
   microtask_queue_settle(q);
+  Ant_AsyncContext_Leave(js, &async_scope);
   realm->microtasks_draining = false;
 }
 
@@ -559,6 +591,8 @@ static void gc_mark_queue(ant_t *js, microtask_queue_t *q, gc_mark_fn mark) {
       gc_mark_coroutine(js, job->u.coro);
       continue;
     }
+
+    if (job->kind < MT_CONTEXT_FREE_FIRST && vtype(job->async_context) == kTypeArray) mark(js, job->async_context);
 
     const ant_value_t *argv = job_args(job);
     mark(js, job->u.promise);

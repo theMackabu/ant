@@ -31,6 +31,11 @@ static inline bool promise_has_handlers(const ant_promise_state_t *pd) {
   return promise_handler_count(pd) != 0;
 }
 
+static inline void promise_context_barrier(ant_t *js, ant_value_t promise, ant_value_t context) {
+  if (__builtin_expect(context == Ant_Value_Undefined, 1)) return;
+  gc_write_barrier(js, js_obj_ptr(js_as_obj(promise)), context);
+}
+
 static bool promise_handler_append(ant_promise_state_t *pd, const promise_handler_t *handler) {
   if (!pd || !handler) return false;
 
@@ -346,14 +351,22 @@ ant_value_t js_promise_tail_await(ant_t *js, ant_value_t value) {
   ant_promise_state_t *pd = js_promise_data(js, value, false);
   bool pending = pd->state == 0;
 
-  promise_handler_t h = { Ant_Value_Undefined, Ant_Value_Undefined, result, NULL };
+  promise_handler_t h = { 
+    Ant_Value_Undefined, Ant_Value_Undefined, 
+    result, .async_context = js->async_context 
+  };
+  
   bool queued =
     pending ? promise_handler_append(pd, &h) :
     pd->state == 1 ? queue_promise_resolve_job(js, result, pd->value) :
     queue_promise_reaction_job(js, Ant_Value_Undefined, result, pd->value, false);
 
   if (!queued) return js_mkerr(js, "out of memory queuing await");
-  if (pending) gc_write_barrier(js, js_obj_ptr(js_as_obj(value)), result);
+  
+  if (pending) {
+    promise_context_barrier(js, value, h.async_context);
+    gc_write_barrier(js, js_obj_ptr(js_as_obj(value)), result);
+  }
 
   js_mark_promise_handled(js, value);
   return result;
@@ -379,7 +392,7 @@ js_await_result_t js_promise_await_coroutine(ant_t *js, ant_value_t promise, cor
 
   promise_handler_t h = {
     Ant_Value_Undefined, Ant_Value_Undefined,
-    deferred ? PROMISE_AWAIT_DEFER : Ant_Value_Undefined, coro
+    deferred ? PROMISE_AWAIT_DEFER : Ant_Value_Undefined, .await_coro = coro
   };
 
   bool queued = pending
@@ -491,12 +504,14 @@ void js_process_promise_handlers(ant_t *js, ant_value_t promise) {
     if (!h) continue;
     promise_handler_t handler = *h;
     
-    if (handler.await_coro) {
+    if (!is_tagged(handler.async_context)) {
       coroutine_t *await_coro = handler.await_coro;
+      if (!await_coro) continue;
       h->await_coro = NULL;
       
       uint32_t siblings = len - i - 1;
       js->microtask_siblings += siblings;
+      js->async_context = await_coro->async_context;
       
       if (handler.nextPromise == PROMISE_AWAIT_DEFER)
         Ant_Coroutine_DeferResume(js, await_coro, val, state != 1);
@@ -506,20 +521,19 @@ void js_process_promise_handlers(ant_t *js, ant_value_t promise) {
       continue;
     }
     
+    js->async_context = handler.async_context;
+    
     if (handler.nextPromise == PROMISE_ALL_ELEMENT) {
       Ant_Promise_SettleAllElement(js, handler.onFulfilled, handler.onRejected, val, state == 1);
       continue;
     }
     
+    ant_value_t callback = state == 1 ? handler.onFulfilled : handler.onRejected;
     GC_ROOT_SCOPE(handler_root_mark, js);
-    GC_ROOT_PIN(js, handler.onFulfilled);
-    GC_ROOT_PIN(js, handler.onRejected);
+    GC_ROOT_PIN(js, callback);
     GC_ROOT_PIN(js, handler.nextPromise);
 
-    promise_run_reaction(
-      js, state == 1 ? handler.onFulfilled : handler.onRejected,
-      handler.nextPromise, val, state == 1
-    );
+    promise_run_reaction(js, callback, handler.nextPromise, val, state == 1);
   }
 
   if (!inline_batch) promise_handlers_clear(pd);
@@ -661,7 +675,7 @@ void js_process_promise_thenable_job(
     
     promise_handler_t handler = {
       Ant_Value_Undefined, Ant_Value_Undefined,
-      promise, NULL
+      promise, .async_context = js->async_context
     };
 
     bool queued = pending
@@ -675,9 +689,12 @@ void js_process_promise_thenable_job(
       return;
     }
 
-    if (pending) gc_write_barrier(js, js_obj_ptr(js_as_obj(thenable)), promise);
+    if (pending) {
+      promise_context_barrier(js, thenable, handler.async_context);
+      gc_write_barrier(js, js_obj_ptr(js_as_obj(thenable)), promise);
+    }
+    
     js_mark_promise_handled(js, thenable);
-
     return;
   }
 
@@ -990,9 +1007,6 @@ static ant_value_t promise_perform_then(
   ant_value_t onFulfilled, ant_value_t onRejected, bool derive
 ) {
   GC_ROOT_SCOPE(root_mark, js);
-  GC_ROOT_PIN(js, call_this);
-  GC_ROOT_PIN(js, species_ctor);
-
   ant_value_t promise_ctor = js->sym.promise_ctor;
   ant_value_t nextP = js_mkpromise(js);
   GC_ROOT_PIN(js, nextP);
@@ -1011,9 +1025,10 @@ static ant_value_t promise_perform_then(
     bool fulfilled = pd->state == 1;
     if (!queue_promise_reaction_job(js, fulfilled ? onFulfilled : onRejected, nextP, pd->value, fulfilled)) return Ant_Error_CreateOutOfMemory(js);
   } else {
-    promise_handler_t h = { onFulfilled, onRejected, nextP, NULL };
+    promise_handler_t h = { onFulfilled, onRejected, nextP, .async_context = js->async_context };
     if (!promise_handler_append(pd, &h)) return Ant_Error_CreateOutOfMemory(js);
 
+    promise_context_barrier(js, call_this, h.async_context);
     gc_write_barrier(js, js_obj_ptr(js_as_obj(call_this)), nextP);
     gc_write_barrier(js, js_obj_ptr(js_as_obj(call_this)), onFulfilled);
     gc_write_barrier(js, js_obj_ptr(js_as_obj(call_this)), onRejected);
@@ -1044,6 +1059,8 @@ static ant_value_t builtin_promise_then(ant_params_t) {
 
 ant_value_t js_promise_react(ant_t *js, ant_value_t promise, ant_value_t on_fulfilled, ant_value_t on_rejected) {
   if (vtype(promise) != kTypePromise) return js_mkerr_typed(js, JS_ERR_TYPE, "not a promise");
+  GC_ROOT_SCOPE(root_mark, js);
+  GC_ROOT_PIN(js, promise);
   return promise_perform_then(js, promise, js->sym.promise_ctor, on_fulfilled, on_rejected, false);
 }
 
@@ -1536,12 +1553,13 @@ static ant_value_t promise_all_fast(ant_t *js, ant_value_t iterable) {
     return result;
   }
 
+  ant_value_t context = js->async_context;
   for (uint32_t i = 0; i < len; i++) {
     ant_value_t item = js_dense_array_obj(iterable)->u.array.data[i];
     GC_ROOT_SCOPE(item_mark, js);
-    GC_ROOT_PIN(js, item);
     
     if (vtype(item) != kTypePromise) {
+      GC_ROOT_PIN(js, item);
       ant_value_t wrapped = js_mkpromise(js);
       if (is_err(wrapped)) return wrapped;
       js_resolve_promise(js, wrapped, item);
@@ -1555,8 +1573,9 @@ static ant_value_t promise_all_fast(ant_t *js, ant_value_t iterable) {
     if (pd->state != 0) {
       if (!queue_promise_all_element_job(js, tracker, index, pd->value, pd->state == 1)) return Ant_Error_CreateOutOfMemory(js);
     } else {
-      promise_handler_t handler = { tracker, index, PROMISE_ALL_ELEMENT, NULL };
+      promise_handler_t handler = { tracker, index, PROMISE_ALL_ELEMENT, .async_context = context };
       if (!promise_handler_append(pd, &handler)) return Ant_Error_CreateOutOfMemory(js);
+      promise_context_barrier(js, item, handler.async_context);
       gc_write_barrier(js, js_obj_ptr(js_as_obj(item)), tracker);
     }
 

@@ -41,8 +41,15 @@ typedef struct promise_handler {
   ant_value_t onFulfilled;
   ant_value_t onRejected;
   ant_value_t nextPromise;
-  struct coroutine *await_coro;
+  union {
+    struct coroutine *await_coro;
+    ant_value_t async_context;
+  };
 } promise_handler_t;
+
+static inline struct coroutine *promise_handler_waiter(const promise_handler_t *handler) {
+  return is_tagged(handler->async_context) ? NULL : handler->await_coro;
+}
 
 typedef struct promise_handler_list {
   UT_array items;
