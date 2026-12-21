@@ -235,8 +235,22 @@ static bool Stack_IsThreadStack(void) {
   return here <= top && top - here <= os_thread_stack_size();
 }
 
-ant_t *Ant_Embed_Create(const ant_embed_options_t *options) {
+static bool Bootstrap(ant_t *js, const ant_embed_options_t *options) {
+#ifdef ANT_WASM_EMBED
+  if (options->flags & ANT_EMBED_BARE) return false;
+  ant_runtime_init(js, 0, NULL, NULL);
+#else
+  if (options->flags & ANT_EMBED_BARE) return ant_bootstrap_bare(js);
+
   static char *default_argv[] = { "ant", NULL };
+  bool has_argv = options->argc > 0 && options->argv;
+  ant_runtime_init(js, has_argv ? options->argc : 1, has_argv ? options->argv : default_argv, NULL);
+#endif
+  ant_bootstrap_modules(js);
+  return true;
+}
+
+ant_t *Ant_Embed_Create(const ant_embed_options_t *options) {
   static const ant_embed_options_t defaults = {0};
   if (!options) options = &defaults;
 
@@ -253,15 +267,9 @@ ant_t *Ant_Embed_Create(const ant_embed_options_t *options) {
   js->uncaught_nonfatal = true;
   if (options->flags & ANT_EMBED_INTERRUPTIBLE || options->heap_limit) js->interrupts_armed = true;
 
-  if (options->flags & ANT_EMBED_BARE) {
-    if (!ant_bootstrap_bare(js)) {
-      Ant_Destroy(js);
-      return NULL;
-    }
-  } else {
-    bool has_argv = options->argc > 0 && options->argv;
-    ant_runtime_init(js, has_argv ? options->argc : 1, has_argv ? options->argv : default_argv, NULL);
-    ant_bootstrap_modules(js);
+  if (!Bootstrap(js, options)) {
+    Ant_Destroy(js);
+    return NULL;
   }
 
   if (options->heap_limit) gc_set_heap_limit(js, options->heap_limit);

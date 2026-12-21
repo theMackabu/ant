@@ -501,12 +501,6 @@ static void Builtin_DefineCore(ant_t *js, ant_value_t ant_obj) {
   js_set(js, ant_obj, "queueNextTick", Ant_Function_CreateWithArity(js_queue_next_tick, 1));
 }
 
-void Ant_Builtin_Expose(ant_t *js) {
-  ant_value_t global = js_glob(js);
-  js_set(js, global, "Ant", js->Ant);
-  js_set_descriptor(js, global, "Ant", 3, JS_DESC_E);
-}
-
 void Ant_Builtin_Freeze(ant_t *js) {
   builtin_object_freeze(js, &js->Ant, 1, Ant_Value_Undefined, Ant_Value_Undefined, Ant_Value_Undefined);
 }

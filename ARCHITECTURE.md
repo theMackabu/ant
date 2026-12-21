@@ -177,9 +177,12 @@ freezes Ant before any user JavaScript runs.
   They link the packaged archive and include no engine headers other than
   `embed.h`.
 - `packages/wasm/` builds the Silver parser, bytecode interpreter, and GC as a
-  `wasm32-wasip1` reactor. Its Ant-owned JavaScript loader supplies the small
-  reviewed WASI/host import set; the CLI, JIT, native modules, and generated
-  Emscripten runtime are outside that target.
+  `wasm32-wasip1` reactor. It uses `Ant_Embed_*` for isolate lifetime,
+  evaluation, and microtasks. `src/bootstrap.c` orders the shared builtins
+  and marks native-only initializers. The Wasm bridge owns deadlines,
+  callback IDs, and value transfer. Its JavaScript loader supplies the
+  reviewed WASI and host imports. The CLI, JIT, and native modules stay
+  outside the reactor.
 
 ## Tests and Validation
 

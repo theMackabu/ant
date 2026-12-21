@@ -5,47 +5,8 @@
 #include "wire.h"
 #include "bridge.h"
 #include "response.h"
-#include "runtime.h"
+#include "embed.h"
 #include "errors.h"
-
-#include "modules/abort.h"
-#include "modules/atomics.h"
-#include "modules/blob.h"
-#include "modules/crypto.h"
-#include "modules/domexception.h"
-#include "modules/events.h"
-#include "modules/formdata.h"
-#include "modules/globals.h"
-#include "modules/headers.h"
-#include "modules/navigator.h"
-#include "modules/observable.h"
-#include "modules/performance.h"
-#include "modules/request.h"
-#include "modules/response.h"
-#include "modules/structured-clone.h"
-#include "modules/url.h"
-#include "streams/codec.h"
-#include "streams/compression.h"
-#include "streams/queuing.h"
-#include "streams/readable.h"
-#include "streams/transform.h"
-#include "streams/writable.h"
-#include "modules/bigint.h"
-#include "modules/buffer.h"
-#include "modules/date.h"
-#include "modules/intl.h"
-#include "modules/io.h"
-#include "modules/reflect.h"
-#include "modules/temporal.h"
-#include "modules/textcodec.h"
-#include "modules/uri.h"
-#include "modules/collections.h"
-#include "modules/generator.h"
-#include "modules/json.h"
-#include "modules/math.h"
-#include "modules/regex.h"
-#include "modules/symbol.h"
-#include "modules/iterator.h"
 #include "modules/microtasks.h"
 
 ant_wasm_runtime_t *active_runtime;
@@ -72,62 +33,15 @@ ant_wasm_runtime_t *ant_wasm_create(void) {
   ant_wasm_runtime_t *runtime = calloc(1, sizeof(*runtime));
   if (!runtime) return NULL;
 
-  ant_t *js = Ant_Create(nullptr);
-  if (!js) {
+  volatile char stack_base;
+  const ant_embed_options_t options = { .stack_base = (void *)&stack_base };
+  runtime->js = Ant_Embed_Create(&options);
+  if (!runtime->js) {
     free(runtime);
     return NULL;
   }
 
-  runtime->js = js;
-  js->uncaught_nonfatal = true;
   active_runtime = runtime;
-  
-  ant_microtasks_discard(js);
-  ant_runtime_init(js, 0, NULL, NULL);
-  init_symbol_module(js);
-  js_init_function_has_instance(js);
-  init_intrinsic_symbols(js);
-  js_set_sym(js, js->Ant, js->sym.toStringTag_sym, Ant_String_FromLiteral(js, "Ant"));
-  
-  init_iterator_module(js);
-  init_generator_module(js);
-  init_domexception_module(js);
-  init_globals_module(js);
-  init_intl_module(js);
-  init_buffer_module(js);
-  init_structured_clone_module(js);
-  init_headers_module(js);
-  init_blob_module(js);
-  init_formdata_module(js);
-  init_math_module(js);
-  init_bigint_module(js);
-  init_date_module(js);
-  init_temporal_module(js);
-  init_regex_module(js);
-  init_collections_module(js);
-  init_queuing_strategies_module(js);
-  init_readable_stream_module(js);
-  init_writable_stream_module(js);
-  init_transform_stream_module(js);
-  init_codec_stream_module(js);
-  init_compression_stream_module(js);
-  init_atomics_module(js);
-  init_crypto_module(js);
-  init_request_module(js);
-  init_response_module(js);
-  init_console_module(js);
-  init_json_module(js);
-  init_events_module(js);
-  init_abort_module(js);
-  init_performance_module(js);
-  init_uri_module(js);
-  init_url_module(js);
-  init_reflect_module(js);
-  init_textcodec_module(js);
-  init_navigator_module(js);
-  init_observable_module(js);
-  js_set(js, js_glob(js), "queueMicrotask", Ant_Function_CreateWithArity(js_queue_microtask, 1));
-  
   return runtime;
 }
 
@@ -138,7 +52,7 @@ void ant_wasm_destroy(ant_wasm_runtime_t *runtime) {
   ant_microtasks_discard(runtime->js);
   if (active_runtime == runtime) active_runtime = NULL;
   
-  Ant_Destroy(runtime->js);
+  Ant_Embed_Destroy(runtime->js);
   clear_last_result(runtime);
   free(runtime);
 }
@@ -164,27 +78,21 @@ const uint8_t *ant_wasm_set_global(
 
   ant_t *js = runtime->js;
   volatile char stack_base;
-  js_setstackbase(js, (void *)&stack_base);
-  js_setstacklimit(js, 768 * 1024);
+  Ant_Embed_SetStackBase(js, (void *)&stack_base);
 
-  GC_ROOT_SAVE(root_mark, js);
+  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t value = Ant_Value_Undefined;
   GC_ROOT_PIN(js, value);
   
   if (function_id >= 0)
     value = js_heavy_mkfun(js, host_function_call, Ant_Value_FromNumber((double)function_id));
   else if (!wire_value || !wire_decode(js, wire_value, wire_length, &value)) {
-    js_take_thrown(js, Ant_Value_Undefined);
-    const uint8_t *response = serialize_transfer_error(runtime);
-    GC_ROOT_RESTORE(js, root_mark);
-    return response;
+    return serialize_transfer_error(runtime);
   }
 
   if (is_err(value)) {
     ant_value_t payload = error_payload(runtime, value);
-    const uint8_t *response = serialize_value(runtime, ANT_WASM_RESPONSE_ERROR, payload);
-    GC_ROOT_RESTORE(js, root_mark);
-    return response;
+    return serialize_value(runtime, ANT_WASM_RESPONSE_ERROR, payload);
   }
 
   size_t name_length = 0;
@@ -199,15 +107,10 @@ const uint8_t *ant_wasm_set_global(
   
   if (is_err(set_result)) {
     ant_value_t payload = error_payload(runtime, set_result);
-    const uint8_t *response = serialize_value(runtime, ANT_WASM_RESPONSE_ERROR, payload);
-    GC_ROOT_RESTORE(js, root_mark);
-    return response;
+    return serialize_value(runtime, ANT_WASM_RESPONSE_ERROR, payload);
   }
 
-  const uint8_t *response = serialize_value(runtime, ANT_WASM_RESPONSE_OK, Ant_Value_Undefined);
-  GC_ROOT_RESTORE(js, root_mark);
-  
-  return response;
+  return serialize_value(runtime, ANT_WASM_RESPONSE_OK, Ant_Value_Undefined);
 }
 
 ANT_WASM_EXPORT("ant_eval")
@@ -223,8 +126,7 @@ const uint8_t *ant_wasm_eval(
 
   ant_t *js = runtime->js;
   volatile char stack_base;
-  js_setstackbase(js, (void *)&stack_base);
-  js_setstacklimit(js, 768 * 1024);
+  Ant_Embed_SetStackBase(js, (void *)&stack_base);
   
   js->wasm_interrupt_ticks = 0;
   js->wasm_interrupt_enabled = timeout_ms > 0;
@@ -233,31 +135,24 @@ const uint8_t *ant_wasm_eval(
   runtime->deadline_ms = js->wasm_interrupt_enabled
     ? ant_wasm_now_ms() + (double)timeout_ms : 0.0;
 
-  ant_value_t result = js_eval_bytecode_eval(js, source, source_length, false);
-  if (!runtime->timed_out) process_microtasks(js);
+  GC_ROOT_SCOPE(root_mark, js);
+  ant_value_t result = Ant_Value_Undefined;
+  
+  GC_ROOT_PIN(js, result);
+  bool ok = Ant_Embed_Eval(js, source, source_length, &result);
+  if (!runtime->timed_out) Ant_Embed_RunMicrotasks(js);
 
   const uint8_t *response = NULL;
+  if (!runtime->timed_out) {
+    if (!ok) result = error_payload(runtime, result);
+    response = serialize_value(runtime, ok ? ANT_WASM_RESPONSE_OK : ANT_WASM_RESPONSE_ERROR, result);
+  }
+  
   if (runtime->timed_out) {
-    js_take_thrown(js, Ant_Value_Undefined);
+    Ant_Exception_Clear(js);
     ant_microtasks_discard(js);
     response = serialize_timeout(runtime);
-  } else if (is_err(result)) {
-    ant_value_t payload = error_payload(runtime, result);
-    response = serialize_value(runtime, ANT_WASM_RESPONSE_ERROR, payload);
-    
-    if (!response && runtime->timed_out) {
-      js_take_thrown(js, Ant_Value_Undefined);
-      ant_microtasks_discard(js);
-      response = serialize_timeout(runtime);
-    } else if (!response) response = serialize_transfer_error(runtime);
-  } else {
-    response = serialize_value(runtime, ANT_WASM_RESPONSE_OK, result);
-    if (!response && runtime->timed_out) {
-      js_take_thrown(js, Ant_Value_Undefined);
-      ant_microtasks_discard(js);
-      response = serialize_timeout(runtime);
-    } else if (!response) response = serialize_transfer_error(runtime);
-  }
+  } else if (!response) response = serialize_transfer_error(runtime);
 
   js->wasm_interrupt_enabled = false;
   runtime->deadline_ms = 0.0;

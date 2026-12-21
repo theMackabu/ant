@@ -126,6 +126,7 @@
       "src/esm/import.c",
       "src/modules/abort.c",
       "src/modules/array.c",
+      "src/modules/async_context.c",
       "src/modules/atomics.c",
       "src/modules/bigint.c",
       "src/modules/blob.c",
@@ -192,7 +193,6 @@
       "src/streams/*.c"
     ],
     "exclude": [
-      "src/bootstrap.c",
       "src/crash.c",
       "src/download.c",
       "src/highlight.c",

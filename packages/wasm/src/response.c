@@ -102,7 +102,7 @@ ant_value_t error_payload(
   ant_t *js = runtime->js;
   GC_ROOT_SAVE(root_mark, js);
 
-  ant_value_t thrown = js_take_thrown(js, fallback);
+  ant_value_t thrown = Ant_Error_ConsumeMarker(js, fallback);
   ant_value_t payload = Ant_Object_CreateBare(js);
   ant_value_t name = Ant_Value_Undefined;
   ant_value_t message = Ant_Value_Undefined;

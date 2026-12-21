@@ -164,6 +164,19 @@ test('isolates globals and memory between instances', async () => {
   }
 });
 
+test('shared bootstrap keeps native host APIs out of the Wasm guest', async () => {
+  const ant = await Ant.create();
+  try {
+    assert.deepEqual(await ant.eval(`[
+      'process', 'require', 'setTimeout', 'fetch', 'WebSocket', 'Worker',
+      'MessageChannel', 'localStorage', 'sessionStorage', 'WebAssembly'
+    ].filter(key => key in globalThis)`), []);
+    assert.deepEqual(await ant.eval(`['serve', 'sleep', 'raw'].filter(key => key in Ant)`), []);
+  } finally {
+    ant.dispose();
+  }
+});
+
 test('transfers supported values without JSON number loss', async () => {
   const ant = await Ant.create();
   try {
@@ -325,6 +338,27 @@ test('drains Promise reactions and resolved await continuations', async () => {
     `);
     assert.equal(await ant.eval('awaitValue'), 7);
     await assert.rejects(ant.eval('Promise.resolve(1)'), /cannot be transferred/);
+  } finally {
+    ant.dispose();
+  }
+});
+
+test('preserves eval results and thrown values across the microtask checkpoint', async () => {
+  const ant = await Ant.create();
+  try {
+    await ant.eval(`
+      globalThis.checkpoints = 0;
+      globalThis.schedule = () => queueMicrotask(() => {
+        for (let i = 0; i < 12; i++) Array.from({ length: 4000 }, (_, n) => ({ n }));
+        checkpoints++;
+      });
+      0
+    `);
+    assert.deepEqual(await ant.eval('schedule(); ({ value: [42] })'), { value: [42] });
+    await assert.rejects(ant.eval('schedule(); throw new RangeError("outer")'), {
+      name: 'RangeError', message: 'outer'
+    });
+    assert.equal(await ant.eval('checkpoints'), 2);
   } finally {
     ant.dispose();
   }
