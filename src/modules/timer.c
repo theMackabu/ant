@@ -350,25 +350,30 @@ static void timer_callback(uv_timer_t *handle) {
 
   ant_value_t self = entry->obj;
   ant_value_t context = entry->async_context;
+  int nargs = entry->nargs;
+  bool scoped = context != Ant_Value_Undefined || js->async_context != Ant_Value_Undefined;
+
   GC_ROOT_SAVE(root_mark, js);
   GC_ROOT_PIN(js, callback);
   GC_ROOT_PIN(js, self);
-  if (context != Ant_Value_Undefined) GC_ROOT_PIN(js, context);
   
   ant_async_scope_t async_scope;
-  Ant_AsyncContext_Enter(js, &async_scope, context);
+  if (__builtin_expect(scoped, 0)) {
+    GC_ROOT_PIN(js, context);
+    Ant_AsyncContext_Enter(js, &async_scope, context);
+  }
 
-  GC_ROOT_SAVE(args_mark, js);
-  for (int i = 0; i < entry->nargs; i++) GC_ROOT_PIN(js, entry->args[i]);
-  sv_vm_call(js->vm, js, callback, self, entry->args, entry->nargs, NULL, Ant_Value_Undefined);
-  GC_ROOT_RESTORE(js, args_mark);
+  for (int i = 0; i < nargs; i++) GC_ROOT_PIN(js, entry->args[i]);
+  sv_vm_call(js->vm, js, callback, self, entry->args, nargs, NULL, Ant_Value_Undefined);
 
   if (__builtin_expect(Ant_Exception_Pending(js), 0)) {
+    gc_pop_roots(js, gc_root_scope(js) - (size_t)nargs);
     if (!entry->is_interval && !entry->active) timer_release_callback_args(entry);
     process_report_uncaught_exception_if_pending(js);
   }
 
-  Ant_AsyncContext_Leave(js, &async_scope);
+  if (__builtin_expect(scoped, 0)) Ant_AsyncContext_Leave(js, &async_scope);
+  else js->async_context = Ant_Value_Undefined;
   GC_ROOT_RESTORE(js, root_mark);
   
   if (!entry->is_interval && !entry->active) timer_release_callback_args(entry);
