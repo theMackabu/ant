@@ -9,9 +9,16 @@ typedef struct {
   size_t root_mark;
 } ant_async_scope_t;
 
+__attribute__((cold, minsize))
 void init_async_context_module(ant_t *js);
 
+void Ant_AsyncContext_RebindSlow(ant_t *js, ant_value_t resource);
+void Ant_AsyncContext_AttachSlow(ant_t *js, ant_value_t resource, ant_value_t context);
+
 bool Ant_AsyncContext_Find(ant_value_t context, ant_value_t key, ant_value_t *value);
+bool Ant_AsyncContext_EnterResourceSlow(ant_t *js, ant_async_scope_t *scope, ant_value_t resource);
+
+ant_value_t Ant_AsyncContext_Capture(ant_t *js, ant_value_t fn);
 ant_value_t Ant_AsyncContext_Lookup(ant_t *js, ant_value_t key, ant_value_t fallback);
 ant_value_t Ant_AsyncContext_Extend(ant_t *js, ant_value_t context, ant_value_t key, ant_value_t value);
 ant_value_t Ant_AsyncContext_Without(ant_t *js, ant_value_t context, ant_value_t key);
@@ -30,4 +37,24 @@ static inline void Ant_AsyncContext_Enter(ant_t *js, ant_async_scope_t *scope, a
 static inline void Ant_AsyncContext_Leave(ant_t *js, ant_async_scope_t *scope) {
   js->async_context = scope->outer;
   if (__builtin_expect(scope->outer != Ant_Value_Undefined, 0)) gc_pop_roots(js, scope->root_mark);
+}
+
+static inline void Ant_AsyncContext_Attach(ant_t *js, ant_value_t resource) {
+  if (__builtin_expect(js->async_context == Ant_Value_Undefined, 1)) return;
+  Ant_AsyncContext_AttachSlow(js, resource, js->async_context);
+}
+
+static inline void Ant_AsyncContext_Inherit(ant_t *js, ant_value_t resource, ant_value_t parent) {
+  if (__builtin_expect(!js->async_resources, 1)) return;
+  Ant_AsyncContext_AttachSlow(js, resource, js_get_slot(parent, SLOT_ASYNC_CONTEXT));
+}
+
+static inline bool Ant_AsyncContext_EnterResource(ant_t *js, ant_async_scope_t *scope, ant_value_t resource) {
+  if (__builtin_expect(!js->async_resources, 1)) return false;
+  return Ant_AsyncContext_EnterResourceSlow(js, scope, resource);
+}
+
+static inline void Ant_AsyncContext_Rebind(ant_t *js, ant_value_t resource) {
+  if (__builtin_expect(js->async_context == Ant_Value_Undefined && !js->async_resources, 1)) return;
+  Ant_AsyncContext_RebindSlow(js, resource);
 }

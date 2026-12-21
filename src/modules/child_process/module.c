@@ -12,6 +12,7 @@
 #include "list.h"
 #include "gc/modules.h"
 
+#include "modules/async_context.h"
 #include "modules/net.h"
 #include "modules/ipc.h"
 #include "modules/process.h"
@@ -319,6 +320,7 @@ void child_set_stdio_array(ant_t *js, child_process_t *cp, int count, int *extra
 ant_value_t child_create_object(ant_t *js, child_process_t *cp) {
   ant_value_t obj = Ant_Object_CreateBare(js);
   cp->child_obj = obj;
+  Ant_AsyncContext_Attach(js, obj);
 
   if (is_object_type(js->builtins.child_process_proto))
     js_set_proto_init(obj, js->builtins.child_process_proto);

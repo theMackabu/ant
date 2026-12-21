@@ -31,6 +31,7 @@
 #include "net/listener.h"
 #include "net/listen_policy.h"
 
+#include "modules/async_context.h"
 #include "modules/buffer.h"
 #include "modules/events.h"
 #include "modules/net.h"
@@ -647,6 +648,7 @@ static net_server_t *net_server_create(ant_t *js, ant_value_t new_target) {
   server->js = js;
   server->obj = obj;
   server->host = strdup("0.0.0.0");
+  Ant_AsyncContext_Attach(js, obj);
   server->backlog = 511;
   if (!server->host) {
     free(server);
@@ -825,6 +827,7 @@ static void net_server_on_accept(ant_listener_t *listener, ant_conn_t *conn, voi
     return;
   }
 
+  Ant_AsyncContext_Inherit(server->js, socket->obj, server->obj);
   socket->server = server;
   socket->next_in_server = server->sockets;
   server->sockets = socket;
@@ -1287,6 +1290,7 @@ static ant_value_t js_net_server_listen(ant_params_t) {
   if (!server) return Ant_Exception_Current(js);
   if (server->listening || server->listen_error != 0) return js_mkerr_typed(js, JS_ERR_TYPE, "Server is already listening");
   if (!net_parse_listen_args(js, args, nargs, &parsed)) return parsed.error;
+  Ant_AsyncContext_Rebind(js, server->obj);
   
   if (parsed.fd >= 0 && Ant_Net_ListenPolicy_Restricted(js)) return js_mkerr_typed(
     js, JS_ERR_TYPE | JS_ERR_NO_STACK,
@@ -1348,7 +1352,8 @@ static ant_value_t js_net_server_close(ant_params_t) {
   net_server_t *server = net_require_server(js, call_this);
 
   if (!server) return Ant_Exception_Current(js);
-  if (nargs > 0 && is_callable(args[0])) eventemitter_add_listener(js, server->obj, "close", args[0], true);
+  if (nargs > 0 && is_callable(args[0]))
+    eventemitter_add_listener(js, server->obj, "close", Ant_AsyncContext_Capture(js, args[0]), true);
 
   if (!server->listening && !server->closing) {
     if (nargs > 0 && is_callable(args[0])) {

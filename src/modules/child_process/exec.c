@@ -70,7 +70,7 @@ static void exec_output_encoding(ant_t *js, ant_value_t options, char out[SYNC_E
 static void exec_attach_callback(
   ant_t *js, child_process_t *cp, ant_value_t callback, ant_value_t command, bool capture_spawn_error
 ) {
-  cp->exec_callback = callback;
+  cp->exec_callback = Ant_AsyncContext_Capture(js, callback);
   cp->exec_command = command;
   
   if (capture_spawn_error) eventemitter_add_listener(

@@ -22,6 +22,7 @@
 #include "ant.h"
 #include "list.h"
 #include "cfunc.h"
+#include "modules/async_context.h"
 #include "ptr.h"
 #include "utf8.h"
 #include "utils.h"
@@ -1021,6 +1022,7 @@ static ant_value_t fs_create_readstream_impl(ant_t *js, ant_value_t path_arg, an
     js_set(js, setup.stream_options, "highWaterMark", Ant_Value_FromNumber(65536));
 
   ant_value_t stream_obj = stream_construct_readable(js, proto, setup.stream_options, new_target);
+  Ant_AsyncContext_Attach(js, stream_obj);
   if (is_err(stream_obj)) return stream_obj;
 
   js_set(js, stream_obj, "bytesRead", Ant_Value_FromNumber(0));
@@ -1050,6 +1052,7 @@ static ant_value_t fs_create_writestream_impl(ant_t *js, ant_value_t path_arg, a
   int flags = parse_open_flags(js, is_undefined(flags_raw) ? js_mkstr(js, "w", 1) : flags_raw);
 
   ant_value_t stream_obj = stream_construct_writable(js, proto, setup.stream_options, new_target);
+  Ant_AsyncContext_Attach(js, stream_obj);
   if (is_err(stream_obj)) return stream_obj;
 
   js_set(js, stream_obj, "bytesWritten", Ant_Value_FromNumber(0));
@@ -1778,6 +1781,7 @@ static ant_value_t fs_watcher_make_object(ant_t *js, fs_watcher_t *watcher) {
   js_set_proto_init(obj, js->builtins.fswatcher_proto);
   js_set_native(obj, watcher, FS_WATCHER_NATIVE_TAG);
   js_set_finalizer(obj, fs_watcher_finalize);
+  Ant_AsyncContext_Attach(js, obj);
   watcher->obj = obj;
   
   return obj;

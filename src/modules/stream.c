@@ -20,6 +20,7 @@
 #include "gc/modules.h"
 #include "gc/roots.h"
 
+#include "modules/async_context.h"
 #include "modules/blob.h"
 #include "modules/abort.h"
 #include "modules/assert.h"
@@ -5335,6 +5336,7 @@ static void stream_init_object(
   stream_init_constructors(js);
   if (!is_object_type(obj)) return;
 
+  Ant_AsyncContext_Attach(js, obj);
   init_fn(js, obj, options);
   if (js_instance_of_proto(js, obj, js->builtins.stream_proto)) return;
 
@@ -5357,12 +5359,30 @@ void stream_init_duplex_object(ant_t *js, ant_value_t obj, ant_value_t options) 
   stream_init_object(js, obj, options, stream_init_duplex);
 }
 
+__attribute__((noinline))
+static ant_value_t stream_readable_push_resource(
+  ant_t *js, stream_private_state_t *priv, ant_value_t stream_obj, ant_value_t chunk, ant_value_t encoding
+) {
+  ant_async_scope_t scope;
+  bool entered = Ant_AsyncContext_EnterResourceSlow(js, &scope, stream_obj);
+
+  GC_ROOT_SCOPE(root_mark, js);
+  ant_value_t result = Ant_Value_Undefined;
+  GC_ROOT_PIN(js, result);
+
+  result = stream_rs_add(js, priv, chunk, encoding, false);
+  if (entered) Ant_AsyncContext_Leave(js, &scope);
+
+  return result;
+}
+
 ant_value_t stream_readable_push(ant_t *js, ant_value_t stream_obj, ant_value_t chunk, ant_value_t encoding) {
   stream_init_constructors(js);
   stream_private_state_t *priv = stream_readable_of(stream_obj);
   if (!priv) return Ant_Value_False;
 
   if (!priv->readable.in_read) priv->readable.sync = false;
+  if (__builtin_expect(js->async_resources, 0)) return stream_readable_push_resource(js, priv, stream_obj, chunk, encoding);
   return stream_rs_add(js, priv, chunk, encoding, false);
 }
 

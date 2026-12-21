@@ -49,6 +49,7 @@
 
 #include "gc/modules.h"
 #include "net/listen_policy.h"
+#include "modules/async_context.h"
 #include "modules/microtasks.h"
 #include "modules/tls.h"
 #include "modules/buffer.h"
@@ -1354,6 +1355,7 @@ static tlsuv_stream_t *tls_server_on_accept(tlsuv_listener_t *l, const struct so
   }
 
   tls_socket_attach_object(js, socket);
+  Ant_AsyncContext_Inherit(js, socket->obj, server->obj);
   socket->stream.data = socket;
   return &socket->stream;
 }
@@ -1623,6 +1625,7 @@ static ant_value_t tls_server_create(ant_t *js, ant_value_t options, ant_value_t
   server->js = js;
   server->obj = obj;
   server->ctx_wrap = wrap;
+  Ant_AsyncContext_Attach(js, obj);
   server->secure_context = provided ? context : Ant_Value_Undefined;
   server->sni_callback = sni_callback;
   server->alpn_callback = alpn_callback;
@@ -1699,6 +1702,7 @@ static ant_value_t js_tls_server_listen(ant_params_t) {
   if (!net_parse_listen_args(js, args, nargs, &parsed)) return parsed.error;
   if (parsed.path) return js_mkerr_typed(js, JS_ERR_TYPE, "tls.Server cannot listen on a path");
   if (parsed.fd >= 0) return js_mkerr_typed(js, JS_ERR_TYPE, "tls.Server cannot listen on an fd");
+  Ant_AsyncContext_Rebind(js, server->obj);
 
   ant_value_t callback = parsed.callback;
   const char *host = parsed.host;
@@ -1773,7 +1777,8 @@ static ant_value_t js_tls_server_close(ant_params_t) {
     return call_this;
   }
 
-  if (is_callable(callback)) eventemitter_add_listener(js, server->obj, "close", callback, true);
+  if (is_callable(callback))
+    eventemitter_add_listener(js, server->obj, "close", Ant_AsyncContext_Capture(js, callback), true);
   server->listening = false;
   server->closing = true;
   

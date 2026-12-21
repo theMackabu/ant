@@ -7,6 +7,7 @@
 #include "gc/roots.h"
 #include "silver/call.h"
 #include "modules/process.h"
+#include "modules/async_context.h"
 #include "dns_internal.h"
 
 const dns_rr_info_t dns_rr_info[DNS_RR_COUNT] = {
@@ -20,7 +21,7 @@ dns_request_t *dns_request_new(ant_t *js, dns_req_kind_t kind, ant_value_t callb
 
   req->js = js;
   req->kind = kind;
-  req->callback = callback;
+  req->callback = Ant_AsyncContext_Capture(js, callback);
   req->hostname = hostname;
   req->owner = Ant_Value_Undefined;
   req->promise = is_callable(callback) ? Ant_Value_Undefined : js_mkpromise(js);

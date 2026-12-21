@@ -16,6 +16,7 @@
 
 #include "silver/call.h"
 #include "streams/brotli.h"
+#include "modules/async_context.h"
 #include "modules/buffer.h"
 #include "modules/events.h"
 #include "modules/stream.h"
@@ -825,6 +826,7 @@ static ant_value_t zlib_create_stream(ant_t *js, zlib_kind_t kind, ant_value_t o
   js_set(js, obj, "_handle", handle_obj);
 
   st->obj = obj;
+  Ant_AsyncContext_Attach(js, obj);
   return obj;
 }
 

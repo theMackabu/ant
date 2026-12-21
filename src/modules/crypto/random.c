@@ -17,6 +17,7 @@
 #include "ant.h"
 #include "errors.h"
 #include "internal.h"
+#include "modules/async_context.h"
 #include "list.h"
 #include "sync.h"
 
@@ -310,7 +311,7 @@ static ant_value_t fill_async(
 
   job->js = js;
   job->target = target;
-  job->callback = callback;
+  job->callback = Ant_AsyncContext_Capture(js, callback);
   job->storage = root;
   job->bytes = bytes;
   job->size = size;

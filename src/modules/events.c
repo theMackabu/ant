@@ -19,6 +19,7 @@
 #include "gc.h"
 #include "gc/modules.h"
 #include "modules/abort.h"
+#include "modules/async_context.h"
 #include "modules/events.h"
 #include "modules/iterator.h"
 
@@ -1548,9 +1549,25 @@ static ant_value_t js_eventemitter_emit(ant_params_t) {
   return eventemitter_throw_unhandled_error(js, nargs > 1 ? args[1] : Ant_Value_Undefined);
 }
 
+__attribute__((noinline))
+static bool eventemitter_dispatch_resource(ant_t *js, ant_value_t target, EventType *evt, ant_args_t) {
+  ant_async_scope_t scope;
+  bool entered = Ant_AsyncContext_EnterResourceSlow(js, &scope, target);
+  bool invoked = eventemitter_dispatch(js, target, evt, args, nargs);
+  if (entered) Ant_AsyncContext_Leave(js, &scope);
+
+  return invoked;
+}
+
+static inline __attribute__((always_inline))
+bool eventemitter_dispatch_native(ant_t *js, ant_value_t target, EventType *evt, ant_args_t) {
+  if (__builtin_expect(js->async_resources, 0)) return eventemitter_dispatch_resource(js, target, evt, args, nargs);
+  return eventemitter_dispatch(js, target, evt, args, nargs);
+}
+
 bool eventemitter_emit_args(ant_t *js, ant_value_t target, const char *event_type, ant_args_t) {
   if (!is_object_type(target) || !event_type) return false;
-  return eventemitter_dispatch(js, target, find_emitter_event_type_cstr_cached(target, event_type), args, nargs);
+  return eventemitter_dispatch_native(js, target, find_emitter_event_type_cstr_cached(target, event_type), args, nargs);
 }
 
 static EventType *evt_ref_resolve(ant_value_t target, eventemitter_ref_t *ref) {
@@ -1570,7 +1587,7 @@ static EventType *evt_ref_resolve(ant_value_t target, eventemitter_ref_t *ref) {
 
 bool eventemitter_emit_ref(ant_t *js, ant_value_t target, eventemitter_ref_t *ref, ant_args_t) {
   EventType *evt = evt_ref_resolve(target, ref);
-  return evt ? eventemitter_dispatch(js, target, evt, args, nargs) : false;
+  return evt ? eventemitter_dispatch_native(js, target, evt, args, nargs) : false;
 }
 
 bool eventemitter_emit_ref_counted(
@@ -1579,7 +1596,7 @@ bool eventemitter_emit_ref_counted(
 ) {
   EventType *evt = evt_ref_resolve(target, ref);
   *before = (ant_offset_t)evt_live_count(evt);
-  bool invoked = evt ? eventemitter_dispatch(js, target, evt, args, nargs) : false;
+  bool invoked = evt ? eventemitter_dispatch_native(js, target, evt, args, nargs) : false;
   *after = (ant_offset_t)evt_live_count(evt_ref_resolve(target, ref));
   return invoked;
 }

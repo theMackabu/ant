@@ -165,8 +165,25 @@ empty.
 Every site that stores a mapping must mark it for GC, and a store into an old
 object needs a write barrier. Skip both when the mapping is `undefined`: a
 barrier or mark call per empty word cost up to 2.6% on promise workloads.
-Host callbacks that do not capture a mapping run under whatever the event loop
-left in the slot, which is the top-level mapping.
+Host resources capture in one of two ways:
+
+- An object that emits from libuv callbacks (net and tls sockets and servers,
+  child processes and their stdio, fs streams and watchers, zlib streams)
+  records the mapping on itself with `Ant_AsyncContext_Attach` when it is
+  created. `eventemitter_emit_args`, `eventemitter_emit_ref` and
+  `stream_readable_push` are the native dispatch entries; they enter the
+  recorded mapping. An accepted socket inherits its server's mapping, and a
+  server rebinds to the mapping current at `listen()`. Streams constructed
+  from JS are not attached, so their events follow the scheduling that
+  triggered them.
+- A one-shot request callback (`dns.lookup`, `crypto.randomBytes`,
+  `child_process.exec`, `server.close`) is wrapped with
+  `Ant_AsyncContext_Capture` at the call.
+
+Both are no-ops while no mapping is active: `Attach` and `Capture` test the
+slot, and the dispatch entries test `js->async_resources`, which is set the
+first time a mapping is attached. A host callback that uses neither runs under
+whatever the event loop left in the slot, which is the top-level mapping.
 
 ## JIT Fallback Must Preserve Effects
 

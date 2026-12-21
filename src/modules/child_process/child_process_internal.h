@@ -9,6 +9,7 @@
 #include "ptr.h"
 #include "types.h"
 #include "internal.h"
+#include "modules/async_context.h"
 #include "../process_stage.h"
 #include "silver/vm.h"
 #include "silver/engine.h"
