@@ -581,6 +581,7 @@ bool Ant_Embed_Import(ant_t *js, const char *specifier, size_t len, ant_value_t 
 static bool Embed_BuiltinAllowed(const ant_library_entry_t *lib) {
   if (lib->name_len == 2 && memcmp(lib->name, "vm", 2) == 0) return true;
   if (lib->name_len == 6 && memcmp(lib->name, "crypto", 6) == 0) return true;
+  if (lib->name_len == 11 && memcmp(lib->name, "async_hooks", 11) == 0) return true;
   return false;
 }
 

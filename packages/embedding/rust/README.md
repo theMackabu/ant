@@ -123,8 +123,8 @@ Bare isolates start with the JavaScript language and core intrinsics. Call
 `atob`, `btoa`, `ReadableStream`, `WritableStream`, `TransformStream`,
 `CompressionStream`, and `DecompressionStream`.
 
-`get_builtin_module()` returns the safe built-in libraries `vm` and `crypto`
-without adding a module loader or exposing Node host APIs.
+`get_builtin_module()` returns the safe built-in libraries `vm`, `crypto`, and
+`async_hooks` without adding a module loader or exposing Node host APIs.
 
 ```rust
 use rusty_ant::Isolate;
