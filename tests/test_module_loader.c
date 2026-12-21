@@ -325,8 +325,10 @@ static void BareBuiltinsLoad(void) {
   assert(GlobalIs(js, "text", "x-7"));
 
   Run(js, "user/no-globals.mjs",
-    "globalThis.leaked = [typeof process, typeof Buffer, typeof require, typeof Ant].join();");
-  assert(GlobalIs(js, "leaked", "undefined,undefined,undefined,undefined"));
+    "globalThis.leaked = [typeof process, typeof Buffer, typeof require].join();"
+    "globalThis.antKeys = Object.keys(Ant).join();");
+  assert(GlobalIs(js, "leaked", "undefined,undefined,undefined"));
+  assert(GlobalIs(js, "antKeys", "queueNextTick"));
 
   Ant_Destroy(js);
   puts("PASS every builtin loads in a bare isolate without adding globals");
@@ -347,12 +349,13 @@ static void BareAsyncContext(void) {
     "variable.run('b', () => task(2));"
     "task(3);"
     "variable.run('c', () => Promise.resolve().then(() => task(4)));"
+    "variable.run('d', () => Ant.queueNextTick((id) => seen.push(id + ':' + variable.get()), 5));"
     "globalThis.finish = () => { globalThis.asyncContext = seen.sort().join(','); };");
   Run(js, "user/async-context-check.mjs", "finish();");
-  assert(GlobalIs(js, "asyncContext", "1:a,2:b,3:none,4:c"));
+  assert(GlobalIs(js, "asyncContext", "1:a,2:b,3:none,4:c,5:d"));
 
   Ant_Destroy(js);
-  puts("PASS a bare isolate propagates AsyncContext through promises and await");
+  puts("PASS a bare isolate propagates AsyncContext through promises, await and next ticks");
 }
 
 int main(void) {

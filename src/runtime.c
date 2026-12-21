@@ -2,6 +2,7 @@
 #include "cage.h"
 #include "runtime.h"
 #include "descriptors.h"
+#include "modules/builtin.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -236,8 +237,7 @@ void ant_runtime_init(ant_t *js, int argc, char **argv, struct arg_file *ls_p) {
   js_set(js, global, "globalThis", global);
   js_set_descriptor(js, global, "globalThis", 10, JS_DESC_W | JS_DESC_C);
 
-  js_set(js, global, "Ant", js->Ant);
-  js_set_descriptor(js, global, "Ant", 3, JS_DESC_E);
+  Ant_Builtin_Expose(js);
 }
 
 void ant_runtime_set_argv(ant_t *js, int argc, char **argv) {

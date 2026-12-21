@@ -242,6 +242,7 @@ interface AntStatic {
   raw: AntRaw;
   stats(): AntStatsResult;
   suppressReporting(): void;
+  queueNextTick<Args extends unknown[]>(callback: (...args: Args) => void, ...args: Args): void;
 
   sleep(seconds: number): void;
   msleep(milliseconds: number): void;

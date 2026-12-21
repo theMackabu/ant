@@ -174,6 +174,16 @@ ant_value_t js_queue_microtask(ant_params_t) {
   return Ant_Value_Undefined;
 }
 
+ant_value_t js_queue_next_tick(ant_params_t) {
+  if (nargs < 1 || !is_callable(args[0]))
+    return js_mkerr_typed(js, JS_ERR_TYPE, "Ant.queueNextTick requires a callback function");
+
+  if (nargs == 1) queue_next_tick(js, args[0]);
+  else queue_next_tick_with_args(js, args[0], args + 1, nargs - 1);
+
+  return Ant_Value_Undefined;
+}
+
 void queue_microtask_with_args(ant_t *js, ant_value_t callback, ant_args_t) {
   queue_callback(js, job_queue(js), callback, args, nargs);
 }

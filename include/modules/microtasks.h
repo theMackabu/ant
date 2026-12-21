@@ -15,6 +15,7 @@ typedef struct {
 
 int has_pending_microtasks(ant_t *js);
 ant_value_t js_queue_microtask(ant_params_t);
+ant_value_t js_queue_next_tick(ant_params_t);
 
 bool js_maybe_drain_microtasks(ant_t *js);
 bool js_maybe_drain_microtasks_after_async_settle(ant_t *js);

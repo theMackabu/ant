@@ -78,5 +78,23 @@ test('msleep is function', typeof Ant.msleep, 'function');
 test('usleep is function', typeof Ant.usleep, 'function');
 test('signal is function', typeof Ant.signal, 'function');
 test('serve is function', typeof Ant.serve, 'function');
+test('queueNextTick is function', typeof Ant.queueNextTick, 'function');
+test('queueNextTick length', Ant.queueNextTick.length, 1);
+
+let nextTickThrew = false;
+try {
+  Ant.queueNextTick(1);
+} catch (error) {
+  nextTickThrew = error instanceof TypeError;
+}
+test('queueNextTick rejects non-functions', nextTickThrew, true);
+
+const tickOrder = [];
+Promise.resolve().then(() => tickOrder.push('promise'));
+queueMicrotask(() => tickOrder.push('microtask'));
+Ant.queueNextTick((a, b) => tickOrder.push(`tick:${a}${b}`), 1, 2);
+tickOrder.push('sync');
+await new Promise((resolve) => setTimeout(resolve, 1));
+test('queueNextTick runs before promise jobs and forwards arguments', tickOrder.join(), 'sync,tick:12,promise,microtask');
 
 summary();

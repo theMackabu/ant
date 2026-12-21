@@ -98,13 +98,15 @@ bool ant_bootstrap_bare(ant_t *js) {
   if (is_err(ant_capture_primordials(js))) return false;
 
   init_console_module(js);
+  init_builtin_bare_module(js);
+
   return !Ant_Exception_Pending(js);
 }
 
 static inline void finish_bootstrap(ant_t *js) {
   if (is_err(ant_capture_primordials(js))) return;
   gc_pin_existing_objects(js);
-  builtin_object_freeze(js, &js->Ant, 1, Ant_Value_Undefined, Ant_Value_Undefined, Ant_Value_Undefined);
+  Ant_Builtin_Freeze(js);
 }
 
 void ant_bootstrap_modules(ant_t *js) {
