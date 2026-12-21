@@ -234,7 +234,7 @@ static ant_value_t sync_parse_options(
   ant_value_t stdio_val = js_get(js, options, "stdio");
   opts->stdio_specified = !is_undefined(stdio_val);
   
-  ant_value_t stdio_result = child_parse_stdio_option(js, stdio_val, &opts->stdio);
+  ant_value_t stdio_result = child_parse_stdio_option(js, stdio_val, &opts->stdio, false);
   if (is_err(stdio_result)) return stdio_result;
   res->env = child_parse_env(js, js_get(js, options, "env"));
 

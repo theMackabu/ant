@@ -30,6 +30,7 @@
 
 #include "modules/io.h"
 #include "modules/builtin.h"
+#include "modules/microtasks.h"
 #include "modules/bigint.h"
 #include "modules/buffer.h"
 #include "modules/server.h"
@@ -495,9 +496,30 @@ static ant_value_t js_highlight_tags(ant_params_t) {
   return hl_get_tagged(js, args, nargs);
 }
 
+static void Builtin_DefineCore(ant_t *js, ant_value_t ant_obj) {
+  js_set_sym(js, ant_obj, js->sym.toStringTag_sym, Ant_String_FromLiteral(js, "Ant"));
+  js_set(js, ant_obj, "queueNextTick", Ant_Function_CreateWithArity(js_queue_next_tick, 1));
+}
+
+void Ant_Builtin_Expose(ant_t *js) {
+  ant_value_t global = js_glob(js);
+  js_set(js, global, "Ant", js->Ant);
+  js_set_descriptor(js, global, "Ant", 3, JS_DESC_E);
+}
+
+void Ant_Builtin_Freeze(ant_t *js) {
+  builtin_object_freeze(js, &js->Ant, 1, Ant_Value_Undefined, Ant_Value_Undefined, Ant_Value_Undefined);
+}
+
+void init_builtin_bare_module(ant_t *js) {
+  Builtin_DefineCore(js, js->Ant);
+  Ant_Builtin_Expose(js);
+  Ant_Builtin_Freeze(js);
+}
+
 void init_builtin_module(ant_t *js) {
   ant_value_t ant_obj = js->Ant;
-  js_set_sym(js, ant_obj, js->sym.toStringTag_sym, Ant_String_FromLiteral(js, "Ant"));
+  Builtin_DefineCore(js, ant_obj);
 
   js_set_exact(js, ant_obj, "version", Ant_String_FromLiteral(js, ANT_VERSION));
   js_set_exact(js, ant_obj, "channel", ANT_CANARY ? Ant_String_FromLiteral(js, "canary") : Ant_String_FromLiteral(js, "stable"));

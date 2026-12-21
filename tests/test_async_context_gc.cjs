@@ -1,0 +1,121 @@
+const assert = require('node:assert');
+const { AsyncLocalStorage } = require('node:async_hooks');
+
+const variable = new AsyncContext.Variable();
+const storage = new AsyncLocalStorage();
+const TASKS = 400;
+
+function churn(seed) {
+  const garbage = [];
+  for (let i = 0; i < 200; i++) garbage.push({ seed, i, text: 'x'.repeat(16) + i });
+  return garbage.length;
+}
+
+function* steps(id) {
+  for (let i = 0; i < 3; i++) {
+    churn(id);
+    yield variable.get().id + storage.getStore().id;
+  }
+}
+
+async function task(id) {
+  const generator = steps(id);
+  let total = 0;
+
+  await null;
+  churn(id);
+  total += generator.next().value;
+
+  await new Promise((resolve) => setTimeout(resolve, id % 5));
+  churn(id);
+  total += generator.next().value;
+
+  await new Promise((resolve) => queueMicrotask(resolve));
+  await new Promise((resolve) => process.nextTick(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  churn(id);
+  total += generator.next().value;
+
+  const settled = await Promise.resolve(id).then((value) => {
+    churn(value);
+    return variable.get().id;
+  });
+
+  return [variable.get().id, storage.getStore().id, total, settled];
+}
+
+function* agedSteps() {
+  for (;;) {
+    churn(0);
+    for (let i = 0; i < 300; i++) churn(i);
+    yield storage.getStore();
+  }
+}
+
+function agedGeneratorKeepsResumerStore() {
+  const generator = agedSteps();
+  generator.next();
+  for (let i = 0; i < 1500; i++) churn(i);
+  generator.next();
+  for (let i = 0; i < 1500; i++) churn(i);
+
+  for (let round = 0; round < 20; round++) {
+    storage.enterWith({ id: round });
+    generator.next();
+    assert.strictEqual(storage.getStore().id, round);
+  }
+
+  storage.disable();
+}
+
+function refreshedTimerKeepsItsStore() {
+  return new Promise((resolve) => {
+    let fired = 0;
+    const timer = storage.run({ id: 'initial' }, () => setTimeout(() => {
+      if (++fired === 2) return resolve(storage.getStore().id);
+      setTimeout(() => {
+        for (let i = 0; i < 2000; i++) churn(i);
+        storage.run({ id: 'refresh' }, () => timer.refresh());
+        for (let i = 0; i < 2000; i++) churn(i);
+      }, 1);
+    }, 1));
+  });
+}
+
+function selfRefreshedTimerKeepsItsStore() {
+  return new Promise((resolve) => {
+    let fired = 0;
+    const timer = storage.run({ id: 'initial' }, () => setTimeout(() => {
+      if (++fired === 2) return resolve(storage.getStore().id);
+      storage.enterWith({ id: 'replaced' });
+      for (let i = 0; i < 2000; i++) churn(i);
+      timer.refresh();
+      for (let i = 0; i < 2000; i++) churn(i);
+    }, 1));
+  });
+}
+
+async function main() {
+  agedGeneratorKeepsResumerStore();
+  assert.strictEqual(await refreshedTimerKeepsItsStore(), 'refresh');
+  assert.strictEqual(await selfRefreshedTimerKeepsItsStore(), 'initial');
+
+  const pending = [];
+  for (let id = 0; id < TASKS; id++) {
+    pending.push(variable.run({ id }, () => storage.run({ id: id * 2 }, () => task(id))));
+  }
+
+  const results = await Promise.all(pending);
+  for (let id = 0; id < TASKS; id++) {
+    assert.deepStrictEqual(results[id], [id, id * 2, id * 9, id]);
+  }
+
+  assert.strictEqual(variable.get(), undefined);
+  assert.strictEqual(storage.getStore(), undefined);
+  console.log('ok');
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

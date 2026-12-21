@@ -26,6 +26,7 @@ typedef struct coroutine {
 
   ant_value_t awaited_promise;
   ant_value_t async_promise;
+  ant_value_t async_context;
   ant_module_t *module_eval_ctx;
 
   struct coroutine *active_parent;
@@ -65,8 +66,7 @@ bool coroutine_cancel(coroutine_t *coro);
 bool coroutine_pending(const coroutine_t *coro);
 
 void coroutine_pool_destroy(ant_t *js);
-void coroutine_retain(coroutine_t *coro);
-void coroutine_release(coroutine_t *coro);
+void coroutine_release_storage(coroutine_t *coro);
 void coroutine_clear_await_registration(coroutine_t *coro);
 void coroutine_abandon_await(coroutine_t *coro);
 
@@ -76,3 +76,12 @@ void coroutine_unhold(coroutine_t *coro, uint8_t hold);
 void Ant_Coroutine_ResumeAwaitJob(ant_t *js, coroutine_t *coro, ant_value_t value, bool is_error);
 void Ant_Coroutine_DeferResume(ant_t *js, coroutine_t *coro, ant_value_t value, bool is_error);
 void Ant_Coroutine_SettleAndResume(ant_t *js, coroutine_t *coro, ant_value_t value, bool is_error);
+
+static inline void coroutine_retain(coroutine_t *coro) {
+  if (coro) coro->refcount++;
+}
+
+static inline void coroutine_release(coroutine_t *coro) {
+  if (!coro || coro->refcount == 0) return;
+  if (--coro->refcount == 0) coroutine_release_storage(coro);
+}

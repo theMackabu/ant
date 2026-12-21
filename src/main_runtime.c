@@ -16,11 +16,14 @@
 #include "runtime.h"
 #include "utils.h"
 #include "vfs_bundle.h"
+
 #include "silver/vm.h"
 #include "cli/preload.h"
 #include "cli/version.h"
 #include "esm/loader.h"
+
 #include "modules/server.h"
+#include "modules/ipc.h"
 #include "modules/process.h"
 
 static int run_bundle_entry(ant_t *js, const ant_bundle_module_t *entry) {
@@ -195,6 +198,8 @@ static int ant_runtime_main(int argc, char *argv[]) {
     free(proc_argv);
     return EXIT_FAILURE;
   }
+
+  Ant_IPC_AdoptParentChannel(js);
 
   int js_result;
   if (internal_crash_report_mode) js_result = ant_crash_run_internal_report(js);

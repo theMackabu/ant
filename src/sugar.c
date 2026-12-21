@@ -108,12 +108,7 @@ static void destroy_coroutine_resources(coroutine_t *coro, bool keep_act) {
   coro->active_parent = NULL;
 }
 
-void coroutine_retain(coroutine_t *coro) {
-  if (!coro) return;
-  coro->refcount++;
-}
-
-static void coroutine_release_storage(coroutine_t *coro) {
+void coroutine_release_storage(coroutine_t *coro) {
   if (!coro) return;
   
   ant_t *js = coro->js;
@@ -129,13 +124,6 @@ static void coroutine_release_storage(coroutine_t *coro) {
   coro->active_parent = js->coro_free;
   js->coro_free = coro;
   js->coro_free_count++;
-}
-
-void coroutine_release(coroutine_t *coro) {
-  if (!coro || coro->refcount == 0) return;
-  coro->refcount--;
-  if (coro->refcount != 0) return;
-  coroutine_release_storage(coro);
 }
 
 void coroutine_hold(coroutine_t *coro, uint8_t hold) {

@@ -160,6 +160,7 @@ struct ant_isolate_t {
   eventsource_state_t *active_eventsources;
   websocket_state_t *active_websockets;
   child_process_t *active_children;
+  ant_ipc_channel_t *ipc_channels;
   dns_channel_t *dns_channels;
   dns_channel_t *dns_default_channel;
   dns_request_t *dns_requests;
@@ -648,6 +649,7 @@ struct ant_isolate_t {
   ant_timer_state_t timers;
   bool microtasks_draining;
   uint32_t microtask_siblings;
+  ant_value_t async_context;
   
   bool destroying;
   bool process_exiting;
@@ -661,6 +663,7 @@ struct ant_isolate_t {
     size_t len;
     size_t traced;
     size_t cap;
+    bool contextual;
   } pending_rejections;
 
   ant_ptr_pair_map_t cfunc_promoted;

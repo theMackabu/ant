@@ -235,7 +235,7 @@ ant_value_t child_spawn_sync(ant_native_params_t, bool force_shell, sync_outcome
     ant_value_t stdio_val = js_get(js, options_arg, "stdio");
     outcome->stdio_specified = !is_undefined(stdio_val);
     
-    ant_value_t stdio_result = child_parse_stdio_option(js, stdio_val, &stdio_spec);
+    ant_value_t stdio_result = child_parse_stdio_option(js, stdio_val, &stdio_spec, false);
     if (is_err(stdio_result)) {
       free(cmd_str);
       child_free_args(spawn_args, spawn_argc);
