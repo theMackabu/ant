@@ -157,7 +157,11 @@ builds read the host IANA time-zone database through the filesystem provider;
 Windows builds embed the time-zone database. No system `rustc`, Cargo, or
 rustup installation is used.
 
-The Rust bootstrap and compilation target follow the configured C compiler's
+For the Wasm package, Rust targets `wasm32-unknown-unknown` to generate
+bindings with wasm-bindgen. C and C++ target `wasm32-wasip1`. See the
+[Wasm build instructions](packages/wasm/docs/build.md) for tool versions.
+
+For native builds, the Rust bootstrap and compilation target follow the configured C compiler's
 ABI. Alpine builds use the matching musl toolchain, and MSYS2/MinGW builds use
 the Windows GNU toolchain. CI preserves the ABI-specific Rustup, Cargo, and
 build caches between runs; local builds reuse the same data from

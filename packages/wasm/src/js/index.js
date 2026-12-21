@@ -1,163 +1,220 @@
-import {
-  DEFAULT_MEMORY_LIMIT,
-  INITIAL_MEMORY,
-  MAX_MEMORY_LIMIT,
-  RESPONSE_ERROR,
-  RESPONSE_OK,
-  RESPONSE_TIMEOUT,
-  WASM_PAGE_SIZE
-} from './abi.js';
-import { AntDisposedError, AntTimeoutError, errorFrom } from './errors.js';
-import { antImports } from './host.js';
-import { allocateBytes, allocateString, checkedRange } from './memory.js';
-import { getCompiledModule, getCrypto } from './module.js';
-import { wasiImports } from './wasi.js';
-import { decodeWire, encodeWire } from './wire.js';
+import { createMemory, createRuntime } from './module.js';
 
-export { AntDisposedError, AntTimeoutError };
+const MAX_TIMEOUT = 0xffffffff;
+const SHORT_STRING_LIMIT = 32;
+const errorConstructors = { TypeError, SyntaxError, ReferenceError, RangeError };
 
-const disposeSymbol = Symbol.dispose ?? Symbol.for('Symbol.dispose');
-
-function maximumPages(memoryLimit) {
-  if (!Number.isSafeInteger(memoryLimit) || memoryLimit < INITIAL_MEMORY || memoryLimit > MAX_MEMORY_LIMIT || memoryLimit % WASM_PAGE_SIZE !== 0) {
-    throw new RangeError(`memoryLimit must be an integer aligned to ${WASM_PAGE_SIZE} bytes between ${INITIAL_MEMORY} and ${MAX_MEMORY_LIMIT} bytes`);
+export class AntTimeoutError extends Error {
+  constructor(message = 'Execution timed out') {
+    super(message);
+    this.name = 'AntTimeoutError';
   }
-  return memoryLimit / WASM_PAGE_SIZE;
 }
 
-function normalizedTimeout(timeout) {
-  if (timeout === undefined) return 0;
-  if (!Number.isSafeInteger(timeout) || timeout < 0 || timeout > 0xffffffff) {
-    throw new RangeError('timeout must be an integer from 0 through 4294967295 milliseconds');
+export class AntDisposedError extends Error {
+  constructor(message = 'This Ant instance has been disposed') {
+    super(message);
+    this.name = 'AntDisposedError';
   }
-  return timeout;
 }
 
 export class Ant {
-  #exports;
-  #memory;
-  #handle;
-  #timeout;
-  #hostFunctions;
+  #runtime;
   #evaluating = false;
 
-  constructor(token, exports, memory, handle, timeout, hostFunctions) {
-    if (token !== Ant) throw new TypeError('Use Ant.create() to create an instance');
-    this.#exports = exports;
-    this.#memory = memory;
-    this.#handle = handle;
-    this.#timeout = timeout;
-    this.#hostFunctions = hostFunctions;
+  constructor(token, runtime) {
+    if (token !== Ant) {
+      throw new TypeError('Use Ant.create() to create an instance');
+    }
+
+    this.#runtime = runtime;
   }
 
   static async create(options = {}) {
-    if (options === null || typeof options !== 'object') throw new TypeError('Ant.create options must be an object');
+    const { timeout, globals, memoryLimit } = parseOptions(options);
+    const memory = createMemory(memoryLimit);
+    const callbacks = [];
+    const host = createHostImports(memory, callbacks);
+    const runtime = await createRuntime(memory, host, timeout);
 
-    const timeout = normalizedTimeout(options.timeout);
-    const globals = options.globals ?? {};
-    if (globals === null || typeof globals !== 'object' || Array.isArray(globals)) throw new TypeError('globals must be an object');
-
-    const memory = new WebAssembly.Memory({
-      initial: INITIAL_MEMORY / WASM_PAGE_SIZE,
-      maximum: maximumPages(options.memoryLimit ?? DEFAULT_MEMORY_LIMIT)
-    });
-    const crypto = await getCrypto();
-    const module = await getCompiledModule();
-    const hostFunctions = [];
-    let exports;
-
-    const instance = await WebAssembly.instantiate(module, {
-      ant: antImports(memory, hostFunctions, () => exports),
-      env: { memory },
-      wasi_snapshot_preview1: wasiImports(memory, crypto)
-    });
-    exports = instance.exports;
-    exports._initialize();
-
-    const handle = exports.ant_create();
-    if (!handle) throw new WebAssembly.RuntimeError('Unable to initialize Ant');
-
-    const ant = new Ant(Ant, exports, memory, handle, timeout, hostFunctions);
     try {
-      for (const [name, value] of Object.entries(globals)) ant.#setGlobal(name, value);
-      return ant;
+      installGlobals(runtime, globals, callbacks);
+      return new Ant(Ant, runtime);
     } catch (error) {
-      ant.dispose();
+      runtime.free();
       throw error;
     }
   }
 
   async eval(source) {
-    this.#assertUsable();
+    if (!this.#runtime) throw new AntDisposedError();
     if (typeof source !== 'string') throw new TypeError('source must be a string');
     if (source.includes('\0')) throw new TypeError('source cannot contain NUL characters');
     if (this.#evaluating) throw new Error('Ant.eval cannot be called recursively');
 
     this.#evaluating = true;
-    let pointer = 0;
     try {
-      pointer = allocateString(this.#exports, this.#memory, source);
-      return this.#readResponse(this.#exports.ant_eval(this.#handle, pointer, source.length, this.#timeout));
+      return this.#runtime.eval(source);
     } finally {
-      if (pointer) this.#exports.ant_free(pointer);
       this.#evaluating = false;
     }
   }
 
   dispose() {
-    if (!this.#handle) return;
-    if (this.#evaluating) throw new Error('Ant cannot be disposed during evaluation');
-    this.#exports.ant_destroy(this.#handle);
-    this.#hostFunctions.length = 0;
-    this.#handle = 0;
+    if (this.#evaluating) {
+      throw new Error('Ant cannot be disposed during evaluation');
+    }
+
+    this.#runtime?.free();
+    this.#runtime = null;
   }
 
-  [disposeSymbol]() {
+  [Symbol.dispose ?? Symbol.for('Symbol.dispose')]() {
     this.dispose();
   }
+}
 
-  #assertUsable() {
-    if (!this.#handle) throw new AntDisposedError();
+function parseOptions(options) {
+  if (options === null || typeof options !== 'object') {
+    throw new TypeError('Ant.create options must be an object');
   }
 
-  #readResponse(pointer) {
-    try {
-      if (!pointer) throw new WebAssembly.RuntimeError('Ant WebAssembly memory limit exceeded');
-      const length = this.#exports.ant_result_length(this.#handle);
-      const response = new Uint8Array(this.#memory.buffer, checkedRange(this.#memory, pointer, length), length);
-      const status = response[0];
-      if (status === RESPONSE_TIMEOUT) throw new AntTimeoutError();
-      if (length < 2 || (status !== RESPONSE_OK && status !== RESPONSE_ERROR)) {
-        throw new WebAssembly.RuntimeError('Ant returned an invalid response');
-      }
-      const value = decodeWire(response.subarray(1));
-      if (status === RESPONSE_ERROR) throw errorFrom(value);
-      return value;
-    } finally {
-      this.#exports.ant_release_result(this.#handle);
+  const { timeout = 0 } = options;
+  const globals = options.globals ?? {};
+  const { memoryLimit } = options;
+
+  if (!Number.isSafeInteger(timeout) || timeout < 0 || timeout > MAX_TIMEOUT) {
+    throw new RangeError(`timeout must be an integer from 0 through ${MAX_TIMEOUT} milliseconds`);
+  }
+
+  if (typeof globals !== 'object' || Array.isArray(globals)) {
+    throw new TypeError('globals must be an object');
+  }
+
+  return { timeout, globals, memoryLimit };
+}
+
+function installGlobals(runtime, globals, callbacks) {
+  for (const [name, value] of Object.entries(globals)) {
+    if (name.includes('\0')) {
+      throw new TypeError('global names cannot contain NUL characters');
     }
+
+    let callbackId = -1;
+    if (typeof value === 'function') {
+      callbackId = callbacks.length;
+      callbacks.push(value);
+    }
+
+    runtime.set_global(name, value, callbackId);
+  }
+}
+
+function guestError(name = 'Error', message = 'Ant evaluation failed', stack) {
+  const ErrorClass = Object.hasOwn(errorConstructors, name) ? errorConstructors[name] : Error;
+  const error = new ErrorClass(message);
+
+  error.name = name;
+  if (stack !== undefined) error.stack = stack;
+  return error;
+}
+
+function hostMessage(error) {
+  const message = error?.message;
+  if (typeof message === 'string' && message.length > 0) return message;
+  return String(error) || 'Host function failed';
+}
+
+function createHostImports(memory, callbacks) {
+  let view = new DataView(memory.buffer);
+
+  function memoryView() {
+    if (view.buffer !== memory.buffer) {
+      view = new DataView(memory.buffer);
+    }
+    return view;
   }
 
-  #setGlobal(name, value) {
-    if (name.includes('\0')) throw new TypeError('global names cannot contain NUL characters');
-    const namePointer = allocateString(this.#exports, this.#memory, name);
-    let valuePointer = 0;
-    let valueLength = 0;
-    let functionId = -1;
-    try {
-      if (typeof value === 'function') functionId = this.#hostFunctions.push(value) - 1;
-      else {
-        const valueBytes = encodeWire(value);
-        valueLength = valueBytes.length;
-        valuePointer = allocateBytes(this.#exports, this.#memory, valueBytes);
-      }
-      this.#readResponse(this.#exports.ant_set_global(this.#handle, namePointer, name.length, valuePointer, valueLength, functionId));
-    } catch (error) {
-      if (functionId >= 0) this.#hostFunctions.pop();
-      throw error;
-    } finally {
-      this.#exports.ant_free(namePointer);
-      if (valuePointer) this.#exports.ant_free(valuePointer);
-    }
+  function readText(pointer, units) {
+    return readUtf16(memoryView(), pointer, units);
   }
+
+  return {
+    length: value => value.length,
+    at: (value, index) => value[index],
+
+    push(array, value) {
+      try {
+        array.push(value);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+
+    put(object, pointer, units, value) {
+      const key = readText(pointer, units);
+      if (!(key in object)) {
+        object[key] = value;
+        return;
+      }
+
+      Object.defineProperty(object, key, {
+        value,
+        enumerable: true,
+        writable: true,
+        configurable: true
+      });
+    },
+
+    read_text: readText,
+
+    write_text(pointer, units, value) {
+      if (typeof value !== 'string' || value.length !== units) return false;
+
+      const target = memoryView();
+      for (let i = 0; i < units; i++) {
+        target.setUint16(pointer + i * 2, value.charCodeAt(i), true);
+      }
+      return true;
+    },
+
+    invoke(id, args) {
+      const callback = callbacks[id];
+      const result = callback(...args);
+
+      if (typeof result?.then === 'function') {
+        throw new TypeError('Host functions must return synchronously');
+      }
+      return result;
+    },
+
+    guest_error: guestError,
+    host_message: hostMessage,
+    timeout_error: () => new AntTimeoutError(),
+    memory_error: () => new WebAssembly.RuntimeError('Ant WebAssembly memory limit exceeded')
+  };
+}
+
+let utf16Decoder;
+
+function readUtf16(view, offset, units) {
+  if (units <= SHORT_STRING_LIMIT) return readCodeUnits(view, offset, units);
+
+  try {
+    utf16Decoder ??= new TextDecoder('utf-16le', { fatal: true, ignoreBOM: true });
+    const bytes = new Uint8Array(view.buffer, offset, units * 2);
+    return utf16Decoder.decode(bytes);
+  } catch {
+    return readCodeUnits(view, offset, units);
+  }
+}
+
+function readCodeUnits(view, offset, units) {
+  let text = '';
+  for (let i = 0; i < units; i++) {
+    const codeUnit = view.getUint16(offset + i * 2, true);
+    text += String.fromCharCode(codeUnit);
+  }
+  return text;
 }

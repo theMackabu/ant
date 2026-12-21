@@ -6,32 +6,17 @@ import { Ant, AntDisposedError, AntTimeoutError } from '../dist/index.js';
 
 test('ships the reviewed reactor import and export contract', async () => {
   const module = await WebAssembly.compile(await readFile(new URL('../dist/ant.wasm', import.meta.url)));
-  assert.deepEqual(new Set(WebAssembly.Module.imports(module)), new Set([
-    { module: 'env', name: 'memory', kind: 'memory' },
-    { module: 'ant', name: 'now_ms', kind: 'function' },
-    { module: 'ant', name: 'host_call', kind: 'function' },
-    { module: 'wasi_snapshot_preview1', name: 'environ_get', kind: 'function' },
-    { module: 'wasi_snapshot_preview1', name: 'environ_sizes_get', kind: 'function' },
-    { module: 'wasi_snapshot_preview1', name: 'clock_time_get', kind: 'function' },
-    { module: 'wasi_snapshot_preview1', name: 'fd_close', kind: 'function' },
-    { module: 'wasi_snapshot_preview1', name: 'fd_fdstat_get', kind: 'function' },
-    { module: 'wasi_snapshot_preview1', name: 'fd_prestat_get', kind: 'function' },
-    { module: 'wasi_snapshot_preview1', name: 'fd_prestat_dir_name', kind: 'function' },
-    { module: 'wasi_snapshot_preview1', name: 'fd_seek', kind: 'function' },
-    { module: 'wasi_snapshot_preview1', name: 'fd_write', kind: 'function' },
-    { module: 'wasi_snapshot_preview1', name: 'proc_exit', kind: 'function' },
-    { module: 'wasi_snapshot_preview1', name: 'random_get', kind: 'function' }
-  ]));
-  assert.deepEqual(
-    WebAssembly.Module.exports(module).map(item => item.name),
-    ['_initialize', 'ant_alloc', 'ant_free', 'ant_create', 'ant_destroy', 'ant_result_length', 'ant_release_result', 'ant_set_global', 'ant_eval']
-  );
+  const contract = JSON.parse(await readFile(new URL('../contract.json', import.meta.url), 'utf8'));
+  const imports = WebAssembly.Module.imports(module).map(item => `${item.module}.${item.name}:${item.kind}`);
+  const exports = WebAssembly.Module.exports(module).map(item => `${item.name}:${item.kind}`);
+  assert.deepEqual(imports.sort(), contract.imports);
+  assert.deepEqual(exports.sort(), contract.exports);
 });
 
 test('initializes object hashing when WASI cannot supply the seed', async t => {
-  const instantiate = WebAssembly.instantiate;
+  const Instance = WebAssembly.Instance;
   let seedRequested = false;
-  t.mock.method(WebAssembly, 'instantiate', (module, imports) => {
+  t.mock.method(WebAssembly, 'Instance', function (module, imports) {
     const wasi = imports.wasi_snapshot_preview1;
     const random = wasi.random_get;
     wasi.random_get = (pointer, length) => {
@@ -39,7 +24,7 @@ test('initializes object hashing when WASI cannot supply the seed', async t => {
       seedRequested = true;
       return 21; // WASI ERRNO_FAULT
     };
-    return instantiate(module, imports);
+    return new Instance(module, imports);
   });
 
   const ant = await Ant.create();
@@ -51,60 +36,23 @@ test('initializes object hashing when WASI cannot supply the seed', async t => {
   }
 });
 
-test('provides writable WASI output sinks for shared error formatting', async t => {
-  const instantiate = WebAssembly.instantiate;
+test('keeps output sinks and value transfers working after memory growth', async t => {
+  const Instance = WebAssembly.Instance;
   const output = [];
-  let imports;
-  let instance;
-  t.mock.method(WebAssembly, 'instantiate', async (module, suppliedImports) => {
-    imports = suppliedImports;
-    const wasi = imports.wasi_snapshot_preview1;
-    const write = wasi.fd_write;
-    wasi.fd_write = (fd, iovecs, count, written) => {
-      const status = write(fd, iovecs, count, written);
-      if (status === 0) {
-        const memory = imports.env.memory;
-        const view = new DataView(memory.buffer);
-        for (let index = 0; index < count; index++) {
-          const entry = iovecs + index * 8;
-          const pointer = view.getUint32(entry, true);
-          const length = view.getUint32(entry + 4, true);
-          output.push({ fd, bytes: new Uint8Array(memory.buffer, pointer, length).slice() });
-        }
-      }
-      return status;
+  let memory;
+  t.mock.method(WebAssembly, 'Instance', function (module, imports) {
+    memory = imports['./ant_bg.js'].memory;
+    imports.ant.output = (fd, pointer, length) => {
+      output.push({ fd, bytes: new Uint8Array(memory.buffer, pointer, length).slice() });
     };
-    instance = await instantiate(module, imports);
-    return instance;
+    return new Instance(module, imports);
   });
 
-  const ant = await Ant.create();
+  const ant = await Ant.create({ globals: { echo: value => value } });
   t.mock.restoreAll();
-  const pointer = instance.exports.ant_alloc(64);
-  assert.notEqual(pointer, 0);
   try {
-    const memory = imports.env.memory;
-    const wasi = imports.wasi_snapshot_preview1;
-    for (const fd of [1, 2]) {
-      const bytes = new Uint8Array(memory.buffer, pointer, 64);
-      bytes.fill(0xa5);
-      assert.equal(wasi.fd_fdstat_get(fd, pointer + 8), 0);
-      const expected = new Uint8Array(64).fill(0xa5);
-      expected.fill(0, 8, 32);
-      expected[16] = 64; // fdstat rights_base: FD_WRITE, little endian.
-      assert.deepEqual(bytes, expected);
-      assert.equal(wasi.fd_write(fd, pointer, 0, pointer + 32), 0);
-      assert.equal(new DataView(memory.buffer).getUint32(pointer + 32, true), 0);
-    }
-    for (const fd of [0, 3, -1]) {
-      assert.equal(wasi.fd_fdstat_get(fd, pointer), 8);
-      assert.equal(wasi.fd_write(fd, pointer, 0, pointer + 32), 8);
-    }
-    assert.equal(wasi.fd_fdstat_get(1, memory.buffer.byteLength - 23), 21);
-    assert.equal(wasi.fd_fdstat_get(2, -1), 21);
     memory.grow(1);
-    assert.equal(wasi.fd_fdstat_get(1, pointer), 0);
-
+    assert.deepEqual(await ant.eval('echo({ after: "growth" })'), { after: 'growth' });
     assert.equal(await ant.eval(`
       const stacked = new Error('shared stack');
       stacked.code = 'E_STACK';
@@ -124,7 +72,6 @@ test('provides writable WASI output sinks for shared error formatting', async t 
     assert.match(text, /E_HEADER/);
     assert.doesNotMatch(text, /\x1b\[/);
   } finally {
-    instance.exports.ant_free(pointer);
     ant.dispose();
   }
 });
@@ -172,6 +119,43 @@ test('shared bootstrap keeps native host APIs out of the Wasm guest', async () =
       'MessageChannel', 'localStorage', 'sessionStorage', 'WebAssembly'
     ].filter(key => key in globalThis)`), []);
     assert.deepEqual(await ant.eval(`['serve', 'sleep', 'raw'].filter(key => key in Ant)`), []);
+  } finally {
+    ant.dispose();
+  }
+});
+
+test('keeps generated bindings local when a host callback enters another instance', async () => {
+  let nested;
+  const other = await Ant.create({ globals: { label: () => 'other' } });
+  const first = await Ant.create({
+    globals: {
+      label: () => 'first',
+      enter() {
+        nested = other.eval('label()');
+        return 42;
+      }
+    }
+  });
+  try {
+    assert.deepEqual(await first.eval('[label(), enter(), label()]'), ['first', 42, 'first']);
+    assert.equal(await nested, 'other');
+    other.dispose();
+    assert.equal(await first.eval('label()'), 'first');
+  } finally {
+    first.dispose();
+    other.dispose();
+  }
+});
+
+test('preserves UTF-16 across short and long binding inputs', async () => {
+  const key = 'k'.repeat(150) + '\ud800';
+  const ant = await Ant.create({ globals: { [key]: 42 } });
+  try {
+    for (const length of [128, 129, 4096, 8]) {
+      const value = 'x'.repeat(length - 3) + '\udfff';
+      assert.equal(await ant.eval(`"${value}"`), value);
+    }
+    assert.equal(await ant.eval(`globalThis["${key}"]`), 42);
   } finally {
     ant.dispose();
   }
@@ -228,6 +212,82 @@ test('preserves lone surrogates and exact data properties', async () => {
   }
 });
 
+test('alternates small and large values across eval and host calls', async () => {
+  const ant = await Ant.create({ globals: { echo: value => value } });
+  try {
+    for (const length of [0, 26, 27, 28, 29, 32, 33, 124, 125, 8193, 1]) {
+      const text = 'x'.repeat(length);
+      assert.equal(await ant.eval(`echo("x".repeat(${length}))`), text);
+    }
+    const units = '\ud800' + 'x'.repeat(8192) + '\udfff';
+    assert.equal(await ant.eval(`echo(${JSON.stringify(units)})`), units);
+    assert.deepEqual(await ant.eval('echo([undefined, null, true, false, -0, NaN, Infinity, 12n])'),
+      [undefined, null, true, false, -0, NaN, Infinity, 12n]);
+  } finally {
+    ant.dispose();
+  }
+});
+
+test('transfers nested values without invoking inherited setters or aliasing objects', async () => {
+  const ant = await Ant.create({ globals: { echo: x => x } });
+  try {
+    const value = await ant.eval(`
+      const shared = { ["__proto__"]: 1, constructor: 2, text: "雪", n: -(2n ** 96n) };
+      echo([shared, shared])
+    `);
+    assert.notEqual(value[0], value[1]);
+    assert.equal(Object.getPrototypeOf(value[0]), Object.prototype);
+    assert.deepEqual(value[0], { ['__proto__']: 1, constructor: 2, text: '雪', n: -(2n ** 96n) });
+    assert.deepEqual(value[0], value[1]);
+    for (const text of ['\ufeff' + 'A'.repeat(64), '🦊'.repeat(100), 'x'.repeat(32) + '\ud800']) {
+      assert.equal(await ant.eval(`echo(${JSON.stringify(text)})`), text);
+    }
+  } finally {
+    ant.dispose();
+  }
+});
+
+test('bounds direct transfers and recovers from failing host properties', async () => {
+  const cycle = {};
+  cycle.self = cycle;
+  await assert.rejects(Ant.create({ globals: { cycle } }), /cyclic/);
+  const ant = await Ant.create({
+    globals: {
+      broken: () => ({ get value() { throw new Error('host getter'); } }),
+      cyclic: () => cycle,
+      asyncResult: () => Promise.resolve(1)
+    }
+  });
+  try {
+    const nested = depth => `(() => { let v = 1; for (let i = 0; i < ${depth}; i++) v = [v]; return v })()`;
+    assert.deepEqual((await ant.eval(nested(256))).flat(Infinity), [1]);
+    await assert.rejects(ant.eval(nested(257)), /cannot be transferred/);
+    await assert.rejects(ant.eval('broken()'), /host getter/);
+    await assert.rejects(ant.eval('cyclic()'), /cyclic/);
+    await assert.rejects(ant.eval('asyncResult()'), /synchronously/);
+    assert.equal(await ant.eval('42'), 42);
+  } finally {
+    ant.dispose();
+  }
+});
+
+test('releases partial transfers before the next result or callback', async () => {
+  const ant = await Ant.create({
+    globals: {
+      echo: value => value,
+      invalid: () => ['x'.repeat(1024), Symbol()]
+    }
+  });
+  try {
+    await assert.rejects(ant.eval('["x".repeat(1024), Symbol()]'), /cannot be transferred/);
+    await assert.rejects(ant.eval('echo(["x".repeat(1024), Symbol()])'), /cannot be transferred/);
+    await assert.rejects(ant.eval('invalid()'), /Cannot transfer symbol/);
+    assert.equal(await ant.eval('echo(42)'), 42);
+  } finally {
+    ant.dispose();
+  }
+});
+
 test('keeps rooted values alive across repeated guest collections', async () => {
   const ant = await Ant.create({
     memoryLimit: 64 * 1024 * 1024,
@@ -250,6 +310,20 @@ test('keeps rooted values alive across repeated guest collections', async () => 
     `),
       '3999'
     );
+  } finally {
+    ant.dispose();
+  }
+});
+
+test('reports oversized binding inputs without trapping or poisoning the instance', async () => {
+  const memoryLimit = 32 * 1024 * 1024;
+  const text = 'x'.repeat(memoryLimit / 2);
+  const expected = { name: 'RuntimeError', message: 'Ant WebAssembly memory limit exceeded' };
+  await assert.rejects(Ant.create({ memoryLimit, globals: { text } }), expected);
+  const ant = await Ant.create({ memoryLimit });
+  try {
+    await assert.rejects(ant.eval(text), expected);
+    assert.equal(await ant.eval('21 * 2'), 42);
   } finally {
     ant.dispose();
   }

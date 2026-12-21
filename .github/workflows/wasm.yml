@@ -51,7 +51,7 @@ jobs:
           expected="$major.$minor.$patch-g${GITHUB_SHA:0:8}"
           mkdir "$RUNNER_TEMP/wasm-packages"
           for scope in antjs.org ant; do
-            archive="$scope-wasm-$expected.tgz"
+            archive="build/archives/$scope-wasm-$expected.tgz"
             tar -xOf "$archive" package/package.json | jq -e --arg v "$expected" --arg n "@$scope/wasm" \
               '.version == $v and .name == $n and (.private != true)'
             tar -xOf "$archive" package/dist/ant.wasm | cmp - dist/ant.wasm

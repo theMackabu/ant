@@ -1,5 +1,3 @@
-// ugly file, I know...
-
 #include <stdint.h>
 #include <stdlib.h>
 

@@ -1,50 +1,21 @@
-# @antjs.org/wasm examples
+# Run the examples
 
-These examples import the package's generated files from `../dist`. Published
-packages already contain that directory. In a repository checkout, build it
-once before running an example:
+Each example imports the loader from `../dist/index.js`. In an Ant checkout, [build the package](../docs/build.md) first. The published package includes the built files.
 
-```sh
-npm run build
-```
-
-## Node
-
-Run the complete Node gallery:
+From this directory, run all five examples with Node.js 18 or later.
 
 ```sh
-npm run examples
+node run-all.mjs
 ```
 
-Or run one use case:
+To run one example, pass its filename to Node.
 
-```sh
-npm run example:basic
-npm run example:host-functions
-npm run example:isolated-runtimes
-npm run example:rules-engine
-npm run example:limits
-```
+| Command | What to look for |
+| --- | --- |
+| [`node basic.mjs`](basic.mjs) | The guest returns `[0, 1, 4, 9, 16]` as a JavaScript array. |
+| [`node host-functions.mjs`](host-functions.mjs) | The guest calls `greet` and `multiply` and reads the host’s application name. |
+| [`node isolated-runtimes.mjs`](isolated-runtimes.mjs) | Two instances keep separate counters. One ends at `11`, the other at `105`. |
+| [`node rules-engine.mjs`](rules-engine.mjs) | Two rules read the same order in fresh instances. The subtotal is `130` and the discount is `0.15`. |
+| [`node limits-and-errors.mjs`](limits-and-errors.mjs) | A guest exception, a cyclic result and an infinite loop produce three different errors. |
 
-- `basic.mjs` evaluates an expression and transfers its result to Node.
-- `host-functions.mjs` exposes synchronous functions and structured data.
-- `isolated-runtimes.mjs` demonstrates persistent state without sharing it
-  between engines.
-- `rules-engine.mjs` evaluates short, user-provided rules against controlled
-  input data.
-- `limits-and-errors.mjs` handles guest exceptions, unsupported transfers, and
-  execution timeouts.
-
-## Browser playground
-
-Start the local server:
-
-```sh
-npm run example:browser
-```
-
-Then open <http://127.0.0.1:4173>. The server exposes only the playground and
-the three required `dist` assets, serves `ant.wasm` with `application/wasm`,
-and requires no external dependencies. The playground includes editable
-examples for value transfer, host functions, persistent state, and timeout
-handling.
+[Run in a browser](../docs/browser.md) · [Pass data and functions](../docs/values.md) · [All docs](../docs/index.md)

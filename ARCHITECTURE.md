@@ -101,7 +101,7 @@ focused [runtime invariants](docs/repo/runtime-invariants.md) reference.
   Core code never calls a host-only module (anything using libuv or absent
   from `packages/wasm`) by name: its lifecycle, GC roots, per-object marking
   and finalization go through `src/modules/host.c`, which the wasm package
-  replaces with `packages/wasm/src/host_stub.c`. The microtask queue lives in
+  replaces with `packages/wasm/src/stub/host.c`. The microtask queue lives in
   `src/modules/microtasks.c` and is shared by native and wasm builds; timers
   and immediates stay in `src/modules/timer.c`.
 - `Intl` is split in two. `src/modules/intl/` is the JS-facing glue: option
@@ -177,12 +177,16 @@ freezes Ant before any user JavaScript runs.
   They link the packaged archive and include no engine headers other than
   `embed.h`.
 - `packages/wasm/` builds the Silver parser, bytecode interpreter, and GC as a
-  `wasm32-wasip1` reactor. It uses `Ant_Embed_*` for isolate lifetime,
-  evaluation, and microtasks. `src/bootstrap.c` orders the shared builtins
-  and marks native-only initializers. The Wasm bridge owns deadlines,
-  callback IDs, and value transfer. Its JavaScript loader supplies the
-  reviewed WASI and host imports. The CLI, JIT, and native modules stay
-  outside the reactor.
+  single reactor. C and C++ target `wasm32-wasip1`. Rust targets
+  `wasm32-unknown-unknown` and uses the same wasi-libc heap. The generated
+  wasm-bindgen bindings are scoped to each instance. `packages/wasm/src/bindings.rs`
+  owns the isolate and calls `Ant_Embed_*` through the Rust embedding
+  declarations. `values.rs` converts host and guest values directly, roots
+  guest references during traversal, and enforces transfer limits.
+  `bridge.c` handles engine-specific operations and `wasi.c` implements
+  the reactor's environment, clock and descriptor adapters. The final
+  module must match `packages/wasm/contract.json`. The CLI, JIT, and
+  native modules stay outside the reactor.
 
 ## Tests and Validation
 
