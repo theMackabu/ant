@@ -53,6 +53,7 @@
 #include "modules/events.h"
 #include "modules/ipc.h"
 #include "modules/process.h"
+#include "modules/async_context.h"
 #include "sandbox/sandbox.h"
 #include "modules/tty.h"
 #include "modules/buffer.h"
@@ -367,7 +368,29 @@ bool process_has_event_listeners(ant_t *js, const char *event_type) {
   return eventemitter_listener_count(js, ps->process_obj, event_type) > 0;
 }
 
+static bool process_report_uncaught_exception_current(ant_t *js);
+
 bool process_report_uncaught_exception(ant_t *js) {
+  if (!js || !Ant_Exception_Pending(js)) return false;
+  if (__builtin_expect(js->uncaught_error != js->exception, 1)) {
+    js->uncaught_context = Ant_Value_Undefined;
+    js->uncaught_error = Ant_Value_Undefined;
+    return process_report_uncaught_exception_current(js);
+  }
+
+  ant_value_t context = js->uncaught_context;
+  js->uncaught_context = Ant_Value_Undefined;
+  js->uncaught_error = Ant_Value_Undefined;
+
+  ant_async_scope_t scope;
+  Ant_AsyncContext_Enter(js, &scope, context);
+  bool reported = process_report_uncaught_exception_current(js);
+  Ant_AsyncContext_Leave(js, &scope);
+
+  return reported;
+}
+
+static bool process_report_uncaught_exception_current(ant_t *js) {
   if (!js || !Ant_Exception_Pending(js)) return false;
 
   if (js_termination_pending(js)) {

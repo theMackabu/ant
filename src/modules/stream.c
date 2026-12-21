@@ -5363,15 +5363,14 @@ __attribute__((noinline))
 static ant_value_t stream_readable_push_resource(
   ant_t *js, stream_private_state_t *priv, ant_value_t stream_obj, ant_value_t chunk, ant_value_t encoding
 ) {
-  ant_async_scope_t scope;
-  bool entered = Ant_AsyncContext_EnterResourceSlow(js, &scope, stream_obj);
-
   GC_ROOT_SCOPE(root_mark, js);
   ant_value_t result = Ant_Value_Undefined;
   GC_ROOT_PIN(js, result);
 
+  ant_async_scope_t scope;
+  bool entered = Ant_AsyncContext_EnterResourceSlow(js, &scope, stream_obj);
   result = stream_rs_add(js, priv, chunk, encoding, false);
-  if (entered) Ant_AsyncContext_Leave(js, &scope);
+  if (entered) Ant_AsyncContext_LeaveHost(js, &scope);
 
   return result;
 }

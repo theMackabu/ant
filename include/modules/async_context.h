@@ -58,3 +58,11 @@ static inline void Ant_AsyncContext_Rebind(ant_t *js, ant_value_t resource) {
   if (__builtin_expect(js->async_context == Ant_Value_Undefined && !js->async_resources, 1)) return;
   Ant_AsyncContext_RebindSlow(js, resource);
 }
+
+static inline void Ant_AsyncContext_LeaveHost(ant_t *js, ant_async_scope_t *scope) {
+  if (__builtin_expect(js->exception != Ant_Value_Undefined && js->uncaught_error != js->exception, 0)) {
+    js->uncaught_context = js->async_context;
+    js->uncaught_error = js->exception;
+  }
+  Ant_AsyncContext_Leave(js, scope);
+}

@@ -139,8 +139,22 @@ bool Ant_AsyncContext_EnterResourceSlow(ant_t *js, ant_async_scope_t *scope, ant
   return true;
 }
 
+static ant_value_t Captured_Call(ant_params_t) {
+  ant_value_t bound = js_func_data(call_func);
+  ant_value_t fn = js_arr_get(js, bound, BOUND_FUNCTION);
+  ant_value_t context = js_arr_get(js, bound, BOUND_CONTEXT);
+
+  ant_async_scope_t scope;
+  Ant_AsyncContext_Enter(js, &scope, context);
+  ant_value_t result = sv_call_value(js, fn, call_this, args, nargs);
+  Ant_AsyncContext_LeaveHost(js, &scope);
+
+  return result;
+}
+
 ant_value_t Ant_AsyncContext_Capture(ant_t *js, ant_value_t fn) {
-  if (__builtin_expect(js->async_context == Ant_Value_Undefined, 1) || !is_callable(fn)) return fn;
+  if (__builtin_expect(js->async_context == Ant_Value_Undefined && !js->async_resources, 1)) return fn;
+  if (!is_callable(fn)) return fn;
 
   GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, fn);
@@ -151,7 +165,7 @@ ant_value_t Ant_AsyncContext_Capture(ant_t *js, ant_value_t fn) {
 
   js_arr_push(js, bound, fn);
   js_arr_push(js, bound, js->async_context);
-  return js_heavy_mkfun(js, Bound_Call, bound);
+  return js_heavy_mkfun(js, Captured_Call, bound);
 }
 
 static ant_value_t Bound_Length(ant_t *js, ant_value_t fn, double *out) {

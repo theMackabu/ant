@@ -1554,7 +1554,7 @@ static bool eventemitter_dispatch_resource(ant_t *js, ant_value_t target, EventT
   ant_async_scope_t scope;
   bool entered = Ant_AsyncContext_EnterResourceSlow(js, &scope, target);
   bool invoked = eventemitter_dispatch(js, target, evt, args, nargs);
-  if (entered) Ant_AsyncContext_Leave(js, &scope);
+  if (entered) Ant_AsyncContext_LeaveHost(js, &scope);
 
   return invoked;
 }

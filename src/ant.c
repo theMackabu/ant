@@ -108,6 +108,8 @@ static ant_t *isolate_init(void *buf, size_t len, const ant_isolate_options_t *o
   js->exception = Ant_Value_Undefined;
   js->exception_oom = Ant_Value_Undefined;
   js->async_context = Ant_Value_Undefined;
+  js->uncaught_context = Ant_Value_Undefined;
+  js->uncaught_error = Ant_Value_Undefined;
   js_init_intern_cache(js);
   
   js->pool.rope.block_size = ANT_POOL_ROPE_BLOCK_SIZE;

@@ -650,6 +650,8 @@ struct ant_isolate_t {
   bool microtasks_draining;
   uint32_t microtask_siblings;
   ant_value_t async_context;
+  ant_value_t uncaught_context;
+  ant_value_t uncaught_error;
   bool async_resources;
   
   bool destroying;

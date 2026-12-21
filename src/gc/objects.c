@@ -1551,6 +1551,7 @@ static void gc_mark_roots(ant_t *js) {
   gc_mark_value(js, js->global_this);
   gc_mark_value(js, js->global_sandbox);
   gc_mark_value(js, js->async_context);
+  gc_mark_value(js, js->uncaught_context);
   ant_realm_mark(js, gc_mark_value);
 
   for (uint32_t i = 0; i < js->global_lexical_count; i++)

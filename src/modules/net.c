@@ -1094,6 +1094,8 @@ static ant_value_t net_socket_connect_parsed(ant_t *js, net_socket_t *socket, co
   socket->connecting = true;
   socket->destroyed = false;
   socket->had_error = false;
+
+  Ant_AsyncContext_Rebind(js, socket->obj);
   ant_conn_set_user_data(conn, socket);
   net_add_active_socket(socket);
   net_socket_sync_state(socket);

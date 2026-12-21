@@ -1,5 +1,8 @@
 const assert = require('node:assert');
 const { AsyncLocalStorage } = require('node:async_hooks');
+const childProcess = require('node:child_process');
+const crypto = require('node:crypto');
+const dns = require('node:dns');
 
 const storage = new AsyncLocalStorage();
 const seen = [];
@@ -33,6 +36,10 @@ storage.run('rejected', () => { Promise.reject(new Error('reject')); });
 storage.run('async', () => { (async () => { await 0; throw new Error('async'); })(); });
 storage.run('inline', () => { Promise.reject(new Error('inline')); });
 
+storage.run('dns', () => dns.lookup('localhost', () => { throw new Error('lookup'); }));
+storage.run('random', () => crypto.randomBytes(4, () => { throw new Error('bytes'); }));
+storage.run('exec', () => childProcess.exec('echo hi', () => { throw new Error('exec'); }));
+
 let reject;
 storage.run('creator', () => new Promise((_, fail) => { reject = fail; }));
 storage.run('rejecter', () => reject(new Error('late')));
@@ -53,7 +60,10 @@ setTimeout(() => {
   assert.deepStrictEqual(seen.sort(), [
     'handled',
     'handled',
+    'uncaught bytes:random',
+    'uncaught exec:exec',
     'uncaught immediate:immediate',
+    'uncaught lookup:dns',
     'uncaught microtask:microtask',
     'uncaught refreshing:initial',
     'uncaught tick:tick',
@@ -67,4 +77,4 @@ setTimeout(() => {
   assert.strictEqual(refreshed, 'refresh');
   assert.strictEqual(storage.getStore(), undefined);
   console.log('ok');
-}, 80);
+}, 300);

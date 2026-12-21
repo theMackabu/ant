@@ -1,12 +1,15 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "gc.h"
 #include "errors.h"
 #include "interrupt.h"
 #include "internal.h"
+
+#include "gc.h"
 #include "gc/roots.h"
-#include "silver/call.h"
+
+#include "silver/vm.h"
+#include "silver/engine.h"
 #include "silver/stack_trace.h"
 
 bool Ant_Exception_Pending(ant_t *js) {
@@ -22,11 +25,19 @@ ant_value_t Ant_Exception_Current(ant_t *js) {
   return js && is_err(js->exception_oom) ? js->exception_oom : mkval(kTypeError, 0);
 }
 
+static inline void exception_forget_context(ant_t *js, ant_value_t next) {
+  if (__builtin_expect(js->uncaught_error == Ant_Value_Undefined, 1) || js->uncaught_error == next) return;
+  js->uncaught_context = Ant_Value_Undefined;
+  js->uncaught_error = Ant_Value_Undefined;
+}
+
 void Ant_Exception_Set(ant_t *js, ant_value_t completion) {
+  exception_forget_context(js, completion);
   js->exception = is_err(completion) ? completion : Ant_Value_Undefined;
 }
 
 void Ant_Exception_Clear(ant_t *js) {
+  exception_forget_context(js, Ant_Value_Undefined);
   js->exception = Ant_Value_Undefined;
 }
 

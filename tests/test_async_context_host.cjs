@@ -127,6 +127,18 @@ async function captureSites() {
     resolve();
   })));
 
+  const explicit = storage.run('socket-create', () => new net.Socket());
+  const explicitServer = net.createServer((socket) => socket.end('x'));
+  await new Promise((resolve) => listening(explicitServer, resolve));
+  explicit.on('connect', () => { seen.explicitConnect = storage.getStore(); });
+  explicit.on('data', () => { seen.explicitData = storage.getStore(); });
+  storage.run('socket-connect', () => explicit.connect(port(explicitServer), '127.0.0.1'));
+  await new Promise((resolve) => explicit.on('close', resolve));
+  await new Promise((resolve) => explicitServer.close(() => {
+    seen.closeOutside = storage.getStore();
+    resolve();
+  }));
+
   const writable = storage.run('writable', () => new stream.Writable({ write(chunk, encoding, done) { done(); } }));
   writable.on('finish', () => { seen.writableFinish = storage.getStore(); });
   storage.run('end', () => writable.end());
@@ -145,6 +157,9 @@ async function main() {
     connection: 'listen',
     connect: 'client',
     close: 'close',
+    explicitConnect: 'socket-connect',
+    explicitData: 'socket-connect',
+    closeOutside: undefined,
     writableFinish: 'end',
   });
 
