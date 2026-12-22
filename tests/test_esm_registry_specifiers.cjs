@@ -89,6 +89,14 @@ try {
   assert.notStrictEqual(missing.status, 0);
   assert.match(missing.stderr, /not found in registry/);
   assert.match(missing.stderr, /Cannot find package 'npm:ant-registry-specifier-test-does-not-exist' imported from /);
+  const partial = run(scripts, 'partial.mjs', `
+    import 'npm:is-number@7.0.0';
+    import 'npm:ant-registry-specifier-test-does-not-exist';
+  `);
+  assert.notStrictEqual(partial.status, 0);
+  assert.match(partial.stderr, /Cannot find package 'npm:ant-registry-specifier-test-does-not-exist' imported from /);
+  assert.ok(slots().some(slot => fs.existsSync(path.join(slot, 'node_modules', 'is-number', 'package.json'))));
+
   for (const slot of slots()) {
     const deps = JSON.parse(fs.readFileSync(path.join(slot, 'package.json'), 'utf8')).dependencies ?? {};
     assert.ok(!Object.hasOwn(deps, 'ant-registry-specifier-test-does-not-exist'));

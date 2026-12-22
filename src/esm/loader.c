@@ -2375,6 +2375,26 @@ static bool esm_pending_evaluations_add(esm_pending_evaluations_t *pending, ant_
   return true;
 }
 
+static void esm_prepare_registry_dependencies(ant_t *js, esm_module_t *mod, sv_ast_t *program) {
+  if (esm_hooks_present(js)) return;
+
+  const char **specifiers = NULL;
+  size_t count = 0;
+
+  for (int i = 0; i < ast_argc(program); i++) {
+    sv_ast_t *spec = NULL;
+    if (!esm_static_dependency_specifier(ast_arg(program, i), &spec)) continue;
+    if (!spec || spec->type != N_STRING || !esm_registry_specifier(ast_str(spec))) continue;
+
+    if (!specifiers) specifiers = calloc((size_t)ast_argc(program), sizeof(*specifiers));
+    if (!specifiers) return;
+    specifiers[count++] = ast_str(spec);
+  }
+
+  if (count > 1) esm_registry_prepare(js, specifiers, count, mod->resolved_path);
+  free(specifiers);
+}
+
 static ant_value_t esm_instantiate_static_dependencies(
   ant_t *js, esm_module_t *mod,
   sv_ast_t *program, ant_value_t ns,
@@ -2383,6 +2403,7 @@ static ant_value_t esm_instantiate_static_dependencies(
   if (!program || program->type != N_PROGRAM) return Ant_Value_Undefined;
 
   esm_predeclare_exports(js, program, ns);
+  esm_prepare_registry_dependencies(js, mod, program);
 
   for (int i = 0; i < ast_argc(program); i++) {
     sv_ast_t *spec = NULL;

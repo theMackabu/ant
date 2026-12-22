@@ -2024,6 +2024,62 @@ static ant_value_t env_get(ant_t *js, ant_value_t target, const char *key, size_
   return result;
 }
 
+bool process_env_assign(ant_t *js, const char *key, size_t key_len, const char *value, size_t val_len) {
+  env_entry_t **table = private_env(js);
+  if (table) return private_env_put(table, key, key_len, value, val_len);
+
+  CSTR_BUF(buf, 256);
+  char *key_str = CSTR_INIT(buf, key, key_len);
+  if (!key_str) return false;
+
+  CSTR_BUF(val_buf, 256);
+  char *val_str = CSTR_INIT(val_buf, value, val_len);
+  if (!val_str) {
+    cstr_free(&buf);
+    return false;
+  }
+
+  ant_mutex_lock(&env_lock);
+  const char *current = getenv(key_str);
+  bool changed = !current || strcmp(current, val_str) != 0;
+  bool stored = !changed || setenv(key_str, val_str, 1) == 0;
+
+  if (changed) atomic_fetch_add_explicit(&process_env_changes, 1, memory_order_relaxed);
+  ant_mutex_unlock(&env_lock);
+
+  cstr_free(&val_buf);
+  cstr_free(&buf);
+  return stored;
+}
+
+bool process_env_remove(ant_t *js, const char *key, size_t key_len) {
+  env_entry_t **table = private_env(js);
+  if (table) {
+    env_entry_t *entry = NULL;
+    HASH_FIND(hh, *table, key, key_len, entry);
+    if (entry) {
+      HASH_DEL(*table, entry);
+      free(entry->key);
+      free(entry->value);
+      free(entry);
+    }
+    return true;
+  }
+
+  CSTR_BUF(buf, 256);
+  char *key_str = CSTR_INIT(buf, key, key_len);
+  if (!key_str) return false;
+
+  ant_mutex_lock(&env_lock);
+  unsetenv(key_str);
+  atomic_fetch_add_explicit(&process_env_changes, 1, memory_order_relaxed);
+
+  ant_mutex_unlock(&env_lock);
+  cstr_free(&buf);
+
+  return true;
+}
+
 static ant_value_t env_set(ant_t *js, ant_value_t target, const char *key, size_t key_len, ant_value_t value) {
   if (vtype(value) == kTypeSymbol) 
     return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot convert a Symbol value to a string");
@@ -2037,53 +2093,13 @@ static ant_value_t env_set(ant_t *js, ant_value_t target, const char *key, size_
   if (!val_str) return Ant_Error_CreateOutOfMemory(js);
   if (!env_name_ok(key, key_len)) return Ant_Value_True;
 
-  env_entry_t **table = private_env(js);
-  if (table) return private_env_put(table, key, key_len, val_str, val_len) ? Ant_Value_True : Ant_Error_CreateOutOfMemory(js);
-  
-  CSTR_BUF(buf, 256);
-  char *key_str = CSTR_INIT(buf, key, key_len);
-  if (!key_str) return Ant_Error_CreateOutOfMemory(js);
-  
-  ant_mutex_lock(&env_lock);
-  const char *current = getenv(key_str);
-  bool changed = !current || strlen(current) != val_len || memcmp(current, val_str, val_len) != 0;
-  bool stored = !changed || setenv(key_str, val_str, 1) == 0;
-  
-  if (changed) atomic_fetch_add_explicit(&process_env_changes, 1, memory_order_relaxed);
-  ant_mutex_unlock(&env_lock);
-  
-  cstr_free(&buf);
-  return stored ? Ant_Value_True : Ant_Error_CreateOutOfMemory(js);
+  return process_env_assign(js, key, key_len, val_str, val_len) ? Ant_Value_True : Ant_Error_CreateOutOfMemory(js);
 }
 
 static ant_value_t env_del(ant_t *js, ant_value_t target, const char *key, size_t key_len) {
   if (!env_name_ok(key, key_len)) return Ant_Value_True;
 
-  env_entry_t **table = private_env(js);
-  if (table) {
-    env_entry_t *entry = NULL;
-    HASH_FIND(hh, *table, key, key_len, entry);
-    if (entry) {
-      HASH_DEL(*table, entry);
-      free(entry->key);
-      free(entry->value);
-      free(entry);
-    }
-    return Ant_Value_True;
-  }
-  
-  CSTR_BUF(buf, 256);
-  char *key_str = CSTR_INIT(buf, key, key_len);
-  if (!key_str) return Ant_Error_CreateOutOfMemory(js);
-  
-  ant_mutex_lock(&env_lock);
-  unsetenv(key_str);
-  atomic_fetch_add_explicit(&process_env_changes, 1, memory_order_relaxed);
-  
-  ant_mutex_unlock(&env_lock);
-  cstr_free(&buf);
-  
-  return Ant_Value_True;
+  return process_env_remove(js, key, key_len) ? Ant_Value_True : Ant_Error_CreateOutOfMemory(js);
 }
 
 static void load_dotenv_file(void) {

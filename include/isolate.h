@@ -8,6 +8,7 @@
 #include "pool.h"
 #include "object.h"
 #include "runtime.h"
+#include "handles.h"
 #include "primordials.h"
 #include "descriptors.h"
 #include "gc/objects.h"
@@ -773,4 +774,22 @@ static inline void js_setstackbase(ant_t *js, void *base) {
 static inline void js_setstacklimit(ant_t *js, size_t max) {
   js->cstk.limit = max;
   js_cstk_refresh_floor(js);
+}
+
+static inline void Ant_Isolate_NestStack(ant_t *host, ant_t *child, void *frame) {
+  uintptr_t sp = (uintptr_t)frame;
+  uintptr_t base = (uintptr_t)host->cstk.base;
+  size_t used = base > sp ? base - sp : 0;
+  js_setstackbase(child, frame);
+  js_setstacklimit(child, host->cstk.limit > used ? host->cstk.limit - used : 0);
+}
+
+static inline ant_realm_t *Ant_Isolate_Enter(ant_t *js) {
+  ant_realm_t *outer = ant_cfunc_intern_realm;
+  ant_cfunc_intern_realm = js->builtin_realm;
+  return outer;
+}
+
+static inline void Ant_Isolate_Exit(ant_realm_t *outer) {
+  ant_cfunc_intern_realm = outer;
 }

@@ -15,6 +15,9 @@ void process_set_private_env(ant_t *js, char **entries);
 void stdin_update_reading(ant_t *js);
 void process_set_pending_deprecation(bool enabled);
 
+bool process_env_assign(ant_t *js, const char *key, size_t key_len, const char *value, size_t val_len);
+bool process_env_remove(ant_t *js, const char *key, size_t key_len);
+
 char **process_env_snapshot(ant_t *js);
 char **process_private_env_snapshot(ant_t *js);
 
