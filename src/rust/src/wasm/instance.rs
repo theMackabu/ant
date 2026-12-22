@@ -30,12 +30,27 @@ pub extern "C" fn sf_reference(instance: &Instance, index: usize) -> u64 {
 }
 
 fn instantiate(store: &Rc<Store>, m: &Compiled, b: &Bindings) -> Result<Box<Instance>, WasmError> {
-  let parsed = match m.parsed.borrow_mut().take() {
+  let mut parsed = match m.parsed.borrow_mut().take() {
     Some(parsed) => parsed,
     None => Module::new(MODULE_NAME, &m.bytes)?,
   };
-  let engine = Engine::new(Config::new().tier(Tier::Jit)).map_err(|_| WasmError::invalid("unsupported JIT configuration"))?;
+  let slot = cache::Slot::find(&m.bytes);
+  let mut config = Config::new().tier(Tier::Jit);
+  if let Some(slot) = &slot {
+    config = config.code_cache(true).code_cache_stamp(slot.stamp);
+    if let Some(image) = slot.read() {
+      parsed.set_code_cache(image);
+    }
+  }
+  let engine = Engine::new(config).map_err(|_| WasmError::invalid("unsupported JIT configuration"))?;
   let (id, guest) = store.world.instantiate_owned(&engine, parsed, &b.imports)?;
+  if let Some(slot) = &slot {
+    if !guest.code_cache_loaded() {
+      if let Some(image) = guest.code_cache() {
+        slot.write(&image);
+      }
+    }
+  }
   let numeric = m.functions.iter().map(|f| f.numeric().then(|| f.results.clone())).collect();
   let mut instance = Box::new(Instance { store: store.clone(), id, guest, refs: vec![0; m.functions.len()], numeric });
   let owner = &*instance as *const Instance;

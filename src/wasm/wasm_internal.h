@@ -121,6 +121,7 @@ ant_value_t js_wasm_module_custom_sections(ant_params_t);
 ant_value_t js_wasm_instance_exports_getter(ant_params_t);
 ant_value_t js_wasm_memory_to_fixed_length_buffer(ant_params_t);
 
+uint64_t wasm_cache_digest(const uint8_t *data, size_t len);
 ant_value_t wasm_module_from_bytes(ant_t *js, ant_value_t value, ant_value_t *out_module, const char *api);
 ant_value_t wasm_instantiate_module(ant_t *js, ant_value_t module_obj, ant_value_t import_obj, ant_value_t *out_instance);
 ant_value_t wasm_configure_wasi(ant_t *js, sf_module_t *module, ant_value_t imports, sf_bindings_t *bindings, bool *enabled);

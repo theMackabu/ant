@@ -12,6 +12,7 @@ use sf_nano_core::wasi::{wasi_imports, WasiContextBuilder};
 use sf_nano_core::{Caller, Config, Engine, FunctionType, Import, InstanceId, Limits, Module, RefValue, RuntimeWorld, Tier, Value, WasmError, WorldAccess};
 
 mod bindings;
+mod cache;
 mod externs;
 mod instance;
 mod module;
