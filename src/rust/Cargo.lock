@@ -1258,8 +1258,6 @@ dependencies = [
 [[package]]
 name = "sf-nano-tracked-alloc"
 version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ecac49145e9b4f4c27ee4377f54666cd874b84ac7b53f7b76a4b71158676252"
 
 [[package]]
 name = "simd-adler32"
