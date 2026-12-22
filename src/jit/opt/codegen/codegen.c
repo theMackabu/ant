@@ -42,7 +42,11 @@ static constexpr int64_t OPT_FUNCTION_TAG_SIGNED = (int64_t)(OPT_FUNCTION_TAG | 
 static constexpr int64_t OPT_ERROR_TAG_SIGNED = (int64_t)(OPT_ERROR_TAG | ~(UINT64_MAX >> NANBOX_TYPE_SHIFT));
 static constexpr int64_t OPT_UNDEFINED_TAG_SIGNED = (int64_t)(OPT_UNDEFINED_TAG | ~(UINT64_MAX >> NANBOX_TYPE_SHIFT));
 static constexpr int64_t OPT_NULL_TAG_SIGNED = (int64_t)(OPT_NULL_TAG | ~(UINT64_MAX >> NANBOX_TYPE_SHIFT));
-static constexpr uint32_t OPT_OUTGOING_BYTES = 16;
+#if defined(__aarch64__)
+static constexpr uint32_t OPT_OUTGOING_BYTES = 0;
+#else
+static constexpr uint32_t OPT_OUTGOING_BYTES = 8;
+#endif
 static constexpr uint32_t OPT_IDENTITY_TYPES =
   (1u << kTypeObject) | (1u << kTypeArray) | (1u << kTypeFunction) | (1u << kTypePromise) | (1u << kTypeGenerator) |
   (1u << kTypeUndefined) | (1u << kTypeNull) | (1u << kTypeBool) | (1u << kTypeSymbol);
