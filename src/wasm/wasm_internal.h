@@ -50,6 +50,9 @@ typedef struct {
   sf_instance_t *instance;
   sf_module_t *module;
   size_t index;
+  const wasm_valkind_t *params;
+  size_t param_count;
+  size_t result_count;
 } wasm_func_handle_t;
 
 static constexpr uint32_t WASM_FUNC_STATE_TAG = Ant_NativeTag("WFST");
@@ -140,6 +143,10 @@ static inline bool wasm_view_moved(const wasm_extern_handle_t *handle) {
 }
 
 static inline void wasm_sync_memory_views(ant_t *js) {
+  size_t epoch = sf_view_epoch();
+  if (epoch == js->wasm_view_epoch) return;
+  js->wasm_view_epoch = epoch;
+
   wasm_extern_handle_t *handle = js->wasm_memory_views;
   while (handle && !wasm_view_moved(handle)) handle = handle->next;
   if (handle) wasm_detach_moved_views(js);

@@ -97,6 +97,11 @@ pub unsafe extern "C" fn sf_trace_refs(store: &StoreHandle, instance: *const Ins
 }
 
 #[no_mangle]
+pub extern "C" fn sf_view_epoch() -> usize {
+  sf_nano_core::host::view_epoch()
+}
+
+#[no_mangle]
 pub extern "C" fn sf_sweep_refs(store: &StoreHandle) {
   store.0.externs.borrow_mut().sweep();
 }
