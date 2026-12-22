@@ -540,7 +540,7 @@ static ant_value_t string_split_code_units(ant_t *js, const char *bytes, size_t 
 }
 
 static ant_value_t string_split_alloc(ant_t *js, uint32_t count, ant_object_t **out) {
-  ant_value_t arr = alloc_array_with_proto_capacity(js, js->sym.array_proto, count, 0, true);
+  ant_value_t arr = alloc_array_with_proto_capacity(js, js->sym.array_proto, gc_array_storage_fit(count), 0, true);
   if (is_err(arr)) return arr;
 
   ant_object_t *obj = array_obj_ptr(arr);
