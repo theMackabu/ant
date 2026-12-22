@@ -685,6 +685,9 @@ export class ClientRequest extends OutgoingMessage {
     this.reusedSocket = false;
     this._headers = createHeadersObject();
     this._bodyChunks = [];
+    this._bodyStream = null;
+    this._flushScheduled = false;
+    this._responded = false;
     this._controller = typeof AbortController === 'function' ? new AbortController() : null;
     this._timeout = 0;
     this._timeoutHandle = null;
@@ -729,7 +732,7 @@ export class ClientRequest extends OutgoingMessage {
     }, this._timeout);
   }
 
-  _dispatch() {
+  _dispatch(streaming) {
     if (this._dispatchStarted || this.destroyed) return;
     this._dispatchStarted = true;
     this._armTimeoutTimer();
@@ -739,17 +742,24 @@ export class ClientRequest extends OutgoingMessage {
       return;
     }
 
+    const init = {
+      method: this.method,
+      headers: buildRequestHeadersObject(this._headers),
+      signal: this._controller ? this._controller.signal : undefined
+    };
+
+    if (streaming) {
+      init.body = new ReadableStream({ start: controller => (this._bodyStream = controller) });
+      init.duplex = 'half';
+    } else init.body = getFetchBody(this._bodyChunks);
+
     Promise.resolve()
       .then(async () => {
-        const response = await fetch(this._requestUrl, {
-          method: this.method,
-          headers: buildRequestHeadersObject(this._headers),
-          body: getFetchBody(this._bodyChunks),
-          signal: this._controller ? this._controller.signal : undefined
-        });
+        const response = await fetch(this._requestUrl, init);
 
         if (this.destroyed) return;
         this._clearTimeoutTimer();
+        this._responded = true;
 
         const incoming = new FetchIncomingMessage(response);
         incoming.on('close', () => {
@@ -760,7 +770,8 @@ export class ClientRequest extends OutgoingMessage {
       })
       .catch(error => {
         this._clearTimeoutTimer();
-        if (this.destroyed || this._timedOut) {
+        if (this.destroyed) return;
+        if (this._timedOut) {
           this._emitClose();
           return;
         }
@@ -863,6 +874,7 @@ export class ClientRequest extends OutgoingMessage {
         return;
       }
 
+      this._responded = true;
       if (response.statusCode === 101) {
         this.emit('upgrade', response, socket, rest);
       } else {
@@ -891,6 +903,19 @@ export class ClientRequest extends OutgoingMessage {
 
     if (this.protocol === 'https:') socket.once('secureConnect', onConnect);
     else socket.once('connect', onConnect);
+  }
+
+  _drainBody() {
+    const body = getFetchBody(this._bodyChunks);
+    this._bodyChunks = [];
+    if (body && body.length > 0) this._bodyStream.enqueue(body);
+  }
+
+  _flushBody() {
+    this._flushScheduled = false;
+    if (this.destroyed || this.finished) return;
+    this._dispatch(true);
+    if (this._bodyStream) this._drainBody();
   }
 
   setHeader(name, value) {
@@ -928,7 +953,12 @@ export class ClientRequest extends OutgoingMessage {
 
   write(chunk, encoding, callback) {
     if (this.finished) throw new Error('write after end');
+    if (this.destroyed) return false;
     this._bodyChunks.push(bufferFrom(chunk, typeof encoding === 'string' ? encoding : undefined));
+    if (!this._flushScheduled && !hasUpgradeHeader(this._headers)) {
+      this._flushScheduled = true;
+      queueMicrotask(() => this._flushBody());
+    }
     if (typeof encoding === 'function') callback = encoding;
     if (typeof callback === 'function') callback();
     return true;
@@ -946,13 +976,18 @@ export class ClientRequest extends OutgoingMessage {
     }
 
     if (chunk !== undefined && chunk !== null) {
-      this.write(chunk, encoding);
+      if (this.destroyed) return this;
+      this._bodyChunks.push(bufferFrom(chunk, encoding));
     }
 
+    if (this._bodyStream && !this.destroyed) {
+      this._drainBody();
+      this._bodyStream.close();
+    }
     this.finished = true;
     this.emit('finish');
     if (typeof callback === 'function') callback();
-    this._dispatch();
+    this._dispatch(false);
     return this;
   }
 
@@ -967,8 +1002,11 @@ export class ClientRequest extends OutgoingMessage {
     this._clearTimeoutTimer();
     if (this._socket && typeof this._socket.destroy === 'function') this._socket.destroy();
     if (this._controller) this._controller.abort(error || createAbortError('Request destroyed'));
-    if (error) this.emit('error', error);
-    this._emitClose();
+    if (!error && !this._responded) error = connResetError('socket hang up');
+    setImmediate(() => {
+      if (error) this.emit('error', error);
+      this._emitClose();
+    });
     return this;
   }
 }
