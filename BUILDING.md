@@ -130,7 +130,7 @@ so everything shares a single size-optimized standard library. It carries:
 - the native WebAssembly engine (Silverfir-nano with JIT and WASI Preview 1).
   The fork preserves import and export order and exposes the shared
   memory, table, global and tag state used by the JavaScript bindings.
-  The Rust build generates `silverfir.h` from `src/rust/src/wasm.rs` with
+  The Rust build generates `silverfir.h` from `src/rust/src/wasm` with
   `cbindgen` for both native binaries, including builds with the sandbox disabled.
 - the Temporal API (`temporal_capi` 0.2.6 and `temporal_rs` 0.2.6)
 - the legacy `TextDecoder` encodings (`encoding_c` and `encoding_rs`)

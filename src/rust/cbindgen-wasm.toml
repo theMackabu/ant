@@ -5,7 +5,7 @@ sys_includes = ["stdbool.h", "stddef.h", "stdint.h"]
 style = "type"
 usize_is_size_t = true
 documentation = false
-autogen_warning = "/* Generated from src/rust/src/wasm.rs by cbindgen. */"
+autogen_warning = "/* Generated from src/rust/src/wasm by cbindgen. */"
 
 [export.rename]
 "AntIsolate" = "ant_isolate_t"
