@@ -26,6 +26,11 @@ struct ant_conn_s {
   char *buffer;
   struct ant_conn_s *next;
   
+  struct ant_conn_connect_req_s *connect;
+  struct ant_conn_write_req_s *early_writes;
+  struct ant_conn_write_req_s *early_writes_tail;
+  size_t early_bytes;
+  
   size_t buffer_len;
   size_t buffer_cap;
   size_t buffer_offset;
@@ -39,9 +44,13 @@ struct ant_conn_s {
   uint16_t local_port;
   uint16_t remote_port;
   ant_conn_kind_t kind;
+  unsigned int keep_alive_delay_secs;
   uint8_t close_handles;
   
-  bool resolving: 1;
+  bool connect_waiting: 1;
+  bool no_delay: 1;
+  bool keep_alive: 1;
+  bool unrefd: 1;
   bool closing: 1;
   bool shutting_down: 1;
   bool close_after_read_done: 1;

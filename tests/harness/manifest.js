@@ -170,6 +170,7 @@ export function targets() {
     'test_child_process_fork_ipc.cjs',
     'test_child_process_unhandled_error.cjs',
     'test_unhandled_native_errors.cjs',
+    'test_net_connect_fallback.cjs',
     'test_capture_stack_trace_targets.cjs',
     'test_child_process_sigpipe_reset.cjs',
     'test_child_process_stdio_extra_pipe.mjs',
