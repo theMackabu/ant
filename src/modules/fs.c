@@ -1499,7 +1499,7 @@ static void fs_watcher_emit_error(fs_watcher_t *watcher, int status) {
   if (!watcher || vtype(watcher->obj) != kTypeObject) return;
   args[0] = fs_watch_error(fs_watcher_isolate(watcher), status, watcher->path);
   args[0] = js_take_thrown(fs_watcher_isolate(watcher), args[0]);
-  eventemitter_emit_args(fs_watcher_isolate(watcher), watcher->obj, "error", args, 1);
+  eventemitter_report_error(fs_watcher_isolate(watcher), watcher->obj, args[0]);
 }
 
 static void fs_watcher_emit_change(fs_watcher_t *watcher, const char *filename, int events) {
@@ -1515,7 +1515,7 @@ static void fs_watcher_emit_change(fs_watcher_t *watcher, const char *filename, 
   args[1] = name ? fs_path_result(fs_watcher_isolate(watcher), name, strlen(name), watcher->buffer_encoding) : Ant_Value_Undefined;
   if (is_err(args[1])) {
     ant_value_t error = js_take_thrown(fs_watcher_isolate(watcher), args[1]);
-    eventemitter_emit_args(fs_watcher_isolate(watcher), watcher->obj, "error", &error, 1);
+    eventemitter_report_error(fs_watcher_isolate(watcher), watcher->obj, error);
     return;
   }
   eventemitter_emit_args(fs_watcher_isolate(watcher), watcher->obj, "change", args, 2);

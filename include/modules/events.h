@@ -31,6 +31,8 @@ ant_offset_t eventemitter_listener_count(ant_t *js, ant_value_t target, const ch
 ant_value_t eventemitter_sole_listener_ref(ant_value_t target, eventemitter_ref_t *ref);
 ant_offset_t eventemitter_listener_count_ref(ant_value_t target, eventemitter_ref_t *ref);
 ant_value_t eventemitter_emit_error(ant_t *js, ant_value_t target, ant_value_t error);
+void eventemitter_report_unhandled_error(ant_t *js, ant_value_t target, ant_value_t error);
+void eventemitter_report_error(ant_t *js, ant_value_t target, ant_value_t error);
 
 bool eventemitter_emit_args(ant_t *js, ant_value_t target, const char *event_type, ant_args_t);
 bool eventemitter_emit_ref(ant_t *js, ant_value_t target, eventemitter_ref_t *ref, ant_args_t);

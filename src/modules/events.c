@@ -22,6 +22,7 @@
 #include "modules/async_context.h"
 #include "modules/events.h"
 #include "modules/iterator.h"
+#include "modules/process.h"
 
 typedef struct {
   ant_value_t type;
@@ -1573,6 +1574,17 @@ bool eventemitter_emit_args(ant_t *js, ant_value_t target, const char *event_typ
 ant_value_t eventemitter_emit_error(ant_t *js, ant_value_t target, ant_value_t error) {
   if (!eventemitter_emit_args(js, target, "error", &error, 1)) return eventemitter_throw_unhandled_error(js, error);
   return Ant_Exception_Pending(js) ? Ant_Exception_Current(js) : Ant_Value_True;
+}
+
+void eventemitter_report_unhandled_error(ant_t *js, ant_value_t target, ant_value_t error) {
+  if (eventemitter_emit_args(js, target, "error", &error, 1)) return;
+  eventemitter_throw_unhandled_error(js, error);
+  process_report_uncaught_exception_if_pending(js);
+}
+
+void eventemitter_report_error(ant_t *js, ant_value_t target, ant_value_t error) {
+  eventemitter_emit_error(js, target, error);
+  process_report_uncaught_exception_if_pending(js);
 }
 
 static EventType *evt_ref_resolve(ant_value_t target, eventemitter_ref_t *ref) {

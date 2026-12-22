@@ -35,8 +35,7 @@ static void child_emit_spawn_failure(ant_t *js, child_process_t *cp) {
     js_set(js, error, "spawnargs", spawnargs);
   }
 
-  eventemitter_emit_error(js, cp->child_obj, error);
-  process_report_uncaught_exception_if_pending(js);
+  eventemitter_report_error(js, cp->child_obj, error);
 
   cp->exited = true;
   cp->exit_code = cp->spawn_error;

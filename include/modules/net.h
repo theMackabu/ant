@@ -25,6 +25,7 @@ void net_server_remote_closed(ant_value_t value);
 
 ant_value_t net_socket_from_fd(ant_t *js, int fd);
 ant_value_t net_server_from_fd(ant_t *js, int fd);
+ant_value_t net_syscall_error(ant_t *js, int status, const char *syscall, const char *address, int port);
 
 typedef struct net_listen_args_s {
   const char *host;

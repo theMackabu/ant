@@ -101,7 +101,7 @@ static void on_child_read(
         chunk = js_take_thrown(cp->js, chunk);
 
         GC_ROOT_PIN(cp->js, chunk);
-        eventemitter_emit_args(cp->js, obj, "error", &chunk, 1);
+        eventemitter_report_error(cp->js, obj, chunk);
 
         GC_ROOT_RESTORE(cp->js, root_mark);
         close_child_pipe(cp, kind, true);
@@ -127,7 +127,7 @@ static void on_child_read(
     if (nread != UV_EOF) {
       ant_value_t err_args[1] = { js_mkstr(cp->js, uv_strerror((int)nread), (int)strlen(uv_strerror((int)nread))) };
       if (is_stdout) emit_event(cp, "error", err_args, 1);
-      if (vtype(obj) == kTypeObject) eventemitter_emit_args(cp->js, obj, "error", err_args, 1);
+      if (vtype(obj) == kTypeObject) eventemitter_report_error(cp->js, obj, err_args[0]);
     }
 
     close_child_pipe(cp, kind, true);

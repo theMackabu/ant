@@ -52,6 +52,8 @@ struct net_socket_s {
   net_socket_t *next;
   net_socket_t **pprev;
   struct net_socket_s *next_in_server;
+  char *connect_target;
+  int connect_port;
   bool destroyed;
   bool connecting;
   bool had_error;
@@ -573,7 +575,35 @@ static void net_socket_finalize(ant_t *js, ant_object_t *obj) {
   if (!socket || socket->conn) return;
   net_socket_unlink(socket);
   js_clear_native(js_obj_from_ptr(obj), NET_SOCKET_NATIVE_TAG);
+  free(socket->connect_target);
   free(socket);
+}
+
+ant_value_t net_syscall_error(ant_t *js, int status, const char *syscall, const char *address, int port) {
+  bool unresolved = status == UV_EAI_NONAME || status == UV_EAI_NODATA;
+  const char *code = unresolved ? "ENOTFOUND" : uv_err_name(status);
+  bool lookup = status <= UV_EAI_ADDRFAMILY && status >= UV_EAI_PROTOCOL;
+  if (lookup) syscall = "getaddrinfo";
+
+  char message[1280];
+  int len = snprintf(message, sizeof(message), "%s %s", syscall, code);
+  if (address && port > 0 && !lookup) snprintf(message + len, sizeof(message) - (size_t)len, " %s:%d", address, port);
+  else if (address) snprintf(message + len, sizeof(message) - (size_t)len, " %s", address);
+
+  ant_value_t props = Ant_Object_CreateBare(js);
+  js_set(js, props, "errno", Ant_Value_FromNumber((double)status));
+  js_set(js, props, "code", js_mkstr(js, code, strlen(code)));
+  js_set(js, props, "syscall", js_mkstr(js, syscall, strlen(syscall)));
+  if (address) js_set(js, props, lookup ? "hostname" : "address", js_mkstr(js, address, strlen(address)));
+  if (address && port > 0 && !lookup) js_set(js, props, "port", Ant_Value_FromNumber((double)port));
+
+  return Ant_Error_CreateWithProps(js, JS_ERR_GENERIC, props, message);
+}
+
+static ant_value_t net_socket_connect_error_value(net_socket_t *socket, int status) {
+  const char *remote = ant_conn_remote_addr(socket->conn);
+  const char *address = remote && *remote ? remote : socket->connect_target;
+  return net_syscall_error(socket->js, status, "connect", address, socket->connect_port);
 }
 
 static ant_value_t net_socket_emit_connect_error(ant_params_t) {
@@ -584,15 +614,13 @@ static ant_value_t net_socket_emit_connect_error(ant_params_t) {
   net_socket_t *socket = net_socket_data(socket_obj);
   int status = vtype(status_val) == kTypeNumber ? (int)Ant_Value_AsNumberUnchecked(status_val) : UV_EIO;
   
-  ant_value_t err = 0;
   if (!socket) return Ant_Value_Undefined;
 
   socket->connecting = false;
   socket->had_error = true;
   net_socket_sync_state(socket);
   
-  err = Ant_Error_Create(js, JS_ERR_TYPE, uv_strerror(status));
-  eventemitter_emit_args(js, socket->obj, "error", &err, 1);
+  eventemitter_report_error(js, socket->obj, net_socket_connect_error_value(socket, status));
   if (socket->conn) ant_conn_close(socket->conn);
 
   return Ant_Value_Undefined;
@@ -760,7 +788,7 @@ static void net_socket_on_read(ant_conn_t *conn, ssize_t nread, void *user_data)
   GC_ROOT_PIN(socket->js, chunk);
   socket->had_error = true;
 
-  eventemitter_emit_args(socket->js, socket->obj, "error", &chunk, 1);
+  eventemitter_report_error(socket->js, socket->obj, chunk);
   GC_ROOT_RESTORE(socket->js, root_mark);
   ant_conn_close(conn);
 }
@@ -774,10 +802,10 @@ static void net_socket_on_error(ant_conn_t *conn, int status, void *user_data) {
   net_socket_t *socket = (net_socket_t *)ant_conn_get_user_data(conn);
 
   if (!socket) return;
-  socket->had_error = true; {
-    ant_value_t err = Ant_Error_Create(socket->js, JS_ERR_TYPE, uv_strerror(status));
-    eventemitter_emit_args(socket->js, socket->obj, "error", &err, 1);
-  }
+  socket->had_error = true;
+
+  const char *syscall = status == UV_EPIPE ? "write" : "read";
+  eventemitter_report_error(socket->js, socket->obj, net_syscall_error(socket->js, status, syscall, NULL, 0));
 }
 
 static void net_socket_on_timeout(ant_conn_t *conn, void *user_data) {
@@ -810,7 +838,7 @@ static void net_socket_on_connect(ant_conn_t *conn, int status, void *user_data)
   if (status != 0) {
     socket->had_error = true;
     net_socket_sync_state(socket);
-    net_socket_on_error(conn, status, user_data);
+    eventemitter_report_error(socket->js, socket->obj, net_socket_connect_error_value(socket, status));
     if (conn) ant_conn_close(conn);
     return;
   }
@@ -1080,9 +1108,8 @@ static ant_value_t js_net_socket_destroy(ant_params_t) {
   if (socket->destroyed) return call_this;
 
   if (nargs > 0 && vtype(args[0]) != kTypeUndefined && vtype(args[0]) != kTypeNull) {
-    ant_value_t err = args[0];
     socket->had_error = true;
-    eventemitter_emit_args(js, socket->obj, "error", &err, 1);
+    eventemitter_report_unhandled_error(js, socket->obj, args[0]);
   }
 
   net_socket_close_now(socket);
@@ -1137,6 +1164,11 @@ static ant_value_t net_socket_connect_parsed(ant_t *js, net_socket_t *socket, co
     : ant_conn_create_tcp(&socket->client_listener, parsed->timeout_ms);
   if (!conn) return Ant_Error_CreateOutOfMemory(js);
 
+  const char *target = parsed->path ? parsed->path : parsed->host ? parsed->host : "localhost";
+  free(socket->connect_target);
+  socket->connect_target = strdup(target);
+  socket->connect_port = parsed->path ? 0 : parsed->port;
+
   socket->conn = conn;
   socket->connecting = true;
   socket->destroyed = false;
@@ -1155,9 +1187,9 @@ static ant_value_t net_socket_connect_parsed(ant_t *js, net_socket_t *socket, co
     ant_conn_set_keep_alive(conn, true, parsed->keep_alive_initial_delay_secs);
 
   if (parsed->path)
-    rc = ant_conn_connect_pipe(conn, parsed->path, net_socket_on_connect, socket);
+    rc = ant_conn_connect_pipe(conn, target, net_socket_on_connect, socket);
   else
-    rc = ant_conn_connect_tcp(conn, parsed->host ? parsed->host : "localhost", parsed->port, net_socket_on_connect, socket);
+    rc = ant_conn_connect_tcp(conn, target, parsed->port, net_socket_on_connect, socket);
 
   if (rc != 0) {
     socket->connecting = false;
@@ -1305,8 +1337,8 @@ static ant_value_t net_server_emit_listen_error(ant_params_t) {
   Ant_List_Remove(server);
 
   ant_value_t error = net_server_listen_error_value(js, server, status);
-  if (eventemitter_emit_args(js, obj, "error", &error, 1)) return Ant_Value_Undefined;
-  return js_throw(js, error);
+  eventemitter_report_error(js, obj, error);
+  return Ant_Value_Undefined;
 }
 
 static void net_server_schedule_listen_error(net_server_t *server) {

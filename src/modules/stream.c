@@ -1375,9 +1375,8 @@ static void stream_set_errored(ant_t *js, stream_private_state_t *priv, ant_valu
 }
 
 static void stream_emit_error(ant_t *js, stream_private_state_t *priv, ant_value_t error) {
-  ant_value_t args[1] = { error };
   stream_set_errored(js, priv, error);
-  eventemitter_emit_args(js, priv->self, "error", args, 1);
+  eventemitter_report_error(js, priv->self, error);
 }
 
 static bool stream_auto_destroy(stream_private_state_t *priv) {
@@ -1764,7 +1763,7 @@ static ant_value_t stream_error_or_destroy(ant_t *js, stream_private_state_t *pr
   if (priv->error_emitted) return Ant_Value_Undefined;
 
   priv->error_emitted = true;
-  eventemitter_emit_args(js, priv->self, "error", &error, 1);
+  eventemitter_report_error(js, priv->self, error);
 
   return Ant_Value_Undefined;
 }

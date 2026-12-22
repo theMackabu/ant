@@ -412,6 +412,15 @@ static int sockaddr_from_ip_literal(const char *hostname, int port, struct socka
   return rc;
 }
 
+static int ant_conn_start_connect(ant_conn_connect_req_t *req, const struct sockaddr_storage *addr) {
+  ant_conn_t *conn = req->conn;
+  const struct sockaddr *target = (const struct sockaddr *)addr;
+
+  req->connect_req.data = req;
+  if (uv_ip_name(target, conn->remote_addr, sizeof(conn->remote_addr)) != 0) conn->remote_addr[0] = '\0';
+  return uv_tcp_connect(&req->connect_req, &conn->handle.tcp, target, ant_conn_connect_cb_impl);
+}
+
 static void ant_conn_resolved_cb(uv_getaddrinfo_t *resolver, int status, struct addrinfo *res) {
   ant_conn_connect_req_t *cr = resolver ? (ant_conn_connect_req_t *)resolver->data : NULL;
   ant_conn_t *conn = cr ? cr->conn : NULL;
@@ -429,10 +438,7 @@ static void ant_conn_resolved_cb(uv_getaddrinfo_t *resolver, int status, struct 
 
   if (status == 0) {
     rc = sockaddr_from_addrinfo(res, cr ? cr->port : 0, &addr);
-    if (rc == 0) {
-      cr->connect_req.data = cr;
-      rc = uv_tcp_connect(&cr->connect_req, &conn->handle.tcp, (const struct sockaddr *)&addr, ant_conn_connect_cb_impl);
-    }
+    if (rc == 0) rc = ant_conn_start_connect(cr, &addr);
   }
 
   if (res) uv_freeaddrinfo(res);
@@ -466,13 +472,9 @@ int ant_conn_connect_tcp(
 
   rc = sockaddr_from_ip_literal(hostname, port, &addr);
   if (rc == 0) {
-    req->connect_req.data = req;
-    rc = uv_tcp_connect(&req->connect_req, &conn->handle.tcp, (const struct sockaddr *)&addr, ant_conn_connect_cb_impl);
-    if (rc != 0) {
-      free(req);
-      return rc;
-    }
-    return 0;
+    rc = ant_conn_start_connect(req, &addr);
+    if (rc != 0) free(req);
+    return rc;
   }
 
   hints.ai_family = AF_UNSPEC;

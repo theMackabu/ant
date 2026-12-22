@@ -110,7 +110,7 @@ static void tty_read_stream_emit_error(tty_read_stream_state_t *state, const cha
   err = make_stream_error(state->js, op, state->fd, uv_code);
   GC_ROOT_SCOPE(root_mark, state->js);
   GC_ROOT_PIN(state->js, err);
-  eventemitter_emit_args(state->js, state->stream_obj, "error", &err, 1);
+  eventemitter_report_error(state->js, state->stream_obj, err);
 }
 
 static void tty_read_stream_push_chunk(tty_read_stream_state_t *state, const char *data, size_t len) {

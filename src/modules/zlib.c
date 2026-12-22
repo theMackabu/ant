@@ -657,7 +657,7 @@ static ant_value_t js_zlib_flush(ant_params_t) {
     GC_ROOT_SAVE(root_mark, js);
     r = js_take_thrown(js, r);
     GC_ROOT_PIN(js, r);
-    eventemitter_emit_args(js, st->obj, "error", &r, 1);
+    eventemitter_report_unhandled_error(js, st->obj, r);
     if (!Ant_Exception_Pending(js) && is_callable(cb)) {
       ant_value_t argv[1] = { r };
       sv_vm_call(js->vm, js, cb, Ant_Value_Undefined, argv, 1, NULL, Ant_Value_Undefined);
