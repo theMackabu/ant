@@ -1395,6 +1395,8 @@ struct sv_vm {
     int mode_fp;
     
     sv_jit_osr_mark_t *osr_marks;
+    uint32_t exit_index;
+    
     struct {
       bool active;
       int ip_offset;

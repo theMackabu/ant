@@ -310,6 +310,16 @@ void masm_x64_store_imm32(masm_x64_t *m, asm_address_t address, uint32_t imm) {
   x64_mov_mi(&m->a, ASM_W32, address, (int32_t)imm);
 }
 
+void masm_x64_store_pair64(masm_x64_t *m, asm_address_t address, asm_gpr_t first, asm_gpr_t second) {
+  x64_mov_mr(&m->a, ASM_W64, address, first);
+  address.disp += 8;
+  x64_mov_mr(&m->a, ASM_W64, address, second);
+}
+
+void masm_x64_zero_words(masm_x64_t *m, asm_address_t address, uint32_t words) {
+  for (; words; words--, address.disp += 8) x64_mov_mi(&m->a, ASM_W64, address, 0);
+}
+
 void masm_x64_store_imm64(masm_x64_t *m, asm_address_t address, uint64_t imm) {
   if (fits_i32((int64_t)imm)) {
     x64_mov_mi(&m->a, ASM_W64, address, (int32_t)(int64_t)imm);

@@ -148,7 +148,7 @@ typedef struct {
   opt_register_set_t registers;
   opt_pinned_registers_t pinned;
   asm_frame_t frame;
-  uint32_t entry_off, index_off, error_off, copy_off, call_off, spill_off;
+  uint32_t entry_off, error_off, copy_off, call_off, spill_off;
   uint32_t gpr_dump_bytes;
   asm_label_t *labels;
   ir_block_id_t *landing;
@@ -219,6 +219,7 @@ static inline asm_address_t opt_cg_spill(const opt_cg_t *cg, uint32_t slot) {
 }
 
 static inline asm_address_t opt_cg_entry_field(const opt_cg_t *cg, size_t field) {
+  Ant_Assert(field < offsetof(opt_entry_t, locals) || cg->graph->uses_frame, "frame state of a frameless function");
   return opt_cg_local(cg, cg->entry_off + (uint32_t)field);
 }
 
@@ -288,8 +289,8 @@ static void opt_cg_lay_out_frame(opt_cg_t *cg) {
     call_slots = call_slots > slots ? call_slots : slots;
   }
   cg->entry_off = OPT_OUTGOING_BYTES;
-  cg->index_off = (uint32_t)((cg->entry_off + sizeof(opt_entry_t) + 7) & ~(size_t)7);
-  cg->error_off = cg->index_off + 8;
+  size_t entry_size = cg->graph->uses_frame ? sizeof(opt_entry_t) : offsetof(opt_entry_t, locals);
+  cg->error_off = (uint32_t)((cg->entry_off + entry_size + 7) & ~(size_t)7);
   cg->copy_off = cg->error_off + (cg->graph->handlers.len ? 8 : 0);
   cg->call_off = cg->copy_off + 8 * cg->layout->number_of_arguments;
   cg->spill_off = cg->call_off + 8 * call_slots;
@@ -323,6 +324,9 @@ static void opt_cg_lay_out_frame(opt_cg_t *cg) {
   gprs = asm_regset_with(asm_regset_with(asm_regset_with(gprs, cg->pinned.vm), cg->pinned.frame), cg->pinned.scratch);
   if (cg->pinned.cage != OPT_NO_PINNED) gprs = asm_regset_with(gprs, cg->pinned.cage);
   cg->frame = masm_frame(gprs & MASM_CALLEE_SAVED_GPRS, fprs & MASM_CALLEE_SAVED_FPRS, size);
+  uint32_t padding = cg->frame.locals_size - size;
+  cg->call_off += padding;
+  cg->spill_off += padding;
 }
 
 static void opt_cg_move(opt_cg_t *cg, ra_move_t move) {
@@ -4134,6 +4138,13 @@ static ir_block_id_t opt_cg_first_block(const opt_cg_t *cg) {
   return IR_NONE;
 }
 
+static bool opt_cg_frame_set_on_entry(const opt_cg_t *cg) {
+  if (cg->graph->osr_entries.len) return false;
+  const ir_node_vec_t *body = &ir_block(cg->graph, 0)->body;
+  for (uint32_t i = 0; i < body->len; i++) if (ir_node(cg->graph, body->items[i])->op.code == IR_OP_INITIALIZE_FRAME) return true;
+  return false;
+}
+
 static void opt_cg_prologue(opt_cg_t *cg) {
   masm_t *m = &cg->masm;
   const asm_gpr_t *args = MASM_ARGUMENT_GPRS;
@@ -4145,13 +4156,16 @@ static void opt_cg_prologue(opt_cg_t *cg) {
   if (cg->pinned.cage != OPT_NO_PINNED) masm_move_imm64(m, (asm_gpr_t)cg->pinned.cage, ant_cage_base());
   masm_load64(m, scratch, asm_addr(args[0], (int32_t)offsetof(sv_vm_t, js)));
   masm_branch_if_stack_pointer_below(m, asm_addr(scratch, (int32_t)offsetof(ant_t, cstk.floor)), cg->overflow);
+  static_assert(offsetof(opt_entry_t, super_val) == offsetof(opt_entry_t, new_target) + 8);
+  static_assert(offsetof(opt_entry_t, argc) == offsetof(opt_entry_t, args) + 8);
   masm_store64(m, opt_cg_entry_field(cg, offsetof(opt_entry_t, this_val)), args[1]);
-  masm_store64(m, opt_cg_entry_field(cg, offsetof(opt_entry_t, new_target)), args[2]);
-  masm_store64(m, opt_cg_entry_field(cg, offsetof(opt_entry_t, super_val)), args[3]);
-  masm_store64(m, opt_cg_entry_field(cg, offsetof(opt_entry_t, args)), args[4]);
+  masm_store_pair64(m, opt_cg_entry_field(cg, offsetof(opt_entry_t, new_target)), args[2], args[3]);
   masm_sign_extend32_to_64(m, args[5], args[5]);
-  masm_store64(m, opt_cg_entry_field(cg, offsetof(opt_entry_t, argc)), args[5]);
+  masm_store_pair64(m, opt_cg_entry_field(cg, offsetof(opt_entry_t, args)), args[4], args[5]);
   masm_store_imm64(m, opt_cg_entry_field(cg, offsetof(opt_entry_t, frame)), 0);
+  bool lazy_frame = cg->graph->uses_frame && !opt_cg_frame_set_on_entry(cg);
+  uint32_t unset = lazy_frame ? cg->entry_off + (uint32_t)offsetof(opt_entry_t, locals) : cg->error_off;
+  masm_zero_words(m, opt_cg_local(cg, unset), (cg->call_off - unset) / 8);
   if (arg_count > 6) masm_store64(m, opt_cg_entry_field(cg, offsetof(opt_entry_t, closure)), args[6]);
   else {
     masm_load64(m, scratch, opt_cg_local(cg, cg->frame.caller_stack_offset));
@@ -4456,8 +4470,8 @@ static ant_value_t opt_cg_catch_in_place(sv_vm_t *vm, uint8_t *locals, const opt
   if (vm->sp < top) vm->sp = top;
   entry->frame->completion.kind = SV_COMPLETION_NONE;
   entry->frame->completion.value = Ant_Value_Undefined;
-  *(uint32_t *)(void *)(locals + code->index_offset) = site->handler;
   opt_rt_caught(vm, code, handler, NULL, false);
+  vm->jit.exit_index = site->handler;
   return OPT_CAUGHT;
 }
 
@@ -4600,7 +4614,7 @@ static void opt_cg_catch_dispatch(opt_cg_t *cg) {
   masm_move_imm64(m, scratch, OPT_CAUGHT);
   masm_branch64(m, ASM_COND_NOT_EQUAL, MASM_RETURN_GPRS[0], scratch, returned);
   masm_load64(m, cg->pinned.frame, opt_cg_entry_field(cg, offsetof(opt_entry_t, params)));
-  masm_load32(m, scratch, opt_cg_local(cg, cg->index_off));
+  masm_load32(m, scratch, asm_addr(cg->pinned.vm, (int32_t)offsetof(sv_vm_t, jit.exit_index)));
   for (uint32_t h = 0; h < graph->handlers.len; h++) {
     const ir_handler_t *handler = &graph->handlers.items[h];
     ir_block_id_t block = handler->has_entry ? opt_cg_entry_at(cg, handler->catch_off + (handler->finally ? 0 : sv_op_size[OP_CATCH])) : IR_NONE;
@@ -4643,7 +4657,7 @@ static void opt_cg_tails(opt_cg_t *cg, asm_label_t retry) {
   for (uint32_t i = 0; i < cg->exit_stubs.len; i++) {
     masm_bind(m, cg->exit_stubs.items[i].label);
     if (cg->exit_stubs.items[i].catches) masm_store64(m, opt_cg_local(cg, cg->error_off), MASM_RETURN_GPRS[0]);
-    masm_store_imm32(m, opt_cg_local(cg, cg->index_off), cg->exit_stubs.items[i].index);
+    masm_store_imm32(m, asm_addr(cg->pinned.vm, (int32_t)offsetof(sv_vm_t, jit.exit_index)), cg->exit_stubs.items[i].index);
     masm_jump(m, cg->exit_stub);
   }
   if (cg->exit_stubs.len) {
@@ -4651,7 +4665,7 @@ static void opt_cg_tails(opt_cg_t *cg, asm_label_t retry) {
     opt_cg_dump_registers(cg);
     masm_move64(m, MASM_ARGUMENT_GPRS[0], cg->pinned.vm);
     masm_load_effective_address(m, MASM_ARGUMENT_GPRS[1], asm_addr(MASM_STACK_POINTER, (int32_t)OPT_DUMP_BYTES));
-    masm_load32(m, MASM_ARGUMENT_GPRS[2], asm_addr(MASM_STACK_POINTER, (int32_t)(OPT_DUMP_BYTES + cg->index_off)));
+    masm_load32(m, MASM_ARGUMENT_GPRS[2], asm_addr(cg->pinned.vm, (int32_t)offsetof(sv_vm_t, jit.exit_index)));
     masm_move_imm64(m, MASM_ARGUMENT_GPRS[3], (uint64_t)(uintptr_t)cg->code);
     masm_move64(m, MASM_ARGUMENT_GPRS[4], MASM_STACK_POINTER);
     masm_call_absolute(m, (uint64_t)(uintptr_t)opt_cg_exit);
@@ -4792,8 +4806,8 @@ opt_code_t *opt_cg_generate(ant_t *js, const ir_graph_t *graph, const ir_frame_l
   code->entry = (sv_jit_func_t)cg.code->executable.address;
   code->code_bytes = code_len;
   code->entry_offset = cg.entry_off;
+  code->uses_frame = graph->uses_frame;
   code->spill_offset = cg.spill_off;
-  code->index_offset = cg.index_off;
   code->error_offset = cg.error_off;
   code->handler_count = graph->handlers.len;
   code->handlers = malloc((graph->handlers.len + 1) * sizeof *code->handlers);

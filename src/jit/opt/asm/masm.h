@@ -49,6 +49,8 @@ typedef masm_a64_t masm_t;
 #define masm_store64 masm_a64_store64
 #define masm_store_imm32 masm_a64_store_imm32
 #define masm_store_imm64 masm_a64_store_imm64
+#define masm_store_pair64 masm_a64_store_pair64
+#define masm_zero_words masm_a64_zero_words
 #define masm_load_imm128 masm_a64_load_imm128
 #define masm_store128 masm_a64_store128
 #define masm_add32_to_memory_imm masm_a64_add32_to_memory_imm
@@ -203,6 +205,8 @@ typedef masm_x64_t masm_t;
 #define masm_store64 masm_x64_store64
 #define masm_store_imm32 masm_x64_store_imm32
 #define masm_store_imm64 masm_x64_store_imm64
+#define masm_store_pair64 masm_x64_store_pair64
+#define masm_zero_words masm_x64_zero_words
 #define masm_load_imm128 masm_x64_load_imm128
 #define masm_store128 masm_x64_store128
 #define masm_add32_to_memory_imm masm_x64_add32_to_memory_imm

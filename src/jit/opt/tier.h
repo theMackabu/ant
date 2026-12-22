@@ -117,7 +117,8 @@ typedef struct opt_code {
   uint32_t call_site_count;
   uint32_t exit_ret_off;
   uint32_t param_count, local_count, stack_count;
-  uint32_t entry_offset, spill_offset, index_offset, error_offset;
+  uint32_t entry_offset, spill_offset, error_offset;
+  bool uses_frame;
   opt_handler_t *handlers;
   uint32_t handler_count;
   uint32_t catch_misses;

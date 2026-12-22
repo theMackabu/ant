@@ -278,6 +278,8 @@ void masm_x64_store32(masm_x64_t *m, asm_address_t address, asm_gpr_t src);
 void masm_x64_store64(masm_x64_t *m, asm_address_t address, asm_gpr_t src);
 void masm_x64_store_imm32(masm_x64_t *m, asm_address_t address, uint32_t imm);
 void masm_x64_store_imm64(masm_x64_t *m, asm_address_t address, uint64_t imm);
+void masm_x64_store_pair64(masm_x64_t *m, asm_address_t address, asm_gpr_t first, asm_gpr_t second);
+void masm_x64_zero_words(masm_x64_t *m, asm_address_t address, uint32_t words);
 void masm_x64_load_imm128(masm_x64_t *m, asm_fpr_t dst, asm_u128_t imm);
 void masm_x64_store128(masm_x64_t *m, asm_address_t address, asm_fpr_t src);
 void masm_x64_add32_to_memory_imm(masm_x64_t *m, asm_address_t address, int32_t imm);
