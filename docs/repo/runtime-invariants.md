@@ -170,9 +170,10 @@ Host resources capture in one of two ways:
 - An object that emits from libuv callbacks (net and tls sockets and servers,
   child processes and their stdio, fs streams and watchers, zlib streams)
   records the mapping on itself with `Ant_AsyncContext_Attach` when it is
-  created. `eventemitter_emit_args`, `eventemitter_emit_ref` and
-  `stream_readable_push` are the native dispatch entries; they enter the
-  recorded mapping. An accepted socket inherits its server's mapping, and a
+  created. `eventemitter_emit_args` and `stream_readable_push` are the native
+  dispatch entries; they enter the recorded mapping. Stream `data` events do
+  not enter it again: a push has already entered it, and data that flows after
+  `resume()` belongs to the mapping of that call. An accepted socket inherits its server's mapping, and a
   server rebinds to the mapping current at `listen()`. Streams constructed
   from JS are not attached, so their events follow the scheduling that
   triggered them.

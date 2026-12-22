@@ -667,6 +667,7 @@ struct ant_isolate_t {
     size_t traced;
     size_t cap;
     bool contextual;
+    bool late_handled;
   } pending_rejections;
 
   ant_ptr_pair_map_t cfunc_promoted;

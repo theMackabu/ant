@@ -139,6 +139,22 @@ async function captureSites() {
     resolve();
   }));
 
+  const greeter = net.createServer((socket) => socket.write('x'));
+  await new Promise((resolve) => listening(greeter, resolve));
+  const paused = storage.run('paused', () => net.connect(port(greeter), '127.0.0.1'));
+  paused.pause();
+  paused.read(0);
+  while (paused.readableLength === 0) await delay(5);
+  await new Promise((resolve) => {
+    paused.on('data', () => {
+      seen.resumedData = storage.getStore();
+      resolve();
+    });
+    storage.run('resume', () => paused.resume());
+  });
+  paused.destroy();
+  greeter.close();
+
   const writable = storage.run('writable', () => new stream.Writable({ write(chunk, encoding, done) { done(); } }));
   writable.on('finish', () => { seen.writableFinish = storage.getStore(); });
   storage.run('end', () => writable.end());
@@ -160,6 +176,7 @@ async function main() {
     explicitConnect: 'socket-connect',
     explicitData: 'socket-connect',
     closeOutside: undefined,
+    resumedData: 'resume',
     writableFinish: 'end',
   });
 

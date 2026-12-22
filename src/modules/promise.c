@@ -249,6 +249,7 @@ void js_mark_promise_handled(ant_t *js, ant_value_t promise) {
 
   pd->unhandled_reported = false;
   pd->handled_report_pending = true;
+  js->pending_rejections.late_handled = true;
   promise_track_rejection(js, promise);
 }
 
@@ -2083,8 +2084,8 @@ static void report_unhandled_rejection(ant_t *js, ant_value_t promise, ant_value
   if (!js->uncaught_nonfatal) process_exit_with(js, EXIT_FAILURE);
 }
 
-void js_check_unhandled_rejections(ant_t *js) {
-  size_t keep = 0;
+static void promise_report_late_handled(ant_t *js) {
+  js->pending_rejections.late_handled = false;
 
   for (size_t i = 0; i < js->pending_rejections.len; i++) {
     ant_value_t p = js->pending_rejections.items[i];
@@ -2101,6 +2102,22 @@ void js_check_unhandled_rejections(ant_t *js) {
     process_report_rejection_handled(js, p, reason);
     Ant_AsyncContext_Leave(js, &async_scope);
   }
+}
+
+static size_t promise_keep_late_handled(ant_t *js) {
+  size_t keep = 0;
+
+  for (size_t i = 0; i < js->pending_rejections.len; i++) {
+    ant_value_t p = js->pending_rejections.items[i];
+    ant_promise_state_t *pd = js_promise_data(js, p, false);
+    if (pd && pd->handled_report_pending) js->pending_rejections.items[keep++] = p;
+  }
+
+  return keep;
+}
+
+void js_check_unhandled_rejections(ant_t *js) {
+  if (__builtin_expect(js->pending_rejections.late_handled, 0)) promise_report_late_handled(js);
 
   for (size_t i = 0; i < js->pending_rejections.len; i++) {
     ant_value_t p = js->pending_rejections.items[i];
@@ -2129,13 +2146,7 @@ void js_check_unhandled_rejections(ant_t *js) {
     Ant_AsyncContext_Leave(js, &async_scope);
   }
 
-  for (size_t i = 0; i < js->pending_rejections.len; i++) {
-    ant_value_t p = js->pending_rejections.items[i];
-    ant_promise_state_t *pd = js_promise_data(js, p, false);
-    if (pd && pd->handled_report_pending) js->pending_rejections.items[keep++] = p;
-  }
-  
-  js->pending_rejections.len = keep;
+  js->pending_rejections.len = js->pending_rejections.late_handled ? promise_keep_late_handled(js) : 0;
   js->pending_rejections.traced = 0;
   js->pending_rejections.contextual = false;
 }

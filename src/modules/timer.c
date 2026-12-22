@@ -936,6 +936,9 @@ void process_immediates(ant_t *js) {
   t->immediates = t->immediates_tail = NULL;
   t->immediates_scanned = NULL;
   t->immediates_batch_scanned = 0;
+
+  ant_async_scope_t async_scope;
+  Ant_AsyncContext_Enter(js, &async_scope, js->async_context);
   
   while (t->immediates_processing) {
     immediate_entry_t *entry = t->immediates_processing;
@@ -947,18 +950,22 @@ void process_immediates(ant_t *js) {
       GC_ROOT_SAVE(root_mark, js);
       GC_ROOT_PIN(js, entry->callback);
       GC_ROOT_PIN(js, self);
-      ant_async_scope_t async_scope;
-      Ant_AsyncContext_Enter(js, &async_scope, entry->async_context);
+      js->async_context = entry->async_context;
+      
       for (int i = 0; i < entry->argc; i++) GC_ROOT_PIN(js, entry->argv[i]);
       sv_vm_call(js->vm, js, entry->callback, self, entry->argv, entry->argc, NULL, Ant_Value_Undefined);
+      
       process_report_uncaught_exception_if_pending(js);
-      Ant_AsyncContext_Leave(js, &async_scope);
+      js->async_context = async_scope.outer;
+      
       GC_ROOT_RESTORE(js, root_mark);
       process_microtasks(js);
     }
     
     free(entry);
   }
+
+  Ant_AsyncContext_Leave(js, &async_scope);
 }
 
 int has_pending_immediates(ant_t *js) {

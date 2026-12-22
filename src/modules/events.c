@@ -1586,8 +1586,7 @@ static EventType *evt_ref_resolve(ant_value_t target, eventemitter_ref_t *ref) {
 }
 
 bool eventemitter_emit_ref(ant_t *js, ant_value_t target, eventemitter_ref_t *ref, ant_args_t) {
-  EventType *evt = evt_ref_resolve(target, ref);
-  return evt ? eventemitter_dispatch_native(js, target, evt, args, nargs) : false;
+  return eventemitter_dispatch(js, target, evt_ref_resolve(target, ref), args, nargs);
 }
 
 bool eventemitter_emit_ref_counted(
