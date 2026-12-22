@@ -168,6 +168,7 @@ export function targets() {
     'test_child_process_execfile_argv_getter.cjs',
     'test_child_process_exec_sync_options.cjs',
     'test_child_process_fork_ipc.cjs',
+    'test_child_process_unhandled_error.cjs',
     'test_capture_stack_trace_targets.cjs',
     'test_child_process_sigpipe_reset.cjs',
     'test_child_process_stdio_extra_pipe.mjs',

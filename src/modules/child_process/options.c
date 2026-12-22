@@ -225,7 +225,12 @@ ant_value_t child_parse_stdio_option(ant_t *js, ant_value_t stdio_val, stdio_spe
   if (vtype(stdio_val) != kTypeArray) return stdio_invalid_value(js, stdio_val);
 
   ant_offset_t len = js_arr_len(js, stdio_val);
-  if (len > CHILD_STDIO_MAX) len = CHILD_STDIO_MAX;
+  if (len > CHILD_STDIO_MAX) {
+    char range[16];
+    snprintf(range, sizeof(range), "<= %d", CHILD_STDIO_MAX);
+    return Ant_Error_CreateOutOfRange(js, "options.stdio.length", range, Ant_Value_FromNumber((double)len));
+  }
+
   spec->count = len > 3 ? (int)len : 3;
 
   for (ant_offset_t i = 0; i < len; i++) {

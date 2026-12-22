@@ -9,12 +9,12 @@
 #include "ptr.h"
 #include "types.h"
 #include "internal.h"
-#include "modules/async_context.h"
-#include "../process_stage.h"
 #include "silver/vm.h"
-#include "silver/engine.h"
+
 #include "modules/buffer.h"
 #include "modules/events.h"
+#include "modules/async_context.h"
+#include "../process_stage.h"
 
 typedef enum {
   CHILD_STREAM_STDIN = 0,
@@ -91,6 +91,7 @@ struct child_process_s {
   child_stream_ctx_t *stderr_ctx;
   child_write_req_t *pending_writes;
   ant_ipc_channel_t *ipc;
+  ant_ipc_sent_t *ipc_sent;
   
   child_process_t *next;
   child_process_t **pprev;

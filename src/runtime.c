@@ -214,6 +214,8 @@ void ant_runtime_init(ant_t *js, int argc, char **argv, struct arg_file *ls_p) {
   js->runtime.argv_lead = 2;
   js->runtime.exec_argc = 0;
   js->runtime.exec_argv = NULL;
+  js->runtime.eval_argc = 0;
+  js->runtime.eval_argv = NULL;
   js->runtime.pid = (int)ant_getpid();
 #ifdef ANT_WASM_EMBED
   (void)ls_p;

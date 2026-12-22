@@ -224,7 +224,7 @@ static int push_print(char **out, int count, int argc, char **argv, int *i) {
 }
 
 static bool filter_global_flags(ant_cli_t *cli, int argc, char **argv) {
-  char **out = cli->filtered_argv = try_oom(sizeof(char *) * (size_t)(3 * argc + 1));
+  char **out = cli->filtered_argv = try_oom(sizeof(char *) * (size_t)(3 * argc + 2));
   int count = 0;
   bool parse = true;
 
@@ -307,17 +307,28 @@ static ant_argv_t split_script_args(int *argc, char **argv) {
   return (ant_argv_t){ .argc = 0 };
 }
 
-static ant_argv_t split_exec_args(int argc, char **argv) {
+static ant_argv_t split_exec_args(int argc, char **argv, const char *source) {
   int end = 1;
 
   while (end < argc && !is_positional(argv[end]) && strcmp(argv[end], "--") != 0) {
     const char *arg = argv[end++];
     if (end >= argc) break;
-    if (is_valued_flag(arg)) end++;
-    else if (is_print_flag(arg) && is_positional(argv[end]) && strcmp(argv[end], "-") != 0) end++;
+    if (argv[end] == source || is_valued_flag(arg)) end++;
   }
 
   return (ant_argv_t){ .argc = end - 1, .argv = argv + 1 };
+}
+
+static ant_argv_t find_eval_args(ant_argv_t exec_args, const char *source) {
+  const char *source_end = source ? source + strlen(source) : NULL;
+
+  for (int i = 0; source && i < exec_args.argc; i++) {
+    char **arg = exec_args.argv + i;
+    if (i > 0 && *arg == source) return (ant_argv_t){ .argc = 2, .argv = arg - 1 };
+    if (*arg + strlen(*arg) == source_end) return (ant_argv_t){ .argc = 1, .argv = arg };
+  }
+
+  return (ant_argv_t){ .argc = 0 };
 }
 
 static void print_help(ant_cli_args_t *args) {
@@ -375,6 +386,24 @@ static bool check_combinations(ant_cli_args_t *args) {
   return true;
 }
 
+static bool check_env_options(int argc, char **argv) {
+  static char missing_value[] = "";
+  ant_cli_t env = {0};
+  bool ok = filter_global_flags(&env, argc, argv);
+
+  if (ok) {
+    env.argv[env.argc++] = missing_value;
+    env.argv[env.argc] = NULL;
+    env.args = cli_args_new(env.argc);
+    arg_parse(env.argc, env.argv, env.args->table);
+    ok = !opt_set(env.args, OPT_EVAL) && !opt_set(env.args, OPT_PRINT) && !opt_set(env.args, OPT_REPL);
+    if (!ok) crfprintf(stderr, msg.misuse_env_options);
+  }
+
+  ant_cli_free(&env);
+  return ok;
+}
+
 static void export_args(ant_cli_t *cli, ant_cli_args_t *args) {
   cli->eval = opt_str(args, OPT_EVAL);
   cli->repl = opt_set(args, OPT_REPL);
@@ -409,9 +438,11 @@ bool ant_cli_parse(ant_cli_t *cli, int argc, char **argv, const char *env_option
   cli->antx_argv = pkg_antx_argv(&argc, argv);
   
   if (cli->antx_argv) argv = cli->antx_argv;
-  cli->exec_args = split_exec_args(argc, argv);
+  int exec_argc = argc;
+  char **exec_argv = argv;
   
   argv = prepend_env_options(cli, &argc, argv, env_options);
+  if (argc > exec_argc && !check_env_options(argc - exec_argc + 1, argv)) return false;
   if (!filter_global_flags(cli, argc, argv)) return false;
 
   cli->script_tail = split_script_args(&cli->argc, cli->argv);
@@ -422,6 +453,11 @@ bool ant_cli_parse(ant_cli_t *cli, int argc, char **argv, const char *env_option
   if (!check_combinations(cli->args)) return false;
 
   export_args(cli, cli->args);
+
+  const char *source = cli->eval ? cli->eval : cli->repl_script;
+  cli->exec_args = split_exec_args(exec_argc, exec_argv, source);
+  cli->eval_args = find_eval_args(cli->exec_args, source);
+  
   return true;
 }
 

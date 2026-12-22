@@ -11,6 +11,7 @@ watch_entrypoint_error = "{error}: <bold>--watch and --hot require a local file 
 watch_module_error = "{error}: <bold>--watch and --hot only support module file execution.</>\n"
 watch_subcommand_error = "{error}: <bold>--watch and --hot are only supported when executing a module file.</>\n"
 misuse_clear_screen = "{error}: <bold>--no-clear-screen can only be used with --watch or --hot.</>\n"
+misuse_env_options = "{error}: <bold>--eval, --print and --repl are not allowed in ANT_OPTIONS.</>\n"
 
 ant_allocation_fatal = "{fatal}: Failed to allocate for Ant.</>\n"
 oom_fatal = "<bold+red>FATAL</bold>: Out of memory\n"

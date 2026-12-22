@@ -160,6 +160,10 @@ void child_on_process_exit(
   cp->exit_code = exit_status;
   cp->term_signal = term_signal;
   cp->exited = true;
+  
+  Ant_IPC_Channel_ForgetSent(cp->ipc);
+  Ant_IPC_Sent_Release(cp->ipc_sent);
+  cp->ipc_sent = NULL;
 
   ant_value_t exit_code_val = child_exit_code_value(cp);
   ant_value_t signal_val = child_signal_value(cp->js, term_signal);
@@ -395,6 +399,8 @@ ant_value_t child_process_library(ant_t *js) {
 void cleanup_child_process_module(ant_t *js) {
   for (child_process_t *cp = js->active_children; cp; cp = cp->next) {
     Ant_IPC_Channel_Detach(cp->ipc);
+    Ant_IPC_Sent_Release(cp->ipc_sent);
+    cp->ipc_sent = NULL;
     cp->ipc = NULL;
     cp->exited = true;
     cp->close_emitted = true;

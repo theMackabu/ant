@@ -8,9 +8,11 @@
 #include "list.h"
 #include "utils.h"
 
+#include "modules/fs.h"
 #include "modules/ipc.h"
 #include "modules/microtasks.h"
 #include "modules/process.h"
+#include "silver/engine.h"
 #include "child_process_internal.h"
 
 ant_value_t child_spawnargs_value(ant_t *js, char *const *argv) {
@@ -32,8 +34,8 @@ static void child_emit_spawn_failure(ant_t *js, child_process_t *cp) {
     js_set(js, error, "spawnargs", spawnargs);
   }
 
-  ant_value_t error_args[1] = { error };
-  emit_event(cp, "error", error_args, 1);
+  eventemitter_emit_error(js, cp->child_obj, error);
+  process_report_uncaught_exception_if_pending(js);
 
   cp->exited = true;
   cp->exit_code = cp->spawn_error;
@@ -57,8 +59,17 @@ void child_schedule_spawn_result(ant_t *js, child_process_t *cp) {
   queue_next_tick(js, js_heavy_mkfun(js, child_spawn_result_cb, cp->child_obj));
 }
 
+static void child_listener_change(
+  ant_t *js, ant_value_t target, ant_value_t key,
+  ant_offset_t listener_count, void *context
+) {
+  const char *event = vtype(key) == kTypeString ? js_getstr(js, key, NULL) : NULL;
+  if (event && strcmp(event, "message") == 0) Ant_IPC_ListenersChanged(js, target);
+}
+
 static void child_ipc_disconnected(void *owner) {
   child_process_t *cp = (child_process_t *)owner;
+  if (!cp->exited) cp->ipc_sent = Ant_IPC_Sent_Take(cp->ipc);
   cp->ipc = NULL;
   if (cp->close_emitted) try_free_child(cp);
   else child_check_completion(cp);
@@ -324,6 +335,7 @@ static ant_value_t child_spawn(
   if (ipc) {
     cp->ipc = ipc;
     Ant_IPC_Channel_Attach(ipc, cp->child_obj, cp, child_ipc_disconnected);
+    eventemitter_set_listener_change_hook(js, cp->child_obj, child_listener_change, NULL);
   }
   child_schedule_spawn_result(js, cp);
 
@@ -341,6 +353,33 @@ static void fork_push_all(ant_t *js, ant_value_t out, ant_value_t arr) {
   if (!js_is_array(arr)) return;
   ant_offset_t len = js_arr_len(js, arr);
   for (ant_offset_t i = 0; i < len; i++) js_arr_push(js, out, js_arr_get(js, arr, i));
+}
+
+static bool fork_eval_args_at(ant_t *js, ant_value_t exec_argv, ant_offset_t index) {
+  for (int i = 0; i < js->runtime.eval_argc; i++) {
+    ant_value_t entry = js_arr_get(js, exec_argv, index + (ant_offset_t)i);
+    const char *arg = vtype(entry) == kTypeString ? js_getstr(js, entry, NULL) : NULL;
+    if (!arg || strcmp(arg, js->runtime.eval_argv[i]) != 0) return false;
+  }
+  return true;
+}
+
+static ant_offset_t fork_find_eval_args(ant_t *js, ant_value_t exec_argv, ant_offset_t len) {
+  ant_offset_t count = (ant_offset_t)js->runtime.eval_argc;
+  if (count == 0 || len < count) return len;
+
+  for (ant_offset_t i = len - count + 1; i-- > 0;)
+    if (fork_eval_args_at(js, exec_argv, i)) return i;
+  return len;
+}
+
+static void fork_push_inherited(ant_t *js, ant_value_t out, ant_value_t exec_argv) {
+  ant_offset_t len = js_is_array(exec_argv) ? js_arr_len(js, exec_argv) : 0;
+  ant_offset_t skip = fork_find_eval_args(js, exec_argv, len);
+  ant_offset_t skip_end = skip + (ant_offset_t)js->runtime.eval_argc;
+
+  for (ant_offset_t i = 0; i < len; i++)
+    if (i < skip || i >= skip_end) js_arr_push(js, out, js_arr_get(js, exec_argv, i));
 }
 
 static bool fork_stdio_has_ipc(ant_t *js, ant_value_t stdio) {
@@ -385,8 +424,11 @@ ant_value_t child_builtin_fork(ant_params_t) {
   ant_value_t fork_args = nargs > 1 ? args[1] : Ant_Value_Undefined;
   ant_value_t options = nargs > 2 ? args[2] : Ant_Value_Undefined;
 
-  if (vtype(module_path) != kTypeString)
-    return Ant_Error_CreateInvalidArgType(js, "modulePath", "of type string", module_path);
+  ant_value_t path_value = Ant_FS_CoercePath(js, module_path);
+  if (is_err(path_value)) return path_value;
+  if (is_undefined(path_value))
+    return Ant_Error_CreateInvalidArgType(js, "modulePath", "of type string or an instance of Buffer or URL", module_path);
+  module_path = path_value;
 
   if (is_undefined(fork_args) || is_null(fork_args)) fork_args = Ant_Value_Undefined;
   else if (js_typeof_is(fork_args, kTypeObject) && !js_is_array(fork_args)) {
@@ -411,10 +453,11 @@ ant_value_t child_builtin_fork(ant_params_t) {
     return Ant_Error_CreateInvalidArgType(js, "options.execPath", "of type string", exec_path);
 
   ant_value_t exec_argv = is_undefined(options) ? Ant_Value_Undefined : js_get(js, options, "execArgv");
-  if (!js_truthy(js, exec_argv)) exec_argv = js_get(js, js_get(js, js_glob(js), "process"), "execArgv");
+  ant_value_t inherited_argv = js_get(js, js_get(js, js_glob(js), "process"), "execArgv");
 
   ant_value_t argv = Ant_Array_Create(js);
-  fork_push_all(js, argv, exec_argv);
+  if (js_truthy(js, exec_argv) && exec_argv != inherited_argv) fork_push_all(js, argv, exec_argv);
+  else fork_push_inherited(js, argv, inherited_argv);
   if (!bundled) js_arr_push(js, argv, module_path);
   fork_push_all(js, argv, fork_args);
 

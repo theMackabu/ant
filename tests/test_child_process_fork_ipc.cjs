@@ -4,6 +4,7 @@ const os = require('node:os');
 const fs = require('node:fs');
 const { fork, spawn, spawnSync } = require('node:child_process');
 const net = require('node:net');
+const { pathToFileURL } = require('node:url');
 
 const childPath = path.join(__dirname, 'fixtures', 'fork_ipc_child.cjs');
 
@@ -153,6 +154,9 @@ function validation() {
   assert.throws(() => spawn('true', [], { stdio: ['pipe', 'pipe', 'pipe', 'ipc', 'ipc'] }), { code: 'ERR_IPC_ONE_PIPE' });
   assert.throws(() => spawnSync('true', [], { stdio: ['pipe', 'pipe', 'pipe', 'ipc'] }), { code: 'ERR_IPC_SYNC_FORK' });
 
+  const oversized = [...Array(64).fill('ignore'), 'ipc'];
+  assert.throws(() => fork(childPath, [], { stdio: oversized }), { code: 'ERR_OUT_OF_RANGE' });
+
   const child = fork(childPath, ['listen']);
   assert.throws(() => child.send(undefined), { code: 'ERR_MISSING_ARGS' });
   assert.throws(() => child.send(Symbol('x')), { code: 'ERR_INVALID_ARG_TYPE' });
@@ -239,7 +243,7 @@ async function handlePassing(serialization) {
 
   const front = net.createServer({ pauseOnConnect: true }, socket => {
     const id = ++nextId;
-    assert.equal(child.send({ kind: 'socket', id }, socket), id === 1);
+    child.send({ kind: 'socket', id }, socket);
     child.send('plain');
   });
 
@@ -254,7 +258,9 @@ async function handlePassing(serialization) {
   await new Promise(resolve => front.close(resolve));
 
   const kept = net.createServer({ pauseOnConnect: true }, socket => {
-    child.send({ kind: 'socket', id: 9 }, socket, { keepOpen: true });
+    assert.equal(child.send({ kind: 'socket', id: 9 }, socket, { keepOpen: true }), true);
+    assert.equal(child.send('plain'), true);
+    assert.equal(child.send('plain'), false);
     socket.write('parent-first|', () => socket.destroy());
   });
   const keptPort = await listen(kept);
@@ -277,11 +283,269 @@ async function spawnFailureOrdering() {
   await once(child, 'close');
 }
 
+async function modulePathTypes() {
+  for (const modulePath of [pathToFileURL(childPath), Buffer.from(childPath)]) {
+    const child = fork(modulePath, ['info', 'x']);
+    assert.deepEqual((await nextMessage(child)).argv, ['x']);
+    await once(child, 'exit');
+  }
+  assert.throws(() => fork(new URL('http://localhost/x.js')), TypeError);
+}
+
+async function onceListenersDrainInbox() {
+  const child = fork(childPath, ['late']);
+  const first = await nextMessage(child);
+  assert.equal(first, 'ready');
+  child.send({ cmd: 'NODE_' });
+  child.send('second');
+  child.send('third');
+  assert.deepEqual(await nextMessage(child), [{ cmd: 'NODE_' }, 'second', 'third']);
+  await once(child, 'exit');
+}
+
+function run(command, args) {
+  return new Promise(resolve => {
+    const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'inherit'] });
+    let output = '';
+    child.stdout.on('data', chunk => { output += chunk; });
+    child.on('close', code => resolve({ code, output: output.trim() }));
+  });
+}
+
+async function evalParentForksModule() {
+  const source = `if (process.env.FORK_EVAL_RAN) console.log('expression reran');
+    else { process.env.FORK_EVAL_RAN = '1';
+      require('node:child_process').fork(${JSON.stringify(childPath)}, ['plain-argv']); }`;
+  const spellings = [
+    ['-e', source], [`-e${source}`], ['-p', `${source};''`], ['-pe', `${source};''`],
+    ...['--e', '--ev', '--eva', '--eval'].flatMap(flag => [[`${flag}=${source}`], [flag, source]]),
+  ];
+  const results = await Promise.all(spellings.map(args => run(process.execPath, args)));
+  for (const { code, output } of results) {
+    assert.equal(code, 0);
+    assert.equal(output.includes('expression reran'), false);
+    assert.equal(output.includes('plain-argv []'), true);
+  }
+  const inherited = await run(process.execPath, ['--jitless', `--ev=${source}`]);
+  assert.equal(inherited.output, 'plain-argv ["--jitless"]');
+  const worker = `new (require('node:worker_threads').Worker)(${JSON.stringify(source)}, { eval: true })`;
+  const nested = await run(process.execPath, ['--jitless', `--ev=${worker}`]);
+  assert.equal(nested.output, 'plain-argv ["--jitless"]');
+  const explicit = `require('node:child_process').fork(${JSON.stringify(childPath)}, ['plain-argv'], { execArgv: ['--jitless'] })`;
+  const overridden = await run(process.execPath, ['--ev', explicit]);
+  assert.equal(overridden.output, 'plain-argv ["--jitless"]');
+}
+
+async function editedExecArgv() {
+  const forkEdited = edit => run(process.execPath, ['-e', `if (process.env.FORK_EVAL_RAN) throw new Error('reran');
+    process.env.FORK_EVAL_RAN = '1'; ${edit};
+    require('node:child_process').fork(${JSON.stringify(childPath)}, ['plain-argv']);`]);
+  const edits = [
+    ["process.execArgv.unshift('--jitless', '--pending-deprecation')", '["--jitless","--pending-deprecation"]'],
+    ["process.execArgv.push('--jitless')", '["--jitless"]'],
+    ["process.execArgv = ['--jitless']", '["--jitless"]'],
+    ["process.execArgv = ['--jitless', '--pending-deprecation']", '["--jitless","--pending-deprecation"]'],
+    ['process.execArgv = []', '[]'],
+  ];
+  await Promise.all(edits.map(async ([edit, expected]) => assert.equal((await forkEdited(edit)).output, `plain-argv ${expected}`, edit)));
+}
+
+function envOptionsRejectEval() {
+  for (const options of ['-e 1', '--ev=1', '-p 1', '--print=1', '-p', '-e', '--repl', '--jitless -e 1']) {
+    const { status, stdout, stderr } = spawnSync(process.execPath, [childPath, 'plain-argv'], {
+      env: { ...process.env, ANT_OPTIONS: options }, encoding: 'utf8',
+    });
+    assert.equal(status, 1, options);
+    assert.equal(stdout, '', options);
+    assert.match(stderr, /not allowed in ANT_OPTIONS/, options);
+  }
+}
+
+async function heldMessageThrows() {
+  const parent = handler => `const seen = [];
+    ${handler}
+    const child = require('node:child_process').fork(${JSON.stringify(childPath)}, ['early']);
+    setTimeout(() => child.on('message', message => {
+      if (message < 2) throw new Error('held ' + message);
+      seen.push(message);
+      child.send('bye');
+    }), 200);
+    child.on('exit', () => console.log(JSON.stringify(seen)));`;
+
+  const handled = await run(process.execPath, ['-e', parent("process.on('uncaughtException', error => seen.push(error.message));")]);
+  assert.deepEqual(JSON.parse(handled.output), ['held 0', 'held 1', 2]);
+
+  const { status, stdout, stderr } = spawnSync(process.execPath, ['-e', parent('')], { encoding: 'utf8' });
+  assert.equal(status, 1);
+  assert.equal(stdout, '');
+  assert.match(stderr, /held 0/);
+}
+
+const connections = server => new Promise(resolve => server.getConnections((error, count) => resolve(error ? error.code : count)));
+
+async function hold(child, server, port) {
+  const client = net.connect(port, '127.0.0.1').on('error', () => {}).resume();
+  const [socket] = await once(server, 'connection');
+  const send = () => {
+    child.send({ kind: 'socket', id: 1 }, socket);
+    return nextMessage(child);
+  };
+  const release = () => {
+    const closed = once(client, 'close');
+    client.write('x\n');
+    return closed;
+  };
+  return { send, release };
+}
+
+async function closeWaitsForLateSends() {
+  const child = fork(childPath, ['handles']);
+  const server = net.createServer({ pauseOnConnect: true });
+  const port = await listen(server);
+
+  const first = await hold(child, server, port);
+  await first.send();
+  await first.release();
+  const second = await hold(child, server, port);
+
+  let closed = false;
+  const done = new Promise(resolve => server.close(() => { closed = true; resolve(); }));
+  await second.send();
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(closed, false);
+  assert.equal(await connections(server), 1);
+  await second.release();
+  await done;
+  assert.equal(await connections(server), 0);
+  child.send('bye');
+  await once(child, 'exit');
+}
+
+async function exitForgetsSockets() {
+  const child = fork(childPath, ['leak-channel']);
+  const server = net.createServer({ pauseOnConnect: true });
+  const port = await listen(server);
+  const held = await hold(child, server, port);
+  await held.send();
+
+  let disconnected = false;
+  child.on('disconnect', () => { disconnected = true; });
+  const gone = once(child, 'close');
+  child.send('exit');
+  await once(child, 'exit');
+  assert.equal(await connections(server), 0);
+  await new Promise(resolve => server.close(resolve));
+  assert.equal(disconnected, false);
+  await gone;
+}
+
+const openFds = () => fs.readdirSync('/dev/fd').length;
+
+async function throwingSendCallbacks() {
+  const source = `const seen = [];
+    process.on('uncaughtException', error => seen.push(error.message));
+    const child = require('node:child_process').fork(${JSON.stringify(childPath)}, ['echo']);
+    for (let i = 0; i < 3; i++) child.send(i, () => { throw new Error('callback ' + i); });
+    child.send('bye');
+    child.on('exit', () => console.log(JSON.stringify(seen)));`;
+  const { output } = await run(process.execPath, ['-e', source]);
+  assert.deepEqual(JSON.parse(output), ['callback 0', 'callback 1', 'callback 2']);
+}
+
+async function countsMatchTheirQueries() {
+  const child = fork(childPath, ['handles']);
+  const server = net.createServer({ pauseOnConnect: true });
+  const port = await listen(server);
+  const first = await hold(child, server, port);
+  await first.send();
+  const second = await hold(child, server, port);
+
+  const done = new Promise(resolve => server.close(resolve));
+  await new Promise(resolve => setTimeout(resolve, 50));
+  child.send('drop');
+  for (const until = Date.now() + 100; Date.now() < until;);
+
+  const recount = await new Promise(resolve => server.getConnections(() => {
+    const held = second.send();
+    const counted = connections(server);
+    resolve(Promise.all([counted, held]));
+  }));
+  assert.equal(recount[0], 1);
+  await second.release();
+  await done;
+  child.send('bye');
+  await once(child, 'exit');
+}
+
+async function reentrantSend() {
+  const child = fork(childPath, ['handles']);
+  const server = net.createServer({ pauseOnConnect: true });
+  const port = await listen(server);
+  const sockets = [];
+  server.on('connection', socket => sockets.push(socket));
+  const clients = [await hold(child, server, port), await hold(child, server, port)];
+
+  const before = openFds();
+  let nested = false;
+  const received = once(child, 'message');
+  child.send({ kind: 'socket', id: 1, toJSON() {
+    if (!nested) child.send({ kind: 'socket', id: 2 }, sockets[0]);
+    nested = true;
+    return { kind: 'socket', id: 1 };
+  } }, sockets[1]);
+  await received;
+  await Promise.all(clients.map(client => client.release()));
+  await new Promise(resolve => server.close(resolve));
+  await new Promise(resolve => setTimeout(resolve, 50));
+  const released = clients.length + sockets.length + 1;
+  assert.equal(before - openFds(), released);
+  child.send('bye');
+  await once(child, 'exit');
+}
+
+async function lifecycleAcrossRuntimes() {
+  const parent = path.join(__dirname, 'fixtures', 'fork_ipc_lifecycle_parent.cjs');
+  const node = spawnSync('node', ['--version']).status === 0 ? 'node' : null;
+  if (!node) console.log('node not found: skipping mixed-runtime ipc checks');
+
+  const pairs = [[process.execPath, process.execPath]];
+  if (node) pairs.push([process.execPath, node], [node, process.execPath]);
+  const runs = pairs.flatMap(pair => ['json', 'advanced'].map(mode => [...pair, mode]));
+
+  await Promise.all(runs.map(async ([from, to, mode]) => {
+    const { code, output } = await run(from, [parent, to, mode]);
+    const label = `${path.basename(from)} -> ${path.basename(to)} (${mode})`;
+    assert.equal(code, 0, label);
+    assert.deepEqual(JSON.parse(output), {
+      late: [1, 2, 3],
+      connections: [2, 1, 0],
+      replies: [[0, 2], [1, 2], [2, 2]],
+      disconnected: ['ERR_CHILD_CLOSED_BEFORE_REPLY', 'ERR_CHILD_CLOSED_BEFORE_REPLY', 1],
+      order: ['release', 'closed'],
+      crash: ['ERR_CHILD_CLOSED_BEFORE_REPLY', 'closed'],
+    }, label);
+  }));
+}
+
 (async () => {
   await roundTrip();
   await advancedSerialization();
-  await handlePassing('json');
-  await handlePassing('advanced');
+  await modulePathTypes();
+  await onceListenersDrainInbox();
+  await evalParentForksModule();
+  await editedExecArgv();
+  envOptionsRejectEval();
+  await heldMessageThrows();
+  await throwingSendCallbacks();
+  if (process.platform !== 'win32') {
+    await handlePassing('json');
+    await handlePassing('advanced');
+    await lifecycleAcrossRuntimes();
+    await closeWaitsForLateSends();
+    await exitForgetsSockets();
+    await reentrantSend();
+    await countsMatchTheirQueries();
+  }
   await spawnFailureOrdering();
   await childEnvironment();
   await optionsInPlaceOfArgs();

@@ -20,6 +20,7 @@ typedef struct {
   
   ant_argv_t script_tail;
   ant_argv_t exec_args;
+  ant_argv_t eval_args;
 
   ant_inspector_options_t inspector;
   bool sandbox_daemon;

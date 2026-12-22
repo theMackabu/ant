@@ -1,5 +1,6 @@
 #include <compat.h> // IWYU pragma: keep
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -34,6 +35,8 @@
 #include "modules/async_context.h"
 #include "modules/buffer.h"
 #include "modules/events.h"
+#include "modules/ipc.h"
+#include "modules/microtasks.h"
 #include "modules/net.h"
 #include "modules/stream.h"
 
@@ -75,7 +78,9 @@ struct net_server_s {
   int listen_error;
   int backlog;
   int max_connections;
+  int remote_pending;
   uint32_t generation;
+  uint32_t share_id;
   bool listening;
   bool closing;
   bool allow_half_open;
@@ -505,7 +510,7 @@ static int net_server_socket_count(net_server_t *server) {
 static void net_server_maybe_finish_close(net_server_t *server) {
   if (!server || !server->closing) return;
   if (!ant_listener_is_closed(&server->listener)) return;
-  if (server->sockets) return;
+  if (server->sockets || server->remote_pending > 0) return;
 
   server->closing = false;
   server->listening = false;
@@ -515,19 +520,33 @@ static void net_server_maybe_finish_close(net_server_t *server) {
   Ant_List_Remove(server);
 }
 
-static void net_socket_unlink(net_socket_t *socket) {
+static net_server_t *net_socket_detach_server(net_socket_t *socket) {
   net_server_t *server = socket->server;
+  if (!server) return NULL;
 
-  if (server) {
-    net_socket_t **it = NULL;
-    for (it = &socket->server->sockets; *it; it = &(*it)->next_in_server) if (*it == socket) {
-      *it = socket->next_in_server;
-      break;
-    }
-    socket->next_in_server = NULL;
-    socket->server = NULL;
+  for (net_socket_t **it = &server->sockets; *it; it = &(*it)->next_in_server) if (*it == socket) {
+    *it = socket->next_in_server;
+    break;
   }
 
+  socket->next_in_server = NULL;
+  socket->server = NULL;
+  return server;
+}
+
+static void net_server_key(const net_server_t *server, char out[NET_SERVER_KEY_MAX]) {
+  snprintf(out, NET_SERVER_KEY_MAX, "net.Server:%u", server->share_id);
+}
+
+static void net_server_await_remote(net_server_t *server) {
+  char key[NET_SERVER_KEY_MAX];
+  net_server_key(server, key);
+  int pending = Ant_IPC_Server_NotifyClose(server->js, key);
+  server->remote_pending += pending;
+}
+
+static void net_socket_unlink(net_socket_t *socket) {
+  net_server_t *server = net_socket_detach_server(socket);
   Ant_List_Remove(socket);
   net_server_maybe_finish_close(server);
 }
@@ -1070,9 +1089,37 @@ static ant_value_t js_net_socket_destroy(ant_params_t) {
   return call_this;
 }
 
-void net_socket_release(ant_value_t value) {
+ant_value_t net_socket_share_server(ant_value_t value, char out[NET_SERVER_KEY_MAX]) {
+  static _Atomic uint32_t next_share_id = 1;
   net_socket_t *socket = net_socket_data(value);
-  if (socket && !socket->destroyed) net_socket_close_now(socket);
+  net_server_t *server = socket ? socket->server : NULL;
+  if (!server || !is_object_type(server->obj)) return Ant_Value_Undefined;
+
+  if (!server->share_id) server->share_id = next_share_id++;
+  net_server_key(server, out);
+  return server->obj;
+}
+
+void net_socket_handoff(ant_value_t value, bool keep_open) {
+  net_socket_t *socket = net_socket_data(value);
+  if (!socket) return;
+  if (socket->server && socket->server->closing) net_server_await_remote(socket->server);
+  if (keep_open || socket->destroyed) return;
+
+  net_server_t *server = net_socket_detach_server(socket);
+  net_socket_close_now(socket);
+  net_server_maybe_finish_close(server);
+}
+
+static ant_value_t net_server_finish_close_tick(ant_params_t) {
+  net_server_maybe_finish_close(net_server_data(js_func_data(call_func)));
+  return Ant_Value_Undefined;
+}
+
+void net_server_remote_closed(ant_value_t value) {
+  net_server_t *server = net_server_data(value);
+  if (!server || --server->remote_pending > 0) return;
+  queue_next_tick(server->js, js_heavy_mkfun(server->js, net_server_finish_close_tick, value));
 }
 
 static ant_value_t net_socket_connect_parsed(ant_t *js, net_socket_t *socket, const net_connect_args_t *parsed) {
@@ -1367,6 +1414,7 @@ static ant_value_t js_net_server_close(ant_params_t) {
 
   server->closing = true;
   ant_listener_stop(&server->listener, false);
+  net_server_await_remote(server);
   net_server_maybe_finish_close(server);
   return call_this;
 }
@@ -1449,11 +1497,12 @@ static ant_value_t js_net_server_address(ant_params_t) {
 
 static ant_value_t js_net_server_getConnections(ant_params_t) {
   net_server_t *server = net_require_server(js, call_this);
-  ant_value_t cb = nargs > 0 ? args[0] : Ant_Value_Undefined;
-  ant_value_t argv[2] = { Ant_Value_Null, Ant_Value_FromNumber((double)net_server_socket_count(server)) };
-
   if (!server) return Ant_Exception_Current(js);
-  if (is_callable(cb)) sv_call_value(js, cb, Ant_Value_Undefined, argv, 2);
+  if (nargs < 1 || !is_callable(args[0])) return call_this;
+
+  char key[NET_SERVER_KEY_MAX];
+  net_server_key(server, key);
+  Ant_IPC_Server_QueryConnections(js, key, net_server_socket_count(server), Ant_AsyncContext_Capture(js, args[0]));
   return call_this;
 }
 

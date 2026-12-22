@@ -2528,7 +2528,7 @@ static void process_object_listener_change(ant_t *js, ant_value_t process_obj, c
   }
 
   if (strcmp(event, "message") == 0 || strcmp(event, "disconnect") == 0)
-    Ant_IPC_ProcessListenersChanged(js, process_obj);
+    Ant_IPC_ListenersChanged(js, process_obj);
 }
 
 static void process_stdin_listener_change(ant_t *js, ant_process_state_t *ps, const char *event, bool listening) {

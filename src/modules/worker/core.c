@@ -5,28 +5,30 @@
 #include <string.h>
 
 #include "ant.h"
+#include "ptr.h"
+#include "list.h"
 #include "arena.h"
 #include "base64.h"
 #include "bootstrap.h"
 #include "errors.h"
 #include "internal.h"
 #include "interrupt.h"
-#include "list.h"
-#include "ptr.h"
 #include "reactor.h"
 #include "runtime.h"
 #include "output.h"
-#include "silver/call.h"
-#include "worker_internal.h"
+
+#include "silver/vm.h"
 #include "esm/commonjs.h"
 #include "esm/loader.h"
 #include "esm/remote.h"
+#include "worker_internal.h"
+#include "net/listen_policy.h"
+
+#include "modules/url.h"
 #include "modules/atomics.h"
 #include "modules/blob.h"
 #include "modules/process.h"
-#include "modules/url.h"
 #include "modules/worker_threads.h"
-#include "net/listen_policy.h"
 
 static constexpr uint32_t WORKER_NATIVE_TAG = Ant_NativeTag("WRKR");
 
@@ -312,8 +314,11 @@ static void worker_child_detach(ant_worker_t *w) {
 static void worker_child_boot(ant_t *js, ant_worker_t *w) {
   ant_output_set_thread_writer(worker_stdio_writer, w);
   ant_runtime_init(js, w->argc, w->argv, NULL);
+  
   js->runtime.exec_argc = w->exec_argc;
   js->runtime.exec_argv = w->exec_argv;
+  js->runtime.eval_argc = w->eval_argc;
+  js->runtime.eval_argv = w->eval_argv;
 
   if (!w->share_env) process_set_private_env(js, w->env);
   ant_bootstrap_modules(js);
@@ -711,6 +716,11 @@ static ant_value_t worker_build_exec_argv(ant_t *js, ant_worker_t *w, ant_value_
 
   w->exec_argv = calloc((size_t)count + 1, sizeof(char *));
   if (!w->exec_argv) return Ant_Error_CreateOutOfMemory(js);
+  
+  if (inherit) {
+    w->eval_argc = js->runtime.eval_argc;
+    w->eval_argv = js->runtime.eval_argv;
+  }
 
   for (int i = 0; i < count; i++) {
     char *copy;

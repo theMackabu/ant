@@ -301,7 +301,6 @@ static ant_value_t fs_call_callback(ant_t *js, ant_value_t fn, ant_args_t) {
 
 static int parse_open_flags(ant_t *js, ant_value_t arg);
 static bool fs_open_flags_of(ant_t *js, ant_value_t arg, int *out);
-static ant_value_t fs_coerce_path(ant_t *js, ant_value_t arg);
 static bool fs_buffer_encoding(ant_t *js, ant_value_t options);
 static ant_value_t fs_path_result(ant_t *js, const char *data, size_t len, bool as_buffer);
 
@@ -952,7 +951,7 @@ static ant_value_t fs_stream_setup(ant_t *js, ant_value_t path_arg, ant_value_t 
 
   ant_value_t path_val = Ant_Value_Undefined;
   if (is_undefined(fd_val)) {
-    path_val = fs_coerce_path(js, path_arg);
+    path_val = Ant_FS_CoercePath(js, path_arg);
     if (is_err(path_val)) return path_val;
     if (vtype(path_val) != kTypeString)
       return Ant_Error_CreateInvalidArgType(js, "path", "of type string or an instance of Buffer or URL", path_arg);
@@ -1828,7 +1827,7 @@ static void fs_request_fail(fs_request_t *req, int uv_code) {
   req->error_msg = strdup(uv_strerror(uv_code));
 }
 
-static ant_value_t fs_coerce_path(ant_t *js, ant_value_t arg) {
+ant_value_t Ant_FS_CoercePath(ant_t *js, ant_value_t arg) {
   if (vtype(arg) != kTypeString) {
     TypedArrayData *ta = buffer_get_typedarray_data(arg);
     
@@ -1952,7 +1951,7 @@ static ant_value_t fs_rm_impl(ant_native_params_t, bool return_promise) {
     return promise;
   }
 
-  path_val = args[0] = fs_coerce_path(js, args[0]);
+  path_val = args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(path_val)) return path_val;
   if (vtype(path_val) != kTypeString) {
     ant_value_t err = js_mkerr(js, "rm() path must be a string");
@@ -2965,7 +2964,7 @@ static int fs_read_all_fd(uv_file fd, char **out, size_t *out_len) {
 }
 
 static ant_value_t fs_path_arg_cstr(ant_t *js, ant_value_t *arg, const char *fn_name, char **out) {
-  ant_value_t path_val = *arg = fs_coerce_path(js, *arg);
+  ant_value_t path_val = *arg = Ant_FS_CoercePath(js, *arg);
   if (is_err(path_val)) return path_val;
   if (vtype(path_val) != kTypeString) return js_mkerr(js, "%s() path must be a string or URL", fn_name);
 
@@ -3055,7 +3054,7 @@ static ant_value_t builtin_fs_readFileSync(ant_params_t) {
 static ant_value_t builtin_fs_readFile(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "readFile() requires a path argument");
   
-  ant_value_t path_val = args[0] = fs_coerce_path(js, args[0]);
+  ant_value_t path_val = args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(path_val)) return path_val;
   if (vtype(path_val) != kTypeString) return js_mkerr(js, "readFile() path must be a string or URL");
   
@@ -3091,7 +3090,7 @@ static ant_value_t builtin_fs_readFile(ant_params_t) {
 
 static ant_value_t builtin_fs_stream(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "stream() requires a path argument");
-  args[0] = fs_coerce_path(js, args[0]);
+  args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(args[0])) return args[0];
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "stream() path must be a string");
   
@@ -3282,10 +3281,10 @@ static ant_value_t fs_copy_file_sync_impl(
 
 static ant_value_t builtin_fs_copyFile(ant_params_t) {
   if (nargs < 2) return js_mkerr(js, "copyFile() requires src and dest arguments");
-  args[0] = fs_coerce_path(js, args[0]);
+  args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(args[0])) return args[0];
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "copyFile() src must be a string");
-  args[1] = fs_coerce_path(js, args[1]);
+  args[1] = Ant_FS_CoercePath(js, args[1]);
   if (is_err(args[1])) return args[1];
   if (vtype(args[1]) != kTypeString) return js_mkerr(js, "copyFile() dest must be a string");
 
@@ -3325,11 +3324,11 @@ static ant_value_t builtin_fs_copyFile(ant_params_t) {
 static ant_value_t builtin_fs_copyFileSync(ant_params_t) {
   if (nargs < 2) return js_mkerr(js, "copyFileSync() requires src and dest arguments");
 
-  args[0] = fs_coerce_path(js, args[0]);
+  args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(args[0])) return args[0];
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "copyFileSync() src must be a string");
   
-  args[1] = fs_coerce_path(js, args[1]);
+  args[1] = Ant_FS_CoercePath(js, args[1]);
   if (is_err(args[1])) return args[1];
   if (vtype(args[1]) != kTypeString) return js_mkerr(js, "copyFileSync() dest must be a string");
 
@@ -3516,10 +3515,10 @@ static ant_value_t fs_cp_sync_common(
   const char *fn_name
 ) {
   if (nargs < 2) return js_mkerr(js, "%s() requires src and dest arguments", fn_name);
-  args[0] = fs_coerce_path(js, args[0]);
+  args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(args[0])) return args[0];
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "%s() src must be a string", fn_name);
-  args[1] = fs_coerce_path(js, args[1]);
+  args[1] = Ant_FS_CoercePath(js, args[1]);
   if (is_err(args[1])) return args[1];
   if (vtype(args[1]) != kTypeString) return js_mkerr(js, "%s() dest must be a string", fn_name);
 
@@ -3560,10 +3559,10 @@ static ant_value_t builtin_fs_cp(ant_params_t) {
 static ant_value_t builtin_fs_renameSync(ant_params_t) {
   if (nargs < 2) return js_mkerr(js, "renameSync() requires oldPath and newPath arguments");
   
-  args[0] = fs_coerce_path(js, args[0]);
+  args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(args[0])) return args[0];
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "renameSync() oldPath must be a string");
-  args[1] = fs_coerce_path(js, args[1]);
+  args[1] = Ant_FS_CoercePath(js, args[1]);
   if (is_err(args[1])) return args[1];
   if (vtype(args[1]) != kTypeString) return js_mkerr(js, "renameSync() newPath must be a string");
   
@@ -3598,10 +3597,10 @@ static ant_value_t builtin_fs_renameSync(ant_params_t) {
 
 static ant_value_t builtin_fs_rename(ant_params_t) {
   if (nargs < 2) return js_mkerr(js, "rename() requires oldPath and newPath arguments");
-  args[0] = fs_coerce_path(js, args[0]);
+  args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(args[0])) return args[0];
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "rename() oldPath must be a string");
-  args[1] = fs_coerce_path(js, args[1]);
+  args[1] = Ant_FS_CoercePath(js, args[1]);
   if (is_err(args[1])) return args[1];
   if (vtype(args[1]) != kTypeString) return js_mkerr(js, "rename() newPath must be a string");
 
@@ -3647,7 +3646,7 @@ static double fs_time_arg_to_seconds(ant_t *js, ant_value_t v) {
 
 static ant_value_t builtin_fs_utimesSync(ant_params_t) {
   if (nargs < 3) return js_mkerr(js, "utimesSync() requires path, atime, and mtime");
-  args[0] = fs_coerce_path(js, args[0]);
+  args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(args[0])) return args[0];
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "utimesSync() path must be a string");
 
@@ -3699,7 +3698,7 @@ static ant_value_t builtin_fs_futimes(ant_params_t) {
 
 static ant_value_t builtin_fs_truncateSync(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "truncateSync() requires a path argument");
-  args[0] = fs_coerce_path(js, args[0]);
+  args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(args[0])) return args[0];
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "truncateSync() path must be a string");
 
@@ -3791,7 +3790,7 @@ static ant_value_t builtin_fs_writeFile(ant_params_t) {
   ant_value_t opts_result = fs_parse_write_options(js, nargs > 2 ? args[2] : Ant_Value_Undefined, &opts);
   if (is_err(opts_result)) return opts_result;
 
-  args[0] = fs_coerce_path(js, args[0]);
+  args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(args[0])) return args[0];
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "writeFile() path must be a string");
   
@@ -3836,7 +3835,7 @@ static ant_value_t builtin_fs_writeFile(ant_params_t) {
 static ant_value_t builtin_fs_unlinkSync(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "unlinkSync() requires a path argument");
   
-  args[0] = fs_coerce_path(js, args[0]);
+  args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(args[0])) return args[0];
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "unlinkSync() path must be a string");
   
@@ -3861,7 +3860,7 @@ static ant_value_t builtin_fs_unlinkSync(ant_params_t) {
 static ant_value_t builtin_fs_unlink(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "unlink() requires a path argument");
   
-  args[0] = fs_coerce_path(js, args[0]);
+  args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(args[0])) return args[0];
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "unlink() path must be a string");
   
@@ -3894,7 +3893,7 @@ static ant_value_t builtin_fs_unlink(ant_params_t) {
 static ant_value_t builtin_fs_mkdirSync(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "mkdirSync() requires a path argument");
   
-  args[0] = fs_coerce_path(js, args[0]);
+  args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(args[0])) return args[0];
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "mkdirSync() path must be a string");
   
@@ -3952,7 +3951,7 @@ do_mkdir:
 static ant_value_t builtin_fs_mkdir(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "mkdir() requires a path argument");
   
-  args[0] = fs_coerce_path(js, args[0]);
+  args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(args[0])) return args[0];
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "mkdir() path must be a string");
   
@@ -4019,7 +4018,7 @@ static ant_value_t builtin_fs_mkdir(ant_params_t) {
 
 static ant_value_t builtin_fs_mkdtempSync(ant_params_t) {
   if (nargs > 0) {
-    args[0] = fs_coerce_path(js, args[0]);
+    args[0] = Ant_FS_CoercePath(js, args[0]);
     if (is_err(args[0])) return args[0];
   }
   if (nargs < 1 || vtype(args[0]) != kTypeString)
@@ -4050,7 +4049,7 @@ static ant_value_t builtin_fs_mkdtempSync(ant_params_t) {
 
 static ant_value_t builtin_fs_mkdtemp(ant_params_t) {
   if (nargs > 0) {
-    args[0] = fs_coerce_path(js, args[0]);
+    args[0] = Ant_FS_CoercePath(js, args[0]);
     if (is_err(args[0])) return args[0];
   }
   if (nargs < 1 || vtype(args[0]) != kTypeString)
@@ -4093,7 +4092,7 @@ static ant_value_t builtin_fs_mkdtemp(ant_params_t) {
 static ant_value_t builtin_fs_rmdirSync(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "rmdirSync() requires a path argument");
   
-  args[0] = fs_coerce_path(js, args[0]);
+  args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(args[0])) return args[0];
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "rmdirSync() path must be a string");
   
@@ -4122,7 +4121,7 @@ static ant_value_t builtin_fs_rmdirSync(ant_params_t) {
 static ant_value_t builtin_fs_rmdir(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "rmdir() requires a path argument");
   
-  args[0] = fs_coerce_path(js, args[0]);
+  args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(args[0])) return args[0];
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "rmdir() path must be a string");
   
@@ -4290,7 +4289,7 @@ static ant_value_t fs_mk_uv_error(
 
 static ant_value_t builtin_fs_statSync(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "statSync() requires a path argument");
-  args[0] = fs_coerce_path(js, args[0]);
+  args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(args[0])) return args[0];
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "statSync() path must be a string");
   
@@ -4324,7 +4323,7 @@ static ant_value_t builtin_fs_statSync(ant_params_t) {
 
 static ant_value_t builtin_fs_stat(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "stat() requires a path argument");
-  args[0] = fs_coerce_path(js, args[0]);
+  args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(args[0])) return args[0];
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "stat() path must be a string");
   
@@ -4357,7 +4356,7 @@ static ant_value_t builtin_fs_stat(ant_params_t) {
 
 static ant_value_t builtin_fs_lstatSync(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "lstatSync() requires a path argument");
-  args[0] = fs_coerce_path(js, args[0]);
+  args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(args[0])) return args[0];
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "lstatSync() path must be a string");
   
@@ -4397,7 +4396,7 @@ static ant_value_t builtin_fs_lstatSync(ant_params_t) {
 
 static ant_value_t builtin_fs_lstat(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "lstat() requires a path argument");
-  args[0] = fs_coerce_path(js, args[0]);
+  args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(args[0])) return args[0];
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "lstat() path must be a string");
   
@@ -4475,7 +4474,7 @@ static ant_value_t builtin_fs_fstat(ant_params_t) {
 
 static ant_value_t builtin_fs_existsSync(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "existsSync() requires a path argument");
-  args[0] = fs_coerce_path(js, args[0]);
+  args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(args[0])) return args[0];
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "existsSync() path must be a string");
   
@@ -4495,7 +4494,7 @@ static ant_value_t builtin_fs_existsSync(ant_params_t) {
 
 static ant_value_t builtin_fs_exists(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "exists() requires a path argument");
-  args[0] = fs_coerce_path(js, args[0]);
+  args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(args[0])) return args[0];
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "exists() path must be a string");
   
@@ -4528,7 +4527,7 @@ static ant_value_t builtin_fs_exists(ant_params_t) {
 
 static ant_value_t builtin_fs_accessSync(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "accessSync() requires a path argument");
-  args[0] = fs_coerce_path(js, args[0]);
+  args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(args[0])) return args[0];
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "accessSync() path must be a string");
   
@@ -4558,7 +4557,7 @@ static ant_value_t builtin_fs_chmodSync(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "chmodSync() requires a path argument");
   if (nargs < 2) return js_mkerr(js, "chmodSync() requires a mode argument");
 
-  ant_value_t path_val = args[0] = fs_coerce_path(js, args[0]);
+  ant_value_t path_val = args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(path_val)) return path_val;
   if (vtype(path_val) != kTypeString) return js_mkerr(js, "chmodSync() path must be a string or URL");
 
@@ -4593,7 +4592,7 @@ static ant_value_t builtin_fs_chmod(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "chmod() requires a path argument");
   if (nargs < 2) return js_mkerr(js, "chmod() requires a mode argument");
 
-  ant_value_t path_val = args[0] = fs_coerce_path(js, args[0]);
+  ant_value_t path_val = args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(path_val)) return path_val;
   if (vtype(path_val) != kTypeString) return js_mkerr(js, "chmod() path must be a string or URL");
 
@@ -4634,7 +4633,7 @@ static ant_value_t builtin_fs_chmod(ant_params_t) {
 
 static ant_value_t builtin_fs_access(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "access() requires a path argument");
-  args[0] = fs_coerce_path(js, args[0]);
+  args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(args[0])) return args[0];
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "access() path must be a string");
   
@@ -4672,7 +4671,7 @@ static ant_value_t builtin_fs_access(ant_params_t) {
 static ant_value_t builtin_fs_realpathSync(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "realpathSync() requires a path argument");
 
-  ant_value_t path_val = args[0] = fs_coerce_path(js, args[0]);
+  ant_value_t path_val = args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(path_val)) return path_val;
   if (vtype(path_val) != kTypeString) return js_mkerr(js, "realpathSync() path must be a string");
 
@@ -4691,7 +4690,7 @@ static ant_value_t builtin_fs_realpathSync(ant_params_t) {
 static ant_value_t builtin_fs_realpath(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "realpath() requires a path argument");
 
-  ant_value_t path_val = args[0] = fs_coerce_path(js, args[0]);
+  ant_value_t path_val = args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(path_val)) return path_val;
   if (vtype(path_val) != kTypeString) return js_mkerr(js, "realpath() path must be a string");
 
@@ -4729,7 +4728,7 @@ static ant_value_t builtin_fs_realpath(ant_params_t) {
 static ant_value_t builtin_fs_readlinkSync(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "readlinkSync() requires a path argument");
 
-  ant_value_t path_val = args[0] = fs_coerce_path(js, args[0]);
+  ant_value_t path_val = args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(path_val)) return path_val;
   if (vtype(path_val) != kTypeString) return js_mkerr(js, "readlinkSync() path must be a string");
 
@@ -4794,9 +4793,9 @@ static ant_value_t fs_parse_symlink_type(
 static ant_value_t builtin_fs_symlinkSync(ant_params_t) {
   if (nargs < 2) return js_mkerr(js, "symlinkSync() requires target and path arguments");
 
-  ant_value_t target_val = args[0] = fs_coerce_path(js, args[0]);
+  ant_value_t target_val = args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(target_val)) return target_val;
-  ant_value_t path_val = args[1] = fs_coerce_path(js, args[1]);
+  ant_value_t path_val = args[1] = Ant_FS_CoercePath(js, args[1]);
   if (is_err(path_val)) return path_val;
   if (vtype(target_val) != kTypeString || vtype(path_val) != kTypeString) {
     return js_mkerr(js, "symlinkSync() target and path must be strings");
@@ -4847,9 +4846,9 @@ static ant_value_t builtin_fs_symlinkSync(ant_params_t) {
 static ant_value_t builtin_fs_symlink(ant_params_t) {
   if (nargs < 2) return js_mkerr(js, "symlink() requires target and path arguments");
 
-  ant_value_t target_val = args[0] = fs_coerce_path(js, args[0]);
+  ant_value_t target_val = args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(target_val)) return target_val;
-  ant_value_t path_val = args[1] = fs_coerce_path(js, args[1]);
+  ant_value_t path_val = args[1] = Ant_FS_CoercePath(js, args[1]);
   if (is_err(path_val)) return path_val;
   if (vtype(target_val) != kTypeString || vtype(path_val) != kTypeString) {
     return js_mkerr(js, "symlink() target and path must be strings");
@@ -4906,10 +4905,10 @@ static ant_value_t builtin_fs_symlink(ant_params_t) {
 static ant_value_t builtin_fs_linkSync(ant_params_t) {
   if (nargs < 2) return js_mkerr(js, "linkSync() requires existingPath and newPath arguments");
 
-  ant_value_t existing_val = args[0] = fs_coerce_path(js, args[0]);
+  ant_value_t existing_val = args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(existing_val)) return existing_val;
   
-  ant_value_t new_val = args[1] = fs_coerce_path(js, args[1]);
+  ant_value_t new_val = args[1] = Ant_FS_CoercePath(js, args[1]);
   if (is_err(new_val)) return new_val;
   
   if (vtype(existing_val) != kTypeString || vtype(new_val) != kTypeString) {
@@ -4947,10 +4946,10 @@ static ant_value_t builtin_fs_linkSync(ant_params_t) {
 static ant_value_t builtin_fs_link(ant_params_t) {
   if (nargs < 2) return js_mkerr(js, "link() requires existingPath and newPath arguments");
 
-  ant_value_t existing_val = args[0] = fs_coerce_path(js, args[0]);
+  ant_value_t existing_val = args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(existing_val)) return existing_val;
   
-  ant_value_t new_val = args[1] = fs_coerce_path(js, args[1]);
+  ant_value_t new_val = args[1] = Ant_FS_CoercePath(js, args[1]);
   if (is_err(new_val)) return new_val;
   
   if (vtype(existing_val) != kTypeString || vtype(new_val) != kTypeString) {
@@ -4996,7 +4995,7 @@ static ant_value_t builtin_fs_link(ant_params_t) {
 static ant_value_t builtin_fs_readlink(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "readlink() requires a path argument");
 
-  ant_value_t path_val = args[0] = fs_coerce_path(js, args[0]);
+  ant_value_t path_val = args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(path_val)) return path_val;
   if (vtype(path_val) != kTypeString) return js_mkerr(js, "readlink() path must be a string");
 
@@ -5313,7 +5312,7 @@ static bool fs_readdir_recursive_option(ant_t *js, ant_value_t options) {
 static ant_value_t builtin_fs_readdirSync(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "readdirSync() requires a path argument");
   ant_value_t original_path = args[0];
-  args[0] = fs_coerce_path(js, args[0]);
+  args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(args[0])) return args[0];
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "readdirSync() path must be a string");
   
@@ -5384,7 +5383,7 @@ static ant_value_t builtin_fs_readdirSync(ant_params_t) {
 static ant_value_t builtin_fs_readdir(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "readdir() requires a path argument");
   ant_value_t original_path = args[0];
-  args[0] = fs_coerce_path(js, args[0]);
+  args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(args[0])) return args[0];
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "readdir() path must be a string");
   
@@ -5981,7 +5980,7 @@ static int parse_open_flags(ant_t *js, ant_value_t arg) {
 
 static ant_value_t builtin_fs_openSync(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "openSync() requires a path argument");
-  args[0] = fs_coerce_path(js, args[0]);
+  args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(args[0])) return args[0];
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "openSync() path must be a string");
   
@@ -6065,7 +6064,7 @@ static void on_open_filehandle_complete(uv_fs_t *uv_req) {
 
 static ant_value_t builtin_fs_open_fd(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "open() requires a path argument");
-  args[0] = fs_coerce_path(js, args[0]);
+  args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(args[0])) return args[0];
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "open() path must be a string");
   
@@ -6099,7 +6098,7 @@ static ant_value_t builtin_fs_open_fd(ant_params_t) {
 
 static ant_value_t builtin_fs_open_filehandle(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "open() requires a path argument");
-  args[0] = fs_coerce_path(js, args[0]);
+  args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(args[0])) return args[0];
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "open() path must be a string");
 
@@ -6193,7 +6192,7 @@ static ant_value_t builtin_fs_watch(ant_params_t) {
   if (!fs_parse_watch_options(js, args, nargs, &opts))
     return js_mkerr_typed(js, JS_ERR_TYPE, "watch() options must be a string, object, or callback");
 
-  path_val = args[0] = fs_coerce_path(js, args[0]);
+  path_val = args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(path_val)) return path_val;
   if (vtype(path_val) != kTypeString) return js_mkerr_typed(js, JS_ERR_TYPE, "watch() path must be a string or URL");
 
@@ -6243,7 +6242,7 @@ static ant_value_t builtin_fs_watchFile(ant_params_t) {
   if (!fs_parse_watchfile_options(js, args, nargs, &opts))
     return js_mkerr_typed(js, JS_ERR_TYPE, "watchFile() requires a listener callback");
 
-  path_val = args[0] = fs_coerce_path(js, args[0]);
+  path_val = args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(path_val)) return path_val;
   if (vtype(path_val) != kTypeString) return js_mkerr_typed(js, JS_ERR_TYPE, "watchFile() path must be a string or URL");
 
@@ -6292,7 +6291,7 @@ static ant_value_t builtin_fs_unwatchFile(ant_params_t) {
 
   if (nargs < 1) return Ant_Value_Undefined;
 
-  path_val = args[0] = fs_coerce_path(js, args[0]);
+  path_val = args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(path_val)) return path_val;
   if (vtype(path_val) != kTypeString) return Ant_Value_Undefined;
 
@@ -7048,7 +7047,7 @@ static ant_value_t fs_parse_opendir_args(
   if (nargs < 1) return js_mkerr(js, "%s() requires a path argument", fn_name);
   ant_value_t original_path = args[0];
 
-  args[0] = fs_coerce_path(js, args[0]);
+  args[0] = Ant_FS_CoercePath(js, args[0]);
   if (is_err(args[0])) return args[0];
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "%s() path must be a string", fn_name);
 

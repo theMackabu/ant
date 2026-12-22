@@ -11,22 +11,7 @@
 
 #include "ant.h"
 #include "internal.h"
-
-#include "modules/events.h"
 #include "ipc_internal.h"
-
-static ant_offset_t Child_ListenerCount(ant_t *js, ant_value_t target) {
-  return
-    eventemitter_listener_count(js, target, "message") +
-    eventemitter_listener_count(js, target, "disconnect");
-}
-
-void Ant_IPC_ProcessListenersChanged(ant_t *js, ant_value_t process_obj) {
-  for (ant_ipc_channel_t *ch = js->ipc_channels; ch; ch = ch->next) {
-    if (!ch->counted_ref || ch->explicit_ref || ch->target != process_obj) continue;
-    IPC_Channel_SetRef(ch, Child_ListenerCount(js, process_obj) > 0);
-  }
-}
 
 static bool Child_TakeEnv(const char *name, char *out, size_t cap) {
   size_t len = cap;
@@ -63,5 +48,5 @@ void Ant_IPC_AdoptParentChannel(ant_t *js) {
   ant_value_t process_obj = js_get(js, js_glob(js), "process");
   ch->counted_ref = true;
   Ant_IPC_Channel_Attach(ch, process_obj, NULL, NULL);
-  IPC_Channel_SetRef(ch, Child_ListenerCount(js, process_obj) > 0);
+  Ant_IPC_ListenersChanged(js, process_obj);
 }

@@ -161,6 +161,7 @@ struct ant_isolate_t {
   websocket_state_t *active_websockets;
   child_process_t *active_children;
   ant_ipc_channel_t *ipc_channels;
+  ant_ipc_sent_t *ipc_orphans;
   dns_channel_t *dns_channels;
   dns_channel_t *dns_default_channel;
   dns_request_t *dns_requests;
@@ -692,11 +693,13 @@ struct ant_isolate_t {
   struct {
     char **argv;
     char **exec_argv;
+    char **eval_argv;
     const char *ls_fp;
     const char *location;
     int argc;
     int argv_lead;
     int exec_argc;
+    int eval_argc;
     int pid;
     uint32_t flags;
   } runtime;

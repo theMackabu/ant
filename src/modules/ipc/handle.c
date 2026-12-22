@@ -9,14 +9,11 @@
 #endif
 
 #include "ant.h"
-#include "cfunc.h"
 #include "internal.h"
 #include "ipc_internal.h"
 
 #include "gc/roots.h"
-#include "silver/engine.h"
 
-#include "modules/events.h"
 #include "modules/net.h"
 
 static constexpr uint8_t IPC_MAX_HANDLE_RETRANSMISSIONS = 3;
@@ -27,13 +24,6 @@ union ipc_carrier_u {
   uv_tcp_t tcp;
   uv_pipe_t pipe;
   uv_udp_t udp;
-};
-
-struct ipc_socket_list_s {
-  ipc_socket_list_t *next;
-  uint32_t connections;
-  bool waiting;
-  char key[];
 };
 
 static void Carrier_OnClose(uv_handle_t *handle) {
@@ -86,10 +76,7 @@ static ipc_carrier_t *Carrier_Open(uv_loop_t *loop, int fd) {
 }
 #endif
 
-uv_stream_t *IPC_Handle_Arm(
-  ant_ipc_channel_t *ch, ant_value_t handle, bool keep_open,
-  const char *data, size_t len
-) {
+uv_stream_t *IPC_Handle_Arm(ant_ipc_channel_t *ch, ant_value_t handle, ipc_payload_t *payload) {
 #ifdef _WIN32
   return NULL;
 #else
@@ -97,32 +84,24 @@ uv_stream_t *IPC_Handle_Arm(
   if (fd < 0 || (fd = fcntl(fd, F_DUPFD_CLOEXEC, 0)) < 0) return NULL;
 
   ipc_carrier_t *carrier = Carrier_Open(ch->js->loop, fd);
-  char *copy = carrier ? malloc(len) : NULL;
-  if (!copy) {
-    Carrier_Close(carrier);
-    return NULL;
-  }
+  if (!carrier) return NULL;
 
-  memcpy(copy, data, len);
   ch->carrier = carrier;
-  ch->pending_data = copy;
-  ch->pending_len = len;
+  ch->pending_payload = IPC_Payload_Retain(payload);
   ch->pending_retransmissions = 0;
   ch->pending_written = ch->pending_acked = false;
   ch->awaiting_ack = true;
 
-  if (!keep_open) net_socket_release(handle);
   return &carrier->stream;
 #endif
 }
 
 void IPC_Handle_Reset(ant_ipc_channel_t *ch) {
   Carrier_Close(ch->carrier);
-  free(ch->pending_data);
+  IPC_Payload_Release(ch->pending_payload);
 
   ch->carrier = NULL;
-  ch->pending_data = NULL;
-  ch->pending_len = 0;
+  ch->pending_payload = NULL;
   ch->pending_retransmissions = 0;
   ch->awaiting_ack = ch->pending_written = ch->pending_acked = false;
 }
@@ -146,38 +125,32 @@ void IPC_Handle_Written(ant_ipc_channel_t *ch, int status) {
 }
 
 static void Handle_Retransmit(ant_ipc_channel_t *ch) {
-  bool retry = ch->carrier && ch->pending_data && ch->pending_retransmissions < IPC_MAX_HANDLE_RETRANSMISSIONS;
-  char *copy = retry ? malloc(ch->pending_len) : NULL;
-
-  if (!copy) {
+  if (!ch->carrier || ch->pending_retransmissions >= IPC_MAX_HANDLE_RETRANSMISSIONS) {
     Handle_GiveUp(ch);
     return;
   }
 
-  memcpy(copy, ch->pending_data, ch->pending_len);
   ch->pending_retransmissions++;
   ch->pending_written = false;
 
-  if (IPC_Channel_Write(ch, copy, ch->pending_len, &ch->carrier->stream, Ant_Value_Undefined) < 0) Handle_GiveUp(ch);
+  ipc_payload_t *payload = IPC_Payload_Retain(ch->pending_payload);
+  if (IPC_Channel_Write(ch, payload, &ch->carrier->stream, Ant_Value_Undefined) < 0) Handle_GiveUp(ch);
 }
 
-static void Handle_WriteControl(ant_ipc_channel_t *ch, const char *cmd, const ipc_socket_list_t *list, bool with_count) {
+static void Handle_Reply(ant_ipc_channel_t *ch, const char *cmd) {
   ant_t *js = ch->js;
 
   GC_ROOT_SAVE(root_mark, js);
   ant_value_t message = Ant_Object_Create(js);
   GC_ROOT_PIN(js, message);
   js_set(js, message, "cmd", js_mkstr(js, cmd, strlen(cmd)));
-  if (list) js_set(js, message, "key", js_mkstr(js, list->key, strlen(list->key)));
-  if (with_count) js_set(js, message, "count", Ant_Value_FromNumber((double)list->connections));
 
-  char *data = NULL;
-  size_t len = 0;
-  ant_value_t encoded = IPC_Codec_Encode(ch, message, &data, &len);
+  ipc_payload_t *payload = NULL;
+  ant_value_t encoded = IPC_Codec_Encode(ch, message, &payload);
   GC_ROOT_RESTORE(js, root_mark);
 
   if (is_err(encoded)) js_take_thrown(js, encoded);
-  else IPC_Channel_Write(ch, data, len, NULL, Ant_Value_Undefined);
+  else IPC_Channel_Write(ch, payload, NULL, Ant_Value_Undefined);
 }
 
 static int Handle_TakePending(ant_ipc_channel_t *ch) {
@@ -226,89 +199,21 @@ static ant_value_t Handle_Adopt(ant_t *js, ant_value_t type, int fd) {
   return Ant_Value_Undefined;
 }
 
-static ipc_socket_list_t *SocketList_Find(ant_ipc_channel_t *ch, ant_value_t key, bool create) {
-  size_t len = 0;
-  const char *str = vtype(key) == kTypeString ? js_getstr(ch->js, key, &len) : NULL;
-  if (!str || strlen(str) != len) return NULL;
-
-  for (ipc_socket_list_t *list = ch->socket_lists; list; list = list->next)
-    if (strcmp(list->key, str) == 0) return list;
-
-  ipc_socket_list_t *list = create ? calloc(1, sizeof(*list) + len + 1) : NULL;
-  if (!list) return NULL;
-
-  memcpy(list->key, str, len);
-  list->next = ch->socket_lists;
-  ch->socket_lists = list;
-  return list;
-}
-
-static ant_value_t SocketList_OnSocketClose(ant_params_t) {
-  ant_value_t data = js_func_data(call_func);
-  ant_ipc_channel_t *ch = is_object_type(data) ? IPC_Channel_FromObject(js_get(js, data, "channel")) : NULL;
-  ipc_socket_list_t *list = ch ? SocketList_Find(ch, js_get(js, data, "key"), false) : NULL;
-
-  if (!list || list->connections == 0) return Ant_Value_Undefined;
-  if (--list->connections == 0 && list->waiting && ch->connected)
-    Handle_WriteControl(ch, "NODE_SOCKET_ALL_CLOSED", list, false);
-
-  return Ant_Value_Undefined;
-}
-
-static void SocketList_Track(ant_ipc_channel_t *ch, ant_value_t key, ant_value_t socket) {
-  ant_t *js = ch->js;
-  ipc_socket_list_t *list = SocketList_Find(ch, key, true);
-  if (!list) return;
-
-  GC_ROOT_SAVE(root_mark, js);
-  ant_value_t data = Ant_Object_Create(js);
-  GC_ROOT_PIN(js, data);
-  js_set(js, data, "channel", ch->channel_obj);
-  js_set(js, data, "key", key);
-
-  list->connections++;
-  eventemitter_add_listener(js, socket, "close", js_heavy_mkfun(js, SocketList_OnSocketClose, data), true);
-  GC_ROOT_RESTORE(js, root_mark);
-}
-
-static bool SocketList_Intercept(ant_ipc_channel_t *ch, ant_value_t cmd, ant_value_t key) {
-  ant_t *js = ch->js;
-  bool notify = Handle_StringIs(js, cmd, "NODE_SOCKET_NOTIFY_CLOSE");
-  if (!notify && !Handle_StringIs(js, cmd, "NODE_SOCKET_GET_COUNT")) return false;
-
-  ipc_socket_list_t *list = SocketList_Find(ch, key, false);
-  if (!list) return false;
-
-  if (!notify) Handle_WriteControl(ch, "NODE_SOCKET_COUNT", list, true);
-  else if (list->connections == 0) Handle_WriteControl(ch, "NODE_SOCKET_ALL_CLOSED", list, false);
-  else list->waiting = true;
-
-  return true;
-}
-
-void IPC_Handle_Dispose(ant_ipc_channel_t *ch) {
-  for (ipc_socket_list_t *list = ch->socket_lists, *next; list; list = next) {
-    next = list->next;
-    free(list);
-  }
-  ch->socket_lists = NULL;
-}
-
 static void Handle_Receive(ant_ipc_channel_t *ch, ant_value_t message) {
   ant_t *js = ch->js;
 
   if (uv_pipe_pending_count(&ch->pipe) <= 0) {
-    Handle_WriteControl(ch, "NODE_HANDLE_NACK", NULL, false);
+    Handle_Reply(ch, "NODE_HANDLE_NACK");
     return;
   }
 
-  Handle_WriteControl(ch, "NODE_HANDLE_ACK", NULL, false);
+  Handle_Reply(ch, "NODE_HANDLE_ACK");
   int fd = Handle_TakePending(ch);
 
   GC_ROOT_SAVE(root_mark, js);
   ant_value_t handle = Handle_Adopt(js, js_get(js, message, "type"), fd);
   GC_ROOT_PIN(js, handle);
-  if (net_handle_kind(handle) == NET_HANDLE_SOCKET) SocketList_Track(ch, js_get(js, message, "key"), handle);
+  if (net_handle_kind(handle) == NET_HANDLE_SOCKET) IPC_Sockets_Received(ch, js_get(js, message, "key"), handle);
   IPC_Channel_EmitMessage(ch, js_get(js, message, "msg"), handle);
   GC_ROOT_RESTORE(js, root_mark);
 }
@@ -316,15 +221,18 @@ static void Handle_Receive(ant_ipc_channel_t *ch, ant_value_t message) {
 bool IPC_Handle_Intercept(ant_ipc_channel_t *ch, ant_value_t message) {
   ant_t *js = ch->js;
   if (vtype(message) != kTypeObject) return false;
-  ant_value_t cmd = js_get(js, message, "cmd");
 
-  if (Handle_StringIs(js, cmd, "NODE_HANDLE")) Handle_Receive(ch, message);
-  else if (Handle_StringIs(js, cmd, "NODE_HANDLE_ACK")) {
+  ant_value_t cmd_value = js_get(js, message, "cmd");
+  const char *cmd = vtype(cmd_value) == kTypeString ? js_getstr(js, cmd_value, NULL) : NULL;
+  if (!cmd) return false;
+
+  if (strcmp(cmd, "NODE_HANDLE") == 0) Handle_Receive(ch, message);
+  else if (strcmp(cmd, "NODE_HANDLE_ACK") == 0) {
     ch->pending_acked = true;
     Handle_Settle(ch);
-  } else if (Handle_StringIs(js, cmd, "NODE_HANDLE_NACK")) {
+  } else if (strcmp(cmd, "NODE_HANDLE_NACK") == 0) {
     if (ch->awaiting_ack) Handle_Retransmit(ch);
-  } else return SocketList_Intercept(ch, cmd, js_get(js, message, "key"));
+  } else return IPC_Sockets_Intercept(ch, cmd, message);
 
   return true;
 }

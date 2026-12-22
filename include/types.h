@@ -56,6 +56,7 @@ typedef struct eventsource_state_s eventsource_state_t;
 typedef struct websocket_state_s   websocket_state_t;
 typedef struct child_process_s     child_process_t;
 typedef struct ant_ipc_channel_s   ant_ipc_channel_t;
+typedef struct ant_ipc_sent_s      ant_ipc_sent_t;
 
 typedef struct ant_tls_socket_s ant_tls_socket_t;
 typedef struct ant_tls_server_s ant_tls_server_t;
