@@ -12,7 +12,7 @@ function ownDir(): string | undefined {
 
 function antDir(kind: 'data' | 'cache'): string {
   const own = ownDir();
-  if (own) return own;
+  if (own) return kind === 'data' ? own : path.join(own, 'cache');
   const set = kind === 'data' ? process.env.XDG_DATA_HOME : process.env.XDG_CACHE_HOME;
   if (set && path.isAbsolute(set)) return path.join(set, 'ant');
   const home = os.homedir();

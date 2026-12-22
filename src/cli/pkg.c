@@ -144,6 +144,7 @@ int pkg_run(ant_t *js) {
     unsetenv("FORCE_COLOR");
   }
 
+  ant_cache_home_migrate();
   ant_value_t ns = js_esm_import_sync_cstr(js, PKG_ENTRY, sizeof(PKG_ENTRY) - 1);
   if (vtype(ns) != kTypeError) return EXIT_SUCCESS;
 

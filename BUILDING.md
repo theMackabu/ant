@@ -315,7 +315,7 @@ maid install
 ```
 
 This rebuilds `ant` and `ant-runtime` with the full hash of the current commit.
-It copies the runtime to `~/.ant/compile/<commit>/ant-runtime`, where
+It copies the runtime to `~/.ant/cache/compile/<commit>/ant-runtime`, where
 `ant compile` can find the matching revision. The CLI is copied to the
 directory of an existing `ant` installation, or falls back to `~/.ant/bin/`.
 The command also creates an `antx` symlink.

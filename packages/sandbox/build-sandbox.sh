@@ -122,7 +122,7 @@ if [[ ! "$build_git_hash" =~ ^[0-9a-fA-F]{40,64}$ ]]; then
 fi
 
 if [[ -d "$HOME/.ant" ]]; then
-  sandbox_cache_root="$HOME/.ant/sandbox"
+  sandbox_cache_root="$HOME/.ant/cache/sandbox"
 else
   sandbox_cache_base="${XDG_CACHE_HOME:-$HOME/.cache}"
   sandbox_cache_root="$sandbox_cache_base/ant/sandbox"
