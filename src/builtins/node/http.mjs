@@ -10,6 +10,7 @@ import { EventEmitter } from 'node:events';
 import { STATUS_CODES } from 'ant:internal/http_metadata';
 
 const EMPTY_BUFFER = Buffer.alloc(0);
+const MAX_JOINED_WRITE = 64 * 1024;
 const CONTINUE_EXPRESSION = /(?:^|\W)100-continue(?:$|\W)/i;
 const INVALID_PATH_CHAR = /[^\u0021-\u00ff]/;
 
@@ -1130,6 +1131,7 @@ export class ServerResponse extends EventEmitter {
     this.writableFinished = false;
     this.finished = false;
     this._headerData = null;
+    this._pendingHead = null;
     this._headers = createHeadersObject();
     this._headerNames = createHeadersObject();
     this._socketState = socketState;
@@ -1292,7 +1294,24 @@ export class ServerResponse extends EventEmitter {
     this._chunked = !!bodyIsStream;
     this._keepAlive = keepAlive;
     this._headerData = head;
-    this.socket.write(head);
+    this._pendingHead = head;
+  }
+
+  _send(...parts) {
+    if (this._pendingHead !== null) {
+      parts.unshift(this._pendingHead);
+      this._pendingHead = null;
+    }
+
+    const length = parts.reduce((total, part) => total + part.length, 0);
+    if (length === 0) return;
+    if (parts.length > 1 && length <= MAX_JOINED_WRITE) this.socket.write(Buffer.concat(parts, length));
+    else for (const part of parts) if (part.length > 0) this.socket.write(part);
+  }
+
+  flushHeaders() {
+    if (!this.headersSent) this._implicitHeader();
+    this._send();
   }
 
   write(chunk, encoding, callback) {
@@ -1311,7 +1330,7 @@ export class ServerResponse extends EventEmitter {
     if (typeof encoding === 'function') callback = encoding;
     if (!this.headersSent) this.writeHead(this.statusCode, this.statusMessage, null, 0);
 
-    if (body.length > 0) this.socket.write(this._chunked ? httpWriter.writeChunk(body) : body);
+    this._send(this._chunked && body.length > 0 ? httpWriter.writeChunk(body) : body);
     if (typeof callback === 'function') callback();
     return true;
   }
@@ -1343,10 +1362,9 @@ export class ServerResponse extends EventEmitter {
 
     if (!this.headersSent) this.writeHead(this.statusCode, this.statusMessage, null, body.length);
 
-    if (this._chunked) {
-      if (body.length > 0) this.socket.write(httpWriter.writeChunk(body));
-      this.socket.write(httpWriter.writeFinalChunk());
-    } else if (body.length > 0) this.socket.write(body);
+    if (!this._chunked) this._send(body);
+    else if (body.length > 0) this._send(httpWriter.writeChunk(body), httpWriter.writeFinalChunk());
+    else this._send(httpWriter.writeFinalChunk());
 
     this.writableEnded = true;
     this.finished = true;

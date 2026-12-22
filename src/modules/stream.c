@@ -9,6 +9,7 @@
 #include "ptr.h"
 #include "ant.h"
 #include "gc.h"
+#include "keys.h"
 #include "cfunc.h"
 #include "tokens.h"
 #include "errors.h"
@@ -1245,6 +1246,8 @@ static ant_value_t stream_add_listener(
 
 static ant_value_t stream_get_option(ant_t *js, ant_value_t options, const char *name) {
   if (!is_object_type(options)) return Ant_Value_Undefined;
+  ant_value_t value;
+  if (chain_plain_get_interned(options, intern_find(js, name, strlen(name)), &value)) return value;
   return js_get(js, options, name);
 }
 
