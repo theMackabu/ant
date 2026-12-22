@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include <stddefer.h>
 
 #include "utf8.h"
 #include "unicode.h"
@@ -103,20 +104,6 @@ ant_value_t string_to_integer_or_infinity(
   return status;
 }
 
-static __attribute__((always_inline)) inline const char *string_bytes_find(
-  const char *hay, size_t hay_len, const char *needle, size_t needle_len
-) {
-  if (needle_len > hay_len) return NULL;
-  const char *p = hay, *last = hay + hay_len - needle_len;
-  while (p <= last) {
-    p = memchr(p, (unsigned char)needle[0], (size_t)(last - p) + 1);
-    if (!p) return NULL;
-    if (needle_len == 1 || memcmp(p + 1, needle + 1, needle_len - 1) == 0) return p;
-    p++;
-  }
-  return NULL;
-}
-
 static __attribute__((always_inline)) inline const char *string_bytes_find_last(
   const char *hay, size_t hay_len, const char *needle, size_t needle_len, size_t max_start
 ) {
@@ -154,7 +141,7 @@ static ptrdiff_t string_find_split_pairs(
   size_t byte = string_split_view_byte(view, view_len, position);
   const char *match = backward
     ? string_bytes_find_last(view, view_len, view_needle, view_needle_len, byte)
-    : string_bytes_find(view + byte, view_len - byte, view_needle, view_needle_len);
+    : Ant_RegExp_FindBytes(view + byte, view_len - byte, view_needle, view_needle_len);
 
   ptrdiff_t result = match ? (ptrdiff_t)utf16_strlen(view, (size_t)(match - view)) : STRING_FIND_NONE;
   free(view);
@@ -186,7 +173,7 @@ static __attribute__((noinline)) ptrdiff_t string_find_utf16_wide(
 
   const char *match = backward
     ? string_bytes_find_last(hay, hay_len, needle, needle_len, byte)
-    : string_bytes_find(hay + byte, hay_len - byte, needle, needle_len);
+    : Ant_RegExp_FindBytes(hay + byte, hay_len - byte, needle, needle_len);
 
   ptrdiff_t result = STRING_FIND_NONE;
   if (match) {
@@ -209,29 +196,34 @@ static __attribute__((always_inline)) inline ptrdiff_t string_find_utf16(
   if (!backward && position > hay_len) return STRING_FIND_NONE;
   const char *match = backward
     ? string_bytes_find_last(hay, hay_len, needle, needle_len, position)
-    : string_bytes_find(hay + position, hay_len - position, needle, needle_len);
+    : Ant_RegExp_FindBytes(hay + position, hay_len - position, needle, needle_len);
   return match ? match - hay : STRING_FIND_NONE;
 }
 
-static ant_value_t string_index_of_strings(
-  ant_t *js, ant_value_t str, ant_value_t search, double position
+static __attribute__((always_inline)) inline ptrdiff_t string_find_from(
+  ant_t *js, ant_value_t str, const ant_flat_string_t *hay, const ant_flat_string_t *needle, double position
 ) {
-  ant_offset_t str_len, search_len;
-  ant_offset_t search_off = vstr(js, search, &search_len);
-  ant_offset_t str_off = vstr(js, str, &str_len);
-
   size_t start = 0;
   if (position > 0.0) {
-    size_t str_utf16 = (size_t)str_utf16_len(js, str);
-    start = position >= (double)str_utf16 ? str_utf16 : (size_t)position;
+    size_t units = str_is_ascii(hay->bytes) ? (size_t)hay->len : (size_t)str_utf16_len(js, str);
+    start = position >= (double)units ? units : (size_t)position;
   }
-  if (search_len == 0) return Ant_Value_FromNumber((double)start);
+  if (needle->len == 0) return (ptrdiff_t)start;
+  return string_find_utf16(hay->bytes, (size_t)hay->len, needle->bytes, (size_t)needle->len, start, false);
+}
 
-  ptrdiff_t found = string_find_utf16(
-    (const char *)(uintptr_t)str_off, (size_t)str_len,
-    (const char *)(uintptr_t)search_off, (size_t)search_len, start, false);
-  if (found == STRING_FIND_OOM) return js_mkerr(js, "oom");
-  return Ant_Value_FromNumber((double)found);
+static ptrdiff_t string_find_strings(ant_t *js, ant_value_t str, ant_value_t search, double position) {
+  const char *needle = (const char *)(uintptr_t)vstr(js, search, NULL);
+  const char *hay = (const char *)(uintptr_t)vstr(js, str, NULL);
+  return string_find_from(js, str, str_flat_from_bytes(hay), str_flat_from_bytes(needle), position);
+}
+
+static inline ant_value_t string_index_result(ant_t *js, ptrdiff_t found) {
+  return found == STRING_FIND_OOM ? js_mkerr(js, "oom") : Ant_Value_FromNumber((double)found);
+}
+
+static inline ant_value_t string_includes_result(ant_t *js, ptrdiff_t found) {
+  return found == STRING_FIND_OOM ? js_mkerr(js, "oom") : Ant_Value_FromBool(found >= 0);
 }
 
 static ant_value_t string_index_of_impl(ant_t *js, ant_value_t this_val, ant_args_t) {
@@ -265,7 +257,7 @@ static ant_value_t string_index_of_impl(ant_t *js, ant_value_t this_val, ant_arg
     if (is_err(status)) return status;
   }
 
-  return string_index_of_strings(js, str, search, position);
+  return string_index_result(js, string_find_strings(js, str, search, position));
 }
 
 static ant_value_t js_mkstr_utf16_range(
@@ -435,17 +427,26 @@ static bool string_fast_integer_arg(ant_args_t, int index, double *out) {
   return true;
 }
 
+static __attribute__((always_inline)) inline bool string_find_direct(
+  ant_t *js, ant_value_t str, ant_args_t, ptrdiff_t *found
+) {
+  double position;
+  const ant_flat_string_t *hay = ant_str_flat_ptr(str);
+  const ant_flat_string_t *needle = nargs > 0 ? ant_str_flat_ptr(args[0]) : NULL;
+
+  if (!hay || !needle || !string_fast_integer_arg(args, nargs, 1, &position)) return false;
+  *found = string_find_from(js, str, hay, needle, position);
+  return true;
+}
+
 ant_value_t js_string_intrinsic_call(
   ant_t *js, ant_string_intrinsic_kind_t kind,
   ant_value_t this_val, ant_args_t
 ) {
   switch (kind) {
   case ANT_STRING_INTRINSIC_INDEX_OF: {
-    double position;
-    if (nargs > 0 && ant_str_flat_ptr(this_val) &&
-        ant_str_flat_ptr(args[0]) &&
-        string_fast_integer_arg(args, nargs, 1, &position))
-      return string_index_of_strings(js, this_val, args[0], position);
+    ptrdiff_t found;
+    if (string_find_direct(js, this_val, args, nargs, &found)) return string_index_result(js, found);
     return string_index_of_impl(js, this_val, args, nargs);
   }
   case ANT_STRING_INTRINSIC_SUBSTRING: {
@@ -518,122 +519,164 @@ static ant_value_t builtin_string_substr(ant_params_t) {
   return js_mkstr_utf16_range(js, str_ptr, byte_len, start, start + len);
 }
 
-static ant_value_t string_split_code_units(ant_t *js, ant_value_t str, ant_value_t arr, uint32_t limit) {
+static ant_value_t string_split_code_units(ant_t *js, const char *bytes, size_t len, uint32_t limit) {
+  ant_value_t arr = Ant_Array_Create(js);
+  if (is_err(arr)) return arr;
+
   GC_ROOT_SCOPE(roots, js);
-  GC_ROOT_PIN(js, str);
   GC_ROOT_PIN(js, arr);
-  
   ant_value_t part = Ant_Value_Undefined;
   GC_ROOT_PIN(js, part);
 
-  ant_offset_t len;
-  const char *bytes = (const char *)(uintptr_t)vstr(js, str, &len);
-  utf16_iterator_t iterator = utf16_iterator(bytes, len);
-  bool ascii = str_is_ascii(bytes);
-  
   uint16_t unit;
+  utf16_iterator_t iterator = utf16_iterator(bytes, len);
   for (uint32_t index = 0; index < limit && utf16_next_code_unit(&iterator, &unit); index++) {
-    part = ascii 
-      ? js_mk_ascii_char_cached(js, (unsigned char)bytes[index])
-      : js_string_from_utf16_code_unit(js, unit);
-    if (is_err(part)) break;
+    part = js_string_from_utf16_code_unit(js, unit);
+    if (is_err(part)) return part;
     arr_set_owned(js, arr, index, part);
   }
 
-  ant_value_t result = is_err(part) ? part : arr;
-  
-  return result;
-}
-
-static ant_value_t string_split_ascii_byte(ant_t *js, const char *str_ptr, size_t str_len, char sep) {
-  uint32_t count = 1;
-  for (const char *at = str_ptr, *end = str_ptr + str_len; (at = memchr(at, sep, (size_t)(end - at))); at++) count++;
-  
-  ant_value_t arr = alloc_array_with_proto_capacity(js, js->sym.array_proto, count, 0, true);
-  if (is_err(arr)) return arr;
-  
-  ant_object_t *obj = array_obj_ptr(arr);
-  if (!obj || !obj->u.array.data || obj->u.array.cap < count) return js_mkerr(js, "oom");
-  obj->flags.may_have_dense_elements = 1;
-  
-  size_t start = 0;
-  for (uint32_t i = 0; i < count; i++) {
-    const char *found = i + 1 < count ? memchr(str_ptr + start, sep, str_len - start) : NULL;
-    size_t end = found ? (size_t)(found - str_ptr) : str_len;
-    size_t len = end - start;
-    
-    ant_value_t part = len == 0 ? js_empty_string(js)
-      : len == 1 && (unsigned char)str_ptr[start] < 0x80 ? js_mk_ascii_char_cached(js, (unsigned char)str_ptr[start])
-      : js_mkstr_byte_range(js, str_ptr, start, len);
-    if (is_err(part)) return part;
-    
-    obj->u.array.data[i] = part;
-    obj->u.array.len = i + 1;
-    gc_write_barrier_elem(js, obj, i, part);
-    start = end + 1;
-  }
-  
   return arr;
 }
 
-static ant_value_t string_split_by_string(ant_t *js, ant_value_t str, ant_value_t sep, bool whole, uint32_t limit) {
-  ant_value_t arr = Ant_Array_Create(js);
+static ant_value_t string_split_alloc(ant_t *js, uint32_t count, ant_object_t **out) {
+  ant_value_t arr = alloc_array_with_proto_capacity(js, js->sym.array_proto, count, 0, true);
   if (is_err(arr)) return arr;
-  if (limit == 0) return mkval(kTypeArray, vdata(arr));
 
-  if (whole) {
-    arr_set_owned(js, arr, 0, str);
-    return mkval(kTypeArray, vdata(arr));
+  ant_object_t *obj = array_obj_ptr(arr);
+  if (!obj || !obj->u.array.data || obj->u.array.cap < count) return js_mkerr(js, "oom");
+  obj->flags.may_have_dense_elements = 1;
+
+  *out = obj;
+  return arr;
+}
+
+static __attribute__((always_inline)) inline void string_split_push(ant_t *js, ant_object_t *obj, uint32_t index, ant_value_t part) {
+  obj->u.array.data[index] = part;
+  obj->u.array.len = index + 1;
+  gc_write_barrier_elem(js, obj, index, part);
+}
+
+static ant_value_t string_split_ascii_chars(ant_t *js, const char *bytes, size_t len, uint32_t limit) {
+  uint32_t count = len < limit ? (uint32_t)len : limit;
+  if (count == 0) return Ant_Array_Create(js);
+
+  ant_object_t *obj;
+  ant_value_t arr = string_split_alloc(js, count, &obj);
+  if (is_err(arr)) return arr;
+
+  for (uint32_t i = 0; i < count; i++) {
+    ant_value_t part = js_mk_ascii_char_cached(js, (unsigned char)bytes[i]);
+    if (is_err(part)) return part;
+    string_split_push(js, obj, i, part);
   }
 
-  ant_offset_t str_len, str_off = vstr(js, str, &str_len);
-  const char *str_ptr = (char *)(uintptr_t)(str_off);
-  
-  ant_offset_t sep_len, sep_off = vstr(js, sep, &sep_len);
-  const char *sep_ptr = (char *)(uintptr_t)(sep_off);
-  
-  ant_offset_t idx = 0, start = 0;
-  if (sep_len == 0) return string_split_code_units(js, str, arr, limit);
+  return arr;
+}
 
-  char *view = NULL, *view_sep = NULL;
-  if (
-    !str_is_ascii(str_ptr) && wtf8_needle_splits_pairs(sep_ptr, (size_t)sep_len) &&
-    wtf8_has_supplementary(str_ptr, (size_t)str_len)
-  ) {
-    size_t view_len, view_sep_len;
-    view = wtf8_split_pairs_dup(str_ptr, (size_t)str_len, &view_len);
-    view_sep = view ? wtf8_split_pairs_dup(sep_ptr, (size_t)sep_len, &view_sep_len) : NULL;
-    if (!view_sep) {
-      free(view);
-      return js_mkerr(js, "oom");
+static constexpr uint32_t STRING_SPLIT_BATCH = 32;
+
+typedef struct {
+  const char *str, *end, *sep;
+  size_t sep_len;
+  bool detached;
+  const char *start, *at;
+  const char *ends[STRING_SPLIT_BATCH];
+} string_split_t;
+
+static __attribute__((always_inline)) inline uint32_t string_split_scan(string_split_t *split, uint32_t wanted) {
+  uint32_t room = wanted < STRING_SPLIT_BATCH ? wanted : STRING_SPLIT_BATCH, found = 0;
+  const char *at = split->at;
+
+  while (found < room && at) {
+    const char *match = Ant_RegExp_FindBytes(at, (size_t)(split->end - at), split->sep, split->sep_len);
+    split->ends[found++] = match ? match : split->end;
+    at = match ? match + split->sep_len : NULL;
+  }
+
+  split->at = at;
+  return found;
+}
+
+static __attribute__((always_inline)) inline ant_value_t string_split_store(
+  ant_t *js, string_split_t *split, ant_object_t *obj, uint32_t index, uint32_t found
+) {
+  const char *start = split->start;
+  for (uint32_t i = 0; i < found; i++) {
+    size_t len = (size_t)(split->ends[i] - start);
+    ant_value_t part = len == 0 ? js_empty_string(js)
+      : len == 1 && (unsigned char)*start < 0x80 ? js_mk_ascii_char_cached(js, (unsigned char)*start)
+      : split->detached ? js_mkstr(js, start, len)
+      : js_mkstr_byte_range(js, split->str, (size_t)(start - split->str), len);
+    if (is_err(part)) return part;
+
+    string_split_push(js, obj, index + i, part);
+    start = split->ends[i] + split->sep_len;
+  }
+
+  split->start = start;
+  return Ant_Value_Undefined;
+}
+
+static uint32_t string_split_estimate(const string_split_t *split, uint32_t count, uint32_t limit) {
+  double total = (double)(split->end - split->str) / (double)(split->at - split->str) * (double)count;
+  double padded = total * 1.0625 + STRING_SPLIT_BATCH;
+  return padded < (double)limit ? (uint32_t)padded : limit;
+}
+
+static __attribute__((noinline)) ant_value_t string_split_many(ant_t *js, string_split_t *split, uint32_t found, uint32_t limit) {
+  ant_object_t *obj;
+  ant_value_t arr = string_split_alloc(js, string_split_estimate(split, found, limit), &obj);
+  if (is_err(arr)) return arr;
+
+  for (uint32_t count = 0;;) {
+    ant_value_t status = string_split_store(js, split, obj, count, found);
+    if (is_err(status)) return status;
+
+    count += found;
+    if (!split->at || count == limit) return arr;
+
+    found = string_split_scan(split, limit - count);
+    uint32_t needed = count + found;
+    if (needed > obj->u.array.cap) {
+      uint32_t capacity = split->at ? string_split_estimate(split, needed, limit) : needed;
+      if (!dense_grow(js, arr, capacity)) return js_mkerr(js, "oom");
     }
-    str_ptr = view;
-    str_len = (ant_offset_t)view_len;
-    sep_ptr = view_sep;
-    sep_len = (ant_offset_t)view_sep_len;
   }
+}
 
-  for (bool last = false; idx < limit && !last; idx++) {
-    const char *match = string_bytes_find(
-      str_ptr + start, (size_t)(str_len - start), sep_ptr, (size_t)sep_len);
-    last = match == NULL;
-    ant_offset_t end = last ? str_len : (ant_offset_t)(match - str_ptr);
-    ant_value_t part = view
-      ? js_mkstr(js, str_ptr + start, (size_t)(end - start))
-      : js_mkstr_byte_range(js, str_ptr, (size_t)start, (size_t)(end - start));
-    if (is_err(part)) {
-      free(view);
-      free(view_sep);
-      return part;
-    }
-    arr_set_owned(js, arr, idx, part);
-    start = end + sep_len;
-  }
+static ant_value_t string_split_bytes(
+  ant_t *js, const char *str, size_t str_len, const char *sep, size_t sep_len, bool detached, uint32_t limit
+) {
+  string_split_t split;
+  split.str = split.start = split.at = str;
+  split.end = str + str_len;
+  split.sep = sep;
+  split.sep_len = sep_len;
+  split.detached = detached;
 
-  free(view);
-  free(view_sep);
-  
-  return mkval(kTypeArray, vdata(arr));
+  uint32_t found = string_split_scan(&split, limit);
+  if (split.at && found < limit) return string_split_many(js, &split, found, limit);
+
+  ant_object_t *obj;
+  ant_value_t arr = string_split_alloc(js, found, &obj);
+  if (is_err(arr)) return arr;
+
+  ant_value_t status = string_split_store(js, &split, obj, 0, found);
+  return is_err(status) ? status : arr;
+}
+
+static __attribute__((noinline)) ant_value_t string_split_pairs(
+  ant_t *js, const char *str, size_t str_len, const char *sep, size_t sep_len, uint32_t limit
+) {
+  size_t view_len, view_sep_len;
+  char *view = wtf8_split_pairs_dup(str, str_len, &view_len);
+  defer free(view);
+  char *view_sep = view ? wtf8_split_pairs_dup(sep, sep_len, &view_sep_len) : NULL;
+  defer free(view_sep);
+
+  if (!view_sep) return js_mkerr(js, "oom");
+  return string_split_bytes(js, view, view_len, view_sep, view_sep_len, true, limit);
 }
 
 static ant_value_t string_split_impl(ant_t *js, ant_value_t str, ant_args_t) {
@@ -642,31 +685,39 @@ static ant_value_t string_split_impl(ant_t *js, ant_value_t str, ant_args_t) {
   ant_value_t sep = nargs >= 1 ? args[0] : Ant_Value_Undefined;
   ant_value_t limit_arg = nargs >= 2 ? args[1] : Ant_Value_Undefined;
 
-  if (vtype(sep) == kTypeString && vtype(limit_arg) == kTypeUndefined) {
-    ant_offset_t str_len, str_off = vstr(js, str, &str_len);
-    ant_offset_t sep_len, sep_off = vstr(js, sep, &sep_len);
-    
-    char sep_byte = sep_len == 1 ? *(const char *)(uintptr_t)sep_off : 0;
-    if (sep_len == 1 && (unsigned char)sep_byte < 0x80)
-      return string_split_ascii_byte(js, (const char *)(uintptr_t)str_off, (size_t)str_len, sep_byte);
-  }
-
   GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, str);
-  GC_ROOT_PIN(js, sep);
 
-  uint32_t limit;
-  bool whole = vtype(sep) == kTypeUndefined;
-  
-  ant_value_t result = regexp_split_limit(js, limit_arg, &limit);
-  if (is_err(result)) return result;
-
-  if (!whole) {
-    sep = string_argument(js, sep);
-    if (is_err(sep)) return sep;
+  uint32_t limit = UINT32_MAX;
+  if (vtype(limit_arg) != kTypeUndefined) {
+    ant_value_t status = regexp_split_limit(js, limit_arg, &limit);
+    if (is_err(status)) return status;
   }
 
-  return string_split_by_string(js, str, sep, whole, limit);
+  if (vtype(sep) == kTypeUndefined) return limit == 0
+    ? Ant_Array_Create(js)
+    : js_mkarr_dense_literal(js, &str, 1);
+
+  if (vtype(sep) != kTypeString) {
+    sep = string_argument(js, sep);
+    if (is_err(sep)) return sep;
+    GC_ROOT_PIN(js, sep);
+  }
+  if (limit == 0) return Ant_Array_Create(js);
+
+  ant_offset_t str_len, sep_len;
+  const char *str_ptr = (const char *)(uintptr_t)vstr(js, str, &str_len);
+  const char *sep_ptr = (const char *)(uintptr_t)vstr(js, sep, &sep_len);
+  bool ascii = str_is_ascii(str_ptr);
+
+  if (sep_len == 0) return ascii
+    ? string_split_ascii_chars(js, str_ptr, (size_t)str_len, limit)
+    : string_split_code_units(js, str_ptr, (size_t)str_len, limit);
+
+  if (!ascii && wtf8_needle_splits_pairs(sep_ptr, (size_t)sep_len) && wtf8_has_supplementary(str_ptr, (size_t)str_len))
+    return string_split_pairs(js, str_ptr, (size_t)str_len, sep_ptr, (size_t)sep_len, limit);
+
+  return string_split_bytes(js, str_ptr, (size_t)str_len, sep_ptr, (size_t)sep_len, false, limit);
 }
 
 static ant_value_t builtin_string_split(ant_params_t) {
@@ -770,6 +821,9 @@ ant_value_t js_string_slice(ant_t *js, ant_value_t str, double start, double end
 }
 
 static ant_value_t builtin_string_includes(ant_params_t) {
+  ptrdiff_t direct;
+  if (string_find_direct(js, call_this, args, nargs, &direct)) return string_includes_result(js, direct);
+
   ant_value_t str = Ant_String_CoerceThis(js, call_this, "includes");
   if (vtype(str) != kTypeString) return str;
   ant_value_t search = nargs > 0 ? args[0] : Ant_Value_Undefined;
@@ -795,21 +849,7 @@ static ant_value_t builtin_string_includes(ant_params_t) {
     if (is_err(status)) return status;
   }
 
-  ant_offset_t str_len, search_len;
-  ant_offset_t search_off = vstr(js, search, &search_len);
-  ant_offset_t str_off = vstr(js, str, &str_len);
-  if (search_len == 0) return Ant_Value_True;
-
-  size_t start = 0;
-  if (position > 0.0) {
-    size_t str_units = (size_t)str_utf16_len(js, str);
-    start = position >= (double)str_units ? str_units : (size_t)position;
-  }
-
-  ptrdiff_t found = string_find_utf16(
-    (const char *)(uintptr_t)str_off, (size_t)str_len,
-    (const char *)(uintptr_t)search_off, (size_t)search_len, start, false);
-  return found == STRING_FIND_OOM ? js_mkerr(js, "oom") : Ant_Value_FromBool(found >= 0);
+  return string_includes_result(js, string_find_strings(js, str, search, position));
 }
 
 static inline ant_offset_t string_clamped_position(ant_t *js, ant_value_t value, ant_offset_t len) {

@@ -46,7 +46,7 @@ static const ant_cfunc_meta_t web_methods[] = {
   { crypto_random,            "random",          0, 0 },
   { crypto_random_bytes,      "randomBytes",     2, 0 },
   { crypto_random_fill_sync,  "randomFillSync",  1, 0 },
-  { crypto_random_uuid_v4,    "randomUUID",      1, 0 },
+  { crypto_web_random_uuid,   "randomUUID",      0, 0 },
   { crypto_random_uuid_v7,    "randomUUIDv7",    0, 0 },
   { crypto_get_random_values, "getRandomValues", 0, 0 },
 };
@@ -74,7 +74,7 @@ static const ant_cfunc_meta_t node_random_methods[] = {
   { crypto_random_fill,       "randomFill",      4, 0 },
   { crypto_random_fill_sync,  "randomFillSync",  1, 0 },
   { crypto_random_int,        "randomInt",       3, 0 },
-  { crypto_random_uuid_v4,    "randomUUID",      1, 0 },
+  { crypto_node_random_uuid,  "randomUUID",      1, 0 },
   { crypto_get_random_values, "getRandomValues", 0, 0 },
   { crypto_get_ciphers,       "getCiphers",      0, 0 },
   { crypto_get_curves,        "getCurves",       0, 0 },

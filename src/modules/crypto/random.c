@@ -7,6 +7,7 @@
 #include <time.h>
 #include <uv.h>
 
+#include <openssl/mem.h>
 #include <openssl/rand.h>
 
 #pragma GCC diagnostic push
@@ -38,6 +39,7 @@ static constexpr double RANDOM_INT_MAX_RANGE = 281474976710655.0;
 static constexpr uint64_t RANDOM_INT_MASK = 281474976710655ULL;
 static constexpr size_t RANDOM_INT_CACHE_WORDS = 64;
 static constexpr size_t RANDOM_VALUES_MAX_LENGTH = 65536;
+static constexpr size_t UUID_CACHE_SIZE = 128;
 
 struct crypto_random_job_s {
   crypto_random_job_t *next;
@@ -56,6 +58,11 @@ static _Thread_local struct {
   uint64_t words[RANDOM_INT_CACHE_WORDS];
   size_t remaining;
 } random_int_cache;
+
+static _Thread_local struct {
+  uint8_t uuids[UUID_CACHE_SIZE][16];
+  size_t remaining;
+} uuid_cache;
 
 static ant_mutex_t uuidv7_lock = ANT_MUTEX_INIT;
 static uint8_t uuidv7_prev[16] = {0};
@@ -95,14 +102,28 @@ static inline void uuid_format(const uint8_t uuid[16], char out[37]) {
   out[36] = '\0';
 }
 
-int Ant_Crypto_RandomUUID(char out[37]) {
-  uint8_t uuid[16];
-  if (!out || Ant_Crypto_FillRandom(uuid, sizeof(uuid)) < 0) return -1;
+static bool uuid_take_cached(uint8_t out[16]) {
+  if (uuid_cache.remaining == 0) {
+    if (Ant_Crypto_FillRandom(uuid_cache.uuids, sizeof(uuid_cache.uuids)) < 0) return false;
+    uuid_cache.remaining = UUID_CACHE_SIZE;
+  }
 
+  uint8_t *entry = uuid_cache.uuids[--uuid_cache.remaining];
+  memcpy(out, entry, 16);
+  OPENSSL_cleanse(entry, 16);
+  return true;
+}
+
+static void uuid_format_v4(uint8_t uuid[16], char out[37]) {
   uuid[6] = (uint8_t)((uuid[6] & 0x0f) | 0x40);
   uuid[8] = (uint8_t)((uuid[8] & 0x3f) | 0x80);
   uuid_format(uuid, out);
+}
 
+int Ant_Crypto_RandomUUID(char out[37]) {
+  uint8_t uuid[16];
+  if (!out || Ant_Crypto_FillRandom(uuid, sizeof(uuid)) < 0) return -1;
+  uuid_format_v4(uuid, out);
   return 0;
 }
 
@@ -135,10 +156,26 @@ ant_value_t crypto_random(ant_params_t) {
   return Ant_Value_FromNumber((double)value);
 }
 
-ant_value_t crypto_random_uuid_v4(ant_params_t) {
-  char uuid[37];
-  if (Ant_Crypto_RandomUUID(uuid) < 0) return crypto_random_error(js);
-  return js_mkstr(js, uuid, 36);
+static ant_value_t crypto_make_uuid_v4(ant_t *js, bool cached) {
+  uint8_t uuid[16];
+  bool filled = cached ? uuid_take_cached(uuid) : Ant_Crypto_FillRandom(uuid, sizeof(uuid)) == 0;
+  if (!filled) return crypto_random_error(js);
+
+  char text[37];
+  uuid_format_v4(uuid, text);
+  return js_mkstr(js, text, 36);
+}
+
+ant_value_t crypto_web_random_uuid(ant_params_t) {
+  return crypto_make_uuid_v4(js, true);
+}
+
+ant_value_t crypto_node_random_uuid(ant_params_t) {
+  if (nargs == 0 || !is_object_type(args[0])) return crypto_make_uuid_v4(js, true);
+
+  bool uncached = js_truthy(js, js_get(js, args[0], "disableEntropyCache"));
+  if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
+  return crypto_make_uuid_v4(js, !uncached);
 }
 
 ant_value_t crypto_random_uuid_v7(ant_params_t) {
