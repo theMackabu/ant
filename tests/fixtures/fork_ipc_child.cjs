@@ -84,3 +84,15 @@ if (mode === 'leak-channel') {
     } else process.send('held');
   });
 }
+
+if (mode === 'many-stdio') {
+  const net = require('node:net');
+  let text = '';
+  const socket = new net.Socket({ fd: 100 });
+  socket.on('data', chunk => { text += chunk; });
+  socket.on('end', () => {
+    process.send(text);
+    process.disconnect();
+    socket.destroy();
+  });
+}

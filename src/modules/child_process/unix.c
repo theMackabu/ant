@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stddefer.h>
 #include <string.h>
 #include <limits.h>
 #include <signal.h>
@@ -320,12 +321,12 @@ static ant_value_t sync_build_result(
   sync_reader_t *out = &run->readers[0];
   sync_reader_t *err = &run->readers[1];
 
-  ant_value_t stdout_val = opts->stdio.mode[CHILD_STREAM_STDOUT] == STDIO_PIPE
+  ant_value_t stdout_val = opts->stdio.standard[CHILD_STREAM_STDOUT].mode == STDIO_PIPE
     ? child_sync_take_output(js, &out->block, out->len, opts->encoding)
     : Ant_Value_Null;
   if (is_err(stdout_val)) return stdout_val;
 
-  ant_value_t stderr_val = opts->stdio.mode[CHILD_STREAM_STDERR] == STDIO_PIPE
+  ant_value_t stderr_val = opts->stdio.standard[CHILD_STREAM_STDERR].mode == STDIO_PIPE
     ? child_sync_take_output(js, &err->block, err->len, opts->encoding)
     : Ant_Value_Null;
   if (is_err(stderr_val)) return stderr_val;
@@ -370,6 +371,8 @@ ant_value_t child_spawn_sync(ant_native_params_t, bool force_shell, sync_outcome
 
   sync_opts_t opts;
   ant_value_t parsed = sync_parse_options(js, child_process_options_arg(args, nargs), force_shell, &opts, &res);
+  defer child_stdio_spec_free(&opts.stdio);
+
   if (is_err(parsed)) {
     sync_res_free(&res);
     return parsed;
@@ -379,7 +382,10 @@ ant_value_t child_spawn_sync(ant_native_params_t, bool force_shell, sync_outcome
   if (opts.use_shell) snprintf(opts.label, sizeof(opts.label), "%s", res.shell ? res.shell : "/bin/sh");
   else snprintf(opts.label, sizeof(opts.label), "%.*s", (int)(command_len < 120 ? command_len : 120), command);
 
-  if (!sync_build_argv(&res, opts.use_shell, command_len)) {
+  uv_stdio_container_t *stdio = calloc((size_t)opts.stdio.count, sizeof(*stdio));
+  defer free(stdio);
+
+  if (!stdio || !sync_build_argv(&res, opts.use_shell, command_len)) {
     sync_res_free(&res);
     return Ant_Error_CreateOutOfMemory(js);
   }
@@ -394,14 +400,15 @@ ant_value_t child_spawn_sync(ant_native_params_t, bool force_shell, sync_outcome
     return js_mkerr(js, "Failed to create pipes");
   }
 
-  uv_stdio_container_t stdio[CHILD_STDIO_MAX];
   for (int i = 0; i < opts.stdio.count; i++) {
-    int source_fd = child_stdio_spec_source_fd(&opts.stdio, i);
-    if (opts.stdio.mode[i] == STDIO_PIPE && i == CHILD_STREAM_STDIN) {
+    int source_fd = child_stdio_source_fd(&opts.stdio, i);
+    bool piped = i < CHILD_STDIO_STANDARD && opts.stdio.standard[i].mode == STDIO_PIPE;
+
+    if (piped && i == CHILD_STREAM_STDIN) {
       uv_pipe_init(&run.loop, &run.stdin_pipe, 0);
       run.stdin_open = true;
       ant_process_stdio_create_pipe(&stdio[i], (uv_stream_t *)&run.stdin_pipe, true);
-    } else if (opts.stdio.mode[i] == STDIO_PIPE && i <= CHILD_STREAM_STDERR) {
+    } else if (piped) {
       sync_reader_t *reader = &run.readers[i - CHILD_STREAM_STDOUT];
       uv_pipe_init(&run.loop, &reader->pipe, 0);
       reader->pipe.data = reader;

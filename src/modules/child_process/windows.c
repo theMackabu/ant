@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stddefer.h>
 #include <string.h>
 #include <limits.h>
 
@@ -37,22 +38,22 @@ static HANDLE win_inheritable_handle(HANDLE h) {
   return dup;
 }
 
-static int win_sync_stdio_open(const stdio_spec_t *spec, SECURITY_ATTRIBUTES *sa, HANDLE *child_end, HANDLE *parent_end) {
+static int win_sync_stdio_open(stdio_spec_t *spec, SECURITY_ATTRIBUTES *sa, HANDLE *child_end, HANDLE *parent_end) {
   for (int i = CHILD_STREAM_STDIN; i <= CHILD_STREAM_STDERR; i++)
-    if (spec->mode[i] == STDIO_PIPE) {
+    if (spec->standard[i].mode == STDIO_PIPE) {
       HANDLE read_end = NULL, write_end = NULL;
       if (!CreatePipe(&read_end, &write_end, sa, 0)) return uv_translate_sys_error(GetLastError());
       child_end[i] = i == CHILD_STREAM_STDIN ? read_end : write_end;
       parent_end[i] = i == CHILD_STREAM_STDIN ? write_end : read_end;
       SetHandleInformation(parent_end[i], HANDLE_FLAG_INHERIT, 0);
-    } else if (spec->mode[i] == STDIO_IGNORE) {
+    } else if (spec->standard[i].mode == STDIO_IGNORE) {
       DWORD access = i == CHILD_STREAM_STDIN ? GENERIC_READ : GENERIC_WRITE;
       HANDLE h = CreateFileA("NUL", access, FILE_SHARE_READ | FILE_SHARE_WRITE, sa, OPEN_EXISTING, 0, NULL);
       if (h == INVALID_HANDLE_VALUE) return uv_translate_sys_error(GetLastError());
       child_end[i] = h;
     } else {
-      child_end[i] = win_inheritable_handle(uv_get_osfhandle(child_stdio_spec_source_fd(spec, i)));
-      if (!child_end[i] && spec->mode[i] == STDIO_FD) return UV_EBADF;
+      child_end[i] = win_inheritable_handle(uv_get_osfhandle(child_stdio_source_fd(spec, i)));
+      if (!child_end[i] && spec->standard[i].mode == STDIO_FD) return UV_EBADF;
     }
   return 0;
 }
@@ -219,6 +220,7 @@ ant_value_t child_spawn_sync(ant_native_params_t, bool force_shell, sync_outcome
   ant_value_t options_arg = child_process_options_arg(args, nargs);
   stdio_spec_t stdio_spec;
   child_stdio_spec_init(&stdio_spec);
+  defer child_stdio_spec_free(&stdio_spec);
 
   if (nargs >= 2 && js_is_array(args[1])) spawn_args = child_parse_args(js, args[1], &spawn_argc);
   if (spawn_argc < 0) {

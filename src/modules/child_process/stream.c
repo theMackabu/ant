@@ -5,6 +5,7 @@
 #include <string.h>
 #include <limits.h>
 
+#include "list.h"
 #include "modules/stream.h"
 #include "child_process_internal.h"
 
@@ -142,24 +143,6 @@ void child_stream_on_stderr_read(uv_stream_t *stream, ssize_t nread, const uv_bu
   on_child_read(stream, CHILD_STREAM_STDERR, nread, buf);
 }
 
-static void child_write_link(child_process_t *cp, child_write_req_t *write) {
-  write->prev = NULL;
-  write->next = cp->pending_writes;
-  if (cp->pending_writes) cp->pending_writes->prev = write;
-  cp->pending_writes = write;
-}
-
-static void child_write_unlink(child_write_req_t *write) {
-  child_process_t *cp = write->cp;
-
-  if (write->prev) write->prev->next = write->next;
-  else if (cp && cp->pending_writes == write) cp->pending_writes = write->next;
-  if (write->next) write->next->prev = write->prev;
-
-  write->next = NULL;
-  write->prev = NULL;
-}
-
 static void on_child_write_done(uv_write_t *req, int status) {
   child_write_req_t *write = (child_write_req_t *)req->data;
   child_process_t *cp = NULL;
@@ -190,7 +173,7 @@ static void on_child_write_done(uv_write_t *req, int status) {
     );
   }
 
-  child_write_unlink(write);
+  Ant_List_Remove(write);
   free(write->data);
   free(write);
   if (cp && !cp->pending_writes && cp->end_stdin_when_writes_finish) {
@@ -253,7 +236,7 @@ ant_value_t child_write_impl(
     return js_mkerr(js, "%s", uv_strerror(result));
   }
 
-  child_write_link(cp, write);
+  Ant_List_Insert(&cp->pending_writes, write);
   return Ant_Value_True;
 }
 

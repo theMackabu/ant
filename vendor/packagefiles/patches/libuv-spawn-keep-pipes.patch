@@ -1,0 +1,64 @@
+--- a/src/unix/process.c
++++ b/src/unix/process.c
+@@ -609,15 +609,22 @@
+     posix_spawn_file_actions_t* actions,
+     const uv_process_options_t* options,
+     int stdio_count,
+-    int (*pipes)[2]) {
++    int (*parent_pipes)[2]) {
++  int (*pipes)[2];
+   int fd;
+   int fd2;
+   int use_fd;
+   int err;
+ 
++  pipes = uv__malloc(stdio_count * sizeof(*pipes));
++  if (pipes == NULL)
++    return ENOMEM;
++  memcpy(pipes, parent_pipes, stdio_count * sizeof(*pipes));
++
+   err = posix_spawn_file_actions_init(actions);
+   if (err != 0) {
+     /* If initialization fails, no need to de-init, just return */
++    uv__free(pipes);
+     return err;
+   }
+ 
+@@ -633,8 +640,6 @@
+       goto error;
+   }
+ 
+-  /* Do not return ENOSYS after this point, as we may mutate pipes. */
+-
+   /* First duplicate low numbered fds, since it's not safe to duplicate them,
+    * they could get replaced. Example: swapping stdout and stderr; without
+    * this fd 2 (stderr) would be duplicated into fd 1, thus making both
+@@ -704,7 +709,7 @@
+ 
+     /* Make sure the fd is marked as non-blocking (state shared between child
+      * and parent). */
+-    uv__nonblock_fcntl(use_fd, 0);
++    uv__nonblock_fcntl(parent_pipes[fd][1], 0);
+   }
+ 
+   /* Finally, close all the superfluous descriptors */
+@@ -727,9 +732,11 @@
+       goto error;
+   }
+ 
++  uv__free(pipes);
+   return 0;
+ 
+ error:
++  uv__free(pipes);
+   (void) posix_spawn_file_actions_destroy(actions);
+   return err;
+ }
+@@ -862,7 +869,6 @@
+   if (err != 0)
+     goto error;
+ 
+-  /* This may mutate pipes. */
+   err = uv__spawn_set_posix_spawn_file_actions(&actions,
+                                                options,
+                                                stdio_count,

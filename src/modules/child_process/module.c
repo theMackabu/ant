@@ -302,19 +302,16 @@ void child_close_fd(int fd) {
 #endif
 }
 
-void child_set_stdio_array(ant_t *js, child_process_t *cp, int count, int *extra_fds) {
+void child_set_stdio_array(ant_t *js, child_process_t *cp, stdio_spec_t *spec) {
   ant_value_t stdio = Ant_Array_Create(js);
   js_arr_push(js, stdio, cp->stdin_obj);
   js_arr_push(js, stdio, cp->stdout_obj);
   js_arr_push(js, stdio, cp->stderr_obj);
 
-  for (int i = 3; i < count; i++) {
-    ant_value_t extra = Ant_Value_Null;
-    if (extra_fds && extra_fds[i] >= 0) {
-      extra = net_socket_from_fd(js, extra_fds[i]);
-      if (extra == Ant_Value_Null) child_close_fd(extra_fds[i]);
-      extra_fds[i] = -1;
-    }
+  for (int i = CHILD_STDIO_STANDARD; spec && i < spec->count; i++) {
+    stdio_slot_t *slot = child_stdio_slot(spec, i);
+    ant_value_t extra = slot->parent_fd >= 0 ? net_socket_from_fd(js, slot->parent_fd) : Ant_Value_Null;
+    if (extra != Ant_Value_Null) slot->parent_fd = -1;
     js_arr_push(js, stdio, extra);
   }
 
@@ -355,7 +352,7 @@ ant_value_t child_create_object(ant_t *js, child_process_t *cp) {
     js_set(js, obj, streams[i].name, *stream_objs[i]);
   }
   
-  child_set_stdio_array(js, cp, 3, NULL);
+  child_set_stdio_array(js, cp, NULL);
   if (is_object_type(cp->spawnargs)) {
     js_set(js, obj, "spawnfile", js_arr_get(js, cp->spawnargs, 0));
     js_set(js, obj, "spawnargs", cp->spawnargs);

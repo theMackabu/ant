@@ -34,7 +34,7 @@ struct ipc_write_req_s {
   ant_value_t callback;
   ipc_payload_t *payload;
   ipc_write_req_t *next;
-  ipc_write_req_t *prev;
+  ipc_write_req_t **pprev;
   bool carries_handle;
 };
 
@@ -308,10 +308,7 @@ static void Channel_OnWrite(uv_write_t *req, int status) {
   ant_ipc_channel_t *ch = w->ch;
   ant_t *js = ch->js;
 
-  if (w->prev) w->prev->next = w->next;
-  else ch->writes = w->next;
-  if (w->next) w->next->prev = w->prev;
-
+  Ant_List_Remove(w);
   ant_value_t callback = w->callback;
   bool carries_handle = w->carries_handle;
   IPC_Payload_Release(w->payload);
@@ -348,9 +345,7 @@ int IPC_Channel_Write(ant_ipc_channel_t *ch, ipc_payload_t *payload, uv_stream_t
     return rc;
   }
 
-  w->next = ch->writes;
-  if (ch->writes) ch->writes->prev = w;
-  ch->writes = w;
+  Ant_List_Insert(&ch->writes, w);
   return 0;
 }
 

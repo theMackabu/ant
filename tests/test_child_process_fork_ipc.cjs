@@ -154,9 +154,6 @@ function validation() {
   assert.throws(() => spawn('true', [], { stdio: ['pipe', 'pipe', 'pipe', 'ipc', 'ipc'] }), { code: 'ERR_IPC_ONE_PIPE' });
   assert.throws(() => spawnSync('true', [], { stdio: ['pipe', 'pipe', 'pipe', 'ipc'] }), { code: 'ERR_IPC_SYNC_FORK' });
 
-  const oversized = [...Array(64).fill('ignore'), 'ipc'];
-  assert.throws(() => fork(childPath, [], { stdio: oversized }), { code: 'ERR_OUT_OF_RANGE' });
-
   const child = fork(childPath, ['listen']);
   assert.throws(() => child.send(undefined), { code: 'ERR_MISSING_ARGS' });
   assert.throws(() => child.send(Symbol('x')), { code: 'ERR_INVALID_ARG_TYPE' });
@@ -281,6 +278,31 @@ async function spawnFailureOrdering() {
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(order, ['error', 'tick']);
   await once(child, 'close');
+}
+
+const openFds = () => fs.readdirSync('/dev/fd').length;
+
+async function manyStdioEntries() {
+  const stdio = Array(200).fill('ignore');
+  stdio[100] = 'pipe';
+  stdio[199] = 'ipc';
+  const before = openFds();
+
+  const child = fork(childPath, ['many-stdio'], { stdio });
+  assert.equal(child.stdio.length, 200);
+  assert.equal(child.stdio.filter(Boolean).length, 1);
+  child.stdio[100].end('through slot 100');
+  assert.equal(await nextMessage(child), 'through slot 100');
+  await once(child, 'close');
+
+  const missing = spawn('/no/such/binary', { stdio: Array(100).fill('pipe') });
+  await once(missing, 'error');
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(openFds(), before);
+
+  const sync = spawnSync(process.execPath, ['-p', '1'], { stdio: ['ignore', 'pipe', ...Array(298).fill('ignore')] });
+  assert.equal(sync.stdout.toString(), '1\n');
+  assert.equal(sync.output.length, 300);
 }
 
 async function modulePathTypes() {
@@ -439,8 +461,6 @@ async function exitForgetsSockets() {
   await gone;
 }
 
-const openFds = () => fs.readdirSync('/dev/fd').length;
-
 async function throwingSendCallbacks() {
   const source = `const seen = [];
     process.on('uncaughtException', error => seen.push(error.message));
@@ -538,6 +558,7 @@ async function lifecycleAcrossRuntimes() {
   await heldMessageThrows();
   await throwingSendCallbacks();
   if (process.platform !== 'win32') {
+    await manyStdioEntries();
     await handlePassing('json');
     await handlePassing('advanced');
     await lifecycleAcrossRuntimes();
