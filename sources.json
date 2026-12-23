@@ -41,6 +41,7 @@
   "library": {
     "files": [
       "src/cli/misc.c",
+      "src/cli/pkg.c",
       "src/cli/version.c"
     ],
     "patterns": [
@@ -83,6 +84,7 @@
   "runtime": {
     "files": [
       "src/cli/misc.c",
+      "src/cli/pkg.c",
       "src/cli/preload.c",
       "src/cli/version.c"
     ],
