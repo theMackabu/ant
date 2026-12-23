@@ -9,7 +9,7 @@
 #include "descriptors.h"
 
 #include "gc/roots.h"
-#include "silver/call.h"
+#include "silver/vm.h"
 #include "modules/assert.h"
 #include "streams/transform.h"
 #include "streams/readable.h"
@@ -1025,10 +1025,6 @@ ant_value_t js_ts_ctor(ant_params_t) {
   return ts_create(js, transformer, writable_strategy, readable_strategy, call_new_target);
 }
 
-static ant_value_t js_ts_ctrl_ctor(ant_params_t) {
-  return js_mkerr_typed(js, JS_ERR_TYPE, "TransformStreamDefaultController cannot be constructed directly");
-}
-
 void init_transform_stream_module(ant_t *js) {
   ant_value_t g = js_glob(js);
 
@@ -1042,7 +1038,7 @@ void init_transform_stream_module(ant_t *js) {
   js_set_descriptor(js, js->builtins.ts_ctrl_proto, "terminate", 9, JS_DESC_W | JS_DESC_C);
   js_set_tostringtag(js, js->builtins.ts_ctrl_proto, js_mkstr(js, "TransformStreamDefaultController", 32));
 
-  ant_value_t ctrl_ctor = Ant_Function_CreateIntrinsicConstructor(js, js_ts_ctrl_ctor, js->builtins.ts_ctrl_proto, "TransformStreamDefaultController", 0);
+  ant_value_t ctrl_ctor = Ant_Function_CreateIntrinsicConstructor(js, Ant_Error_IllegalConstructor, js->builtins.ts_ctrl_proto, "TransformStreamDefaultController", 0);
   js_set(js, g, "TransformStreamDefaultController", ctrl_ctor);
   js_set_descriptor(js, g, "TransformStreamDefaultController", 32, JS_DESC_W | JS_DESC_C);
 

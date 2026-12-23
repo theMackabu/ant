@@ -16,10 +16,10 @@
 
 #include "gc.h"
 #include "gc/modules.h"
+#include "silver/vm.h"
 #include "modules/abort.h"
 #include "modules/events.h"
 #include "modules/domexception.h"
-#include "silver/call.h"
 
 typedef struct {
   ant_value_t aborted;
@@ -259,10 +259,6 @@ static ant_value_t abort_signal_static_timeout(ant_params_t) {
   return signal;
 }
 
-static ant_value_t abort_signal_ctor(ant_params_t) {
-  return js_mkerr_typed(js, JS_ERR_TYPE, "Illegal constructor");
-}
-
 // new AbortController()
 static ant_value_t abort_controller_ctor(ant_params_t) {
   if (vtype(call_new_target) == kTypeUndefined)
@@ -329,12 +325,13 @@ void init_abort_module(ant_t *js) {
   defmethod_sym(js, signal_proto, js->sym.inspect_sym, Ant_Function_Create(abort_signal_inspect));
   js_set_tostringtag(js, signal_proto, js_mkstr(js, "AbortSignal", 11));
 
-  ant_value_t signal_fn = Ant_Function_CreateIntrinsicConstructor(js, abort_signal_ctor, signal_proto, "AbortSignal", 0);
+  ant_value_t signal_fn = Ant_Function_CreateIntrinsicConstructor(js, Ant_Error_IllegalConstructor, signal_proto, "AbortSignal", 0);
   static const ant_cfunc_meta_t signal_statics[] = {
     { abort_signal_static_abort,   "abort",   0, 0 },
     { abort_signal_static_timeout, "timeout", 1, 0 },
     { abort_signal_static_any,     "any",     1, 0 },
   };
+  
   js_define_methods(js, signal_fn, signal_statics, countof(signal_statics), ANT_PROP_ATTR_METHOD);
   js_set_proto(js, signal_fn, js->builtins.eventtarget_ctor);
 

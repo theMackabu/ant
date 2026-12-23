@@ -1063,10 +1063,6 @@ static ant_value_t js_rs_from(ant_params_t) {
   return stream;
 }
 
-static ant_value_t js_rs_controller_ctor(ant_params_t) {
-  return js_mkerr_typed(js, JS_ERR_TYPE, "ReadableStreamDefaultController cannot be constructed directly");
-}
-
 void init_readable_stream_module(ant_t *js) {
   ant_value_t g = js_glob(js);
 
@@ -1080,7 +1076,7 @@ void init_readable_stream_module(ant_t *js) {
   js_set_descriptor(js, js->builtins.controller_proto, "error", 5, JS_DESC_W | JS_DESC_C);
   js_set_tostringtag(js, js->builtins.controller_proto, js_mkstr(js, "ReadableStreamDefaultController", 31));
 
-  ant_value_t ctrl_ctor = Ant_Function_CreateIntrinsicConstructor(js, js_rs_controller_ctor, js->builtins.controller_proto, "ReadableStreamDefaultController", 0);
+  ant_value_t ctrl_ctor = Ant_Function_CreateIntrinsicConstructor(js, Ant_Error_IllegalConstructor, js->builtins.controller_proto, "ReadableStreamDefaultController", 0);
   js_set(js, g, "ReadableStreamDefaultController", ctrl_ctor);
   js_set_descriptor(js, g, "ReadableStreamDefaultController", 31, JS_DESC_W | JS_DESC_C);
 

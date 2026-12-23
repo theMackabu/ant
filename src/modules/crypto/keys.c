@@ -549,10 +549,6 @@ ant_value_t crypto_subtle_export_key(ant_params_t) {
   return create_arraybuffer_copy(js, key->key, key->key_len);
 }
 
-static ant_value_t key_ctor(ant_params_t) {
-  return js_mkerr_typed(js, JS_ERR_TYPE, "Illegal constructor");
-}
-
 ant_value_t crypto_key_constructor(ant_t *js) {
   return js_get(js, js->mutable_roots.crypto_protos[CRYPTO_PROTO_KEY], "constructor");
 }
@@ -564,7 +560,7 @@ void crypto_keys_init(ant_t *js) {
   js->mutable_roots.crypto_protos[CRYPTO_PROTO_KEY] = proto;
   
   js_set_tostringtag(js, proto, Ant_String_FromLiteral(js, "CryptoKey"));
-  Ant_Function_CreateIntrinsicConstructor(js, key_ctor, proto, "CryptoKey", 0);
+  Ant_Function_CreateIntrinsicConstructor(js, Ant_Error_IllegalConstructor, proto, "CryptoKey", 0);
   js->mutable_roots.crypto_array_iterator_next = js_get(js, js->sym.array_iterator_proto, "next");
 
   for (unsigned i = 0; i < CRYPTO_KEY_USAGE_COUNT; i++) {

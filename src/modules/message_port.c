@@ -683,10 +683,6 @@ static ant_value_t js_message_port_onmessageerror_set(ant_params_t) {
   return Ant_Value_Undefined;
 }
 
-static ant_value_t js_message_port_ctor(ant_params_t) {
-  return js_mkerr_typed(js, JS_ERR_TYPE, "Illegal constructor");
-}
-
 static ant_value_t js_message_channel_ctor(ant_params_t) {
   if (vtype(call_new_target) == kTypeUndefined)
     return js_mkerr_typed(js, JS_ERR_TYPE, "Class constructor MessageChannel cannot be invoked without 'new'");
@@ -927,7 +923,7 @@ void init_message_port_module(ant_t *js) {
   define_handler_accessor(js, port_proto, "onmessage", js_message_port_onmessage_get, js_message_port_onmessage_set);
   define_handler_accessor(js, port_proto, "onmessageerror", js_message_port_onmessageerror_get, js_message_port_onmessageerror_set);
   js_set_tostringtag(js, port_proto, js_mkstr(js, "MessagePort", 11));
-  ant_value_t port_ctor = Ant_Function_CreateIntrinsicConstructor(js, js_message_port_ctor, port_proto, "MessagePort", 0);
+  ant_value_t port_ctor = Ant_Function_CreateIntrinsicConstructor(js, Ant_Error_IllegalConstructor, port_proto, "MessagePort", 0);
   js_set_global_builtin(js, "MessagePort", port_ctor);
 
   ant_value_t channel_proto = Ant_Object_Create(js);

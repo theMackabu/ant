@@ -26,7 +26,7 @@ ant_value_t builtin_Object(ant_params_t) {
   bool constructing = vtype(call_new_target) != kTypeUndefined;
   if (constructing && !is_object_constructor(call_new_target) && is_object_type(call_this)) return call_this;
 
-  if (nargs == 0 || vtype(args[0]) == kTypeNull || vtype(args[0]) == kTypeUndefined) {
+  if (nargs == 0 || is_nullish(args[0])) {
     ant_value_t obj_proto = js->sym.object_proto;
     if (constructing && is_unboxed_obj(js, call_this, obj_proto)) return call_this;
     return Ant_Object_Create(js);
@@ -53,7 +53,7 @@ static ant_value_t object_nullish_error(ant_t *js) {
 
 ant_value_t builtin_object_keys(ant_params_t) {
   ant_value_t source = nargs > 0 ? args[0] : Ant_Value_Undefined;
-  if (vtype(source) == kTypeNull || vtype(source) == kTypeUndefined) return object_nullish_error(js);
+  if (is_nullish(source)) return object_nullish_error(js);
   
   ant_value_t obj = js_object_view(args[0]);
   if (vtype(obj) == kTypeString) return js_for_in_keys(js, obj);
@@ -72,31 +72,37 @@ ant_value_t builtin_object_keys(ant_params_t) {
 
 static ant_value_t builtin_object_values(ant_params_t) {
   ant_value_t source = nargs > 0 ? args[0] : Ant_Value_Undefined;
-  if (vtype(source) == kTypeNull || vtype(source) == kTypeUndefined) return object_nullish_error(js);
+  if (is_nullish(source)) return object_nullish_error(js);
+  
   ant_value_t obj = js_object_view(args[0]);
   if (vtype(obj) == kTypeBuiltin) {
     ant_value_t promoted = js_cfunc_lookup_promoted(js, obj);
     if (vtype(promoted) != kTypeFunction) return Ant_Array_Create(js);
     obj = promoted;
   }
+  
   if (vtype(obj) == kTypeString) return object_enum_collect(js, obj, OBJ_ENUM_VALUES);
   if (vtype(obj) != kTypeObject && vtype(obj) != kTypeArray && vtype(obj) != kTypeFunction) return Ant_Array_Create(js);
   if (is_proxy(obj)) return proxy_enum(js, obj, OBJ_ENUM_VALUES);
+  
   return object_enum(js, obj, OBJ_ENUM_VALUES);
 }
 
 static ant_value_t builtin_object_entries(ant_params_t) {
   ant_value_t source = nargs > 0 ? args[0] : Ant_Value_Undefined;
-  if (vtype(source) == kTypeNull || vtype(source) == kTypeUndefined) return object_nullish_error(js);
+  if (is_nullish(source)) return object_nullish_error(js);
+  
   ant_value_t obj = js_object_view(args[0]);
   if (vtype(obj) == kTypeBuiltin) {
     ant_value_t promoted = js_cfunc_lookup_promoted(js, obj);
     if (vtype(promoted) != kTypeFunction) return Ant_Array_Create(js);
     obj = promoted;
   }
+  
   if (vtype(obj) == kTypeString) return object_enum_collect(js, obj, OBJ_ENUM_ENTRIES);
   if (vtype(obj) != kTypeObject && vtype(obj) != kTypeArray && vtype(obj) != kTypeFunction) return Ant_Array_Create(js);
   if (is_proxy(obj)) return proxy_enum(js, obj, OBJ_ENUM_ENTRIES);
+  
   return object_enum(js, obj, OBJ_ENUM_ENTRIES);
 }
 
@@ -129,7 +135,7 @@ ant_value_t builtin_object_setPrototypeOf(ant_params_t) {
   ant_value_t proto = args[1];
   
   uint8_t t = vtype(obj);
-  if (t == kTypeUndefined || t == kTypeNull)
+  if (is_nullish(obj))
     return js_mkerr_typed(js, JS_ERR_TYPE, "Object.setPrototypeOf called on null or undefined");
 
   if (t == kTypeBuiltin) {
@@ -163,9 +169,8 @@ ant_value_t builtin_object_setPrototypeOf(ant_params_t) {
 static ant_value_t builtin_proto_getter(ant_params_t) {
   uint8_t t = vtype(call_this);
   
-  if (t == kTypeUndefined || t == kTypeNull) {
+  if (is_nullish(call_this)) 
     return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot read property '__proto__' of %s", typestr(t));
-  }
   
   if (is_object_type(call_this)) {
     if (is_proxy(call_this)) return proxy_get_prototype_of(js, call_this);
@@ -178,9 +183,8 @@ static ant_value_t builtin_proto_getter(ant_params_t) {
 static ant_value_t builtin_proto_setter(ant_params_t) {
   uint8_t t = vtype(call_this);
   
-  if (t == kTypeUndefined || t == kTypeNull) {
+  if (is_nullish(call_this))
     return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot set property '__proto__' of %s", typestr(t));
-  }
   
   if (!is_object_type(call_this)) return Ant_Value_Undefined;
   if (nargs == 0) return Ant_Value_Undefined;
@@ -204,15 +208,15 @@ static ant_value_t builtin_proto_setter(ant_params_t) {
   
   ant_proto_set_t outcome = Ant_Object_TrySetPrototype(js, call_this, proto);
   if (outcome != ANT_PROTO_SET_OK) return object_set_prototype_error(js, outcome);
+  
   return Ant_Value_Undefined;
 }
 
 static ant_value_t legacy_accessor_this_obj(ant_t *js, ant_value_t this_val) {
   uint8_t t = vtype(this_val);
   
-  if (t == kTypeUndefined || t == kTypeNull) return js_mkerr_typed(
-    js, JS_ERR_TYPE, "Cannot convert undefined or null to object"
-  );
+  if (is_nullish(this_val)) 
+    return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot convert undefined or null to object");
   
   if (t == kTypeBuiltin) return js_cfunc_promote(js, this_val);
   if (is_object_type(this_val)) return js_as_obj(this_val);
@@ -513,13 +517,8 @@ static ant_value_t builtin_object_assign(ant_params_t) {
   ant_value_t target = args[0];
   uint8_t t = vtype(target);
   
-  if (t == kTypeNull || t == kTypeUndefined) {
-    return js_mkerr(js, "Cannot convert undefined or null to object");
-  }
-  
-  if (!((1u << t) & T_OBJECT_MASK)) {
-    target = Ant_Object_CreateBare(js);
-  }
+  if (is_nullish(target)) return js_mkerr(js, "Cannot convert undefined or null to object");
+  if (!((1u << t) & T_OBJECT_MASK)) target = Ant_Object_CreateBare(js);
   
   GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, target);
@@ -554,13 +553,15 @@ static __attribute__((noinline)) integrity_kind_t object_integrity_kind(ant_valu
     TypedArrayData *view = buffer_get_typedarray_data(obj);
     if (view) return view->length > 0 ? INTEGRITY_VIEW_ELEMENTS : INTEGRITY_VIEW;
   }
+  
   if (ptr->flags.extensible || !js_check_brand(obj, BRAND_MODULE_NAMESPACE)) return INTEGRITY_ORDINARY;
-
   uint32_t count = ptr->shape ? ant_shape_count(ptr->shape) : 0;
+  
   for (uint32_t i = 0; i < count; i++) {
     const ant_shape_prop_t *prop = ant_shape_prop_at(ptr->shape, i);
     if (prop && prop->type == ANT_SHAPE_KEY_STRING) return INTEGRITY_NAMESPACE_EXPORTS;
   }
+  
   return INTEGRITY_ORDINARY;
 }
 
@@ -575,6 +576,7 @@ static __attribute__((noinline)) ant_value_t object_view_integrity(const ant_obj
     bool accessor = prop->has_getter || prop->has_setter;
     if (frozen && !accessor && (prop->attrs & ANT_PROP_ATTR_WRITABLE)) return Ant_Value_False;
   }
+  
   return Ant_Value_True;
 }
 
@@ -592,6 +594,7 @@ static __attribute__((noinline)) ant_value_t object_exotic_integrity_error(
     if (prop && prop->type == ANT_SHAPE_KEY_STRING)
       return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot redefine property: %s", prop->key.interned);
   }
+  
   return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot %s", verb);
 }
 
@@ -1179,9 +1182,8 @@ static ant_value_t builtin_object_getOwnPropertyDescriptors(ant_params_t) {
   ant_value_t result = Ant_Object_CreateBare(js);
   
   if (is_object_type(js->sym.object_proto)) js_set_proto_init(result, js->sym.object_proto);
-  if (nargs == 0 || vtype(args[0]) == kTypeNull || vtype(args[0]) == kTypeUndefined) {
+  if (nargs == 0 || is_nullish(args[0]))
     return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot convert undefined or null to object");
-  }
 
   ant_value_t obj = args[0];
   uint8_t t = vtype(obj);
@@ -1391,7 +1393,7 @@ static ant_value_t object_tag_string_for(ant_t *js, ant_value_t tag_val) {
 ant_value_t Ant_Object_ToStringTag(ant_t *js, ant_value_t obj) {
   uint8_t t = vtype(obj);
   
-  if (t != kTypeUndefined && t != kTypeNull) {
+  if (!is_nullish(obj)) {
     ant_value_t tag_val = js_get_sym(js, obj, js->sym.toStringTag_sym);
     if (is_err(tag_val)) return tag_val;
     if (vtype(tag_val) == kTypeString) return object_tag_string_for(js, tag_val);
@@ -1410,7 +1412,7 @@ ant_value_t builtin_object_toString(ant_params_t) {
 }
 
 static ant_value_t builtin_object_valueOf(ant_params_t) {
-  if (vtype(call_this) == kTypeUndefined || vtype(call_this) == kTypeNull)
+  if (is_nullish(call_this))
     return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot convert undefined or null to object");
   if (is_boxable_primitive_type(vtype(call_this))) return js_normalize_sloppy_this(js, call_this);
   return call_this;

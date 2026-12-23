@@ -1122,10 +1122,6 @@ ant_value_t ws_create_stream(
   return obj;
 }
 
-static ant_value_t js_ws_controller_ctor(ant_params_t) {
-  return js_mkerr_typed(js, JS_ERR_TYPE, "WritableStreamDefaultController cannot be constructed directly");
-}
-
 void init_writable_stream_module(ant_t *js) {
   ant_value_t g = js_glob(js);
 
@@ -1137,7 +1133,7 @@ void init_writable_stream_module(ant_t *js) {
   js_set_descriptor(js, js->builtins.ws_controller_proto, "error", 5, JS_DESC_W | JS_DESC_C);
   js_set_tostringtag(js, js->builtins.ws_controller_proto, js_mkstr(js, "WritableStreamDefaultController", 31));
 
-  ant_value_t ctrl_ctor = Ant_Function_CreateIntrinsicConstructor(js, js_ws_controller_ctor, js->builtins.ws_controller_proto, "WritableStreamDefaultController", 0);
+  ant_value_t ctrl_ctor = Ant_Function_CreateIntrinsicConstructor(js, Ant_Error_IllegalConstructor, js->builtins.ws_controller_proto, "WritableStreamDefaultController", 0);
   js_set(js, g, "WritableStreamDefaultController", ctrl_ctor);
   js_set_descriptor(js, g, "WritableStreamDefaultController", 31, JS_DESC_W | JS_DESC_C);
 

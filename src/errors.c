@@ -550,6 +550,10 @@ __attribute__((noinline, cold)) ant_value_t Ant_Error_CreateOutOfMemory(ant_t *j
   return js_mkerr_typed(js, JS_ERR_INTERNAL | JS_ERR_NO_STACK, "Memory allocation failed");
 }
 
+__attribute__((cold)) ant_value_t Ant_Error_IllegalConstructor(ant_params_t) {
+  return js_mkerr_code(js, JS_ERR_TYPE, "ERR_ILLEGAL_CONSTRUCTOR", "Illegal constructor");
+}
+
 __attribute__((noinline, cold)) ant_value_t Ant_Error_CreateOutOfRange(
   ant_t *js, const char *name, const char *range, ant_value_t received
 ) {
