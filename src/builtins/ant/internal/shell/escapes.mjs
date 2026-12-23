@@ -1,4 +1,4 @@
-// @ant: compact_on_build
+// @ant: mangle_on_build
 import { rawByte } from 'ant:internal/shell/bytes';
 
 const SIMPLE = {

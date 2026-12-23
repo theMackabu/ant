@@ -1,4 +1,4 @@
-// @ant: compact_on_build
+// @ant: mangle_on_build
 export class ArithError extends Error {
   constructor(message, token) {
     super(message);

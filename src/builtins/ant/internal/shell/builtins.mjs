@@ -1,4 +1,4 @@
-// @ant: compact_on_build
+// @ant: mangle_on_build
 import { createRequire } from 'node:module';
 
 const load = createRequire(import.meta.url);

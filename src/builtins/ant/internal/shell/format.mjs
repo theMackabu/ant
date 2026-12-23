@@ -1,4 +1,4 @@
-// @ant: compact_on_build
+// @ant: mangle_on_build
 const INDENT = '    ';
 
 function raw(word) {

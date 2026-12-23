@@ -1,4 +1,4 @@
-// @ant: compact_on_build
+// @ant: mangle_on_build
 import { createRequire } from 'node:module';
 import ops from 'ant:internal/shell_ops';
 import { braceExpand } from 'ant:internal/shell/braces';

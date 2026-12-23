@@ -1,4 +1,4 @@
-import * as esbuild from 'esbuild';
+import { build } from 'rolldown';
 import path from 'node:path';
 
 import { fileURLToPath } from 'node:url';
@@ -43,88 +43,84 @@ function toFormat(filePath) {
 
 const builtinExternals = {
   name: 'builtin-externals',
-  setup(build) {
-    build.onResolve({ filter: /^(node:|ant:)/ }, args => ({
-      path: args.path,
-      external: true
-    }));
+  resolveId(specifier) {
+    if (/^(node:|ant:)/u.test(specifier)) return { id: specifier, external: true };
   }
 };
 
-const BUNDLE_TARGET = ['es2022'];
+const BUNDLE_TARGET = 'es2022';
 const upmSrc = process.env.ANT_UPM_SRC ? path.resolve(process.env.ANT_UPM_SRC) : undefined;
 
-async function bundleUpmWorker(workerPath, workingDir) {
-  const output = await esbuild.build({
-    entryPoints: [workerPath],
-    absWorkingDir: workingDir,
-    bundle: true,
+async function bundle(entryPath, workingDir, plugins, output) {
+  const { output: chunks } = await build({
+    input: entryPath,
+    cwd: workingDir,
     write: false,
-    minify: true,
-    legalComments: 'none',
     platform: 'neutral',
-    format: 'esm',
-    target: BUNDLE_TARGET,
-    plugins: [builtinExternals]
+    transform: { target: BUNDLE_TARGET },
+    resolve: { modules: [fileURLToPath(new URL('./node_modules/', import.meta.url)), 'node_modules'] },
+    plugins,
+    output: { codeSplitting: false, ...output }
   });
 
-  if (output.outputFiles.length !== 1) {
-    throw new Error(`Expected exactly one bundled output for ${workerPath}`);
+  if (chunks.length !== 1) {
+    throw new Error(`Expected exactly one bundled output for ${entryPath}`);
   }
 
-  return output.outputFiles[0].text.trim();
+  return chunks[0].code;
+}
+
+async function bundleUpmWorker(workerPath, workingDir) {
+  const code = await bundle(workerPath, workingDir, [builtinExternals], {
+    format: 'esm',
+    minify: true,
+    comments: false
+  });
+  return code.trim();
 }
 
 const UPM_EFFECTFUL = new Set(['trace.ts', 'workers.ts']);
+const UPM_WORKER_PREFIX = '\0upm-worker:';
 
 function upmSource(file) {
-  return { path: file, sideEffects: path.dirname(file) === upmSrc && !UPM_EFFECTFUL.has(path.basename(file)) ? false : undefined };
+  return { id: file, moduleSideEffects: path.dirname(file) === upmSrc && !UPM_EFFECTFUL.has(path.basename(file)) ? false : undefined };
 }
 
 const upmSources = {
   name: 'upm-sources',
-  setup(build) {
-    build.onResolve({ filter: /^upm\// }, args => {
-      if (!upmSrc) throw new Error(`${args.path}: ANT_UPM_SRC is not set; the upm subproject provides it`);
-      return upmSource(path.join(path.dirname(upmSrc), args.path.slice('upm/'.length)));
-    });
+  resolveId(specifier, importer) {
+    if (specifier.startsWith('upm/')) {
+      if (!upmSrc) throw new Error(`${specifier}: ANT_UPM_SRC is not set; the upm subproject provides it`);
+      return upmSource(path.join(path.dirname(upmSrc), specifier.slice('upm/'.length)));
+    }
 
-    build.onResolve({ filter: /^\.\/[a-z-]+\.ts$/ }, args => {
-      if (!upmSrc || path.dirname(args.importer) !== upmSrc || UPM_EFFECTFUL.has(args.path.slice(2))) return undefined;
-      if (args.path === './run.ts' && path.basename(args.importer) === 'api.ts') {
-        return { path: fileURLToPath(new URL('../pkg/run.ts', import.meta.url)) };
-      }
-      return upmSource(path.join(upmSrc, args.path.slice(2)));
-    });
+    if (!/^\.\/[a-z-]+\.ts$/u.test(specifier)) return undefined;
+    if (!upmSrc || !importer || path.dirname(importer) !== upmSrc || UPM_EFFECTFUL.has(specifier.slice(2))) return undefined;
+    if (specifier === './run.ts' && path.basename(importer) === 'api.ts') {
+      return { id: fileURLToPath(new URL('../pkg/run.ts', import.meta.url)) };
+    }
+    return upmSource(path.join(upmSrc, specifier.slice(2)));
   }
 };
 
-const upmInlineWorkers = {
+const upmInlineWorkers = workingDir => ({
   name: 'upm-inline-workers',
-  setup(build) {
-    build.onResolve({ filter: /^\.\/workers\.ts$/ }, args => {
-      if (!upmSrc || path.dirname(args.importer) !== upmSrc) return undefined;
-      const pool = args.importer.match(/[\\/]([a-z]+)-pool\.ts$/u);
-      if (!pool) return undefined;
-      return {
-        path: `${pool[1]}-worker.ts`,
-        namespace: 'upm-worker',
-        pluginData: { file: path.join(upmSrc, `${pool[1]}-worker.ts`), name: `${pool[1]}Worker` }
-      };
-    });
-
-    build.onLoad({ filter: /.*/, namespace: 'upm-worker' }, async args => {
-      const { file, name } = args.pluginData;
-      const code = (await bundleUpmWorker(file, build.initialOptions.absWorkingDir)).replace(/[%?#\t\n\r]/g, encodeURIComponent);
-      const url = JSON.stringify(`data:text/javascript,${code}`);
-      return {
-        contents: `export const ${name} = () => new URL(${url});`,
-        loader: 'js',
-        watchFiles: [file]
-      };
-    });
+  resolveId(specifier, importer) {
+    if (specifier !== './workers.ts' || !upmSrc || !importer || path.dirname(importer) !== upmSrc) return undefined;
+    const pool = importer.match(/[\\/]([a-z]+)-pool\.ts$/u);
+    return pool ? { id: UPM_WORKER_PREFIX + pool[1] } : undefined;
+  },
+  async load(id) {
+    if (!id.startsWith(UPM_WORKER_PREFIX)) return undefined;
+    const name = id.slice(UPM_WORKER_PREFIX.length);
+    const code = (await bundleUpmWorker(path.join(upmSrc, `${name}-worker.ts`), workingDir)).replace(/[%?#\t\n\r]/g, encodeURIComponent);
+    const url = JSON.stringify(`data:text/javascript,${code}`);
+    return {
+      code: `export const ${name}Worker = () => new URL(${url});`,
+      moduleType: 'js'
+    };
   }
-};
+});
 
 function readBuildDirectives(entryPath) {
   const prefix = '// @ant: ';
@@ -135,34 +131,21 @@ function readBuildDirectives(entryPath) {
     directives.add(line.slice(prefix.length).trim());
   }
   
+  const mangle = directives.has('mangle_on_build');
   return {
-    compact: directives.has('compact_on_build'),
+    mangle,
+    compact: mangle || directives.has('compact_on_build'),
     prefixOnly: directives.has('prefix_only')
   };
 }
 
-async function bundleBuiltin(entryPath, format, workingDir, compact) {
-  const output = await esbuild.build({
-    entryPoints: [entryPath],
-    absWorkingDir: workingDir,
-    bundle: true,
-    write: false,
-    minifyWhitespace: compact,
-    minifySyntax: compact,
-    minifyIdentifiers: false,
-    legalComments: 'eof',
-    nodePaths: [fileURLToPath(new URL('./node_modules/', import.meta.url))],
-    platform: 'neutral',
+async function bundleBuiltin(entryPath, format, workingDir, { compact, mangle }) {
+  const code = await bundle(entryPath, workingDir, [upmSources, upmInlineWorkers(workingDir), builtinExternals], {
     format: format === 'MODULE_EVAL_FORMAT_ESM' ? 'esm' : 'cjs',
-    target: BUNDLE_TARGET,
-    plugins: [upmSources, upmInlineWorkers, builtinExternals]
+    minify: compact && { compress: true, mangle, codegen: true },
+    comments: { legal: true, annotation: false, jsdoc: false }
   });
-
-  if (output.outputFiles.length !== 1) {
-    throw new Error(`Expected exactly one bundled output for ${entryPath}`);
-  }
-
-  return output.outputFiles[0].contents;
+  return Buffer.from(code);
 }
 
 function generateBuiltinHeader(rootDir, bundles) {
@@ -253,8 +236,9 @@ async function main() {
     entryFiles.map(async entryPath => {
       const specifier = toSpecifier(builtinsRoot, entryPath);
       const format = toFormat(entryPath);
-      const { compact, prefixOnly } = readBuildDirectives(entryPath);
-      const bytes = await bundleBuiltin(entryPath, format, workingDir, compact);
+      const directives = readBuildDirectives(entryPath);
+      const { prefixOnly } = directives;
+      const bytes = await bundleBuiltin(entryPath, format, workingDir, directives);
       const specifiers = prefixOnly ? [specifier] : [specifier, ...toAliasSpecifiers(specifier)];
       return { entryPath, specifier, specifiers, prefixOnly, format, bytes };
     })
