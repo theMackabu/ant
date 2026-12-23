@@ -86,6 +86,7 @@ class Isolate:
         self,
         *,
         bare: bool = False,
+        web: bool = False,
         interruptible: bool = False,
         heap_limit: Optional[int] = None,
         args: Sequence[str] = (),
@@ -94,6 +95,7 @@ class Isolate:
         self._lib = _lib.library()
         self._thread = threading.get_ident()
         self._bare = bare
+        self._web = web
         self._interruptible = interruptible
         self._guard = threading.Lock()
         self._pending: Deque[int] = deque()
@@ -120,7 +122,7 @@ class Isolate:
         self._on_uncaught = _uncaught_callback(owner)
 
         options = _lib.Options(
-            flags=(_lib.BARE if bare else 0) | (_lib.INTERRUPTIBLE if interruptible else 0),
+            flags=(_lib.BARE if bare else 0) | (_lib.WEB if web else 0) | (_lib.INTERRUPTIBLE if interruptible else 0),
             argc=len(encoded),
             argv=self._argv,
             stack_base=None,
@@ -173,6 +175,10 @@ class Isolate:
     @property
     def is_bare(self) -> bool:
         return self._bare
+
+    @property
+    def is_web(self) -> bool:
+        return self._web
 
     @property
     def is_interruptible(self) -> bool:

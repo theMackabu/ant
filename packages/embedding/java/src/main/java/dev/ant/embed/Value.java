@@ -163,6 +163,15 @@ public final class Value implements AutoCloseable {
     }
   }
 
+  public boolean isProxy() {
+    isolate.enter();
+    try {
+      return Native.isProxy(raw());
+    } finally {
+      Reference.reachabilityFence(this);
+    }
+  }
+
   public boolean truthy() {
     MemorySegment js = isolate.enter();
     try {

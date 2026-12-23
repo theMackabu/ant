@@ -116,23 +116,28 @@ fn main() -> Result<()> {
 `examples/embed.rs` covers host functions, objects, errors, modules, the event
 loop, a sandboxed isolate with a host module loader, and stopping a script.
 
-## Bare web globals
+## Web isolates
 
-Bare isolates start with the JavaScript language and core intrinsics. Call
-`init_web_globals()` to add the safe web APIs: `crypto`, `structuredClone`,
-`atob`, `btoa`, `ReadableStream`, `WritableStream`, `TransformStream`,
-`CompressionStream`, and `DecompressionStream`.
+`Isolate::web()` (or `Options { web: true, .. }`) creates a sealed isolate like
+`Isolate::bare()` and adds the web APIs that need no host access: `crypto`,
+`structuredClone`, `atob`, `btoa`, `TextEncoder`, `TextDecoder`, `URL`,
+`URLSearchParams`, `DOMException`, `EventTarget`, `Event`, `AbortController`,
+`AbortSignal`, the queuing strategies, `ReadableStream`, `WritableStream`,
+`TransformStream`, `TextEncoderStream`, `TextDecoderStream`,
+`CompressionStream` and `DecompressionStream`. There is still no file system,
+network, timer, `process` or module loader.
 
-`get_builtin_module()` returns the safe built-in libraries `vm`, `crypto`, and
-`async_hooks` without adding a module loader or exposing Node host APIs.
+Every realm of a web isolate gets its own copy of these globals, so contexts
+made with `node:vm` do not share prototypes. The host can import built-in
+modules in a bare or web isolate; scripts cannot.
 
 ```rust
 use rusty_ant::Isolate;
 
-let js = Isolate::bare()?;
-js.init_web_globals()?;
-let vm = js.get_builtin_module("vm")?;
-let crypto = js.get_builtin_module("crypto")?;
+let js = Isolate::web()?;
+let run = js.import("node:vm")?.get("runInNewContext")?;
+let kind = run.call(None, &[&js.string("typeof ReadableStream")])?;
+assert_eq!(kind.as_string().as_deref(), Some("function"));
 ```
 
 ## Stopping a script

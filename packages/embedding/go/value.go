@@ -284,6 +284,13 @@ func (v Value) IsError() bool {
 	return result
 }
 
+func (v Value) IsProxy() bool {
+	v.enter()
+	result := bool(C.Ant_Embed_IsProxy(v.raw))
+	runtime.KeepAlive(v.root)
+	return result
+}
+
 func (v Value) Truthy() bool {
 	js := v.enter()
 	result := bool(C.Ant_Embed_ToBoolean(js.ptr, v.raw))

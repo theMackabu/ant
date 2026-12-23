@@ -46,6 +46,8 @@ fn values_round_trip() -> Result<()> {
     assert!(js.eval("[1]")?.is_array());
     assert!(js.eval("Promise.resolve()")?.is_promise());
     assert!(js.eval("new TypeError('x')")?.is_error());
+    assert!(js.eval("new Proxy({}, {})")?.is_proxy());
+    assert!(!js.eval("({})")?.is_proxy());
 
     let text = js.string("h\u{e9}llo \u{1f41c}");
     assert_eq!(text.as_string().as_deref(), Some("h\u{e9}llo \u{1f41c}"));
@@ -430,6 +432,27 @@ impl ModuleLoader for Sandbox {
             _ => Err(Error::new(format!("unknown key {key}"))),
         }
     }
+}
+
+#[test]
+fn web_isolate_has_web_globals_in_every_realm() -> Result<()> {
+    let probe = "[typeof ReadableStream, typeof URL, typeof crypto.subtle, typeof process].join()";
+
+    let js = Isolate::web()?;
+    assert_eq!(js.eval(probe)?.as_string().as_deref(), Some("function,function,object,undefined"));
+    assert!(js.eval_module("sandbox/untrusted.mjs", "import fs from 'node:fs';").is_err());
+
+    let run = js.import("node:vm")?.get("runInNewContext")?;
+    let inner = run.call(None, &[&js.string(probe)])?;
+    assert_eq!(inner.as_string().as_deref(), Some("function,function,object,undefined"));
+
+    let shared = "ReadableStream.prototype === globalThis.outer";
+    let sandbox = js.eval("({ outer: ReadableStream.prototype })")?;
+    assert_eq!(run.call(None, &[&js.string(shared), &sandbox])?.as_bool(), Some(false));
+
+    let bare = Isolate::bare()?;
+    assert_eq!(bare.eval("typeof ReadableStream")?.as_string().as_deref(), Some("undefined"));
+    Ok(())
 }
 
 #[test]

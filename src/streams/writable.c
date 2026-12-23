@@ -1129,7 +1129,7 @@ static ant_value_t js_ws_controller_ctor(ant_params_t) {
 void init_writable_stream_module(ant_t *js) {
   ant_value_t g = js_glob(js);
 
-  js->builtins.close_sentinel = Ant_Object_CreateBare(js);
+  if (!is_object_type(js->builtins.close_sentinel)) js->builtins.close_sentinel = Ant_Object_CreateBare(js);
   js->builtins.ws_controller_proto = Ant_Object_CreateBare(js);
   
   js_set_getter_desc(js, js->builtins.ws_controller_proto, "signal", 6, Ant_Function_Create(js_ws_controller_get_signal), JS_DESC_C);

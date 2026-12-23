@@ -28,6 +28,7 @@ public final class Isolate implements AutoCloseable {
 
   private static final int FLAG_BARE = 1;
   private static final int FLAG_INTERRUPTIBLE = 2;
+  private static final int FLAG_WEB = 4;
   private static final int TYPE_OBJECT = JsType.OBJECT.ordinal();
   private static final int TYPE_FUNCTION = JsType.FUNCTION.ordinal();
 
@@ -66,6 +67,7 @@ public final class Isolate implements AutoCloseable {
 
   private final int id;
   private final boolean bare;
+  private final boolean web;
   private final boolean interruptible;
   private final Object gate = new Object();
   private final Arena arena;
@@ -85,12 +87,18 @@ public final class Isolate implements AutoCloseable {
 
   public static final class Options {
     private boolean bare;
+    private boolean web;
     private boolean interruptible;
     private String[] args = new String[0];
     private long heapLimit;
 
     public Options bare() {
       bare = true;
+      return this;
+    }
+
+    public Options web() {
+      web = true;
       return this;
     }
 
@@ -155,7 +163,7 @@ public final class Isolate implements AutoCloseable {
     }
   }
 
-  private Isolate(boolean bare, boolean interruptible, String[] args, long heapLimit) {
+  private Isolate(boolean bare, boolean web, boolean interruptible, String[] args, long heapLimit) {
     Thread current = Thread.currentThread();
     if (current.isVirtual()) {
       throw new IllegalStateException("an isolate cannot be created on a virtual thread; use a platform thread");
@@ -169,6 +177,7 @@ public final class Isolate implements AutoCloseable {
 
     this.owner = current;
     this.bare = bare;
+    this.web = web;
     this.interruptible = interruptible;
     this.id = NEXT_ID.getAndIncrement();
     if (id <= 0) throw new IllegalStateException("isolate ids are exhausted");
@@ -181,7 +190,7 @@ public final class Isolate implements AutoCloseable {
       this.length = arena.allocate(ValueLayout.JAVA_LONG);
 
       MemorySegment options = arena.allocate(40, 8);
-      options.set(ValueLayout.JAVA_INT, 0, (bare ? FLAG_BARE : 0) | (interruptible ? FLAG_INTERRUPTIBLE : 0));
+      options.set(ValueLayout.JAVA_INT, 0, (bare ? FLAG_BARE : 0) | (web ? FLAG_WEB : 0) | (interruptible ? FLAG_INTERRUPTIBLE : 0));
       options.set(ValueLayout.JAVA_LONG, 32, heapLimit);
 
       if (args.length > 0) {
@@ -211,16 +220,20 @@ public final class Isolate implements AutoCloseable {
   }
 
   public static Isolate create(String... args) {
-    return new Isolate(false, false, args == null ? new String[0] : args.clone(), 0);
+    return new Isolate(false, false, false, args == null ? new String[0] : args.clone(), 0);
   }
 
   public static Isolate create(Options options) {
     Objects.requireNonNull(options, "options");
-    return new Isolate(options.bare, options.interruptible, options.args.clone(), options.heapLimit);
+    return new Isolate(options.bare, options.web, options.interruptible, options.args.clone(), options.heapLimit);
   }
 
   public static Isolate bare() {
-    return new Isolate(true, false, new String[0], 0);
+    return new Isolate(true, false, false, new String[0], 0);
+  }
+
+  public static Isolate web() {
+    return new Isolate(false, true, false, new String[0], 0);
   }
 
   public static String version() {
@@ -570,6 +583,10 @@ public final class Isolate implements AutoCloseable {
 
   public boolean isBare() {
     return bare;
+  }
+
+  public boolean isWeb() {
+    return web;
   }
 
   public boolean isInterruptible() {

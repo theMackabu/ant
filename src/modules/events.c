@@ -2379,9 +2379,7 @@ ant_value_t eventemitter_prototype(ant_t *js) {
   return js->builtins.eventemitter_proto;
 }
 
-void init_events_module(ant_t *js) {
-  ant_value_t global = js_glob(js);
-  
+void init_event_classes(ant_t *js) {
   js->builtins.event_proto = Ant_Object_CreateBare(js);
   ant_value_t event_fn = Ant_Function_CreateIntrinsicConstructor(js, js_event_ctor, js->builtins.event_proto, "Event", 1);
   event_define_prototype(js, js->builtins.event_proto, event_fn);
@@ -2423,11 +2421,16 @@ void init_events_module(ant_t *js) {
 
   ant_value_t eventtarget_fn = Ant_Function_CreateIntrinsicConstructor(js, js_eventtarget_ctor, eventtarget_proto, "EventTarget", 0);
   js->builtins.eventtarget_ctor = eventtarget_fn;
+  js_set_global_builtin(js, "EventTarget", eventtarget_fn);
+}
+
+void init_events_module(ant_t *js) {
+  ant_value_t global = js_glob(js);
+  init_event_classes(js);
 
   js_set(js, global, "addEventListener",    Ant_Function_Create(js_add_event_listener));
   js_set(js, global, "removeEventListener", Ant_Function_Create(js_remove_event_listener));
   js_set(js, global, "dispatchEvent",       Ant_Function_Create(js_dispatch_event));
-  js_set_global_builtin(js, "EventTarget", eventtarget_fn);
 }
 
 bool Ant_EventTarget_AddListener(ant_t *js, ant_value_t target, ant_value_t type, ant_value_t listener) {

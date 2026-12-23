@@ -292,7 +292,7 @@ static void guest_op_context(ant_t *js, ant_guest_t *g, guest_call_t *call) {
       return;
     }
     id = g->context_count - 1;
-    if (g->globals == GUEST_GLOBALS_BARE)
+    if (g->globals != GUEST_GLOBALS_ANT)
       js_set(js, realm->global, "console", js_get(js, guest_context_global(js, js->main_realm), "console"));
   }
 
@@ -560,6 +560,7 @@ void guest_child_execute(ant_guest_t *g, guest_call_t *call) {
 bool guest_child_boot(ant_guest_t *g, ant_t *child) {
   child->guest = g;
   g->child = child;
+  child->uncaught_nonfatal = true;
 
   bool ok;
   if (g->globals == GUEST_GLOBALS_ANT) {
@@ -567,7 +568,7 @@ bool guest_child_boot(ant_guest_t *g, ant_t *child) {
     ant_runtime_init(child, 2, argv, NULL);
     ant_bootstrap_modules(child);
     ok = !Ant_Exception_Pending(child);
-  } else ok = ant_bootstrap_bare(child);
+  } else ok = g->globals == GUEST_GLOBALS_WEB ? ant_bootstrap_web(child) : ant_bootstrap_bare(child);
 
   return ok && guest_push_context(g, child->main_realm);
 }

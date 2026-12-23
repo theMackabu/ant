@@ -106,6 +106,11 @@ module Ant
       Native::IsError.call(@raw)
     end
 
+    def proxy?
+      js
+      Native::IsProxy.call(@raw)
+    end
+
     def external?
       js
       !Native::ExternalData.call(@raw, Native::EXTERNAL_TAG.to_i).zero?

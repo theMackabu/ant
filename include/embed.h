@@ -11,6 +11,7 @@ typedef uint32_t ant_embed_handle_t;
 enum {
   ANT_EMBED_BARE = 1u << 0,
   ANT_EMBED_INTERRUPTIBLE = 1u << 1,
+  ANT_EMBED_WEB = 1u << 2,
 };
 
 typedef struct ant_embed_options {
@@ -130,8 +131,6 @@ void Ant_Embed_ArrayPush(ant_t *js, ant_value_t array, ant_value_t value);
 bool Ant_Embed_Eval(ant_t *js, const char *source, size_t len, ant_value_t *out);
 bool Ant_Embed_EvalModule(ant_t *js, const char *name, size_t name_len, const char *source, size_t len, ant_value_t *out);
 bool Ant_Embed_Import(ant_t *js, const char *specifier, size_t len, ant_value_t *out);
-bool Ant_Embed_InitWebGlobals(ant_t *js);
-bool Ant_Embed_GetBuiltinModule(ant_t *js, const char *specifier, size_t len, ant_value_t *out);
 bool Ant_Embed_Construct(ant_t *js, ant_value_t constructor, const ant_value_t *args, size_t nargs, ant_value_t *out);
 
 bool Ant_Embed_Call(

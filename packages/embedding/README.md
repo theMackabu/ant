@@ -67,6 +67,10 @@ C++, Go, Swift) next to the C one when its toolchain is installed.
   buffer contents, not code or memory the host allocates.
 - A bare isolate has no module loader of its own; the host decides what every
   import resolves to.
+- A web isolate (`ANT_EMBED_WEB`) is a bare isolate plus the web APIs that need
+  no host access: `crypto`, `structuredClone`, `atob`, `btoa`, the text codecs,
+  `URL`, `DOMException`, `EventTarget`, `AbortController` and the stream
+  classes. Each realm of a web isolate gets its own copy of them.
 
 When the ABI gains a function, add it to every package and to
 `tests/test_embed.c` in the same change.

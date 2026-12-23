@@ -4,6 +4,7 @@ pub const Handle = u32;
 
 pub const flag_bare: u32 = 1 << 0;
 pub const flag_interruptible: u32 = 1 << 1;
+pub const flag_web: u32 = 1 << 2;
 
 pub const Options = extern struct {
     flags: u32 = 0,
@@ -96,6 +97,7 @@ pub extern fn Ant_Embed_TypeOf(value: Value) Type;
 pub extern fn Ant_Embed_IsArray(value: Value) bool;
 pub extern fn Ant_Embed_IsPromise(value: Value) bool;
 pub extern fn Ant_Embed_IsError(value: Value) bool;
+pub extern fn Ant_Embed_IsProxy(value: Value) bool;
 pub extern fn Ant_Embed_StrictEquals(js: *Isolate, left: Value, right: Value) bool;
 
 pub extern fn Ant_Embed_ToBoolean(js: *Isolate, value: Value) bool;

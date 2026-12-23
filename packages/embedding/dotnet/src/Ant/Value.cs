@@ -90,6 +90,17 @@ public sealed unsafe class Value : IDisposable
         }
     }
 
+    public bool IsProxy
+    {
+        get
+        {
+            _isolate.Enter();
+            bool result = Native.Ant_Embed_IsProxy(Raw) != 0;
+            GC.KeepAlive(this);
+            return result;
+        }
+    }
+
     public bool Truthy
     {
         get

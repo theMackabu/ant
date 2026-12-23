@@ -70,6 +70,8 @@ void test_values() {
   CHECK(isolate.eval("Promise.resolve(1)").is_promise());
   CHECK(isolate.eval("new RangeError('x')").is_error());
   CHECK(!isolate.eval("({ message: 'x' })").is_error());
+  CHECK(isolate.eval("new Proxy({}, {})").is_proxy());
+  CHECK(!isolate.eval("({})").is_proxy());
 
   ant::Value text = isolate.string("h\xc3\xa9llo");
   CHECK(text.is_string());
@@ -621,6 +623,21 @@ void test_modules() {
   CHECK(where["url"].string_view().find("embed/where.mjs") != std::string_view::npos);
 }
 
+void test_web_globals() {
+  ant::Options options;
+  options.web = true;
+  ant::Isolate isolate(options);
+
+  std::string_view probe = "[typeof ReadableStream, typeof URL, typeof crypto.subtle, typeof process].join()";
+  CHECK(isolate.eval(probe).string_view() == "function,function,object,undefined");
+  CHECK(thrown_message([&] { isolate.eval_module("sandbox/untrusted.mjs", "import fs from 'node:fs';"); }) != "<no exception>");
+
+  ant::Options bare;
+  bare.bare = true;
+  ant::Isolate sealed(bare);
+  CHECK(sealed.eval("typeof ReadableStream").string_view() == "undefined");
+}
+
 void test_bare_loader() {
   ant::Options options;
   options.bare = true;
@@ -1026,6 +1043,7 @@ int main() {
     {"handle accounting", test_handle_accounting},
     {"async", test_async},
     {"modules", test_modules},
+    {"web globals", test_web_globals},
     {"bare loader", test_bare_loader},
     {"uncaught", test_uncaught},
     {"externals", test_externals},

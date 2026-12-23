@@ -197,6 +197,7 @@ void init_crypto_module(ant_t *js) {
 }
 
 ant_value_t crypto_library(ant_t *js) {
+  crypto_keys_init(js);
   ant_value_t lib = Ant_Object_CreateBare(js);
   ant_value_t webcrypto = create_webcrypto(js);
 

@@ -8,6 +8,10 @@ module Ant
       new(bare: true, **options)
     end
 
+    def self.web(**options)
+      new(web: true, **options)
+    end
+
     def self.open(**options)
       isolate = new(**options)
       begin
@@ -17,7 +21,7 @@ module Ant
       end
     end
 
-    def initialize(bare: false, interruptible: false, heap_limit: nil, args: [])
+    def initialize(bare: false, web: false, interruptible: false, heap_limit: nil, args: [])
       @thread = Thread.current
       @fiber = Fiber.current
       @released = Thread::Queue.new
@@ -40,7 +44,7 @@ module Ant
       @finalize_closure = Native.closure(Native::FINALIZE_SIGNATURE) { |id| invoke_finalize(id) }
       @uncaught_closure = Native.closure(Native::UNCAUGHT_SIGNATURE) { |_js, promise, reason, _data| invoke_uncaught(promise, reason) }
 
-      @raw = create(bare, heap_limit, args)
+      @raw = create(bare, web, heap_limit, args)
       @undefined = Value.new(self, Native::UNDEFINED)
       @null = Value.new(self, Native::NULL)
       @true = Value.new(self, Native::FromBoolean.call(true))
@@ -314,7 +318,7 @@ module Ant
 
     private
 
-    def create(bare, heap_limit, args)
+    def create(bare, web, heap_limit, args)
       strings = args.map { |arg| Native.utf8(arg) }
       raise ArgumentError, "isolate arguments must not contain NUL bytes" if strings.any? { |arg| arg.include?("\0") }
 
@@ -328,7 +332,7 @@ module Ant
       argv[0, (cells.length + 1) * Fiddle::SIZEOF_VOIDP] = (cells.map(&:to_i) + [0]).pack("J*")
       @arguments = [cells, argv]
 
-      flags = (bare ? Native::BARE : 0) | (@interruptible ? Native::INTERRUPTIBLE : 0)
+      flags = (bare ? Native::BARE : 0) | (web ? Native::WEB : 0) | (@interruptible ? Native::INTERRUPTIBLE : 0)
       options = [flags, cells.length, argv.to_i, 0, 0, heap_limit || 0].pack(Native::OPTIONS_PACK)
       created = Native::Create.call(options)
       return created unless created.null?

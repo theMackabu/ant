@@ -49,6 +49,7 @@ class Options(Structure):
 
 BARE = 1
 INTERRUPTIBLE = 2
+WEB = 4
 
 FunctionFn = CFUNCTYPE(c_bool, c_void_p, POINTER(CallInfo), POINTER(c_uint64))
 ResolveFn = CFUNCTYPE(c_bool, c_void_p, c_char_p, c_char_p, c_void_p, POINTER(c_uint64))
@@ -85,6 +86,7 @@ _PROTOTYPES: Dict[str, Tuple[Any, Sequence[Any]]] = {
     "Ant_Embed_IsArray": (c_bool, (_value,)),
     "Ant_Embed_IsPromise": (c_bool, (_value,)),
     "Ant_Embed_IsError": (c_bool, (_value,)),
+    "Ant_Embed_IsProxy": (c_bool, (_value,)),
     "Ant_Embed_StrictEquals": (c_bool, (_js, _value, _value)),
     "Ant_Embed_ToBoolean": (c_bool, (_js, _value)),
     "Ant_Embed_AsNumber": (c_double, (_value,)),

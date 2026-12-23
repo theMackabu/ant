@@ -23,6 +23,7 @@ type Option func(*config)
 
 type config struct {
 	bare          bool
+	web           bool
 	interruptible bool
 	args          []string
 	heapLimit     uint64
@@ -30,6 +31,10 @@ type config struct {
 
 func Bare() Option {
 	return func(c *config) { c.bare = true }
+}
+
+func Web() Option {
+	return func(c *config) { c.web = true }
 }
 
 func Interruptible() Option {
@@ -144,6 +149,9 @@ func NewIsolate(options ...Option) (*Isolate, error) {
 	raw := C.ant_embed_options_t{}
 	if cfg.bare {
 		raw.flags |= C.ANT_EMBED_BARE
+	}
+	if cfg.web {
+		raw.flags |= C.ANT_EMBED_WEB
 	}
 	if cfg.interruptible {
 		raw.flags |= C.ANT_EMBED_INTERRUPTIBLE

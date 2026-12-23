@@ -99,6 +99,10 @@ static void TestValues(ant_t *js) {
   assert(Ant_Embed_IsPromise(Eval(js, "Promise.resolve(1)")));
   assert(Ant_Embed_IsError(Eval(js, "new RangeError('x')")));
   assert(!Ant_Embed_IsError(Eval(js, "({ message: 'x' })")));
+  assert(Ant_Embed_IsProxy(Eval(js, "new Proxy({}, {})")));
+  assert(Ant_Embed_IsProxy(Eval(js, "new Proxy(function () {}, {})")));
+  assert(!Ant_Embed_IsProxy(Eval(js, "({})")));
+  assert(!Ant_Embed_IsProxy(Eval(js, "Proxy")));
 
   assert(Ant_Embed_ToBoolean(js, Eval(js, "'x'")));
   assert(!Ant_Embed_ToBoolean(js, Eval(js, "''")));
@@ -361,12 +365,14 @@ static void TestFinalizers(void) {
   for (int i = 0; i < 3; i++) Churn(js);
   int collected = finalized;
 
-  Set(js, Ant_Embed_Global(js), "kept", Ant_Embed_CreateExternal(js, &external_tag, &finalized, CountFinalize));
+  int kept = 0;
+  Set(js, Ant_Embed_Global(js), "kept", Ant_Embed_CreateExternal(js, &external_tag, &kept, CountFinalize));
   Churn(js);
-  assert(finalized == collected);
+  assert(kept == 0);
 
   Ant_Embed_Destroy(js);
-  assert(finalized == 17);
+  assert(kept == 1);
+  assert(finalized == 16);
   assert(collected > 0);
 }
 
@@ -595,6 +601,123 @@ static __attribute__((noinline)) ant_t *CreateDeep(int depth) {
   pad[0] = (char)depth;
   if (depth > 0) return CreateDeep(depth - 1 + pad[0] - (char)depth);
   return Ant_Embed_Create(NULL);
+}
+
+static ant_value_t Awaited(ant_t *js, const char *source) {
+  ant_value_t out = Ant_Embed_Undefined();
+  assert(Ant_Embed_Await(js, Eval(js, source), &out));
+  return out;
+}
+
+static ant_value_t ImportVm(ant_t *js) {
+  ant_value_t ns = Ant_Embed_Undefined();
+  assert(Ant_Embed_Import(js, "node:vm", 7, &ns));
+  return ns;
+}
+
+static void TestWeb(void) {
+  static const char web_types[] =
+    "[typeof ReadableStream, typeof WritableStream, typeof TransformStream, typeof CompressionStream,"
+    " typeof TextDecoderStream, typeof CountQueuingStrategy, typeof TextEncoder, typeof URL, typeof URLSearchParams,"
+    " typeof AbortController, typeof EventTarget, typeof DOMException, typeof structuredClone, typeof atob,"
+    " typeof crypto.subtle].join()";
+  static const char web_present[] =
+    "function,function,function,function,function,function,function,function,function,"
+    "function,function,function,function,function,object";
+  static const char host_types[] =
+    "[typeof process, typeof require, typeof fetch, typeof setTimeout, typeof Buffer, typeof addEventListener].join()";
+  static const char host_absent[] = "undefined,undefined,undefined,undefined,undefined,undefined";
+
+  ant_embed_options_t options = { .flags = ANT_EMBED_WEB };
+  ant_t *js = Ant_Embed_Create(&options);
+  assert(js);
+
+  assert(StringIs(js, Eval(js, web_types), web_present));
+  assert(StringIs(js, Eval(js, host_types), host_absent));
+
+  ant_value_t out = Ant_Embed_Undefined();
+  static const char untrusted[] = "import fs from 'node:fs'; export const leaked = fs.readFileSync('/etc/passwd', 'utf8');";
+  assert(!Ant_Embed_EvalModule(js, "sandbox/untrusted.mjs", 21, untrusted, sizeof(untrusted) - 1, &out));
+  assert(Ant_Embed_IsError(out));
+
+  assert(StringIs(js, Awaited(js,
+    "(async () => {"
+    "  const chunks = [];"
+    "  await new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('ant '.repeat(64))); c.close() } })"
+    "    .pipeThrough(new CompressionStream('gzip')).pipeThrough(new DecompressionStream('gzip'))"
+    "    .pipeThrough(new TextDecoderStream()).pipeTo(new WritableStream({ write(c) { chunks.push(c) } }));"
+    "  return chunks.join('') === 'ant '.repeat(64) ? 'ok' : 'bad';"
+    "})()"), "ok"));
+
+  assert(StringIs(js, Awaited(js,
+    "(async () => {"
+    "  const key = await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, true, ['sign', 'verify']);"
+    "  const mac = await crypto.subtle.sign('HMAC', key, new Uint8Array(8));"
+    "  return [key.usages.join('+'), mac.byteLength, await crypto.subtle.verify('HMAC', key, mac, new Uint8Array(8))].join();"
+    "})()"), "sign+verify,32,true"));
+
+  assert(StringIs(js, Eval(js,
+    "(() => { try { structuredClone(() => {}) } catch (e) {"
+    "  return [e instanceof DOMException, e.name].join() } })()"), "true,DataCloneError"));
+  assert(StringIs(js, Eval(js,
+    "(() => { const seen = []; const ws = new WritableStream({ start(c) { seen.push(c.signal instanceof AbortSignal) } });"
+    "  const ac = new AbortController(); ac.signal.addEventListener('abort', () => seen.push(ac.signal.reason.name));"
+    "  ac.abort(); return seen.join() })()"), "true,AbortError"));
+  assert(StringIs(js, Eval(js, "new URL('/b?x=1', 'https://a.test').searchParams.get('x') + atob(btoa('!'))"), "1!"));
+
+  ant_value_t run = Get(js, ImportVm(js), "runInNewContext");
+  ant_value_t probe = Ant_Embed_CreateString(js, web_types, sizeof(web_types) - 1);
+  assert(Ant_Embed_Call(js, run, Ant_Embed_Undefined(), &probe, 1, &out));
+  assert(StringIs(js, out, web_present));
+
+  static const char realms[] =
+    "(vm => {"
+    "  const a = vm.createContext({}), b = vm.createContext({});"
+    "  vm.runInContext('ReadableStream.prototype.mark = URL.prototype.mark = AbortSignal.prototype.mark = 1', a);"
+    "  const inner = vm.runInContext('[new ReadableStream() instanceof ReadableStream,"
+    "    Object.getPrototypeOf(new ReadableStream().getReader()) === ReadableStreamDefaultReader.prototype,"
+    "    new ReadableStream().mark, new URL(\"a:b\").mark, new AbortController().signal.mark].join()', a);"
+    "  const other = vm.runInContext('[ReadableStream.prototype.mark, URL.prototype.mark, AbortSignal.prototype.mark].join()', b);"
+    "  const outer = [ReadableStream.prototype.mark, URL.prototype.mark, AbortSignal.prototype.mark].join();"
+    "  const foreign = vm.runInContext('new ReadableStream()', a);"
+    "  return [inner, other, outer, foreign instanceof ReadableStream, typeof foreign.getReader().read].join('|');"
+    "})";
+  ant_value_t vm = Get(js, ImportVm(js), "default");
+  assert(Ant_Embed_Call(js, Eval(js, realms), Ant_Embed_Undefined(), &vm, 1, &out));
+  assert(StringIs(js, out, "true,true,1,1,1|,,|,,|false|function"));
+
+  for (int i = 0; i < 64; i++) {
+    assert(Ant_Embed_Call(js, run, Ant_Embed_Undefined(), &probe, 1, &out));
+    assert(StringIs(js, out, web_present));
+  }
+  assert(StringIs(js, Eval(js, web_types), web_present));
+
+  Ant_Embed_Destroy(js);
+
+  options.flags = ANT_EMBED_BARE;
+  js = Ant_Embed_Create(&options);
+  assert(js);
+
+  assert(StringIs(js, Eval(js, "[typeof ReadableStream, typeof URL, typeof atob, typeof crypto].join()"),
+    "undefined,undefined,undefined,undefined"));
+  run = Get(js, ImportVm(js), "runInNewContext");
+  probe = Ant_Embed_CreateString(js, "[typeof ReadableStream, typeof atob, typeof Array].join()", 57);
+  assert(Ant_Embed_Call(js, run, Ant_Embed_Undefined(), &probe, 1, &out));
+  assert(StringIs(js, out, "undefined,undefined,function"));
+
+  ant_value_t crypto = Ant_Embed_Undefined();
+  assert(Ant_Embed_Import(js, "node:crypto", 11, &crypto));
+  ant_value_t sign = Eval(js,
+    "(async crypto => {"
+    "  const key = await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, true, ['sign']);"
+    "  return key.usages.join() + (await crypto.subtle.sign('HMAC', key, new Uint8Array(8))).byteLength;"
+    "})");
+  ant_value_t webcrypto = Get(js, crypto, "webcrypto");
+  assert(Ant_Embed_Call(js, sign, Ant_Embed_Undefined(), &webcrypto, 1, &out));
+  assert(Ant_Embed_Await(js, out, &out));
+  assert(StringIs(js, out, "sign32"));
+
+  Ant_Embed_Destroy(js);
 }
 
 static void TestStackBase(void) {
@@ -860,6 +983,7 @@ int main(void) {
 
   TestFinalizers();
   TestBare();
+  TestWeb();
   TestStackBase();
 
 #ifndef _WIN32

@@ -151,6 +151,10 @@ class Value:
         js = self._use()
         return bool(js._lib.Ant_Embed_IsError(self._raw))
 
+    def is_proxy(self) -> bool:
+        js = self._use()
+        return bool(js._lib.Ant_Embed_IsProxy(self._raw))
+
     def is_external(self) -> bool:
         js = self._use()
         return js._external_id(self._raw) is not None

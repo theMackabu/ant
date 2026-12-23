@@ -154,6 +154,53 @@ for (const thread of ['own', 'current']) {
     churn.dispose();
   }
 
+  const webIso = new Isolate({ thread, globals: 'web' });
+  const webTypes = '[typeof ReadableStream, typeof CompressionStream, typeof TextEncoder, typeof URL, typeof AbortController, typeof DOMException, typeof structuredClone, typeof atob, typeof crypto.subtle]';
+  const webPresent = ['function', 'function', 'function', 'function', 'function', 'function', 'function', 'function', 'object'];
+  const hostTypes = '[typeof require, typeof process, typeof setTimeout, typeof fetch, typeof Buffer, typeof addEventListener]';
+  const hostAbsent = ['undefined', 'undefined', 'undefined', 'undefined', 'undefined', 'undefined'];
+  const webA = await webIso.createContext();
+  const webB = webIso.createContextSync();
+
+  for (const context of [webIso.mainContext, webA, webB]) {
+    assert.deepEqual(await context.eval(webTypes), webPresent);
+    assert.deepEqual(await context.eval(hostTypes), hostAbsent);
+    await assert.rejects(context.eval('import("node:fs")', { promise: true }));
+  }
+
+  assert.equal(
+    await webA.eval(
+      `(async () => {
+        const chunks = [];
+        await new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('ant '.repeat(64))); c.close() } })
+          .pipeThrough(new CompressionStream('gzip')).pipeThrough(new DecompressionStream('gzip'))
+          .pipeThrough(new TextDecoderStream()).pipeTo(new WritableStream({ write(c) { chunks.push(c) } }));
+        const key = await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, true, ['sign']);
+        const mac = await crypto.subtle.sign('HMAC', key, new Uint8Array(8));
+        return [chunks.join('') === 'ant '.repeat(64), key.usages.join(), mac.byteLength].join();
+      })()`,
+      { promise: true }
+    ),
+    'true,sign,32'
+  );
+  assert.deepEqual(
+    await webA.eval(`(() => { try { structuredClone(() => {}) } catch (e) { return [e instanceof DOMException, e.name] } })()`),
+    [true, 'DataCloneError']
+  );
+  assert.equal(await webA.eval('const et = new EventTarget(); et.addEventListener("x", () => { throw new Error("listener") }); et.dispatchEvent(new Event("x"))'), true);
+
+  await webA.eval('ReadableStream.prototype.mark = URL.prototype.mark = AbortSignal.prototype.mark = Array.prototype.mark = 1; 0');
+  const marks = '[new ReadableStream().mark, new URL("a:b").mark, new AbortController().signal.mark, [].mark]';
+  assert.deepEqual(await webA.eval(marks), [1, 1, 1, 1]);
+  assert.deepEqual(await webB.eval(marks), [undefined, undefined, undefined, undefined]);
+  assert.deepEqual(await webIso.mainContext.eval(marks), [undefined, undefined, undefined, undefined]);
+  webIso.dispose();
+
+  const loud = new Isolate({ thread });
+  assert.equal(await loud.mainContext.eval('Promise.reject(new Error("unhandled in guest")); 5'), 5);
+  assert.equal(await loud.mainContext.eval('Promise.resolve(6)', { promise: true }), 6);
+  loud.dispose();
+
   const antIso = new Isolate({ thread, globals: 'ant' });
   assert.deepEqual(await antIso.mainContext.eval('[typeof require, typeof process, typeof setTimeout]'), ['undefined', 'object', 'function']);
   assert.equal(await antIso.mainContext.eval('new Promise(r => setTimeout(() => r("timer"), 10))', { promise: true }), 'timer');

@@ -27,6 +27,7 @@ pub type ant_embed_promise_state_t = c_int;
 
 pub const ANT_EMBED_BARE: u32 = 1 << 0;
 pub const ANT_EMBED_INTERRUPTIBLE: u32 = 1 << 1;
+pub const ANT_EMBED_WEB: u32 = 1 << 2;
 
 pub const ANT_EMBED_TYPE_UNDEFINED: ant_embed_type_t = 0;
 pub const ANT_EMBED_TYPE_NULL: ant_embed_type_t = 1;
@@ -216,13 +217,6 @@ extern "C" {
         out: *mut ant_value_t,
     ) -> bool;
     pub fn Ant_Embed_Import(js: *mut ant_t, specifier: *const c_char, len: usize, out: *mut ant_value_t) -> bool;
-    pub fn Ant_Embed_InitWebGlobals(js: *mut ant_t) -> bool;
-    pub fn Ant_Embed_GetBuiltinModule(
-        js: *mut ant_t,
-        specifier: *const c_char,
-        len: usize,
-        out: *mut ant_value_t,
-    ) -> bool;
     pub fn Ant_Embed_Construct(
         js: *mut ant_t,
         constructor: ant_value_t,

@@ -17,6 +17,7 @@ module Ant
 
     BARE = 1
     INTERRUPTIBLE = 2
+    WEB = 4
 
     TYPES = %i[undefined null boolean number bigint string symbol object function].freeze
     ERROR_KINDS = { error: 0, type: 1, syntax: 2, reference: 3, range: 4 }.freeze
@@ -58,6 +59,7 @@ module Ant
       IsArray: [[VALUE], BOOL],
       IsPromise: [[VALUE], BOOL],
       IsError: [[VALUE], BOOL],
+      IsProxy: [[VALUE], BOOL],
       StrictEquals: [[POINTER, VALUE, VALUE], BOOL],
       ToBoolean: [[POINTER, VALUE], BOOL],
       AsNumber: [[VALUE], DOUBLE],
