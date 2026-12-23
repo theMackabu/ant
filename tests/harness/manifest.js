@@ -377,6 +377,8 @@ export function targets() {
     'test_iteration_protocol_node_compat.cjs',
     'test_isolate.mjs',
     'test_cryptokey_class.mjs',
+    'test_isolate_uncaught_quiet.cjs',
+    'test_serve_default_host.mjs',
     'test_nullish_receiver_errors.cjs',
     'test_get_own_property_descriptors_proxy.cjs',
     'test_iterator_close_errors.cjs',

@@ -9,6 +9,7 @@
 #include "errors.h"
 #include "internal.h"
 #include "server_internal.h"
+#include "net/listener.h"
 
 #define CONFIG_GET(name, object, key)             \
   ant_value_t name = js_get(js, (object), (key)); \
@@ -142,7 +143,7 @@ void server_config_free(server_config_t *config) {
 
 ant_value_t server_config_parse(ant_t *js, ant_value_t options, server_config_t *out) {
   *out = (server_config_t){
-    .hostname = strdup("0.0.0.0"),
+    .hostname = strdup(ant_listener_any_host()),
     .fd = -1,
     .port = 3000,
     .request_timeout_ms = 30000,

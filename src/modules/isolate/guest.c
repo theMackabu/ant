@@ -263,7 +263,8 @@ static ant_value_t guest_child_callback_fn(ant_params_t) {
 
 static bool guest_report_uncaught(ant_t *js, ant_value_t promise, ant_value_t reason) {
   ant_guest_t *g = js->guest;
-  if (!g || !g->has_uncaught_callback || !g->call_host || g->reporting_uncaught) return false;
+  if (!g) return false;
+  if (!g->has_uncaught_callback || !g->call_host || g->reporting_uncaught) return true;
 
   guest_host_call_t *call = calloc(1, sizeof(*call));
   guest_value_t *encoded = calloc(1, sizeof(*encoded));

@@ -2175,6 +2175,10 @@ static ant_value_t sqlite_session_is_closed(ant_params_t) {
   return Ant_Value_FromBool(!session->session || !session->db || !session->db->db);
 }
 
+static ant_value_t sqlite_illegal_ctor(ant_params_t) {
+  return js_mkerr_code(js, JS_ERR_GENERIC, "ERR_ILLEGAL_CONSTRUCTOR", "Illegal constructor");
+}
+
 static ant_value_t sqlite_backup_init(ant_params_t) {
   ant_value_t err = Ant_Value_Undefined;
   sqlite_db_t *db = sqlite_db_idle_state(js, nargs > 0 ? args[0] : Ant_Value_Undefined, &err);
@@ -2333,8 +2337,8 @@ ant_value_t sqlite_library(ant_t *js) {
 
   ant_value_t lib = Ant_Object_CreateBare(js);
   js_set(js, lib, "Database", Ant_Function_CreateConstructor(js, sqlite_db_ctor, db_proto, "Database", 1));
-  js_set(js, lib, "Statement", Ant_Function_CreateConstructor(js, Ant_Error_IllegalConstructor, stmt_proto, "Statement", 0));
-  js_set(js, lib, "Session", Ant_Function_CreateConstructor(js, Ant_Error_IllegalConstructor, session_proto, "Session", 0));
+  js_set(js, lib, "Statement", Ant_Function_CreateConstructor(js, sqlite_illegal_ctor, stmt_proto, "Statement", 0));
+  js_set(js, lib, "Session", Ant_Function_CreateConstructor(js, sqlite_illegal_ctor, session_proto, "Session", 0));
   js_set(js, lib, "internals", internals);
 
   return lib;

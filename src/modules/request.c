@@ -158,15 +158,19 @@ static ant_value_t request_create_object(ant_t *js, request_data_t *req, ant_val
 static char *request_build_server_base_url(const char *host, const char *server_hostname, int server_port) {
   const char *authority = (host && host[0]) ? host : server_hostname;
   size_t authority_len = authority ? strlen(authority) : 0;
+  
   bool include_port = (!host || !host[0]) && server_port > 0 && server_port != 80;
-  size_t cap = sizeof("http://") - 1 + authority_len + 1 + 16 + 1;
+  size_t cap = sizeof("http://[]") - 1 + authority_len + 1 + 16 + 1;
+  
+  bool bracket = authority == server_hostname && authority && strchr(authority, ':') && authority[0] != '[';
+  const char *open = bracket ? "[" : "", *close = bracket ? "]" : "";
   
   char *base = malloc(cap);
   int written = 0;
 
   if (!base) return NULL;
-  if (include_port) written = snprintf(base, cap, "http://%s:%d/", authority ? authority : "", server_port);
-  else written = snprintf(base, cap, "http://%s/", authority ? authority : "");
+  if (include_port) written = snprintf(base, cap, "http://%s%s%s:%d/", open, authority ? authority : "", close, server_port);
+  else written = snprintf(base, cap, "http://%s%s%s/", open, authority ? authority : "", close);
   
   if (written < 0 || (size_t)written >= cap) {
     free(base);

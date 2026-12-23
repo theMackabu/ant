@@ -119,14 +119,17 @@ static char *ant_http_build_host_url(const struct tlsuv_url_s *url) {
   int port_len = 0;
 
   if (url->port != 0) port_len = snprintf(port_buf, sizeof(port_buf), ":%u", url->port);
-  size = url->scheme_len + 3 + url->hostname_len + (size_t)port_len + 1;
+  size = url->scheme_len + 3 + url->hostname_len + 2 + (size_t)port_len + 1;
+  bool bracket = memchr(url->hostname, ':', url->hostname_len) != NULL;
 
   char *host_url = malloc(size);
   if (!host_url) return NULL;
   snprintf(
-    host_url, size, "%.*s://%.*s%s",
+    host_url, size, "%.*s://%s%.*s%s%s",
     (int)url->scheme_len, url->scheme,
+    bracket ? "[" : "",
     (int)url->hostname_len, url->hostname,
+    bracket ? "]" : "",
     port_buf
   );
 

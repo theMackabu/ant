@@ -1130,7 +1130,7 @@ static void a64_masm_branches_table(void) {
 }
 
 static void a64_masm_frames_table(void) {
-  MASM_ENC(a64, "stp x29, x30, [sp, #-0x10]!; mov x29, sp; stp x19, x20, [sp, #-0x10]!; str x21, [sp, #-0x10]!; str d8, [sp, #-0x10]!; sub sp, sp, #0x20; add sp, sp, #0x20; ldr d8, [sp], #0x10; ldr x21, [sp], #0x10; ldp x19, x20, [sp], #0x10; ldp x29, x30, [sp], #0x10", 44, "fd 7b bf a9 fd 03 00 91 f3 53 bf a9 f5 0f 1f f8 e8 0f 1f fc ff 83 00 d1 ff 83 00 91 e8 07 41 fc f5 07 41 f8 f3 53 c1 a8 fd 7b c1 a8",
+  MASM_ENC(a64, "stp x29, x30, [sp, #-0x10]!; mov x29, sp; stp x19, x20, [sp, #-0x10]!; stp x21, xzr, [sp, #-0x10]!; stp d8, d8, [sp, #-0x10]!; sub sp, sp, #0x20; add sp, sp, #0x20; ldr d8, [sp], #0x10; ldr x21, [sp], #0x10; ldp x19, x20, [sp], #0x10; ldp x29, x30, [sp], #0x10", 44, "fd 7b bf a9 fd 03 00 91 f3 53 bf a9 f5 7f bf a9 e8 23 bf 6d ff 83 00 d1 ff 83 00 91 e8 07 41 fc f5 07 41 f8 f3 53 c1 a8 fd 7b c1 a8",
     asm_frame_t frame = masm_a64_frame(ASM_REG(A64_X19) | ASM_REG(A64_X20) | ASM_REG(A64_X21) | ASM_REG(A64_FP) | ASM_REG(A64_LR) | ASM_REG(A64_SP), ASM_REG(A64_D8), 20); masm_a64_emit_prologue(m, &frame); masm_a64_emit_epilogue(m, &frame));
   MASM_ENC(a64, "stp x29, x30, [sp, #-0x10]!; mov x29, sp; mov x17, #0x10; movk x17, #0x1, lsl #0x10; sub sp, sp, x17; mov x17, #0x10; movk x17, #0x1, lsl #0x10; add sp, sp, x17; ldp x29, x30, [sp], #0x10", 36, "fd 7b bf a9 fd 03 00 91 11 02 80 d2 31 00 a0 f2 ff 63 31 cb 11 02 80 d2 31 00 a0 f2 ff 63 31 8b fd 7b c1 a8",
     asm_frame_t frame = masm_a64_frame(0, 0, 0x10008); masm_a64_emit_prologue(m, &frame); masm_a64_emit_epilogue(m, &frame));
