@@ -1,5 +1,6 @@
 #include <compat.h> // IWYU pragma: keep
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -31,8 +32,11 @@
 #include "net/listener.h"
 #include "net/listen_policy.h"
 
+#include "modules/async_context.h"
 #include "modules/buffer.h"
 #include "modules/events.h"
+#include "modules/ipc.h"
+#include "modules/microtasks.h"
 #include "modules/net.h"
 #include "modules/stream.h"
 
@@ -48,6 +52,8 @@ struct net_socket_s {
   net_socket_t *next;
   net_socket_t **pprev;
   struct net_socket_s *next_in_server;
+  char *connect_target;
+  int connect_port;
   bool destroyed;
   bool connecting;
   bool had_error;
@@ -74,7 +80,9 @@ struct net_server_s {
   int listen_error;
   int backlog;
   int max_connections;
+  int remote_pending;
   uint32_t generation;
+  uint32_t share_id;
   bool listening;
   bool closing;
   bool allow_half_open;
@@ -504,7 +512,7 @@ static int net_server_socket_count(net_server_t *server) {
 static void net_server_maybe_finish_close(net_server_t *server) {
   if (!server || !server->closing) return;
   if (!ant_listener_is_closed(&server->listener)) return;
-  if (server->sockets) return;
+  if (server->sockets || server->remote_pending > 0) return;
 
   server->closing = false;
   server->listening = false;
@@ -514,19 +522,33 @@ static void net_server_maybe_finish_close(net_server_t *server) {
   Ant_List_Remove(server);
 }
 
-static void net_socket_unlink(net_socket_t *socket) {
+static net_server_t *net_socket_detach_server(net_socket_t *socket) {
   net_server_t *server = socket->server;
+  if (!server) return NULL;
 
-  if (server) {
-    net_socket_t **it = NULL;
-    for (it = &socket->server->sockets; *it; it = &(*it)->next_in_server) if (*it == socket) {
-      *it = socket->next_in_server;
-      break;
-    }
-    socket->next_in_server = NULL;
-    socket->server = NULL;
+  for (net_socket_t **it = &server->sockets; *it; it = &(*it)->next_in_server) if (*it == socket) {
+    *it = socket->next_in_server;
+    break;
   }
 
+  socket->next_in_server = NULL;
+  socket->server = NULL;
+  return server;
+}
+
+static void net_server_key(const net_server_t *server, char out[NET_SERVER_KEY_MAX]) {
+  snprintf(out, NET_SERVER_KEY_MAX, "net.Server:%u", server->share_id);
+}
+
+static void net_server_await_remote(net_server_t *server) {
+  char key[NET_SERVER_KEY_MAX];
+  net_server_key(server, key);
+  int pending = Ant_IPC_Server_NotifyClose(server->js, key);
+  server->remote_pending += pending;
+}
+
+static void net_socket_unlink(net_socket_t *socket) {
+  net_server_t *server = net_socket_detach_server(socket);
   Ant_List_Remove(socket);
   net_server_maybe_finish_close(server);
 }
@@ -553,7 +575,35 @@ static void net_socket_finalize(ant_t *js, ant_object_t *obj) {
   if (!socket || socket->conn) return;
   net_socket_unlink(socket);
   js_clear_native(js_obj_from_ptr(obj), NET_SOCKET_NATIVE_TAG);
+  free(socket->connect_target);
   free(socket);
+}
+
+ant_value_t net_syscall_error(ant_t *js, int status, const char *syscall, const char *address, int port) {
+  bool unresolved = status == UV_EAI_NONAME || status == UV_EAI_NODATA;
+  const char *code = unresolved ? "ENOTFOUND" : uv_err_name(status);
+  bool lookup = status <= UV_EAI_ADDRFAMILY && status >= UV_EAI_PROTOCOL;
+  if (lookup) syscall = "getaddrinfo";
+
+  char message[1280];
+  int len = snprintf(message, sizeof(message), "%s %s", syscall, code);
+  if (address && port > 0 && !lookup) snprintf(message + len, sizeof(message) - (size_t)len, " %s:%d", address, port);
+  else if (address) snprintf(message + len, sizeof(message) - (size_t)len, " %s", address);
+
+  ant_value_t props = Ant_Object_CreateBare(js);
+  js_set(js, props, "errno", Ant_Value_FromNumber((double)status));
+  js_set(js, props, "code", js_mkstr(js, code, strlen(code)));
+  js_set(js, props, "syscall", js_mkstr(js, syscall, strlen(syscall)));
+  if (address) js_set(js, props, lookup ? "hostname" : "address", js_mkstr(js, address, strlen(address)));
+  if (address && port > 0 && !lookup) js_set(js, props, "port", Ant_Value_FromNumber((double)port));
+
+  return Ant_Error_CreateWithProps(js, JS_ERR_GENERIC, props, message);
+}
+
+static ant_value_t net_socket_connect_error_value(net_socket_t *socket, int status) {
+  const char *remote = ant_conn_remote_addr(socket->conn);
+  const char *address = remote && *remote ? remote : socket->connect_target;
+  return net_syscall_error(socket->js, status, "connect", address, socket->connect_port);
 }
 
 static ant_value_t net_socket_emit_connect_error(ant_params_t) {
@@ -564,15 +614,13 @@ static ant_value_t net_socket_emit_connect_error(ant_params_t) {
   net_socket_t *socket = net_socket_data(socket_obj);
   int status = vtype(status_val) == kTypeNumber ? (int)Ant_Value_AsNumberUnchecked(status_val) : UV_EIO;
   
-  ant_value_t err = 0;
   if (!socket) return Ant_Value_Undefined;
 
   socket->connecting = false;
   socket->had_error = true;
   net_socket_sync_state(socket);
   
-  err = Ant_Error_Create(js, JS_ERR_TYPE, uv_strerror(status));
-  eventemitter_emit_args(js, socket->obj, "error", &err, 1);
+  eventemitter_report_error(js, socket->obj, net_socket_connect_error_value(socket, status));
   if (socket->conn) ant_conn_close(socket->conn);
 
   return Ant_Value_Undefined;
@@ -647,6 +695,7 @@ static net_server_t *net_server_create(ant_t *js, ant_value_t new_target) {
   server->js = js;
   server->obj = obj;
   server->host = strdup("0.0.0.0");
+  Ant_AsyncContext_Attach(js, obj);
   server->backlog = 511;
   if (!server->host) {
     free(server);
@@ -739,7 +788,7 @@ static void net_socket_on_read(ant_conn_t *conn, ssize_t nread, void *user_data)
   GC_ROOT_PIN(socket->js, chunk);
   socket->had_error = true;
 
-  eventemitter_emit_args(socket->js, socket->obj, "error", &chunk, 1);
+  eventemitter_report_error(socket->js, socket->obj, chunk);
   GC_ROOT_RESTORE(socket->js, root_mark);
   ant_conn_close(conn);
 }
@@ -753,10 +802,10 @@ static void net_socket_on_error(ant_conn_t *conn, int status, void *user_data) {
   net_socket_t *socket = (net_socket_t *)ant_conn_get_user_data(conn);
 
   if (!socket) return;
-  socket->had_error = true; {
-    ant_value_t err = Ant_Error_Create(socket->js, JS_ERR_TYPE, uv_strerror(status));
-    eventemitter_emit_args(socket->js, socket->obj, "error", &err, 1);
-  }
+  socket->had_error = true;
+
+  const char *syscall = status == UV_EPIPE ? "write" : "read";
+  eventemitter_report_error(socket->js, socket->obj, net_syscall_error(socket->js, status, syscall, NULL, 0));
 }
 
 static void net_socket_on_timeout(ant_conn_t *conn, void *user_data) {
@@ -789,7 +838,7 @@ static void net_socket_on_connect(ant_conn_t *conn, int status, void *user_data)
   if (status != 0) {
     socket->had_error = true;
     net_socket_sync_state(socket);
-    net_socket_on_error(conn, status, user_data);
+    eventemitter_report_error(socket->js, socket->obj, net_socket_connect_error_value(socket, status));
     if (conn) ant_conn_close(conn);
     return;
   }
@@ -825,6 +874,7 @@ static void net_server_on_accept(ant_listener_t *listener, ant_conn_t *conn, voi
     return;
   }
 
+  Ant_AsyncContext_Inherit(server->js, socket->obj, server->obj);
   socket->server = server;
   socket->next_in_server = server->sockets;
   server->sockets = socket;
@@ -1058,18 +1108,45 @@ static ant_value_t js_net_socket_destroy(ant_params_t) {
   if (socket->destroyed) return call_this;
 
   if (nargs > 0 && vtype(args[0]) != kTypeUndefined && vtype(args[0]) != kTypeNull) {
-    ant_value_t err = args[0];
     socket->had_error = true;
-    eventemitter_emit_args(js, socket->obj, "error", &err, 1);
+    eventemitter_report_unhandled_error(js, socket->obj, args[0]);
   }
 
   net_socket_close_now(socket);
   return call_this;
 }
 
-void net_socket_release(ant_value_t value) {
+ant_value_t net_socket_share_server(ant_value_t value, char out[NET_SERVER_KEY_MAX]) {
+  static _Atomic uint32_t next_share_id = 1;
   net_socket_t *socket = net_socket_data(value);
-  if (socket && !socket->destroyed) net_socket_close_now(socket);
+  net_server_t *server = socket ? socket->server : NULL;
+  if (!server || !is_object_type(server->obj)) return Ant_Value_Undefined;
+
+  if (!server->share_id) server->share_id = next_share_id++;
+  net_server_key(server, out);
+  return server->obj;
+}
+
+void net_socket_handoff(ant_value_t value, bool keep_open) {
+  net_socket_t *socket = net_socket_data(value);
+  if (!socket) return;
+  if (socket->server && socket->server->closing) net_server_await_remote(socket->server);
+  if (keep_open || socket->destroyed) return;
+
+  net_server_t *server = net_socket_detach_server(socket);
+  net_socket_close_now(socket);
+  net_server_maybe_finish_close(server);
+}
+
+static ant_value_t net_server_finish_close_tick(ant_params_t) {
+  net_server_maybe_finish_close(net_server_data(js_func_data(call_func)));
+  return Ant_Value_Undefined;
+}
+
+void net_server_remote_closed(ant_value_t value) {
+  net_server_t *server = net_server_data(value);
+  if (!server || --server->remote_pending > 0) return;
+  queue_next_tick(server->js, js_heavy_mkfun(server->js, net_server_finish_close_tick, value));
 }
 
 static ant_value_t net_socket_connect_parsed(ant_t *js, net_socket_t *socket, const net_connect_args_t *parsed) {
@@ -1087,10 +1164,17 @@ static ant_value_t net_socket_connect_parsed(ant_t *js, net_socket_t *socket, co
     : ant_conn_create_tcp(&socket->client_listener, parsed->timeout_ms);
   if (!conn) return Ant_Error_CreateOutOfMemory(js);
 
+  const char *target = parsed->path ? parsed->path : parsed->host ? parsed->host : "localhost";
+  free(socket->connect_target);
+  socket->connect_target = strdup(target);
+  socket->connect_port = parsed->path ? 0 : parsed->port;
+
   socket->conn = conn;
   socket->connecting = true;
   socket->destroyed = false;
   socket->had_error = false;
+
+  Ant_AsyncContext_Rebind(js, socket->obj);
   ant_conn_set_user_data(conn, socket);
   net_add_active_socket(socket);
   net_socket_sync_state(socket);
@@ -1103,9 +1187,9 @@ static ant_value_t net_socket_connect_parsed(ant_t *js, net_socket_t *socket, co
     ant_conn_set_keep_alive(conn, true, parsed->keep_alive_initial_delay_secs);
 
   if (parsed->path)
-    rc = ant_conn_connect_pipe(conn, parsed->path, net_socket_on_connect, socket);
+    rc = ant_conn_connect_pipe(conn, target, net_socket_on_connect, socket);
   else
-    rc = ant_conn_connect_tcp(conn, parsed->host ? parsed->host : "localhost", parsed->port, net_socket_on_connect, socket);
+    rc = ant_conn_connect_tcp(conn, target, parsed->port, net_socket_on_connect, socket);
 
   if (rc != 0) {
     socket->connecting = false;
@@ -1253,8 +1337,8 @@ static ant_value_t net_server_emit_listen_error(ant_params_t) {
   Ant_List_Remove(server);
 
   ant_value_t error = net_server_listen_error_value(js, server, status);
-  if (eventemitter_emit_args(js, obj, "error", &error, 1)) return Ant_Value_Undefined;
-  return js_throw(js, error);
+  eventemitter_report_error(js, obj, error);
+  return Ant_Value_Undefined;
 }
 
 static void net_server_schedule_listen_error(net_server_t *server) {
@@ -1287,6 +1371,7 @@ static ant_value_t js_net_server_listen(ant_params_t) {
   if (!server) return Ant_Exception_Current(js);
   if (server->listening || server->listen_error != 0) return js_mkerr_typed(js, JS_ERR_TYPE, "Server is already listening");
   if (!net_parse_listen_args(js, args, nargs, &parsed)) return parsed.error;
+  Ant_AsyncContext_Rebind(js, server->obj);
   
   if (parsed.fd >= 0 && Ant_Net_ListenPolicy_Restricted(js)) return js_mkerr_typed(
     js, JS_ERR_TYPE | JS_ERR_NO_STACK,
@@ -1348,7 +1433,8 @@ static ant_value_t js_net_server_close(ant_params_t) {
   net_server_t *server = net_require_server(js, call_this);
 
   if (!server) return Ant_Exception_Current(js);
-  if (nargs > 0 && is_callable(args[0])) eventemitter_add_listener(js, server->obj, "close", args[0], true);
+  if (nargs > 0 && is_callable(args[0]))
+    eventemitter_add_listener(js, server->obj, "close", Ant_AsyncContext_Capture(js, args[0]), true);
 
   if (!server->listening && !server->closing) {
     if (nargs > 0 && is_callable(args[0])) {
@@ -1360,6 +1446,7 @@ static ant_value_t js_net_server_close(ant_params_t) {
 
   server->closing = true;
   ant_listener_stop(&server->listener, false);
+  net_server_await_remote(server);
   net_server_maybe_finish_close(server);
   return call_this;
 }
@@ -1442,11 +1529,12 @@ static ant_value_t js_net_server_address(ant_params_t) {
 
 static ant_value_t js_net_server_getConnections(ant_params_t) {
   net_server_t *server = net_require_server(js, call_this);
-  ant_value_t cb = nargs > 0 ? args[0] : Ant_Value_Undefined;
-  ant_value_t argv[2] = { Ant_Value_Null, Ant_Value_FromNumber((double)net_server_socket_count(server)) };
-
   if (!server) return Ant_Exception_Current(js);
-  if (is_callable(cb)) sv_call_value(js, cb, Ant_Value_Undefined, argv, 2);
+  if (nargs < 1 || !is_callable(args[0])) return call_this;
+
+  char key[NET_SERVER_KEY_MAX];
+  net_server_key(server, key);
+  Ant_IPC_Server_QueryConnections(js, key, net_server_socket_count(server), Ant_AsyncContext_Capture(js, args[0]));
   return call_this;
 }
 

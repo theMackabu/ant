@@ -73,6 +73,7 @@ int ant_mkdir_p(const char *path);
 int ant_user_bin_path(char *out, size_t out_size);
 int ant_get_exe_path(char *out, size_t out_len, int argc, char **argv);
 
+void ant_cache_home_migrate(void);
 int ant_xdg_cache_path(char *out, size_t out_size, const char *suffix);
 int ant_xdg_state_path(char *out, size_t out_size, const char *suffix);
 

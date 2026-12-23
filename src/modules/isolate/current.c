@@ -24,32 +24,20 @@ typedef struct {
   bool destroy_pending;
 } current_state_t;
 
-static current_state_t *current_state(ant_guest_t *g) {
-  return g->transport;
-}
+static void current_destroy(ant_guest_t *g);
+static void current_rearm(ant_guest_t *g);
+
+static current_state_t *current_state(ant_guest_t *g) { return g->transport; }
 
 static inline __attribute__((always_inline)) void current_enter(ant_guest_t *g, current_saved_t *saved) {
   current_state_t *st = current_state(g);
-  ant_t *host = g->host, *child = g->child;
-  
-  saved->cfunc_realm = ant_cfunc_intern_realm;
-  if (st->depth++ == 0) {
-    void *frame = __builtin_frame_address(0);
-    uintptr_t sp = (uintptr_t)frame;
-    uintptr_t base = (uintptr_t)host->cstk.base;
-    size_t used = base > sp ? base - sp : 0;
-    size_t room = host->cstk.limit > used ? host->cstk.limit - used : 0;
-    js_setstackbase(child, frame);
-    js_setstacklimit(child, room);
-  }
-  ant_cfunc_intern_realm = child->builtin_realm;
+  if (st->depth++ == 0) Ant_Isolate_NestStack(g->host, g->child, __builtin_frame_address(0));
+  saved->cfunc_realm = Ant_Isolate_Enter(g->child);
 }
-
-static void current_destroy(ant_guest_t *g);
 
 static void current_exit(ant_guest_t *g, current_saved_t *saved) {
   current_state_t *st = current_state(g);
-  ant_cfunc_intern_realm = saved->cfunc_realm;
+  Ant_Isolate_Exit(saved->cfunc_realm);
   if (--st->depth == 0 && st->destroy_pending) current_destroy(g);
 }
 
@@ -63,10 +51,9 @@ static bool current_call_host(ant_guest_t *g, guest_host_call_t *call) {
     call->status = GUEST_STATUS_DISPOSED;
     return true;
   }
-  ant_realm_t *inner = ant_cfunc_intern_realm;
-  ant_cfunc_intern_realm = g->host->builtin_realm;
+  ant_realm_t *inner = Ant_Isolate_Enter(g->host);
   guest_host_run_callback(g->host, g, call);
-  ant_cfunc_intern_realm = inner;
+  Ant_Isolate_Exit(inner);
   return true;
 }
 
@@ -74,8 +61,6 @@ ant_value_t guest_current_host_call(ant_t *js, ant_guest_t *g, guest_host_call_t
   call->done = true;
   return Ant_Value_Undefined;
 }
-
-static void current_rearm(ant_guest_t *g);
 
 static void current_drive(ant_guest_t *g) {
   if (g->disposed || !g->child) return;
@@ -132,7 +117,7 @@ static void current_destroy(ant_guest_t *g) {
   current_enter(g, &saved);
   guest_child_teardown(g);
   st->depth--;
-  ant_cfunc_intern_realm = saved.cfunc_realm;
+  Ant_Isolate_Exit(saved.cfunc_realm);
 
   child->terminating = false;
   atomic_store_explicit(&child->interrupt_pending, 0, memory_order_relaxed);

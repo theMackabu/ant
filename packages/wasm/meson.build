@@ -17,13 +17,11 @@ endforeach
 
 wasm_sources += files(
   'src/bridge.c',
-  'src/host_call.c',
-  'src/host_stub.c',
-  'src/jit_stub.c',
-  'src/platform.c',
-  'src/response.c',
-  'src/stubs.c',
-  'src/wire.c',
+  'src/wasi.c',
+  'src/stub/host.c',
+  'src/stub/jit.c',
+  'src/stub/highlight.c',
+  'src/stub/runtime.c',
 )
 
 wasm_args = [
@@ -37,13 +35,24 @@ wasm_args = [
 ]
 
 executable('ant', wasm_sources, io_macros_h, silver_macros_h, unicode_data_h, unicode_regexp_h,
-  include_directories: [include, include_directories('.cache/generated', 'src/include')],
+  include_directories: [include, include_directories('src/include')],
   c_args: wasm_args,
   cpp_args: wasm_args,
   dependencies: ant_deps + rust_link_deps,
   link_args: [
+    '-Wl,--wrap=__wasi_environ_get',
+    '-Wl,--wrap=__wasi_environ_sizes_get',
+    '-Wl,--wrap=__wasi_clock_time_get',
+    '-Wl,--wrap=__wasi_fd_close',
+    '-Wl,--wrap=__wasi_fd_fdstat_get',
+    '-Wl,--wrap=__wasi_fd_prestat_get',
+    '-Wl,--wrap=__wasi_fd_prestat_dir_name',
+    '-Wl,--wrap=__wasi_fd_seek',
+    '-Wl,--wrap=__wasi_fd_write',
+
     '-mexec-model=reactor',
     '-Wl,--import-memory',
+    '-Wl,--export-memory',
     '-Wl,--initial-memory=' + initial_memory,
     '-Wl,--max-memory=' + maximum_memory,
     '-Wl,-z,stack-size=1048576',

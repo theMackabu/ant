@@ -1,11 +1,14 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include "types.h"
 
 __attribute__((cold, minsize)) 
 ant_value_t net_library(ant_t *js);
 void cleanup_net_module(ant_t *js);
+
+static constexpr size_t NET_SERVER_KEY_MAX = 32;
 
 typedef enum {
   NET_HANDLE_NONE = 0,
@@ -15,10 +18,14 @@ typedef enum {
 
 int net_socket_fileno(ant_value_t value);
 net_handle_kind_t net_handle_kind(ant_value_t value);
-void net_socket_release(ant_value_t value);
+ant_value_t net_socket_share_server(ant_value_t value, char out[NET_SERVER_KEY_MAX]);
+
+void net_socket_handoff(ant_value_t value, bool keep_open);
+void net_server_remote_closed(ant_value_t value);
 
 ant_value_t net_socket_from_fd(ant_t *js, int fd);
 ant_value_t net_server_from_fd(ant_t *js, int fd);
+ant_value_t net_syscall_error(ant_t *js, int status, const char *syscall, const char *address, int port);
 
 typedef struct net_listen_args_s {
   const char *host;

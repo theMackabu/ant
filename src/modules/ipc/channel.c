@@ -22,6 +22,8 @@
 
 #include "modules/events.h"
 #include "modules/microtasks.h"
+#include "modules/net.h"
+#include "modules/process.h"
 
 static constexpr uint32_t IPC_CHANNEL_NATIVE_TAG = Ant_NativeTag("IPCC");
 static constexpr size_t IPC_WRITE_HIGH_WATER = 65536 * 2;
@@ -30,19 +32,59 @@ struct ipc_write_req_s {
   uv_write_t req;
   ant_ipc_channel_t *ch;
   ant_value_t callback;
-  char *data;
+  ipc_payload_t *payload;
   ipc_write_req_t *next;
-  ipc_write_req_t *prev;
+  ipc_write_req_t **pprev;
   bool carries_handle;
 };
 
-struct ipc_queued_s {
+typedef struct {
   ant_value_t message;
   ant_value_t handle;
   ant_value_t callback;
-  ipc_queued_t *next;
   bool keep_open;
+  bool internal;
+} ipc_message_t;
+
+struct ipc_queued_s {
+  ipc_message_t item;
+  ipc_queued_t *next;
 };
+
+static bool Queue_Push(ipc_queue_t *queue, const ipc_message_t *item) {
+  ipc_queued_t *q = calloc(1, sizeof(*q));
+  if (!q) return false;
+  q->item = *item;
+
+  if (queue->tail) queue->tail->next = q;
+  else queue->head = q;
+  queue->tail = q;
+  queue->len++;
+  return true;
+}
+
+static ipc_message_t Queue_Pop(ipc_queue_t *queue) {
+  ipc_queued_t *q = queue->head;
+  ipc_message_t item = q->item;
+
+  queue->head = q->next;
+  if (!queue->head) queue->tail = NULL;
+  queue->len--;
+  free(q);
+  return item;
+}
+
+static void Queue_Clear(ipc_queue_t *queue) {
+  while (queue->head) Queue_Pop(queue);
+}
+
+static void Queue_Mark(ant_t *js, const ipc_queue_t *queue, gc_mark_fn mark) {
+  for (ipc_queued_t *q = queue->head; q; q = q->next) {
+    mark(js, q->item.message);
+    mark(js, q->item.handle);
+    mark(js, q->item.callback);
+  }
+}
 
 static ant_value_t Channel_Dispatch(ant_params_t);
 
@@ -55,7 +97,7 @@ static ant_ipc_channel_t *Channel_FromFunction(ant_value_t func) {
   return is_object_type(channel_obj) ? IPC_Channel_FromObject(channel_obj) : NULL;
 }
 
-static ant_value_t Channel_Error(ant_t *js, const char *code, const char *message) {
+ant_value_t IPC_Channel_Error(ant_t *js, const char *code, const char *message) {
   ant_value_t props = Ant_Object_CreateBare(js);
   js_set(js, props, "code", js_mkstr(js, code, strlen(code)));
   return Ant_Error_CreateWithProps(js, JS_ERR_GENERIC, props, message);
@@ -90,6 +132,24 @@ static void Channel_Report(ant_t *js, ant_ipc_channel_t *ch, ant_value_t target,
   else if (is_object_type(target)) Channel_QueueTick(js, dispatch, target, "error", error, Ant_Value_Undefined);
 }
 
+static void Channel_ReportItem(ant_ipc_channel_t *ch, const ipc_message_t *item, ant_value_t error) {
+  Channel_Report(ch->js, ch, item->internal ? Ant_Value_Undefined : ch->target, item->callback, error);
+}
+
+static bool Channel_HasMessageListener(ant_ipc_channel_t *ch) {
+  return eventemitter_listener_count(ch->js, ch->target, "message") > 0;
+}
+
+static bool Channel_TryHold(ant_ipc_channel_t *ch, ant_value_t message, ant_value_t handle) {
+  if (!ch->inbox.len && Channel_HasMessageListener(ch)) return false;
+  ipc_message_t item = { .message = message, .handle = handle, .callback = Ant_Value_Undefined };
+  if (ch->open && !Queue_Push(&ch->inbox, &item)) {
+    ant_value_t error = js_take_thrown(ch->js, Ant_Error_CreateOutOfMemory(ch->js));
+    IPC_Channel_Emit(ch, "error", error, Ant_Value_Undefined);
+  }
+  return true;
+}
+
 static ant_value_t Channel_Dispatch(ant_params_t) {
   if (nargs < 2 || !is_object_type(args[0]) || vtype(args[1]) != kTypeString) return Ant_Value_Undefined;
 
@@ -98,7 +158,35 @@ static ant_value_t Channel_Dispatch(ant_params_t) {
     return Ant_Value_Undefined;
   }
 
-  eventemitter_emit_args(js, args[0], js_getstr(js, args[1], NULL), args + 2, nargs - 2);
+  const char *event = js_getstr(js, args[1], NULL);
+  if (nargs > 2 && strcmp(event, "error") == 0) return eventemitter_emit_error(js, args[0], args[2]);
+
+  ant_ipc_channel_t *ch = Channel_FromFunction(call_func);
+  if (ch && nargs > 2 && strcmp(event, "message") == 0 && Channel_TryHold(ch, args[2], nargs > 3 ? args[3] : Ant_Value_Undefined))
+    return Ant_Value_Undefined;
+
+  eventemitter_emit_args(js, args[0], event, args + 2, nargs - 2);
+  return Ant_Value_Undefined;
+}
+
+static ant_value_t Channel_FlushInbox(ant_params_t) {
+  ant_ipc_channel_t *ch = Channel_FromFunction(call_func);
+
+  while (ch && ch->inbox.len && Channel_HasMessageListener(ch)) {
+    ipc_message_t item = Queue_Pop(&ch->inbox);
+    ant_value_t argv[2] = { item.message, item.handle };
+
+    GC_ROOT_SAVE(root_mark, js);
+    GC_ROOT_PIN(js, argv[0]);
+    GC_ROOT_PIN(js, argv[1]);
+    eventemitter_emit_args(js, ch->target, "message", argv, is_undefined(item.handle) ? 1 : 2);
+    GC_ROOT_RESTORE(js, root_mark);
+
+    if (!Ant_Exception_Pending(js)) continue;
+    if (ch->inbox.len) queue_next_tick(js, call_func);
+    break;
+  }
+
   return Ant_Value_Undefined;
 }
 
@@ -113,7 +201,7 @@ static bool Channel_IsInternal(ant_t *js, ant_value_t message) {
 
   size_t len = 0;
   const char *str = js_getstr(js, cmd, &len);
-  return str && len > 4 && memcmp(str, "NODE_", 5) == 0;
+  return str && len > 5 && memcmp(str, "NODE_", 5) == 0;
 }
 
 void IPC_Channel_EmitMessage(ant_ipc_channel_t *ch, ant_value_t message, ant_value_t handle) {
@@ -135,21 +223,22 @@ void IPC_Channel_Deliver(ant_ipc_channel_t *ch, ant_value_t message) {
   GC_ROOT_RESTORE(js, root_mark);
 }
 
-static void Channel_ClearQueue(ant_ipc_channel_t *ch) {
-  for (ipc_queued_t *q = ch->queue_head, *next; q; q = next) {
-    next = q->next;
-    free(q);
-  }
-
-  ch->queue_head = ch->queue_tail = NULL;
-  ch->queue_len = 0;
-}
-
-void IPC_Channel_SetRef(ant_ipc_channel_t *ch, bool want) {
+static void Channel_SetRef(ant_ipc_channel_t *ch, bool want) {
   uv_handle_t *h = (uv_handle_t *)&ch->pipe;
   if (uv_is_closing(h)) return;
   if (want) uv_ref(h);
   else uv_unref(h);
+}
+
+void Ant_IPC_ListenersChanged(ant_t *js, ant_value_t target) {
+  ant_offset_t messages = eventemitter_listener_count(js, target, "message");
+  ant_offset_t disconnects = eventemitter_listener_count(js, target, "disconnect");
+
+  for (ant_ipc_channel_t *ch = js->ipc_channels; ch; ch = ch->next) {
+    if (ch->target != target) continue;
+    if (ch->counted_ref && !ch->explicit_ref) Channel_SetRef(ch, messages + disconnects > 0);
+    if (ch->open && ch->inbox.len && messages > 0) queue_next_tick(js, js_heavy_mkfun(js, Channel_FlushInbox, ch->channel_obj));
+  }
 }
 
 static void Channel_OnClose(uv_handle_t *handle) {
@@ -159,8 +248,9 @@ static void Channel_OnClose(uv_handle_t *handle) {
   Ant_List_Remove(ch);
   if (is_object_type(ch->channel_obj)) js_clear_native(ch->channel_obj, IPC_CHANNEL_NATIVE_TAG);
   IPC_Handle_Reset(ch);
-  IPC_Handle_Dispose(ch);
-  Channel_ClearQueue(ch);
+  IPC_Sockets_Dispose(ch);
+  Queue_Clear(&ch->outbox);
+  Queue_Clear(&ch->inbox);
   free(ch->buf);
   free(ch);
 }
@@ -201,7 +291,8 @@ static void Channel_Teardown(ant_ipc_channel_t *ch, bool deferred) {
   uv_read_stop((uv_stream_t *)&ch->pipe);
 
   IPC_Handle_Reset(ch);
-  Channel_ClearQueue(ch);
+  IPC_Sockets_Disconnect(ch);
+  Queue_Clear(&ch->outbox);
 
   js_set(js, ch->target, "connected", Ant_Value_False);
   js_set(js, ch->target, "channel", Ant_Value_Null);
@@ -217,117 +308,147 @@ static void Channel_OnWrite(uv_write_t *req, int status) {
   ant_ipc_channel_t *ch = w->ch;
   ant_t *js = ch->js;
 
-  if (w->prev) w->prev->next = w->next;
-  else ch->writes = w->next;
-  if (w->next) w->next->prev = w->prev;
-
+  Ant_List_Remove(w);
   ant_value_t callback = w->callback;
   bool carries_handle = w->carries_handle;
-  free(w->data);
+  IPC_Payload_Release(w->payload);
   free(w);
 
   if (!ch->shutdown && is_callable(callback)) {
     ant_value_t arg = status < 0 && status != UV_ECANCELED ? Channel_WriteError(js, status) : Ant_Value_Null;
     sv_vm_call(js->vm, js, callback, Ant_Value_Undefined, &arg, 1, NULL, Ant_Value_Undefined);
+    process_report_uncaught_exception_if_pending(js);
   }
 
   if (carries_handle) IPC_Handle_Written(ch, status);
   if (!ch->writes && ch->close_when_flushed) IPC_Channel_Close(ch);
 }
 
-int IPC_Channel_Write(ant_ipc_channel_t *ch, char *data, size_t len, uv_stream_t *send_handle, ant_value_t callback) {
+int IPC_Channel_Write(ant_ipc_channel_t *ch, ipc_payload_t *payload, uv_stream_t *send_handle, ant_value_t callback) {
   ipc_write_req_t *w = calloc(1, sizeof(*w));
   if (!w) {
-    free(data);
+    IPC_Payload_Release(payload);
     return UV_ENOMEM;
   }
 
   w->ch = ch;
-  w->data = data;
+  w->payload = payload;
   w->callback = callback;
   w->carries_handle = send_handle != NULL;
   w->req.data = w;
 
-  uv_buf_t buf = uv_buf_init(data, (unsigned int)len);
+  uv_buf_t buf = uv_buf_init(payload->data, (unsigned int)payload->len);
   int rc = uv_write2(&w->req, (uv_stream_t *)&ch->pipe, &buf, 1, send_handle, Channel_OnWrite);
   if (rc < 0) {
-    free(data);
+    IPC_Payload_Release(payload);
     free(w);
     return rc;
   }
 
-  w->next = ch->writes;
-  if (ch->writes) ch->writes->prev = w;
-  ch->writes = w;
+  Ant_List_Insert(&ch->writes, w);
   return 0;
 }
 
-static ant_value_t Channel_SendNow(
-  ant_ipc_channel_t *ch, ant_value_t target, ant_value_t message,
-  ant_value_t handle, bool keep_open, ant_value_t callback
-) {
+static ant_value_t Channel_WrapHandle(ant_t *js, const ipc_message_t *item, const char *key) {
+  const char *type = IPC_Handle_TypeName(item->handle);
+
+  GC_ROOT_SAVE(root_mark, js);
+  ant_value_t envelope = Ant_Object_Create(js);
+  GC_ROOT_PIN(js, envelope);
+  js_set(js, envelope, "cmd", js_mkstr(js, "NODE_HANDLE", 11));
+  js_set(js, envelope, "type", js_mkstr(js, type, strlen(type)));
+  js_set(js, envelope, "msg", item->message);
+  if (key[0]) js_set(js, envelope, "key", js_mkstr(js, key, strlen(key)));
+
+  GC_ROOT_RESTORE(js, root_mark);
+  return envelope;
+}
+
+static ant_value_t Channel_Enqueue(ant_ipc_channel_t *ch, const ipc_message_t *item) {
+  if (!Queue_Push(&ch->outbox, item)) return Ant_Error_CreateOutOfMemory(ch->js);
+  return Ant_Value_FromBool(ch->outbox.len == 1);
+}
+
+static ant_value_t Channel_SendNow(ant_ipc_channel_t *ch, const ipc_message_t *item) {
   ant_t *js = ch->js;
-  ant_value_t payload = message;
-  bool carry = is_object_type(handle) && IPC_Handle_Ready(handle);
+  ant_value_t envelope = item->message;
+  ant_value_t server = Ant_Value_Undefined;
+  char key[NET_SERVER_KEY_MAX] = "";
+  bool carry = is_object_type(item->handle) && IPC_Handle_Ready(item->handle);
 
   GC_ROOT_SAVE(root_mark, js);
   if (carry) {
-    const char *type = IPC_Handle_TypeName(handle);
-    payload = Ant_Object_Create(js);
-    GC_ROOT_PIN(js, payload);
-    js_set(js, payload, "cmd", js_mkstr(js, "NODE_HANDLE", 11));
-    js_set(js, payload, "type", js_mkstr(js, type, strlen(type)));
-    js_set(js, payload, "msg", message);
+    server = net_socket_share_server(item->handle, key);
+    envelope = Channel_WrapHandle(js, item, key);
+    GC_ROOT_PIN(js, envelope);
   }
 
-  char *data = NULL;
-  size_t len = 0;
-  ant_value_t encoded = IPC_Codec_Encode(ch, payload, &data, &len);
+  ipc_payload_t *payload = NULL;
+  ant_value_t encoded = IPC_Codec_Encode(ch, envelope, &payload);
   GC_ROOT_RESTORE(js, root_mark);
   if (is_err(encoded)) return encoded;
 
-  uv_stream_t *send_handle = carry ? IPC_Handle_Arm(ch, handle, keep_open, data, len) : NULL;
+  if (ch->awaiting_ack) {
+    IPC_Payload_Release(payload);
+    return Channel_Enqueue(ch, item);
+  }
+
+  uv_stream_t *send_handle = carry ? IPC_Handle_Arm(ch, item->handle, payload) : NULL;
   if (carry && !send_handle) {
-    free(data);
-    Channel_Report(js, ch, target, callback, Channel_WriteError(js, UV_EMFILE));
+    IPC_Payload_Release(payload);
+    Channel_ReportItem(ch, item, Channel_WriteError(js, UV_EMFILE));
     return Ant_Value_False;
   }
 
-  int rc = IPC_Channel_Write(ch, data, len, send_handle, callback);
-  if (rc < 0) {
-    if (send_handle) IPC_Handle_Reset(ch);
-    Channel_Report(js, ch, target, callback, Channel_WriteError(js, rc));
+  if (is_object_type(server) && !IPC_Sockets_Sent(ch, key, server)) {
+    IPC_Handle_Reset(ch);
+    IPC_Payload_Release(payload);
+    return Ant_Error_CreateOutOfMemory(js);
   }
 
+  int rc = IPC_Channel_Write(ch, payload, send_handle, item->callback);
+  if (rc < 0) {
+    if (send_handle) IPC_Handle_Reset(ch);
+    Channel_ReportItem(ch, item, Channel_WriteError(js, rc));
+  }
+
+  if (carry) net_socket_handoff(item->handle, item->keep_open);
   return Ant_Value_FromBool(ch->pipe.write_queue_size < IPC_WRITE_HIGH_WATER);
 }
 
-static void Channel_DrainQueue(ant_ipc_channel_t *ch) {
+static ant_value_t Channel_Submit(ant_ipc_channel_t *ch, const ipc_message_t *item) {
+  return ch->awaiting_ack ? Channel_Enqueue(ch, item) : Channel_SendNow(ch, item);
+}
+
+void IPC_Channel_Post(ant_ipc_channel_t *ch, ant_value_t message) {
+  ipc_message_t item = {
+    .message = message, .internal = true,
+    .handle = Ant_Value_Undefined, .callback = Ant_Value_Undefined,
+  };
+
+  ant_value_t result = Channel_Submit(ch, &item);
+  if (is_err(result)) js_take_thrown(ch->js, result);
+}
+
+static void Channel_FlushOutbox(ant_ipc_channel_t *ch) {
   ant_t *js = ch->js;
 
-  while (ch->open && !ch->awaiting_ack && ch->queue_head) {
-    ipc_queued_t *q = ch->queue_head;
-    ch->queue_head = q->next;
-    if (!ch->queue_head) ch->queue_tail = NULL;
-    ch->queue_len--;
+  while (ch->open && !ch->awaiting_ack && ch->outbox.len) {
+    ipc_message_t item = Queue_Pop(&ch->outbox);
 
     GC_ROOT_SAVE(root_mark, js);
-    ant_value_t message = q->message, handle = q->handle, callback = q->callback;
-    bool keep_open = q->keep_open;
-    free(q);
+    GC_ROOT_PIN(js, item.message);
+    GC_ROOT_PIN(js, item.handle);
+    GC_ROOT_PIN(js, item.callback);
 
-    GC_ROOT_PIN(js, message);
-    GC_ROOT_PIN(js, handle);
-    GC_ROOT_PIN(js, callback);
-
-    ant_value_t result = Channel_SendNow(ch, ch->target, message, handle, keep_open, callback);
-    if (is_err(result)) Channel_Report(js, ch, ch->target, callback, js_take_thrown(js, result));
+    ant_value_t result = Channel_SendNow(ch, &item);
+    if (is_err(result)) Channel_ReportItem(ch, &item, js_take_thrown(js, result));
     GC_ROOT_RESTORE(js, root_mark);
   }
 }
 
 void IPC_Channel_AckSettled(ant_ipc_channel_t *ch) {
-  Channel_DrainQueue(ch);
+  Channel_FlushOutbox(ch);
   if (ch->open && ch->disconnect_pending && !ch->awaiting_ack) Channel_Teardown(ch, true);
 }
 
@@ -363,7 +484,7 @@ static ant_value_t Channel_Send(ant_params_t) {
 
   ant_value_t target = is_object_type(call_this) ? call_this : ch ? ch->target : Ant_Value_Undefined;
   if (!ch || !ch->connected) {
-    Channel_Report(js, ch, target, callback, Channel_Error(js, "ERR_IPC_CHANNEL_CLOSED", "Channel closed"));
+    Channel_Report(js, ch, target, callback, IPC_Channel_Error(js, "ERR_IPC_CHANNEL_CLOSED", "Channel closed"));
     return Ant_Value_False;
   }
 
@@ -378,22 +499,12 @@ static ant_value_t Channel_Send(ant_params_t) {
   else if (!IPC_Handle_TypeName(handle))
     return js_mkerr_code(js, JS_ERR_TYPE, "ERR_INVALID_HANDLE_TYPE", "This handle type cannot be sent");
 
-  bool keep_open = is_object_type(options) && js_truthy(js, js_get(js, options, "keepOpen"));
-  if (!ch->awaiting_ack) return Channel_SendNow(ch, target, message, handle, keep_open, callback);
+  ipc_message_t item = {
+    .message = message, .handle = handle, .callback = callback,
+    .keep_open = is_object_type(options) && js_truthy(js, js_get(js, options, "keepOpen")),
+  };
 
-  ipc_queued_t *q = calloc(1, sizeof(*q));
-  if (!q) return Ant_Error_CreateOutOfMemory(js);
-
-  q->message = message;
-  q->handle = handle;
-  q->callback = callback;
-  q->keep_open = keep_open;
-
-  if (ch->queue_tail) ch->queue_tail->next = q;
-  else ch->queue_head = q;
-  ch->queue_tail = q;
-
-  return Ant_Value_FromBool(++ch->queue_len == 1);
+  return Channel_Submit(ch, &item);
 }
 
 static ant_value_t Channel_Disconnect(ant_params_t) {
@@ -411,16 +522,18 @@ static ant_value_t Channel_Disconnect(ant_params_t) {
   }
 
   ant_value_t target = is_object_type(call_this) ? call_this : ch ? ch->target : Ant_Value_Undefined;
-  ant_value_t error = Channel_Error(js, "ERR_IPC_DISCONNECTED", "IPC channel is already disconnected");
-  if (is_object_type(target)) eventemitter_emit_args(js, target, "error", &error, 1);
-  return Ant_Value_Undefined;
+  ant_value_t error = IPC_Channel_Error(js, "ERR_IPC_DISCONNECTED", "IPC channel is already disconnected");
+  if (!is_object_type(target)) return Ant_Value_Undefined;
+
+  ant_value_t emitted = eventemitter_emit_error(js, target, error);
+  return is_err(emitted) ? emitted : Ant_Value_Undefined;
 }
 
 static ant_value_t Channel_SetExplicitRef(ant_value_t channel_obj, bool want) {
   ant_ipc_channel_t *ch = IPC_Channel_FromObject(channel_obj);
   if (!ch) return Ant_Value_Undefined;
   ch->explicit_ref = true;
-  IPC_Channel_SetRef(ch, want);
+  Channel_SetRef(ch, want);
   return Ant_Value_Undefined;
 }
 
@@ -492,7 +605,7 @@ void Ant_IPC_Channel_Attach(
   if (uv_fileno((uv_handle_t *)&ch->pipe, &fd) == 0)
     js_set(js, channel_obj, "fd", Ant_Value_FromNumber((double)(intptr_t)fd));
 
-  ch->dispatch_fn = Ant_Function_Create(Channel_Dispatch);
+  ch->dispatch_fn = js_heavy_mkfun(js, Channel_Dispatch, channel_obj);
 
   js_set(js, target, "send", js_heavy_mkfun(js, Channel_Send, channel_obj));
   js_set(js, target, "disconnect", js_heavy_mkfun(js, Channel_Disconnect, channel_obj));
@@ -529,10 +642,8 @@ void gc_mark_ipc(ant_t *js, gc_mark_fn mark) {
     mark(js, ch->serialize_fn);
     mark(js, ch->deserialize_fn);
     for (ipc_write_req_t *w = ch->writes; w; w = w->next) mark(js, w->callback);
-    for (ipc_queued_t *q = ch->queue_head; q; q = q->next) {
-      mark(js, q->message);
-      mark(js, q->handle);
-      mark(js, q->callback);
-    }
+    Queue_Mark(js, &ch->outbox, mark);
+    Queue_Mark(js, &ch->inbox, mark);
+    IPC_Sockets_Mark(ch, mark);
   }
 }

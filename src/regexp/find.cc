@@ -6,7 +6,7 @@
 #include <emmintrin.h>
 #endif
 
-static __attribute__((noinline)) const char *find_bytes_long(
+static __attribute__((noinline)) const char *find_bytes_repetitive(
   const char *haystack,
   size_t haystack_len,
   const char *needle,
@@ -54,10 +54,22 @@ static __attribute__((noinline)) const char *find_bytes_long(
 
 constexpr size_t FindSkipMin = 256;
 
-static inline bool find_bytes_middle(const unsigned char *at, const unsigned char *needle, size_t span) {
-  for (size_t k = 1; k < span; k++)
-    if (at[k] != needle[k]) return false;
-  return true;
+static inline uint64_t find_load_word(const unsigned char *at) {
+  uint64_t word;
+  memcpy(&word, at, sizeof(word));
+  return word;
+}
+
+static inline __attribute__((always_inline)) bool find_bytes_equal(const unsigned char *at, const unsigned char *needle, size_t len) {
+  constexpr size_t word = sizeof(uint64_t);
+  if (len < word) {
+    for (size_t k = 1; k + 1 < len; k++)
+      if (at[k] != needle[k]) return false;
+    return true;
+  }
+  for (size_t k = 0; k + word < len; k += word)
+    if (find_load_word(at + k) != find_load_word(needle + k)) return false;
+  return find_load_word(at + len - word) == find_load_word(needle + len - word);
 }
 
 #if defined(__aarch64__) && defined(__ARM_NEON)
@@ -165,11 +177,36 @@ static inline __attribute__((always_inline)) Hit find_candidates(
 
 struct FirstHit {
   const unsigned char *s, *needle;
-  size_t span;
+  size_t needle_len;
   const unsigned char *result;
 
   __attribute__((always_inline)) bool operator()(size_t at) {
-    if (!find_bytes_middle(s + at, needle, span)) return false;
+    if (!find_bytes_equal(s + at, needle, needle_len)) return false;
+    result = s + at;
+    return true;
+  }
+};
+
+struct LongHit {
+  static constexpr size_t Prefix = ANT_REGEXP_LITERAL_MAX;
+  static constexpr size_t CreditPerByte = 8;
+
+  const unsigned char *s, *needle;
+  size_t needle_len, compared, credit;
+  const unsigned char *result;
+  size_t stopped_at;
+  bool stopped;
+
+  __attribute__((always_inline)) bool operator()(size_t at) {
+    if (compared > credit + at * CreditPerByte) {
+      stopped_at = at;
+      stopped = true;
+      return true;
+    }
+    compared += Prefix;
+    if (!find_bytes_equal(s + at, needle, Prefix)) return false;
+    compared += needle_len - Prefix;
+    if (memcmp(s + at + Prefix, needle + Prefix, needle_len - Prefix) != 0) return false;
     result = s + at;
     return true;
   }
@@ -181,7 +218,7 @@ struct SpanHits {
   size_t *spans;
 
   __attribute__((always_inline)) bool operator()(size_t at) {
-    if (at < next || !find_bytes_middle(s + at, needle, needle_len - 1)) return false;
+    if (at < next || !find_bytes_equal(s + at, needle, needle_len)) return false;
     next = at + needle_len;
     spans[count * 2] = at;
     spans[count * 2 + 1] = next;
@@ -192,7 +229,7 @@ struct SpanHits {
 static inline const char *find_bytes_pair(
   const unsigned char *s, size_t len, const unsigned char *needle, size_t needle_len
 ) {
-  FirstHit hit = find_candidates(s, len, needle, needle_len, 0, FirstHit{ s, needle, needle_len - 1, nullptr });
+  FirstHit hit = find_candidates(s, len, needle, needle_len, 0, FirstHit{ s, needle, needle_len, nullptr });
   return (const char *)hit.result;
 }
 
@@ -206,6 +243,18 @@ static __attribute__((noinline)) const char *find_bytes_far(
   return find_bytes_pair(
     (const unsigned char *)haystack + skip, haystack_len - skip, (const unsigned char *)needle, needle_len
   );
+}
+
+static __attribute__((noinline)) const char *find_bytes_long(
+  const char *haystack, size_t haystack_len, const char *needle, size_t needle_len
+) {
+  LongHit hit = find_candidates(
+    (const unsigned char *)haystack, haystack_len, (const unsigned char *)needle, needle_len, 0,
+    LongHit{ (const unsigned char *)haystack, (const unsigned char *)needle, needle_len, 0, 1024 + needle_len * 4, nullptr, 0, false }
+  );
+  if (hit.stopped)
+    return find_bytes_repetitive(haystack + hit.stopped_at, haystack_len - hit.stopped_at, needle, needle_len);
+  return (const char *)hit.result;
 }
 
 const char *Ant_RegExp_Find(const char *haystack, size_t haystack_len, const char *needle, size_t needle_len) {

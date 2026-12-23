@@ -12,3 +12,7 @@ pub mod sandbox;
 
 #[cfg(feature = "intl")]
 pub mod intl;
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+#[path = "../../../packages/wasm/src/bindings.rs"]
+mod bindings;

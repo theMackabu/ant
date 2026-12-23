@@ -9,6 +9,7 @@
 #include "ptr.h"
 #include "ant.h"
 #include "gc.h"
+#include "keys.h"
 #include "cfunc.h"
 #include "tokens.h"
 #include "errors.h"
@@ -20,6 +21,7 @@
 #include "gc/modules.h"
 #include "gc/roots.h"
 
+#include "modules/async_context.h"
 #include "modules/blob.h"
 #include "modules/abort.h"
 #include "modules/assert.h"
@@ -1244,6 +1246,8 @@ static ant_value_t stream_add_listener(
 
 static ant_value_t stream_get_option(ant_t *js, ant_value_t options, const char *name) {
   if (!is_object_type(options)) return Ant_Value_Undefined;
+  ant_value_t value;
+  if (chain_plain_get_interned(options, intern_find(js, name, strlen(name)), &value)) return value;
   return js_get(js, options, name);
 }
 
@@ -1374,9 +1378,8 @@ static void stream_set_errored(ant_t *js, stream_private_state_t *priv, ant_valu
 }
 
 static void stream_emit_error(ant_t *js, stream_private_state_t *priv, ant_value_t error) {
-  ant_value_t args[1] = { error };
   stream_set_errored(js, priv, error);
-  eventemitter_emit_args(js, priv->self, "error", args, 1);
+  eventemitter_report_error(js, priv->self, error);
 }
 
 static bool stream_auto_destroy(stream_private_state_t *priv) {
@@ -1763,7 +1766,7 @@ static ant_value_t stream_error_or_destroy(ant_t *js, stream_private_state_t *pr
   if (priv->error_emitted) return Ant_Value_Undefined;
 
   priv->error_emitted = true;
-  eventemitter_emit_args(js, priv->self, "error", &error, 1);
+  eventemitter_report_error(js, priv->self, error);
 
   return Ant_Value_Undefined;
 }
@@ -5335,6 +5338,7 @@ static void stream_init_object(
   stream_init_constructors(js);
   if (!is_object_type(obj)) return;
 
+  Ant_AsyncContext_Attach(js, obj);
   init_fn(js, obj, options);
   if (js_instance_of_proto(js, obj, js->builtins.stream_proto)) return;
 
@@ -5357,12 +5361,29 @@ void stream_init_duplex_object(ant_t *js, ant_value_t obj, ant_value_t options) 
   stream_init_object(js, obj, options, stream_init_duplex);
 }
 
+__attribute__((noinline))
+static ant_value_t stream_readable_push_resource(
+  ant_t *js, stream_private_state_t *priv, ant_value_t stream_obj, ant_value_t chunk, ant_value_t encoding
+) {
+  GC_ROOT_SCOPE(root_mark, js);
+  ant_value_t result = Ant_Value_Undefined;
+  GC_ROOT_PIN(js, result);
+
+  ant_async_scope_t scope;
+  bool entered = Ant_AsyncContext_EnterResourceSlow(js, &scope, stream_obj);
+  result = stream_rs_add(js, priv, chunk, encoding, false);
+  if (entered) Ant_AsyncContext_LeaveHost(js, &scope);
+
+  return result;
+}
+
 ant_value_t stream_readable_push(ant_t *js, ant_value_t stream_obj, ant_value_t chunk, ant_value_t encoding) {
   stream_init_constructors(js);
   stream_private_state_t *priv = stream_readable_of(stream_obj);
   if (!priv) return Ant_Value_False;
 
   if (!priv->readable.in_read) priv->readable.sync = false;
+  if (__builtin_expect(js->async_resources, 0)) return stream_readable_push_resource(js, priv, stream_obj, chunk, encoding);
   return stream_rs_add(js, priv, chunk, encoding, false);
 }
 

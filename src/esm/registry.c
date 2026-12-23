@@ -1,19 +1,24 @@
 #include <compat.h> // IWYU pragma: keep
 
-#include "registry.h"
-#include "loader_internal.h"
-#include "esm/loader.h"
-#include "internal.h"
+#include "ant.h"
 #include "hash.h"
 #include "utils.h"
+#include "cli/pkg.h"
+#include "reactor.h"
+#include "runtime.h"
+#include "internal.h"
+#include "registry.h"
+#include "bootstrap.h"
+#include "esm/loader.h"
+#include "loader_internal.h"
+#include "modules/process.h"
 
-#include <fcntl.h>
+#include <uv.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <uv.h>
 #include <yyjson.h>
 
 #define REGISTRY_NPMRC_NPM                \
@@ -44,6 +49,24 @@ typedef struct {
   char name[REGISTRY_NAME_MAX];
   char req[REGISTRY_REQ_MAX];
 } registry_spec_t;
+
+typedef enum {
+  REGISTRY_SLOT_NONE,
+  REGISTRY_SLOT_READY,
+  REGISTRY_SLOT_STAGED,
+} registry_slot_state_t;
+
+typedef struct {
+  char dir[PATH_MAX];
+  yyjson_doc *original;
+  bool added;
+} registry_slot_t;
+
+typedef struct {
+  char root[PATH_MAX];
+  yyjson_doc *project;
+  bool owned;
+} registry_scope_t;
 
 static const registry_source_t registry_sources[] = {
   { "npm:", 4, "npm", REGISTRY_NPMRC_NPM, NULL },
@@ -189,15 +212,6 @@ static bool registry_file_write(const char *path, const char *text) {
   return fclose(fp) == 0 && ok;
 }
 
-static void registry_file_dump(const char *path) {
-  FILE *fp = fopen(path, "rb");
-  if (!fp) return;
-  char buf[4096];
-  size_t n;
-  while ((n = fread(buf, 1, sizeof(buf), fp)) > 0) fwrite(buf, 1, n, stderr);
-  fclose(fp);
-}
-
 static bool registry_installed(const char *dir, const char *name) {
   char path[PATH_MAX];
   int written = snprintf(path, sizeof(path), "%s/node_modules/%s/package.json", dir, name);
@@ -206,105 +220,76 @@ static bool registry_installed(const char *dir, const char *name) {
   return stat(path, &st) == 0 && S_ISREG(st.st_mode);
 }
 
-static void registry_process_exited(uv_process_t *process, int64_t exit_status, int term_signal) {
-  bool *ok = process->data;
-  *ok = exit_status == 0 && term_signal == 0;
-  uv_close((uv_handle_t *)process, NULL);
-}
-
-static bool registry_install(ant_t *js, const char *dir, const char *specifier) {
-  if (js_esm_bundle_active(js)) return false;
-
-  char exe[PATH_MAX];
-  if (ant_get_exe_path(exe, sizeof(exe), js->runtime.argc, js->runtime.argv) != 0 || !exe[0]) return false;
-
-  char log_path[PATH_MAX];
-  int written = snprintf(log_path, sizeof(log_path), "%s/install.log", dir);
-  if (written < 0 || (size_t)written >= sizeof(log_path)) return false;
-
-  uv_fs_t req;
-  int log_fd = uv_fs_open(NULL, &req, log_path, UV_FS_O_WRONLY | UV_FS_O_CREAT | UV_FS_O_TRUNC, 0644, NULL);
-  uv_fs_req_cleanup(&req);
-  if (log_fd < 0) return false;
-
-  uv_loop_t loop;
-  if (uv_loop_init(&loop) != 0) {
-    uv_fs_close(NULL, &req, log_fd, NULL);
-    uv_fs_req_cleanup(&req);
-    return false;
-  }
+static bool registry_install(ant_t *js, const char *dir, const char *what) {
+  ant_t *child = Ant_Create(&(ant_isolate_options_t){0});
+  if (!child) return false;
 
   bool notify = uv_guess_handle(2) == UV_TTY;
   if (notify) {
-    fprintf(stderr, "ant: installing %s", specifier);
+    fprintf(stderr, "ant: installing %s", what);
     fflush(stderr);
   }
 
-  bool ok = false;
-  uv_process_t process = { .data = &ok };
-  char *args[] = { exe, "install", "--dir", (char *)dir, NULL };
+  Ant_Isolate_NestStack(js, child, __builtin_frame_address(0));
+  ant_realm_t *outer = Ant_Isolate_Enter(child);
 
-  uv_stdio_container_t stdio[3] = {
-    { .flags = UV_IGNORE },
-    { .flags = UV_INHERIT_FD, .data.fd = log_fd },
-    { .flags = UV_INHERIT_FD, .data.fd = log_fd },
-  };
+  const char *argv0 = js->runtime.argc > 0 && js->runtime.argv[0] ? js->runtime.argv[0] : "ant";
+  char *args[] = { "--silent", "--dir", (char *)dir };
 
-  uv_process_options_t options = {
-    .exit_cb = registry_process_exited,
-    .file = exe,
-    .args = args,
-    .stdio = stdio,
-    .stdio_count = 3,
-    .flags = UV_PROCESS_WINDOWS_HIDE,
-  };
+  pkg_argv_t pkg = pkg_command_argv(argv0, "install", 3, args, 0, NULL);
+  char **env = process_env_snapshot(js);
 
-  if (uv_spawn(&loop, &process, &options) != 0) uv_close((uv_handle_t *)&process, NULL);
-  uv_run(&loop, UV_RUN_DEFAULT);
-  uv_loop_close(&loop);
+  child->uncaught_nonfatal = true;
+  ant_runtime_init(child, pkg.argc, pkg.argv, NULL);
+  process_set_private_env(child, env);
+  ant_bootstrap_modules(child);
 
-  uv_fs_close(NULL, &req, log_fd, NULL);
-  uv_fs_req_cleanup(&req);
+  bool ok = !Ant_Exception_Pending(child) && pkg_run(child) == EXIT_SUCCESS;
+  if (ok) js_run_event_loop(child);
+  ok = process_run_exit_handlers(child, ok ? EXIT_SUCCESS : EXIT_FAILURE) == EXIT_SUCCESS;
+
+  Ant_Destroy(child);
+  Ant_Isolate_Exit(outer);
+
+  for (char **it = env; it && *it; it++) free(*it);
+  free(env);
+  pkg_argv_free(&pkg);
 
   if (notify) {
     fputs("\r\x1b[2K", stderr);
     fflush(stderr);
   }
 
-  if (!ok) registry_file_dump(log_path);
   return ok;
 }
 
-static bool registry_slot_add(ant_t *js, const char *dir, yyjson_doc *manifest, const registry_spec_t *spec, const char *specifier) {
-  if (js_esm_bundle_active(js) || ant_mkdir_p(dir) != 0) return false;
+static bool registry_slot_manifest(const registry_slot_t *slot, char *path, size_t size) {
+  int written = snprintf(path, size, "%s/package.json", slot->dir);
+  return written > 0 && (size_t)written < size;
+}
+
+static bool registry_slot_add(registry_slot_t *slot, yyjson_doc *manifest, const registry_spec_t *spec) {
+  if (ant_mkdir_p(slot->dir) != 0) return false;
 
   char path[PATH_MAX];
-  int written = snprintf(path, sizeof(path), "%s/.npmrc", dir);
+  int written = snprintf(path, sizeof(path), "%s/.npmrc", slot->dir);
   if (written < 0 || (size_t)written >= sizeof(path)) return false;
   if (!registry_file_write(path, spec->source->npmrc)) return false;
 
-  snprintf(path, sizeof(path), "%s/package.json", dir);
-  if (!registry_manifest_write(path, manifest, spec->name, spec->req)) return false;
-
-  if (registry_install(js, dir, specifier) && registry_installed(dir, spec->name)) return true;
-  registry_manifest_write(path, manifest, NULL, NULL);
-  return false;
+  return registry_slot_manifest(slot, path, sizeof(path)) && registry_manifest_write(path, manifest, spec->name, spec->req);
 }
 
-static bool registry_slot_prepare(
-  ant_t *js, const char *root, const registry_spec_t *spec,
-  const char *specifier, char *dir, size_t dir_size
-) {
+static registry_slot_state_t registry_slot_stage(const char *root, const registry_spec_t *spec, registry_slot_t *slot) {
   uint64_t scope = Ant_Hash_Stable(root, strlen(root));
+  *slot = (registry_slot_t){0};
 
-  for (int slot = 0; slot < REGISTRY_SLOT_LIMIT; slot++) {
+  for (int index = 0; index < REGISTRY_SLOT_LIMIT; index++) {
     char suffix[96];
-    snprintf(suffix, sizeof(suffix), "imports/%016llx/%s%d", (unsigned long long)scope, spec->source->slot, slot);
-    if (ant_xdg_cache_path(dir, dir_size, suffix) != 0) return false;
+    snprintf(suffix, sizeof(suffix), "imports/%016llx/%s%d", (unsigned long long)scope, spec->source->slot, index);
+    if (ant_xdg_cache_path(slot->dir, sizeof(slot->dir) - sizeof("/package.json"), suffix) != 0) return REGISTRY_SLOT_NONE;
 
     char path[PATH_MAX];
-    int written = snprintf(path, sizeof(path), "%s/package.json", dir);
-    if (written < 0 || (size_t)written >= sizeof(path)) return false;
+    if (!registry_slot_manifest(slot, path, sizeof(path))) return REGISTRY_SLOT_NONE;
 
     yyjson_doc *manifest = yyjson_read_file(path, 0, NULL, NULL);
     const char *have = registry_manifest_requirement(manifest, "dependencies", spec->name);
@@ -314,16 +299,104 @@ static bool registry_slot_prepare(
       continue;
     }
 
-    bool ok = have
-      ? registry_installed(dir, spec->name) ||
-        (registry_install(js, dir, specifier) && registry_installed(dir, spec->name))
-      : registry_slot_add(js, dir, manifest, spec, specifier);
+    if (have) {
+      yyjson_doc_free(manifest);
+      return registry_installed(slot->dir, spec->name) ? REGISTRY_SLOT_READY : REGISTRY_SLOT_STAGED;
+    }
 
-    yyjson_doc_free(manifest);
-    return ok;
+    if (!registry_slot_add(slot, manifest, spec)) {
+      yyjson_doc_free(manifest);
+      return REGISTRY_SLOT_NONE;
+    }
+
+    slot->original = manifest;
+    slot->added = true;
+    return REGISTRY_SLOT_STAGED;
   }
 
-  return false;
+  return REGISTRY_SLOT_NONE;
+}
+
+static void registry_slot_settle(registry_slot_t *slot, bool installed) {
+  char path[PATH_MAX];
+  if (!installed && slot->added && registry_slot_manifest(slot, path, sizeof(path)))
+    registry_manifest_write(path, slot->original, NULL, NULL);
+
+  yyjson_doc_free(slot->original);
+  slot->original = NULL;
+}
+
+static bool registry_slot_prepare(ant_t *js, const char *root, const registry_spec_t *spec, const char *specifier, registry_slot_t *slot) {
+  registry_slot_state_t state = registry_slot_stage(root, spec, slot);
+  if (state != REGISTRY_SLOT_STAGED) return state == REGISTRY_SLOT_READY;
+
+  bool ok = registry_install(js, slot->dir, specifier) && registry_installed(slot->dir, spec->name);
+  registry_slot_settle(slot, ok);
+  return ok;
+}
+
+static bool registry_scope_open(ant_t *js, const char *base_path, registry_scope_t *scope) {
+  char *start_dir = esm_get_base_dir(js, base_path);
+  if (!start_dir) return false;
+
+  scope->owned = false;
+  scope->project = esm_find_nearest_package_json(js, start_dir, scope->root, sizeof(scope->root), false, &scope->owned);
+  if (!scope->project) snprintf(scope->root, sizeof(scope->root), "%s", start_dir);
+
+  free(start_dir);
+  return true;
+}
+
+static void registry_scope_close(registry_scope_t *scope) {
+  if (scope->owned) yyjson_doc_free(scope->project);
+}
+
+static bool registry_scope_local(const registry_scope_t *scope, const registry_spec_t *spec) {
+  return !spec->versioned && scope->project && registry_project_declares(scope->project, spec->name);
+}
+
+void esm_registry_prepare(ant_t *js, const char *const *specifiers, size_t count, const char *base_path) {
+  if (js_esm_bundle_active(js)) return;
+
+  registry_scope_t scope;
+  if (!registry_scope_open(js, base_path, &scope)) return;
+
+  registry_slot_t *staged = NULL;
+  size_t staged_count = 0, packages = 0;
+
+  for (size_t i = 0; i < count; i++) {
+    registry_spec_t spec;
+    registry_slot_t slot;
+
+    if (!registry_parse(specifiers[i], &spec) || registry_scope_local(&scope, &spec)) continue;
+    if (registry_slot_stage(scope.root, &spec, &slot) != REGISTRY_SLOT_STAGED) continue;
+    packages++;
+
+    registry_slot_t *seen = NULL;
+    for (size_t at = 0; at < staged_count && !seen; at++)
+      if (strcmp(staged[at].dir, slot.dir) == 0) seen = &staged[at];
+
+    if (seen && !seen->added && slot.added) *seen = slot;
+    else if (seen) yyjson_doc_free(slot.original);
+    else {
+      registry_slot_t *grown = realloc(staged, (staged_count + 1) * sizeof(*staged));
+      if (!grown) {
+        registry_slot_settle(&slot, false);
+        continue;
+      }
+      staged = grown;
+      staged[staged_count++] = slot;
+    }
+  }
+
+  char what[64];
+  snprintf(what, sizeof(what), "%zu packages", packages);
+
+  for (size_t i = 0; i < staged_count; i++)
+    registry_slot_settle(&staged[i], registry_install(js, staged[i].dir, what));
+
+  free(staged);
+  registry_scope_close(&scope);
 }
 
 char *esm_registry_resolve(ant_t *js, const char *specifier, const char *base_path, bool prefer_require) {
@@ -336,26 +409,20 @@ char *esm_registry_resolve(ant_t *js, const char *specifier, const char *base_pa
     : snprintf(request, sizeof(request), "%s", spec.name);
   if (written < 0 || (size_t)written >= sizeof(request)) return NULL;
 
-  char *start_dir = esm_get_base_dir(js, base_path);
-  if (!start_dir) return NULL;
+  registry_scope_t scope;
+  if (!registry_scope_open(js, base_path, &scope)) return NULL;
 
-  char root[PATH_MAX];
-  bool owned = false;
-  yyjson_doc *project = esm_find_nearest_package_json(js, start_dir, root, sizeof(root), false, &owned);
-  bool declared = project && registry_project_declares(project, spec.name);
+  bool local = registry_scope_local(&scope, &spec);
+  registry_scope_close(&scope);
 
-  if (!project) snprintf(root, sizeof(root), "%s", start_dir);
-  if (owned) yyjson_doc_free(project);
-  free(start_dir);
-
-  if (declared && !spec.versioned) {
-    char *local = esm_resolve_node_module_cond(js, request, base_path, prefer_require);
-    if (local) return local;
+  if (local) {
+    char *resolved = esm_resolve_node_module_cond(js, request, base_path, prefer_require);
+    if (resolved) return resolved;
   }
 
-  char slot[PATH_MAX];
-  if (!registry_slot_prepare(js, root, &spec, specifier, slot, sizeof(slot) - sizeof("/package.json"))) return NULL;
+  registry_slot_t slot;
+  if (js_esm_bundle_active(js) || !registry_slot_prepare(js, scope.root, &spec, specifier, &slot)) return NULL;
 
-  strcat(slot, "/package.json");
-  return esm_resolve_node_module_cond(js, request, slot, prefer_require);
+  strcat(slot.dir, "/package.json");
+  return esm_resolve_node_module_cond(js, request, slot.dir, prefer_require);
 }

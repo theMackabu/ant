@@ -1,267 +1,128 @@
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdlib.h>
-
-#include "wire.h"
-#include "bridge.h"
-#include "response.h"
-#include "runtime.h"
+#include "cfunc.h"
 #include "errors.h"
-
-#include "modules/abort.h"
-#include "modules/atomics.h"
-#include "modules/blob.h"
-#include "modules/crypto.h"
-#include "modules/domexception.h"
-#include "modules/events.h"
-#include "modules/formdata.h"
-#include "modules/globals.h"
-#include "modules/headers.h"
-#include "modules/navigator.h"
-#include "modules/observable.h"
-#include "modules/performance.h"
-#include "modules/request.h"
-#include "modules/response.h"
-#include "modules/structured-clone.h"
-#include "modules/url.h"
-#include "streams/codec.h"
-#include "streams/compression.h"
-#include "streams/queuing.h"
-#include "streams/readable.h"
-#include "streams/transform.h"
-#include "streams/writable.h"
-#include "modules/bigint.h"
-#include "modules/buffer.h"
-#include "modules/date.h"
-#include "modules/intl.h"
-#include "modules/io.h"
-#include "modules/reflect.h"
-#include "modules/temporal.h"
-#include "modules/textcodec.h"
-#include "modules/uri.h"
-#include "modules/collections.h"
-#include "modules/generator.h"
-#include "modules/json.h"
-#include "modules/math.h"
-#include "modules/regex.h"
-#include "modules/symbol.h"
-#include "modules/iterator.h"
+#include "internal.h"
+#include "props.h"
 #include "modules/microtasks.h"
+#include "silver/engine.h"
+#include "utf8.h"
+#include "wasm_embed.h"
 
-ant_wasm_runtime_t *active_runtime;
+static double deadline;
+static bool timed_out;
 
 bool ant_wasm_should_interrupt(ant_t *js) {
-  return active_runtime && active_runtime->js == js &&
-    ant_wasm_deadline_expired(active_runtime);
+  if (js->wasm_interrupt_enabled && !timed_out)
+    timed_out = ant_wasm_now_ms() >= deadline;
+  return timed_out;
 }
 
-ANT_WASM_EXPORT("ant_alloc")
-void *ant_wasm_alloc(uint32_t size) {
-  return size ? malloc(size) : NULL;
-}
-
-ANT_WASM_EXPORT("ant_free")
-void ant_wasm_free(void *pointer) {
-  free(pointer);
-}
-
-ANT_WASM_EXPORT("ant_create")
-ant_wasm_runtime_t *ant_wasm_create(void) {
-  if (active_runtime) return NULL;
-
-  ant_wasm_runtime_t *runtime = calloc(1, sizeof(*runtime));
-  if (!runtime) return NULL;
-
-  ant_t *js = Ant_Create(nullptr);
-  if (!js) {
-    free(runtime);
-    return NULL;
-  }
-
-  runtime->js = js;
-  js->uncaught_nonfatal = true;
-  active_runtime = runtime;
-  
-  ant_microtasks_discard(js);
-  ant_runtime_init(js, 0, NULL, NULL);
-  init_symbol_module(js);
-  js_init_function_has_instance(js);
-  init_intrinsic_symbols(js);
-  js_set_sym(js, js->Ant, js->sym.toStringTag_sym, Ant_String_FromLiteral(js, "Ant"));
-  
-  init_iterator_module(js);
-  init_generator_module(js);
-  init_domexception_module(js);
-  init_globals_module(js);
-  init_intl_module(js);
-  init_buffer_module(js);
-  init_structured_clone_module(js);
-  init_headers_module(js);
-  init_blob_module(js);
-  init_formdata_module(js);
-  init_math_module(js);
-  init_bigint_module(js);
-  init_date_module(js);
-  init_temporal_module(js);
-  init_regex_module(js);
-  init_collections_module(js);
-  init_queuing_strategies_module(js);
-  init_readable_stream_module(js);
-  init_writable_stream_module(js);
-  init_transform_stream_module(js);
-  init_codec_stream_module(js);
-  init_compression_stream_module(js);
-  init_atomics_module(js);
-  init_crypto_module(js);
-  init_request_module(js);
-  init_response_module(js);
-  init_console_module(js);
-  init_json_module(js);
-  init_events_module(js);
-  init_abort_module(js);
-  init_performance_module(js);
-  init_uri_module(js);
-  init_url_module(js);
-  init_reflect_module(js);
-  init_textcodec_module(js);
-  init_navigator_module(js);
-  init_observable_module(js);
-  js_set(js, js_glob(js), "queueMicrotask", Ant_Function_CreateWithArity(js_queue_microtask, 1));
-  
-  return runtime;
-}
-
-ANT_WASM_EXPORT("ant_destroy")
-void ant_wasm_destroy(ant_wasm_runtime_t *runtime) {
-  if (!runtime) return;
-  
-  ant_microtasks_discard(runtime->js);
-  if (active_runtime == runtime) active_runtime = NULL;
-  
-  Ant_Destroy(runtime->js);
-  clear_last_result(runtime);
-  free(runtime);
-}
-
-ANT_WASM_EXPORT("ant_result_length")
-uint32_t ant_wasm_result_length(const ant_wasm_runtime_t *runtime) {
-  return runtime ? runtime->last_result_length : 0;
-}
-
-ANT_WASM_EXPORT("ant_release_result")
-void ant_wasm_release_result(ant_wasm_runtime_t *runtime) {
-  clear_last_result(runtime);
-}
-
-ANT_WASM_EXPORT("ant_set_global")
-const uint8_t *ant_wasm_set_global(
-  ant_wasm_runtime_t *runtime,
-  const uint8_t *name, uint32_t name_units,
-  const uint8_t *wire_value, uint32_t wire_length,
-  int32_t function_id
-) {
-  if (!runtime || !name) return NULL;
-
-  ant_t *js = runtime->js;
-  volatile char stack_base;
-  js_setstackbase(js, (void *)&stack_base);
-  js_setstacklimit(js, 768 * 1024);
-
-  GC_ROOT_SAVE(root_mark, js);
-  ant_value_t value = Ant_Value_Undefined;
-  GC_ROOT_PIN(js, value);
-  
-  if (function_id >= 0)
-    value = js_heavy_mkfun(js, host_function_call, Ant_Value_FromNumber((double)function_id));
-  else if (!wire_value || !wire_decode(js, wire_value, wire_length, &value)) {
-    js_take_thrown(js, Ant_Value_Undefined);
-    const uint8_t *response = serialize_transfer_error(runtime);
-    GC_ROOT_RESTORE(js, root_mark);
-    return response;
-  }
-
-  if (is_err(value)) {
-    ant_value_t payload = error_payload(runtime, value);
-    const uint8_t *response = serialize_value(runtime, ANT_WASM_RESPONSE_ERROR, payload);
-    GC_ROOT_RESTORE(js, root_mark);
-    return response;
-  }
-
-  size_t name_length = 0;
-  char *name_bytes = wire_utf16_to_wtf8(name, name_units, &name_length);
-  
-  const char *interned_name = name_bytes ? intern_string(js, name_bytes, name_length) : NULL;
-  free(name_bytes);
-  
-  ant_value_t set_result = interned_name
-    ? mkprop_interned_exact(js, js->global, interned_name, value, 0)
-    : js_mkerr_typed(js, JS_ERR_INTERNAL, "Unable to intern global name");
-  
-  if (is_err(set_result)) {
-    ant_value_t payload = error_payload(runtime, set_result);
-    const uint8_t *response = serialize_value(runtime, ANT_WASM_RESPONSE_ERROR, payload);
-    GC_ROOT_RESTORE(js, root_mark);
-    return response;
-  }
-
-  const uint8_t *response = serialize_value(runtime, ANT_WASM_RESPONSE_OK, Ant_Value_Undefined);
-  GC_ROOT_RESTORE(js, root_mark);
-  
-  return response;
-}
-
-ANT_WASM_EXPORT("ant_eval")
-const uint8_t *ant_wasm_eval(
-  ant_wasm_runtime_t *runtime, const uint8_t *source_units, 
-  uint32_t source_unit_count, uint32_t timeout_ms
-) {
-  if (!runtime || !source_units) return NULL;
-
-  size_t source_length = 0;
-  char *source = wire_utf16_to_wtf8(source_units, source_unit_count, &source_length);
-  if (!source) return NULL;
-
-  ant_t *js = runtime->js;
-  volatile char stack_base;
-  js_setstackbase(js, (void *)&stack_base);
-  js_setstacklimit(js, 768 * 1024);
-  
+void ant_wasm_begin(ant_t *js, uint32_t timeout) {
+  timed_out = false;
   js->wasm_interrupt_ticks = 0;
-  js->wasm_interrupt_enabled = timeout_ms > 0;
-  
-  runtime->timed_out = false;
-  runtime->deadline_ms = js->wasm_interrupt_enabled
-    ? ant_wasm_now_ms() + (double)timeout_ms : 0.0;
+  js->wasm_interrupt_enabled = timeout != 0;
+  if (timeout) deadline = ant_wasm_now_ms() + timeout;
+}
 
-  ant_value_t result = js_eval_bytecode_eval(js, source, source_length, false);
-  if (!runtime->timed_out) process_microtasks(js);
-
-  const uint8_t *response = NULL;
-  if (runtime->timed_out) {
-    js_take_thrown(js, Ant_Value_Undefined);
-    ant_microtasks_discard(js);
-    response = serialize_timeout(runtime);
-  } else if (is_err(result)) {
-    ant_value_t payload = error_payload(runtime, result);
-    response = serialize_value(runtime, ANT_WASM_RESPONSE_ERROR, payload);
-    
-    if (!response && runtime->timed_out) {
-      js_take_thrown(js, Ant_Value_Undefined);
-      ant_microtasks_discard(js);
-      response = serialize_timeout(runtime);
-    } else if (!response) response = serialize_transfer_error(runtime);
-  } else {
-    response = serialize_value(runtime, ANT_WASM_RESPONSE_OK, result);
-    if (!response && runtime->timed_out) {
-      js_take_thrown(js, Ant_Value_Undefined);
-      ant_microtasks_discard(js);
-      response = serialize_timeout(runtime);
-    } else if (!response) response = serialize_transfer_error(runtime);
-  }
-
+bool ant_wasm_finish(ant_t *js) {
+  bool expired = ant_wasm_should_interrupt(js);
   js->wasm_interrupt_enabled = false;
-  runtime->deadline_ms = 0.0;
-  free(source);
-  
-  return response;
+  timed_out = false;
+  Ant_Exception_Clear(js);
+  if (expired) ant_microtasks_discard(js);
+  return expired;
+}
+
+size_t ant_wasm_wtf8(const uint16_t *input, size_t count, char *output) {
+  size_t written = 0;
+  bool surrogate = false;
+  for (size_t i = 0; i < count; i++) {
+    uint16_t unit = input[i];
+    if (unit < 128) output[written++] = (char)unit;
+    else {
+      surrogate |= (unit & 0xfc00) == 0xd800;
+      written += utf16_code_unit_to_wtf8(unit, output + written);
+    }
+  }
+  if (surrogate) written = wtf8_join_surrogate_pairs(output, written);
+  output[written] = 0;
+  return written;
+}
+
+size_t ant_wasm_utf16(const char *input, size_t len, uint16_t *output) {
+  size_t count = 0;
+  while (count < len && (uint8_t)input[count] < 128) {
+    output[count] = (uint8_t)input[count];
+    count++;
+  }
+  utf16_iterator_t it = utf16_iterator(input + count, len - count);
+  while (count < len && utf16_next_code_unit(&it, &output[count])) count++;
+  return count;
+}
+
+bool ant_wasm_define(ant_t *js, ant_value_t object, const char *bytes, size_t len, ant_value_t value) {
+  GC_ROOT_SCOPE(mark, js);
+  GC_ROOT_PIN(js, value);
+  const char *key = intern_string(js, bytes, len);
+  return key && !is_err(mkprop_interned_exact(js, object, key, value, 0));
+}
+
+ant_value_t ant_wasm_bigint(ant_t *js, const char *text, size_t len) {
+  bool negative = len && text[0] == '-';
+  return js_mkbigint(js, text + negative, len - negative, negative);
+}
+
+bool ant_wasm_object(ant_value_t value) {
+  return vtype(value) == kTypeObject;
+}
+
+bool ant_wasm_failed(ant_value_t value) {
+  return is_err(value);
+}
+
+extern bool ant_invoke_host(ant_t *, uint32_t, const ant_value_t *, size_t, ant_value_t *);
+
+static ant_value_t host_call(ant_params_t) {
+  ant_value_t id = js_get_slot(js_as_obj(call_func), SLOT_DATA);
+  ant_value_t result = Ant_Value_Undefined;
+  if (vtype(id) != kTypeNumber || nargs < 0)
+    return js_mkerr_typed(js, JS_ERR_INTERNAL, "Invalid host function");
+  if (ant_invoke_host(js, (uint32_t)Ant_Value_AsNumberUnchecked(id), args, (size_t)nargs, &result))
+    return result;
+
+  Ant_Exception_Clear(js);
+  GC_ROOT_SCOPE(mark, js);
+  GC_ROOT_PIN(js, result);
+  size_t len = 0;
+  const char *message = js_getstr(js, result, &len);
+  return message ? js_mkerr_typed(js, JS_ERR_TYPE, "%.*s", (int)len, message)
+                 : js_mkerr_typed(js, JS_ERR_TYPE, "Host function failed");
+}
+
+ant_value_t ant_wasm_function(ant_t *js, uint32_t id) {
+  return js_heavy_mkfun(js, host_call, Ant_Value_FromNumber(id));
+}
+
+static bool error_data_prop(
+  ant_t *js, ant_value_t obj, const char *key, size_t key_length, ant_value_t *out
+) {
+  for (int depth = 0; is_object_type(obj) && depth < 64; depth++) {
+    if (js_try_get_own_data_prop(js, obj, key, key_length, out)) return true;
+    prop_meta_t meta;
+    if (is_proxy(obj) || lookup_string_prop_meta(js, obj, key, key_length, &meta)) return false;
+    obj = js_get_proto(js, obj);
+  }
+  return false;
+}
+
+void ant_wasm_error(ant_t *js, ant_value_t thrown, ant_value_t *name, ant_value_t *message, ant_value_t *stack) {
+  if (vtype(thrown) == kTypeString) *message = thrown;
+  if (!is_object_type(thrown)) return;
+  GC_ROOT_SCOPE(mark, js);
+  GC_ROOT_PIN(js, *name);
+  GC_ROOT_PIN(js, *message);
+  bool plain = error_data_prop(js, thrown, "name", 4, name) &&
+    error_data_prop(js, thrown, "message", 7, message);
+  js_try_get_own_data_prop(js, thrown, "stack", 5, stack);
+  if (plain && vtype(*stack) != kTypeString)
+    *stack = Ant_Error_ConsumeMarker(js, js_error_stack_value(js, thrown));
 }

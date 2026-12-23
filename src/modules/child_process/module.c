@@ -12,6 +12,7 @@
 #include "list.h"
 #include "gc/modules.h"
 
+#include "modules/async_context.h"
 #include "modules/net.h"
 #include "modules/ipc.h"
 #include "modules/process.h"
@@ -159,6 +160,10 @@ void child_on_process_exit(
   cp->exit_code = exit_status;
   cp->term_signal = term_signal;
   cp->exited = true;
+  
+  Ant_IPC_Channel_ForgetSent(cp->ipc);
+  Ant_IPC_Sent_Release(cp->ipc_sent);
+  cp->ipc_sent = NULL;
 
   ant_value_t exit_code_val = child_exit_code_value(cp);
   ant_value_t signal_val = child_signal_value(cp->js, term_signal);
@@ -297,19 +302,16 @@ void child_close_fd(int fd) {
 #endif
 }
 
-void child_set_stdio_array(ant_t *js, child_process_t *cp, int count, int *extra_fds) {
+void child_set_stdio_array(ant_t *js, child_process_t *cp, stdio_spec_t *spec) {
   ant_value_t stdio = Ant_Array_Create(js);
   js_arr_push(js, stdio, cp->stdin_obj);
   js_arr_push(js, stdio, cp->stdout_obj);
   js_arr_push(js, stdio, cp->stderr_obj);
 
-  for (int i = 3; i < count; i++) {
-    ant_value_t extra = Ant_Value_Null;
-    if (extra_fds && extra_fds[i] >= 0) {
-      extra = net_socket_from_fd(js, extra_fds[i]);
-      if (extra == Ant_Value_Null) child_close_fd(extra_fds[i]);
-      extra_fds[i] = -1;
-    }
+  for (int i = CHILD_STDIO_STANDARD; spec && i < spec->count; i++) {
+    stdio_slot_t *slot = child_stdio_slot(spec, i);
+    ant_value_t extra = slot->parent_fd >= 0 ? net_socket_from_fd(js, slot->parent_fd) : Ant_Value_Null;
+    if (extra != Ant_Value_Null) slot->parent_fd = -1;
     js_arr_push(js, stdio, extra);
   }
 
@@ -319,6 +321,7 @@ void child_set_stdio_array(ant_t *js, child_process_t *cp, int count, int *extra
 ant_value_t child_create_object(ant_t *js, child_process_t *cp) {
   ant_value_t obj = Ant_Object_CreateBare(js);
   cp->child_obj = obj;
+  Ant_AsyncContext_Attach(js, obj);
 
   if (is_object_type(js->builtins.child_process_proto))
     js_set_proto_init(obj, js->builtins.child_process_proto);
@@ -349,7 +352,7 @@ ant_value_t child_create_object(ant_t *js, child_process_t *cp) {
     js_set(js, obj, streams[i].name, *stream_objs[i]);
   }
   
-  child_set_stdio_array(js, cp, 3, NULL);
+  child_set_stdio_array(js, cp, NULL);
   if (is_object_type(cp->spawnargs)) {
     js_set(js, obj, "spawnfile", js_arr_get(js, cp->spawnargs, 0));
     js_set(js, obj, "spawnargs", cp->spawnargs);
@@ -393,6 +396,8 @@ ant_value_t child_process_library(ant_t *js) {
 void cleanup_child_process_module(ant_t *js) {
   for (child_process_t *cp = js->active_children; cp; cp = cp->next) {
     Ant_IPC_Channel_Detach(cp->ipc);
+    Ant_IPC_Sent_Release(cp->ipc_sent);
+    cp->ipc_sent = NULL;
     cp->ipc = NULL;
     cp->exited = true;
     cp->close_emitted = true;

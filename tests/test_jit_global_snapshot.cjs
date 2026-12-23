@@ -67,10 +67,8 @@ assert.match(fn[0], /gg_snapshot_global/, 'global read uses the compile-time sna
 const script = ['/usr/bin/script', '/bin/script'].find(p => fs.existsSync(p));
 if (script) {
   const input = 'globalThis.G = 1\nfunction read() { return G; }\nfor (let i = 0; i < 20000; i++) read()\nread()\nlet G = 2\nread()\n.exit\n';
-  const args = process.platform === 'darwin'
-    ? ['-q', '/dev/null', process.execPath]
-    : ['-qec', JSON.stringify(process.execPath), '/dev/null'];
-  const repl = spawnSync(script, args, { input, encoding: 'utf8', timeout: 30000, env: { ...process.env, NO_COLOR: '1' } });
+  const command = process.platform === 'darwin' ? `cat | '${script}' -q /dev/null "$0"` : `cat | '${script}' -qec "'$0'" /dev/null`;
+  const repl = spawnSync('/bin/sh', ['-c', command, process.execPath], { input, encoding: 'utf8', timeout: 30000, env: { ...process.env, NO_COLOR: '1' } });
   const values = repl.stdout.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '').split(/\r?\n/).filter(l => /^\d+$/.test(l));
   assert.deepStrictEqual(values.slice(-2), ['1', '2'], `REPL lexical shadow: ${repl.stdout.slice(-400)}`);
 }

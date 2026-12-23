@@ -16,6 +16,7 @@
 
 static constexpr char IPC_CODEC_MODULE[] = "ant:internal/ipc_codec";
 static constexpr size_t IPC_FRAME_HEADER = 4;
+static constexpr size_t IPC_BUFFER_KEEP = 1024 * 1024;
 
 ant_value_t Ant_IPC_ParseSerialization(ant_t *js, ant_value_t value, ant_ipc_mode_t *mode) {
   *mode = ANT_IPC_JSON;
@@ -47,19 +48,29 @@ static bool Codec_Load(ant_ipc_channel_t *ch) {
   return is_callable(ch->serialize_fn) && is_callable(ch->deserialize_fn);
 }
 
-static ant_value_t Codec_Copy(ant_t *js, const char *bytes, size_t len, bool newline, char **out, size_t *out_len) {
-  char *data = malloc(len + newline);
-  if (!data) return Ant_Error_CreateOutOfMemory(js);
+ipc_payload_t *IPC_Payload_Retain(ipc_payload_t *payload) {
+  payload->refs++;
+  return payload;
+}
 
-  memcpy(data, bytes, len);
-  if (newline) data[len] = '\n';
+void IPC_Payload_Release(ipc_payload_t *payload) {
+  if (payload && --payload->refs == 0) free(payload);
+}
 
-  *out = data;
-  *out_len = len + newline;
+static ant_value_t Codec_Copy(ant_t *js, const char *bytes, size_t len, bool newline, ipc_payload_t **out) {
+  ipc_payload_t *payload = malloc(sizeof(*payload) + len + newline);
+  if (!payload) return Ant_Error_CreateOutOfMemory(js);
+
+  payload->refs = 1;
+  payload->len = len + newline;
+  memcpy(payload->data, bytes, len);
+  if (newline) payload->data[len] = '\n';
+
+  *out = payload;
   return Ant_Value_Undefined;
 }
 
-static ant_value_t Codec_EncodeJSON(ant_t *js, ant_value_t message, char **out, size_t *out_len) {
+static ant_value_t Codec_EncodeJSON(ant_t *js, ant_value_t message, ipc_payload_t **out) {
   const char *bytes = "undefined";
   size_t len = 9;
 
@@ -67,10 +78,10 @@ static ant_value_t Codec_EncodeJSON(ant_t *js, ant_value_t message, char **out, 
   if (is_err(json)) return json;
   if (vtype(json) == kTypeString) bytes = js_getstr(js, json, &len);
 
-  return Codec_Copy(js, bytes, len, true, out, out_len);
+  return Codec_Copy(js, bytes, len, true, out);
 }
 
-static ant_value_t Codec_EncodeAdvanced(ant_ipc_channel_t *ch, ant_value_t message, char **out, size_t *out_len) {
+static ant_value_t Codec_EncodeAdvanced(ant_ipc_channel_t *ch, ant_value_t message, ipc_payload_t **out) {
   ant_t *js = ch->js;
   if (!Codec_Load(ch)) return js_mkerr_typed(js, JS_ERR_GENERIC, "IPC serialization is unavailable");
 
@@ -81,12 +92,12 @@ static ant_value_t Codec_EncodeAdvanced(ant_ipc_channel_t *ch, ant_value_t messa
   size_t len = 0;
   if (!buffer_source_get_bytes(js, framed, &bytes, &len)) return js_mkerr_typed(js, JS_ERR_GENERIC, "IPC serialization failed");
 
-  return Codec_Copy(js, (const char *)bytes, len, false, out, out_len);
+  return Codec_Copy(js, (const char *)bytes, len, false, out);
 }
 
-ant_value_t IPC_Codec_Encode(ant_ipc_channel_t *ch, ant_value_t message, char **out, size_t *out_len) {
-  if (ch->mode == ANT_IPC_ADVANCED) return Codec_EncodeAdvanced(ch, message, out, out_len);
-  return Codec_EncodeJSON(ch->js, message, out, out_len);
+ant_value_t IPC_Codec_Encode(ant_ipc_channel_t *ch, ant_value_t message, ipc_payload_t **out) {
+  if (ch->mode == ANT_IPC_ADVANCED) return Codec_EncodeAdvanced(ch, message, out);
+  return Codec_EncodeJSON(ch->js, message, out);
 }
 
 static void Codec_DecodeJSON(ant_ipc_channel_t *ch, const char *line, size_t len) {
@@ -160,7 +171,8 @@ static size_t Codec_TakeFrames(ant_ipc_channel_t *ch) {
 void IPC_Codec_Consume(ant_ipc_channel_t *ch, const char *data, size_t len) {
   size_t scan = ch->len;
   if (!Codec_Append(ch, data, len)) {
-    IPC_Channel_Emit(ch, "error", Ant_Error_CreateOutOfMemory(ch->js), Ant_Value_Undefined);
+    ant_value_t error = js_take_thrown(ch->js, Ant_Error_CreateOutOfMemory(ch->js));
+    IPC_Channel_Emit(ch, "error", error, Ant_Value_Undefined);
     return;
   }
 
@@ -169,4 +181,9 @@ void IPC_Codec_Consume(ant_ipc_channel_t *ch, const char *data, size_t len) {
 
   ch->len -= start;
   if (ch->len) memmove(ch->buf, ch->buf + start, ch->len);
+  if (ch->len || ch->cap <= IPC_BUFFER_KEEP) return;
+
+  free(ch->buf);
+  ch->buf = NULL;
+  ch->cap = 0;
 }

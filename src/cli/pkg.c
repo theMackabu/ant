@@ -13,6 +13,7 @@
 #include "cli/pkg.h"
 #include "esm/loader.h"
 #include "modules/io.h"
+#include "modules/process.h"
 
 _Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
 
@@ -140,10 +141,11 @@ void pkg_argv_free(pkg_argv_t *pkg) {
 
 int pkg_run(ant_t *js) {
   if (io_no_color) {
-    setenv("NO_COLOR", "1", 1);
-    unsetenv("FORCE_COLOR");
+    process_env_assign(js, "NO_COLOR", 8, "1", 1);
+    process_env_remove(js, "FORCE_COLOR", 11);
   }
 
+  ant_cache_home_migrate();
   ant_value_t ns = js_esm_import_sync_cstr(js, PKG_ENTRY, sizeof(PKG_ENTRY) - 1);
   if (vtype(ns) != kTypeError) return EXIT_SUCCESS;
 

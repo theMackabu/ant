@@ -119,6 +119,55 @@ static ant_value_t Bound_Call(ant_params_t) {
   return Ant_AsyncContext_Run(js, context, fn, this_val, args, nargs);
 }
 
+void Ant_AsyncContext_AttachSlow(ant_t *js, ant_value_t resource, ant_value_t context) {
+  if (vtype(context) != kTypeArray || !is_special_object(resource)) return;
+  js_set_slot_wb(js, resource, SLOT_ASYNC_CONTEXT, context);
+  js->async_resources = true;
+}
+
+void Ant_AsyncContext_RebindSlow(ant_t *js, ant_value_t resource) {
+  if (!is_special_object(resource)) return;
+  js_set_slot_wb(js, resource, SLOT_ASYNC_CONTEXT, js->async_context);
+  if (js->async_context != Ant_Value_Undefined) js->async_resources = true;
+}
+
+bool Ant_AsyncContext_EnterResourceSlow(ant_t *js, ant_async_scope_t *scope, ant_value_t resource) {
+  ant_value_t context = js_get_slot(resource, SLOT_ASYNC_CONTEXT);
+  if (vtype(context) != kTypeArray) return false;
+
+  Ant_AsyncContext_Enter(js, scope, context);
+  return true;
+}
+
+static ant_value_t Captured_Call(ant_params_t) {
+  ant_value_t bound = js_func_data(call_func);
+  ant_value_t fn = js_arr_get(js, bound, BOUND_FUNCTION);
+  ant_value_t context = js_arr_get(js, bound, BOUND_CONTEXT);
+
+  ant_async_scope_t scope;
+  Ant_AsyncContext_Enter(js, &scope, context);
+  ant_value_t result = sv_call_value(js, fn, call_this, args, nargs);
+  Ant_AsyncContext_LeaveHost(js, &scope);
+
+  return result;
+}
+
+ant_value_t Ant_AsyncContext_Capture(ant_t *js, ant_value_t fn) {
+  if (__builtin_expect(js->async_context == Ant_Value_Undefined && !js->async_resources, 1)) return fn;
+  if (!is_callable(fn)) return fn;
+
+  GC_ROOT_SCOPE(root_mark, js);
+  GC_ROOT_PIN(js, fn);
+
+  ant_value_t bound = Ant_Array_Create(js);
+  if (is_err(bound)) return bound;
+  GC_ROOT_PIN(js, bound);
+
+  js_arr_push(js, bound, fn);
+  js_arr_push(js, bound, js->async_context);
+  return js_heavy_mkfun(js, Captured_Call, bound);
+}
+
 static ant_value_t Bound_Length(ant_t *js, ant_value_t fn, double *out) {
   *out = 0;
   if (vtype(fn) == kTypeBuiltin) fn = js_cfunc_lookup_promoted(js, fn);

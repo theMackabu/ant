@@ -89,12 +89,14 @@ try {
 }
 test('queueNextTick rejects non-functions', nextTickThrew, true);
 
-const tickOrder = [];
-Promise.resolve().then(() => tickOrder.push('promise'));
-queueMicrotask(() => tickOrder.push('microtask'));
-Ant.queueNextTick((a, b) => tickOrder.push(`tick:${a}${b}`), 1, 2);
-tickOrder.push('sync');
-await new Promise((resolve) => setTimeout(resolve, 1));
+const tickOrder = await new Promise((resolve) => setTimeout(() => {
+  const order = [];
+  Promise.resolve().then(() => order.push('promise'));
+  queueMicrotask(() => order.push('microtask'));
+  Ant.queueNextTick((a, b) => order.push(`tick:${a}${b}`), 1, 2);
+  setTimeout(() => resolve(order), 0);
+  order.push('sync');
+}, 0));
 test('queueNextTick runs before promise jobs and forwards arguments', tickOrder.join(), 'sync,tick:12,promise,microtask');
 
 summary();

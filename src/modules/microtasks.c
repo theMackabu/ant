@@ -152,20 +152,26 @@ static bool job_set_args(microtask_queue_t *q, microtask_job_t *job, ant_args_t)
   return true;
 }
 
-static void queue_callback(ant_t *js, microtask_queue_t *q, ant_value_t callback, ant_args_t) {
+static inline microtask_job_t *queue_callback(ant_t *js, microtask_queue_t *q, ant_value_t callback) {
   microtask_job_t *job = microtask_queue_push(q);
-  if (!job) return;
+  if (!job) return NULL;
 
   job->callback = callback;
   job->async_context = js->async_context;
   job->u.promise = Ant_Value_Undefined;
   job->kind = MT_CALLBACK;
   job->argc = 0;
-  if (nargs > 0) job_set_args(q, job, args, nargs);
+
+  return job;
+}
+
+static void queue_callback_with_args(ant_t *js, microtask_queue_t *q, ant_value_t callback, ant_args_t) {
+  microtask_job_t *job = queue_callback(js, q, callback);
+  if (job && nargs > 0) job_set_args(q, job, args, nargs);
 }
 
 void queue_microtask(ant_t *js, ant_value_t callback) {
-  queue_callback(js, job_queue(js), callback, NULL, 0);
+  queue_callback(js, job_queue(js), callback);
 }
 
 ant_value_t js_queue_microtask(ant_params_t) {
@@ -185,15 +191,15 @@ ant_value_t js_queue_next_tick(ant_params_t) {
 }
 
 void queue_microtask_with_args(ant_t *js, ant_value_t callback, ant_args_t) {
-  queue_callback(js, job_queue(js), callback, args, nargs);
+  queue_callback_with_args(js, job_queue(js), callback, args, nargs);
 }
 
 void queue_next_tick(ant_t *js, ant_value_t callback) {
-  queue_callback(js, &js->timers.next_ticks, callback, NULL, 0);
+  queue_callback(js, &js->timers.next_ticks, callback);
 }
 
 void queue_next_tick_with_args(ant_t *js, ant_value_t callback, ant_args_t) {
-  queue_callback(js, &js->timers.next_ticks, callback, args, nargs);
+  queue_callback_with_args(js, &js->timers.next_ticks, callback, args, nargs);
 }
 
 static inline microtask_job_t *queue_job(ant_t *js, uint8_t kind) {

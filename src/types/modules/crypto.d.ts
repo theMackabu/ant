@@ -39,7 +39,7 @@ declare module 'crypto' {
   function randomInt(min: number, max: number): number;
   function randomInt(max: number, callback: (err: undefined, value: number) => void): void;
   function randomInt(min: number, max: number, callback: (err: undefined, value: number) => void): void;
-  function randomUUID(): string;
+  function randomUUID(options?: { disableEntropyCache?: boolean }): string;
   function getRandomValues<T extends ArrayBufferView>(array: T): T;
   function getCurves(): string[];
   function getHashes(): string[];

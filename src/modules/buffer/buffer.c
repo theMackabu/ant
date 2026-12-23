@@ -7,6 +7,7 @@
 #include "cfunc.h"
 #include "errors.h"
 #include "internal.h"
+#include "regexp/regexp.h"
 #include "protectors.h"
 #include "gc/roots.h"
 #include "silver/vm.h"
@@ -575,9 +576,8 @@ static ant_value_t buffer_index_of(ant_native_params_t, ant_value_t call_this, b
     }
     
     if (start >= haystack_len) return Ant_Value_FromNumber(-1);
-    for (size_t i = start; i < haystack_len; i++) if (haystack[i] == needle) return Ant_Value_FromNumber((double)i);
-    
-    return Ant_Value_FromNumber(-1);
+    const uint8_t *match = memchr(haystack + start, needle, haystack_len - start);
+    return Ant_Value_FromNumber(match ? (double)(match - haystack) : -1);
   }
 
   const uint8_t *needle = NULL;
@@ -606,13 +606,9 @@ static ant_value_t buffer_index_of(ant_native_params_t, ant_value_t call_this, b
     }
   } else if (needle_len == 0) {
     found = (double)start;
-  } else if (start < haystack_len && needle_len <= haystack_len - start) {
-    size_t limit = haystack_len - needle_len;
-    uint8_t first = needle[0];
-    for (size_t i = start; i <= limit; i++) if (haystack[i] == first && (needle_len == 1 || memcmp(haystack + i, needle, needle_len) == 0)) {
-      found = (double)i;
-      break;
-    }
+  } else {
+    const char *match = Ant_RegExp_FindBytes((const char *)haystack + start, haystack_len - start, (const char *)needle, needle_len);
+    if (match) found = (double)(match - (const char *)haystack);
   }
 
   if (owned_needle) free(owned_needle);

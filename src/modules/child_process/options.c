@@ -119,19 +119,50 @@ void child_free_env(char **env) {
   free(env);
 }
 
+static const stdio_slot_t STDIO_SLOT_PIPE = { .mode = STDIO_PIPE, .fd = -1, .parent_fd = -1 };
+static const stdio_slot_t STDIO_SLOT_IGNORE = { .mode = STDIO_IGNORE, .fd = -1, .parent_fd = -1 };
+
 void child_stdio_spec_init(stdio_spec_t *spec) {
-  spec->count = 3;
-  spec->ipc = -1;
-  for (int i = 0; i < CHILD_STDIO_MAX; i++) {
-    spec->mode[i] = i < 3 ? STDIO_PIPE : STDIO_IGNORE;
-    spec->fd[i] = -1;
+  *spec = (stdio_spec_t){ .count = CHILD_STDIO_STANDARD, .ipc = -1 };
+  for (int i = 0; i < CHILD_STDIO_STANDARD; i++) spec->standard[i] = STDIO_SLOT_PIPE;
+}
+
+void child_stdio_close_pairs(stdio_spec_t *spec) {
+  for (int i = CHILD_STDIO_STANDARD; i < spec->count; i++) {
+    stdio_slot_t *slot = child_stdio_slot(spec, i);
+    if (slot->mode != STDIO_PIPE) continue;
+    if (slot->fd >= 0) child_close_fd(slot->fd);
+    if (slot->parent_fd >= 0) child_close_fd(slot->parent_fd);
+    slot->fd = slot->parent_fd = -1;
   }
 }
 
-int child_stdio_spec_source_fd(const stdio_spec_t *spec, int index) {
-  if (spec->mode[index] == STDIO_FD) return spec->fd[index];
-  if (spec->mode[index] == STDIO_INHERIT) return index;
-  return -1;
+void child_stdio_spec_free(stdio_spec_t *spec) {
+  child_stdio_close_pairs(spec);
+  free(spec->extra);
+  spec->extra = NULL;
+  spec->count = CHILD_STDIO_STANDARD;
+}
+
+static bool stdio_spec_resize(stdio_spec_t *spec, ant_offset_t len) {
+  if (len <= CHILD_STDIO_STANDARD) return true;
+  if (len > INT_MAX) return false;
+
+  size_t extra = (size_t)len - CHILD_STDIO_STANDARD;
+  if (!(spec->extra = calloc(extra, sizeof(*spec->extra)))) return false;
+
+  for (size_t i = 0; i < extra; i++) spec->extra[i] = STDIO_SLOT_IGNORE;
+  spec->count = (int)len;
+  return true;
+}
+
+stdio_slot_t *child_stdio_slot(stdio_spec_t *spec, int index) {
+  return index < CHILD_STDIO_STANDARD ? &spec->standard[index] : &spec->extra[index - CHILD_STDIO_STANDARD];
+}
+
+int child_stdio_source_fd(stdio_spec_t *spec, int index) {
+  const stdio_slot_t *slot = child_stdio_slot(spec, index);
+  return slot->mode == STDIO_INHERIT ? index : slot->fd;
 }
 
 static ant_value_t stdio_invalid_value(ant_t *js, ant_value_t value) {
@@ -171,36 +202,38 @@ static int stdio_object_fd(ant_t *js, ant_value_t value) {
 }
 
 static ant_value_t parse_stdio_entry(ant_t *js, ant_value_t value, int index, stdio_spec_t *spec) {
+  stdio_slot_t *slot = child_stdio_slot(spec, index);
+
   if (is_undefined(value) || is_null(value)) {
-    spec->mode[index] = index < 3 ? STDIO_PIPE : STDIO_IGNORE;
+    slot->mode = index < CHILD_STDIO_STANDARD ? STDIO_PIPE : STDIO_IGNORE;
     return Ant_Value_Undefined;
   }
 
   if (vtype(value) == kTypeString) {
     const char *str = js_getstr(js, value, NULL);
-    if (str && strcmp(str, "ignore") == 0) spec->mode[index] = STDIO_IGNORE;
-    else if (str && strcmp(str, "inherit") == 0) spec->mode[index] = STDIO_INHERIT;
+    if (str && strcmp(str, "ignore") == 0) slot->mode = STDIO_IGNORE;
+    else if (str && strcmp(str, "inherit") == 0) slot->mode = STDIO_INHERIT;
     else if (str && strcmp(str, "ipc") == 0) {
       if (spec->ipc >= 0) return js_mkerr_code(js, JS_ERR_GENERIC, "ERR_IPC_ONE_PIPE", "Child process can have only one IPC pipe");
-      spec->mode[index] = STDIO_IPC;
+      slot->mode = STDIO_IPC;
       spec->ipc = index;
-    } else spec->mode[index] = STDIO_PIPE;
+    } else slot->mode = STDIO_PIPE;
     return Ant_Value_Undefined;
   }
 
   if (vtype(value) == kTypeNumber) {
     double fd = Ant_Value_AsNumberUnchecked(value);
     if (fd < 0 || fd > INT_MAX || fd != (double)(int)fd) return stdio_invalid_value(js, value);
-    spec->mode[index] = STDIO_FD;
-    spec->fd[index] = (int)fd;
+    slot->mode = STDIO_FD;
+    slot->fd = (int)fd;
     return Ant_Value_Undefined;
   }
 
   if (is_object_type(value)) {
     int fd = stdio_object_fd(js, value);
     if (fd >= 0) {
-      spec->mode[index] = STDIO_FD;
-      spec->fd[index] = fd;
+      slot->mode = STDIO_FD;
+      slot->fd = fd;
       return Ant_Value_Undefined;
     }
   }
@@ -218,15 +251,14 @@ ant_value_t child_parse_stdio_option(ant_t *js, ant_value_t stdio_val, stdio_spe
     else if (str && strcmp(str, "ignore") == 0) mode = STDIO_IGNORE;
     else if (str && strcmp(str, "inherit") == 0) mode = STDIO_INHERIT;
     else return stdio_invalid_value(js, stdio_val);
-    for (int i = CHILD_STREAM_STDIN; i <= CHILD_STREAM_STDERR; i++) spec->mode[i] = mode;
+    for (int i = CHILD_STREAM_STDIN; i <= CHILD_STREAM_STDERR; i++) spec->standard[i].mode = mode;
     return Ant_Value_Undefined;
   }
 
   if (vtype(stdio_val) != kTypeArray) return stdio_invalid_value(js, stdio_val);
 
   ant_offset_t len = js_arr_len(js, stdio_val);
-  if (len > CHILD_STDIO_MAX) len = CHILD_STDIO_MAX;
-  spec->count = len > 3 ? (int)len : 3;
+  if (!stdio_spec_resize(spec, len)) return Ant_Error_CreateOutOfMemory(js);
 
   for (ant_offset_t i = 0; i < len; i++) {
     ant_value_t result = parse_stdio_entry(js, js_arr_get(js, stdio_val, i), (int)i, spec);

@@ -1,5 +1,6 @@
 const { promisify } = require('node:util');
 const { execFile } = require('node:child_process');
+const fs = require('node:fs');
 const path = require('node:path');
 
 async function main() {
@@ -15,7 +16,7 @@ async function main() {
   if (!revParse || typeof revParse.stdout !== 'string') {
     throw new Error('expected rev-parse stdout string');
   }
-  if (!revParse.stdout.trim().endsWith('/ant')) {
+  if (fs.realpathSync(revParse.stdout.trim()) !== fs.realpathSync(cwd)) {
     throw new Error(`unexpected rev-parse output: ${JSON.stringify(revParse.stdout)}`);
   }
 

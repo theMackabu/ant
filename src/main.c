@@ -252,6 +252,8 @@ static int run_runtime(const ant_cli_t *cli, run_plan_t *plan, bool crash_report
   if (plan->mode != RUN_SANDBOX) {
     js->runtime.exec_argc = cli->exec_args.argc;
     js->runtime.exec_argv = cli->exec_args.argv;
+    js->runtime.eval_argc = cli->eval_args.argc;
+    js->runtime.eval_argv = cli->eval_args.argv;
   }
   if (cli->location) js->runtime.location = cli->location;
 #ifdef ANT_HAVE_SANDBOX

@@ -50,6 +50,9 @@ typedef struct {
   sf_instance_t *instance;
   sf_module_t *module;
   size_t index;
+  const wasm_valkind_t *params;
+  size_t param_count;
+  size_t result_count;
 } wasm_func_handle_t;
 
 static constexpr uint32_t WASM_FUNC_STATE_TAG = Ant_NativeTag("WFST");
@@ -118,6 +121,7 @@ ant_value_t js_wasm_module_custom_sections(ant_params_t);
 ant_value_t js_wasm_instance_exports_getter(ant_params_t);
 ant_value_t js_wasm_memory_to_fixed_length_buffer(ant_params_t);
 
+uint64_t wasm_cache_digest(const uint8_t *data, size_t len);
 ant_value_t wasm_module_from_bytes(ant_t *js, ant_value_t value, ant_value_t *out_module, const char *api);
 ant_value_t wasm_instantiate_module(ant_t *js, ant_value_t module_obj, ant_value_t import_obj, ant_value_t *out_instance);
 ant_value_t wasm_configure_wasi(ant_t *js, sf_module_t *module, ant_value_t imports, sf_bindings_t *bindings, bool *enabled);
@@ -140,6 +144,10 @@ static inline bool wasm_view_moved(const wasm_extern_handle_t *handle) {
 }
 
 static inline void wasm_sync_memory_views(ant_t *js) {
+  size_t epoch = sf_view_epoch();
+  if (epoch == js->wasm_view_epoch) return;
+  js->wasm_view_epoch = epoch;
+
   wasm_extern_handle_t *handle = js->wasm_memory_views;
   while (handle && !wasm_view_moved(handle)) handle = handle->next;
   if (handle) wasm_detach_moved_views(js);

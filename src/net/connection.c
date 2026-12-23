@@ -17,37 +17,69 @@
 
 static constexpr size_t ANT_CONN_READ_BUFFER_SIZE = 16 * 1024;
 
-typedef struct {
+typedef struct ant_conn_write_req_s ant_conn_write_req_t;
+typedef struct ant_conn_connect_req_s ant_conn_connect_req_t;
+
+struct ant_conn_write_req_s {
   uv_write_t req;
   uv_buf_t buf;
   ant_conn_t *conn;
   ant_conn_write_cb cb;
   void *user_data;
-} ant_conn_write_req_t;
+  ant_conn_write_req_t *next;
+};
 
 typedef struct {
   uv_shutdown_t req;
   ant_conn_t *conn;
 } ant_conn_shutdown_req_t;
 
-typedef struct {
+struct ant_conn_connect_req_s {
   uv_connect_t connect_req;
   uv_getaddrinfo_t resolver_req;
   ant_conn_t *conn;
   ant_conn_connect_cb cb;
   void *user_data;
+  struct addrinfo *addresses;
+  const struct addrinfo *next_address;
+  struct sockaddr_storage target;
   int port;
-} ant_conn_connect_req_t;
+};
 
 static void ant_conn_restart_timer(ant_conn_t *conn);
 static void ant_conn_close_cb(uv_handle_t *handle);
 static void ant_conn_finish_close(ant_conn_t *conn);
+static void ant_conn_submit_shutdown(ant_conn_t *conn);
 
 static void ant_listener_remove_conn(ant_listener_t *listener, ant_conn_t *conn) {
   ant_conn_t **it = NULL;
   if (!listener || !conn) return;
   for (it = &listener->connections; *it; it = &(*it)->next) 
     if (*it == conn) { *it = conn->next; return; }
+}
+
+static bool ant_conn_format_addr(
+  const struct sockaddr_storage *addr,
+  char *out_addr, size_t out_addr_len, char *out_family,
+  size_t out_family_len, uint16_t *out_port
+) {
+  if (addr->ss_family == AF_INET) {
+    const struct sockaddr_in *in = (const struct sockaddr_in *)addr;
+    uv_ip4_name(in, out_addr, out_addr_len);
+    memcpy(out_family, "IPv4", out_family_len < 5 ? out_family_len : 5);
+    *out_port = ntohs(in->sin_port);
+    return true;
+  }
+
+  if (addr->ss_family == AF_INET6) {
+    const struct sockaddr_in6 *in6 = (const struct sockaddr_in6 *)addr;
+    uv_ip6_name(in6, out_addr, out_addr_len);
+    memcpy(out_family, "IPv6", out_family_len < 5 ? out_family_len : 5);
+    *out_port = ntohs(in6->sin6_port);
+    return true;
+  }
+
+  return false;
 }
 
 static bool ant_conn_store_addr(
@@ -57,27 +89,9 @@ static bool ant_conn_store_addr(
   size_t out_family_len, uint16_t *out_port
 ) {
   struct sockaddr_storage addr;
-  
   int len = sizeof(addr);
   if (get_name(handle, (struct sockaddr *)&addr, &len) != 0) return false;
-  
-  if (addr.ss_family == AF_INET) {
-    struct sockaddr_in *in = (struct sockaddr_in *)&addr;
-    uv_ip4_name(in, out_addr, out_addr_len);
-    memcpy(out_family, "IPv4", out_family_len < 5 ? out_family_len : 5);
-    *out_port = ntohs(in->sin_port);
-    return true;
-  }
-
-  if (addr.ss_family == AF_INET6) {
-    struct sockaddr_in6 *in6 = (struct sockaddr_in6 *)&addr;
-    uv_ip6_name(in6, out_addr, out_addr_len);
-    memcpy(out_family, "IPv6", out_family_len < 5 ? out_family_len : 5);
-    *out_port = ntohs(in6->sin6_port);
-    return true;
-  }
-
-  return false;
+  return ant_conn_format_addr(&addr, out_addr, out_addr_len, out_family, out_family_len, out_port);
 }
 
 static bool ant_conn_store_peer_addr(ant_conn_t *conn) {
@@ -210,16 +224,29 @@ static void ant_conn_read_cb(uv_stream_t *stream, ssize_t nread, const uv_buf_t 
     listener->callbacks.on_read(conn, nread, listener->user_data);
 }
 
+static void ant_conn_write_finish(ant_conn_write_req_t *wr, int status) {
+  if (wr->cb) wr->cb(wr->conn, status, wr->user_data);
+  free(wr->buf.base);
+  free(wr);
+}
+
+static ant_conn_write_req_t *ant_conn_take_early_write(ant_conn_t *conn) {
+  ant_conn_write_req_t *wr = conn->early_writes;
+  if (!wr) return NULL;
+
+  conn->early_writes = wr->next;
+  if (!conn->early_writes) conn->early_writes_tail = NULL;
+  conn->early_bytes -= wr->buf.len;
+  return wr;
+}
+
 static void ant_conn_write_cb_impl(uv_write_t *req, int status) {
   GC_UV_CALLBACK();
   ant_conn_write_req_t *wr = (ant_conn_write_req_t *)req;
 
   if (status >= 0 && wr->conn)
     wr->conn->bytes_written += (uint64_t)wr->buf.len;
-  if (wr->cb) wr->cb(wr->conn, status, wr->user_data);
-  
-  free(wr->buf.base);
-  free(wr);
+  ant_conn_write_finish(wr, status);
 }
 
 static void ant_conn_shutdown_cb(uv_shutdown_t *req, int status) {
@@ -238,6 +265,8 @@ static void ant_conn_shutdown_cb(uv_shutdown_t *req, int status) {
 static void ant_conn_finish_close(ant_conn_t *conn) {
   ant_listener_t *listener = conn ? conn->listener : NULL;
   if (!conn) return;
+
+  for (ant_conn_write_req_t *wr; (wr = ant_conn_take_early_write(conn));) ant_conn_write_finish(wr, UV_ECANCELED);
 
   if (listener) {
     ant_listener_remove_conn(listener, conn);
@@ -362,18 +391,66 @@ int ant_conn_open_fd(ant_listener_t *listener, int fd, uint64_t timeout_ms, ant_
 #endif
 }
 
-static void ant_conn_connect_cb_impl(uv_connect_t *req, int status) {
-  GC_UV_CALLBACK();
-  ant_conn_connect_req_t *cr = req ? (ant_conn_connect_req_t *)req->data : NULL;
-  ant_conn_t *conn = cr ? cr->conn : NULL;
+static void ant_conn_init_tcp(ant_conn_t *conn, uv_loop_t *loop) {
+  uv_tcp_init(loop, &conn->handle.tcp);
+  conn->handle.tcp.data = conn;
+  if (conn->unrefd) uv_unref((uv_handle_t *)&conn->handle.tcp);
+}
 
-  if (conn && status == 0 && conn->kind == ANT_CONN_KIND_TCP) {
-    ant_conn_store_peer_addr(conn);
-    ant_conn_store_local_addr(conn);
+static bool ant_conn_store_target(ant_conn_connect_req_t *req) {
+  ant_conn_t *conn = req->conn;
+  return ant_conn_format_addr(
+    &req->target, conn->remote_addr, sizeof(conn->remote_addr),
+    conn->remote_family, sizeof(conn->remote_family), &conn->remote_port
+  );
+}
+
+static bool ant_conn_is_any_addr(const struct sockaddr_storage *addr) {
+  if (addr->ss_family == AF_INET) return ((const struct sockaddr_in *)addr)->sin_addr.s_addr == htonl(INADDR_ANY);
+  return addr->ss_family == AF_INET6 && IN6_IS_ADDR_UNSPECIFIED(&((const struct sockaddr_in6 *)addr)->sin6_addr);
+}
+
+static void ant_conn_connect_req_free(ant_conn_connect_req_t *req) {
+  if (req->addresses) uv_freeaddrinfo(req->addresses);
+  free(req);
+}
+
+static void ant_conn_flush_early(ant_conn_t *conn) {
+  uv_stream_t *stream = ant_conn_stream(conn);
+
+  for (ant_conn_write_req_t *wr; (wr = ant_conn_take_early_write(conn));) {
+    int rc = uv_write(&wr->req, stream, &wr->buf, 1, ant_conn_write_cb_impl);
+    if (rc != 0) ant_conn_write_finish(wr, rc);
   }
 
-  if (cr && cr->cb) cr->cb(conn, status, cr->user_data);
-  free(cr);
+  if (conn->shutting_down) ant_conn_submit_shutdown(conn);
+}
+
+static void ant_conn_connect_finish(ant_conn_connect_req_t *req, int status) {
+  ant_conn_t *conn = req->conn;
+  ant_conn_connect_cb cb = req->cb;
+  void *user_data = req->user_data;
+
+  if (conn->kind == ANT_CONN_KIND_TCP && !conn->closing) {
+    bool stored = ant_conn_store_target(req);
+    if (status == 0) conn->has_remote_addr = ant_conn_is_any_addr(&req->target) ? ant_conn_store_peer_addr(conn) : stored;
+  }
+
+  conn->connect = NULL;
+  ant_conn_connect_req_free(req);
+  if (conn->closing) return;
+
+  if (status == 0) {
+    if (conn->kind == ANT_CONN_KIND_TCP) {
+      ant_conn_store_local_addr(conn);
+      if (conn->no_delay) uv_tcp_nodelay(&conn->handle.tcp, 1);
+      if (conn->keep_alive) uv_tcp_keepalive(&conn->handle.tcp, 1, conn->keep_alive_delay_secs);
+    }
+    ant_conn_flush_early(conn);
+    if (conn->closing) return;
+  }
+
+  if (cb) cb(conn, status, user_data);
 }
 
 static int sockaddr_from_addrinfo(const struct addrinfo *res, int port, struct sockaddr_storage *out) {
@@ -412,34 +489,93 @@ static int sockaddr_from_ip_literal(const char *hostname, int port, struct socka
   return rc;
 }
 
-static void ant_conn_resolved_cb(uv_getaddrinfo_t *resolver, int status, struct addrinfo *res) {
-  ant_conn_connect_req_t *cr = resolver ? (ant_conn_connect_req_t *)resolver->data : NULL;
-  ant_conn_t *conn = cr ? cr->conn : NULL;
-  struct sockaddr_storage addr;
-  int rc = status;
+static void ant_conn_connect_cb_impl(uv_connect_t *connect_req, int status);
 
-  if (conn) conn->resolving = false;
+static int ant_conn_start_connect(ant_conn_connect_req_t *req) {
+  const struct sockaddr *target = (const struct sockaddr *)&req->target;
+  req->connect_req.data = req;
+  return uv_tcp_connect(&req->connect_req, &req->conn->handle.tcp, target, ant_conn_connect_cb_impl);
+}
 
-  if (conn && conn->closing) {
-    if (res) uv_freeaddrinfo(res);
-    free(cr);
-    if (--conn->close_handles == 0) ant_conn_finish_close(conn);
+static void ant_conn_connect_retry_cb(uv_handle_t *handle);
+
+static void ant_conn_connect_failed(ant_conn_connect_req_t *req, int status) {
+  ant_conn_t *conn = req->conn;
+  if (conn->closing || !req->next_address) {
+    ant_conn_connect_finish(req, status);
     return;
   }
 
-  if (status == 0) {
-    rc = sockaddr_from_addrinfo(res, cr ? cr->port : 0, &addr);
-    if (rc == 0) {
-      cr->connect_req.data = cr;
-      rc = uv_tcp_connect(&cr->connect_req, &conn->handle.tcp, (const struct sockaddr *)&addr, ant_conn_connect_cb_impl);
-    }
-  }
+  conn->connect_waiting = true;
+  uv_close((uv_handle_t *)&conn->handle.tcp, ant_conn_connect_retry_cb);
+}
 
-  if (res) uv_freeaddrinfo(res);
-  if (rc != 0) {
-    if (cr && cr->cb) cr->cb(conn, rc, cr->user_data);
-    free(cr);
-  }
+static void ant_conn_connect_next(ant_conn_connect_req_t *req) {
+  const struct addrinfo *address = req->next_address;
+
+  req->next_address = address ? address->ai_next : NULL;
+  int rc = sockaddr_from_addrinfo(address, req->port, &req->target);
+  if (rc == 0) rc = ant_conn_start_connect(req);
+  if (rc != 0) ant_conn_connect_failed(req, rc);
+}
+
+static void ant_conn_connect_cb_impl(uv_connect_t *connect_req, int status) {
+  GC_UV_CALLBACK();
+  ant_conn_connect_req_t *req = (ant_conn_connect_req_t *)connect_req->data;
+  if (status == 0) ant_conn_connect_finish(req, 0);
+  else ant_conn_connect_failed(req, status);
+}
+
+static bool ant_conn_connect_resume(ant_conn_connect_req_t *req) {
+  ant_conn_t *conn = req->conn;
+  conn->connect_waiting = false;
+  if (!conn->closing) return true;
+
+  conn->connect = NULL;
+  ant_conn_connect_req_free(req);
+  if (--conn->close_handles == 0) ant_conn_finish_close(conn);
+  return false;
+}
+
+static void ant_conn_connect_retry_cb(uv_handle_t *handle) {
+  GC_UV_CALLBACK();
+  ant_conn_t *conn = (ant_conn_t *)handle->data;
+  ant_conn_connect_req_t *req = conn->connect;
+  if (!ant_conn_connect_resume(req)) return;
+
+  ant_conn_init_tcp(conn, handle->loop);
+  ant_conn_connect_next(req);
+}
+
+static void ant_conn_resolved_cb(uv_getaddrinfo_t *resolver, int status, struct addrinfo *res) {
+  GC_UV_CALLBACK();
+  ant_conn_connect_req_t *req = (ant_conn_connect_req_t *)resolver->data;
+  req->addresses = res;
+  req->next_address = res;
+
+  if (!ant_conn_connect_resume(req)) return;
+  if (status == 0) ant_conn_connect_next(req);
+  else ant_conn_connect_finish(req, status);
+}
+
+static ant_conn_connect_req_t *ant_conn_connect_begin(ant_conn_t *conn, int port, ant_conn_connect_cb cb, void *user_data) {
+  ant_conn_connect_req_t *req = calloc(1, sizeof(*req));
+  if (!req) return NULL;
+
+  req->conn = conn;
+  req->cb = cb;
+  req->user_data = user_data;
+  req->port = port;
+  conn->connect = req;
+  return req;
+}
+
+static int ant_conn_connect_abort(ant_conn_connect_req_t *req, int status) {
+  if (req->conn->kind == ANT_CONN_KIND_TCP) ant_conn_store_target(req);
+  req->conn->connect = NULL;
+  req->conn->connect_waiting = false;
+  ant_conn_connect_req_free(req);
+  return status;
 }
 
 int ant_conn_connect_tcp(
@@ -449,44 +585,23 @@ int ant_conn_connect_tcp(
   ant_conn_connect_cb cb,
   void *user_data
 ) {
-  ant_conn_connect_req_t *req = NULL;
-  struct sockaddr_storage addr;
-  struct addrinfo hints = {0};
-  int rc = 0;
+  struct addrinfo hints = { .ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM };
 
   if (!conn || conn->kind != ANT_CONN_KIND_TCP || !hostname || port <= 0 || port > 65535) return UV_EINVAL;
 
-  req = calloc(1, sizeof(*req));
+  ant_conn_connect_req_t *req = ant_conn_connect_begin(conn, port, cb, user_data);
   if (!req) return UV_ENOMEM;
 
-  req->conn = conn;
-  req->cb = cb;
-  req->user_data = user_data;
-  req->port = port;
-
-  rc = sockaddr_from_ip_literal(hostname, port, &addr);
-  if (rc == 0) {
-    req->connect_req.data = req;
-    rc = uv_tcp_connect(&req->connect_req, &conn->handle.tcp, (const struct sockaddr *)&addr, ant_conn_connect_cb_impl);
-    if (rc != 0) {
-      free(req);
-      return rc;
-    }
-    return 0;
+  if (sockaddr_from_ip_literal(hostname, port, &req->target) == 0) {
+    int rc = ant_conn_start_connect(req);
+    return rc == 0 ? 0 : ant_conn_connect_abort(req, rc);
   }
 
-  hints.ai_family = AF_UNSPEC;
-  hints.ai_socktype = SOCK_STREAM;
-  conn->resolving = true;
+  req->target.ss_family = AF_UNSPEC;
+  conn->connect_waiting = true;
   req->resolver_req.data = req;
-  rc = uv_getaddrinfo(conn->handle.tcp.loop, &req->resolver_req, ant_conn_resolved_cb, hostname, NULL, &hints);
-  if (rc != 0) {
-    conn->resolving = false;
-    free(req);
-    return rc;
-  }
-
-  return 0;
+  int rc = uv_getaddrinfo(conn->handle.tcp.loop, &req->resolver_req, ant_conn_resolved_cb, hostname, NULL, &hints);
+  return rc == 0 ? 0 : ant_conn_connect_abort(req, rc);
 }
 
 int ant_conn_connect_pipe(
@@ -495,21 +610,14 @@ int ant_conn_connect_pipe(
   ant_conn_connect_cb cb,
   void *user_data
 ) {
-  ant_conn_connect_req_t *req = NULL;
-  int rc = 0;
-
   if (!conn || conn->kind != ANT_CONN_KIND_PIPE || !path || !*path) return UV_EINVAL;
 
-  req = calloc(1, sizeof(*req));
+  ant_conn_connect_req_t *req = ant_conn_connect_begin(conn, 0, cb, user_data);
   if (!req) return UV_ENOMEM;
-
-  req->conn = conn;
-  req->cb = cb;
-  req->user_data = user_data;
 
   req->connect_req.data = req;
   uv_pipe_connect(&req->connect_req, &conn->handle.pipe, path, ant_conn_connect_cb_impl);
-  return rc;
+  return 0;
 }
 
 void ant_conn_start(ant_conn_t *conn) {
@@ -598,23 +706,23 @@ void ant_conn_resume_read(ant_conn_t *conn) {
   uv_read_start(ant_conn_stream(conn), ant_conn_alloc_cb, ant_conn_read_cb);
 }
 
-void ant_conn_shutdown(ant_conn_t *conn) {
-  ant_conn_shutdown_req_t *req = NULL;
-  int rc = 0;
-
-  if (!conn || conn->closing || conn->shutting_down) return;
-
-  req = calloc(1, sizeof(*req));
+static void ant_conn_submit_shutdown(ant_conn_t *conn) {
+  ant_conn_shutdown_req_t *req = calloc(1, sizeof(*req));
   if (!req) {
     ant_conn_close(conn);
     return;
   }
 
-  conn->shutting_down = true;
   req->conn = conn;
-  
-  rc = uv_shutdown(&req->req, ant_conn_stream(conn), ant_conn_shutdown_cb);
-  if (rc != 0) { free(req); ant_conn_close(conn); }
+  if (uv_shutdown(&req->req, ant_conn_stream(conn), ant_conn_shutdown_cb) == 0) return;
+  free(req);
+  ant_conn_close(conn);
+}
+
+void ant_conn_shutdown(ant_conn_t *conn) {
+  if (!conn || conn->closing || conn->shutting_down) return;
+  conn->shutting_down = true;
+  if (!conn->connect) ant_conn_submit_shutdown(conn);
 }
 
 void ant_conn_shutdown_write(ant_conn_t *conn) {
@@ -631,12 +739,14 @@ void ant_conn_mark_read_done(ant_conn_t *conn) {
 
 void ant_conn_ref(ant_conn_t *conn) {
   if (!conn) return;
+  conn->unrefd = false;
   if (!uv_is_closing((uv_handle_t *)ant_conn_stream(conn))) uv_ref((uv_handle_t *)ant_conn_stream(conn));
   if (!uv_is_closing((uv_handle_t *)&conn->timer)) uv_ref((uv_handle_t *)&conn->timer);
 }
 
 void ant_conn_unref(ant_conn_t *conn) {
   if (!conn) return;
+  conn->unrefd = true;
   if (!uv_is_closing((uv_handle_t *)ant_conn_stream(conn))) uv_unref((uv_handle_t *)ant_conn_stream(conn));
   if (!uv_is_closing((uv_handle_t *)&conn->timer)) uv_unref((uv_handle_t *)&conn->timer);
 }
@@ -644,13 +754,16 @@ void ant_conn_unref(ant_conn_t *conn) {
 int ant_conn_set_no_delay(ant_conn_t *conn, bool enable) {
   if (!conn || conn->closing) return UV_EINVAL;
   if (conn->kind != ANT_CONN_KIND_TCP) return UV_ENOTSUP;
-  return uv_tcp_nodelay(&conn->handle.tcp, enable ? 1 : 0);
+  conn->no_delay = enable;
+  return conn->connect ? 0 : uv_tcp_nodelay(&conn->handle.tcp, enable ? 1 : 0);
 }
 
 int ant_conn_set_keep_alive(ant_conn_t *conn, bool enable, unsigned int delay_secs) {
   if (!conn || conn->closing) return UV_EINVAL;
   if (conn->kind != ANT_CONN_KIND_TCP) return UV_ENOTSUP;
-  return uv_tcp_keepalive(&conn->handle.tcp, enable ? 1 : 0, delay_secs);
+  conn->keep_alive = enable;
+  conn->keep_alive_delay_secs = delay_secs;
+  return conn->connect ? 0 : uv_tcp_keepalive(&conn->handle.tcp, enable ? 1 : 0, delay_secs);
 }
 
 void ant_conn_consume(ant_conn_t *conn, size_t len) {
@@ -681,7 +794,7 @@ void ant_conn_close(ant_conn_t *conn) {
     conn->close_handles++;
   }
 
-  if (conn->resolving) conn->close_handles++;
+  if (conn->connect_waiting) conn->close_handles++;
   if (conn->close_handles == 0) ant_conn_finish_close(conn);
 }
 
@@ -706,6 +819,14 @@ int ant_conn_write(ant_conn_t *conn, char *data, size_t len, ant_conn_write_cb c
   wr->user_data = user_data;
 
   if (!conn->timeout_reads_only) ant_conn_restart_timer(conn);
+  if (conn->connect) {
+    if (conn->early_writes_tail) conn->early_writes_tail->next = wr;
+    else conn->early_writes = wr;
+    conn->early_writes_tail = wr;
+    conn->early_bytes += len;
+    return 0;
+  }
+
   rc = uv_write(&wr->req, ant_conn_stream(conn), &wr->buf, 1, ant_conn_write_cb_impl);
   if (rc != 0) {
     free(wr->buf.base);
@@ -724,7 +845,7 @@ int ant_conn_write_copy(ant_conn_t *conn, const char *data, size_t len, ant_conn
   if (!conn || conn->closing) return UV_EPIPE;
   stream = ant_conn_stream(conn);
 
-  if (uv_stream_get_write_queue_size(stream) == 0) {
+  if (!conn->connect && uv_stream_get_write_queue_size(stream) == 0) {
     uv_buf_t buf = uv_buf_init((char *)data, (unsigned int)len);
     int n = uv_try_write(stream, &buf, 1);
     if (n > 0) {
@@ -748,7 +869,7 @@ int ant_conn_write_copy(ant_conn_t *conn, const char *data, size_t len, ant_conn
 
 size_t ant_conn_write_queue_size(const ant_conn_t *conn) {
   if (!conn) return 0;
-  return uv_stream_get_write_queue_size((const uv_stream_t *)&conn->handle);
+  return conn->early_bytes + uv_stream_get_write_queue_size((const uv_stream_t *)&conn->handle);
 }
 
 uint64_t ant_conn_bytes_read(const ant_conn_t *conn) {

@@ -126,6 +126,7 @@
       "src/esm/import.c",
       "src/modules/abort.c",
       "src/modules/array.c",
+      "src/modules/async_context.c",
       "src/modules/atomics.c",
       "src/modules/bigint.c",
       "src/modules/blob.c",
@@ -192,7 +193,6 @@
       "src/streams/*.c"
     ],
     "exclude": [
-      "src/bootstrap.c",
       "src/crash.c",
       "src/download.c",
       "src/highlight.c",
@@ -225,7 +225,8 @@
       "src/rust/src/intl/datetime/*.rs",
       "src/rust/src/intl/number/*.rs",
       "src/rust/intl/*",
-      "src/rust/src/sandbox/*.rs"
+      "src/rust/src/sandbox/*.rs",
+      "src/rust/src/wasm/*.rs"
     ]
   },
   "sandbox_host": {

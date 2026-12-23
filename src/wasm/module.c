@@ -1,4 +1,9 @@
 #include "wasm_internal.h"
+#include "hash.h"
+
+uint64_t wasm_cache_digest(const uint8_t *data, size_t len) {
+  return Ant_Hash_Stable((const char *)data, len);
+}
 
 static void wasm_module_finalize(ant_t *js, ant_object_t *obj) {
   ant_value_t value = js_obj_from_ptr(obj);

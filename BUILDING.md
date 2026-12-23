@@ -118,7 +118,7 @@ and are fetched automatically:
 - utf8proc 2.12.0
 - uthash 2.4.0
 - uuidv7-h `9ae44fec0eb2843d5230caac484b0388c93b836b`
-- Silverfir-nano `0.7.0` (JIT, guard pages and WASI Preview 1)
+- Silverfir-nano `0.7.0` from the `theMackabu/silverfir-ant` fork (JIT, guard pages and WASI Preview 1)
 - yyjson 0.13.0
 - zlib-ng 2.3.3
 
@@ -128,9 +128,9 @@ Ant's Rust code builds into one static library, `src/rust` (crate `ant-rust`),
 so everything shares a single size-optimized standard library. It carries:
 
 - the native WebAssembly engine (Silverfir-nano with JIT and WASI Preview 1).
-  The Meson wrap preserves import and export order and exposes the shared
+  The fork preserves import and export order and exposes the shared
   memory, table, global and tag state used by the JavaScript bindings.
-  The Rust build generates `silverfir.h` from `src/rust/src/wasm.rs` with
+  The Rust build generates `silverfir.h` from `src/rust/src/wasm` with
   `cbindgen` for both native binaries, including builds with the sandbox disabled.
 - the Temporal API (`temporal_capi` 0.2.6 and `temporal_rs` 0.2.6)
 - the legacy `TextDecoder` encodings (`encoding_c` and `encoding_rs`)
@@ -157,7 +157,11 @@ builds read the host IANA time-zone database through the filesystem provider;
 Windows builds embed the time-zone database. No system `rustc`, Cargo, or
 rustup installation is used.
 
-The Rust bootstrap and compilation target follow the configured C compiler's
+For the Wasm package, Rust targets `wasm32-unknown-unknown` to generate
+bindings with wasm-bindgen. C and C++ target `wasm32-wasip1`. See the
+[Wasm build instructions](packages/wasm/docs/build.md) for tool versions.
+
+For native builds, the Rust bootstrap and compilation target follow the configured C compiler's
 ABI. Alpine builds use the matching musl toolchain, and MSYS2/MinGW builds use
 the Windows GNU toolchain. CI preserves the ABI-specific Rustup, Cargo, and
 build caches between runs; local builds reuse the same data from
@@ -311,7 +315,7 @@ maid install
 ```
 
 This rebuilds `ant` and `ant-runtime` with the full hash of the current commit.
-It copies the runtime to `~/.ant/compile/<commit>/ant-runtime`, where
+It copies the runtime to `~/.ant/cache/compile/<commit>/ant-runtime`, where
 `ant compile` can find the matching revision. The CLI is copied to the
 directory of an existing `ant` installation, or falls back to `~/.ant/bin/`.
 The command also creates an `antx` symlink.

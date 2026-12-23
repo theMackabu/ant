@@ -95,7 +95,40 @@ function selfRefreshedTimerKeepsItsStore() {
   });
 }
 
+async function caughtHostExceptionReleasesStore() {
+  const net = require('node:net');
+  const server = net.createServer((socket) => {
+    socket.on('error', () => {});
+    socket.end('x');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+  let ref;
+  await new Promise((resolve) => {
+    const store = { payload: new Array(1000).fill(0) };
+    ref = new WeakRef(store);
+
+    const client = storage.run(store, () => net.connect(server.address().port, '127.0.0.1'));
+    client.on('error', () => { throw new Error('listener'); });
+    client.on('data', () => {
+      try {
+        client.destroy(new Error('destroyed'));
+      } catch {}
+    });
+    client.on('close', resolve);
+  });
+
+  await new Promise((resolve) => server.close(resolve));
+  for (let round = 0; round < 8 && ref.deref(); round++) {
+    for (let i = 0; i < 400; i++) churn(i);
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+
+  assert.strictEqual(ref.deref(), undefined);
+}
+
 async function main() {
+  await caughtHostExceptionReleasesStore();
   agedGeneratorKeepsResumerStore();
   assert.strictEqual(await refreshedTimerKeepsItsStore(), 'refresh');
   assert.strictEqual(await selfRefreshedTimerKeepsItsStore(), 'initial');

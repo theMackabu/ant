@@ -318,9 +318,9 @@ static void push_registers(masm_a64_t *m, asm_regset_t registers, bool is_fpr) {
       if (is_fpr) a64_stp_d(&m->a, x, y, a64_pair_pre_index(A64_SP, -16));
       else a64_stp(&m->a, x, y, a64_pair_pre_index(A64_SP, -16));
     } else if (is_fpr) {
-      a64_str_d(&m->a, x, a64_mem_pre_index(A64_SP, -16));
+      a64_stp_d(&m->a, x, x, a64_pair_pre_index(A64_SP, -16));
     } else {
-      a64_str(&m->a, ASM_W64, x, a64_mem_pre_index(A64_SP, -16));
+      a64_stp(&m->a, x, A64_XZR, a64_pair_pre_index(A64_SP, -16));
     }
   }
 }
@@ -445,6 +445,24 @@ void masm_a64_store_imm32(masm_a64_t *m, asm_address_t address, uint32_t imm) {
     source = VALUE_SCRATCH;
   }
   load_store(m, A64_MEM_STR_W, source, address);
+}
+
+static bool pair_offset_fits(asm_address_t address) {
+  return !address.has_index && address.disp % 8 == 0 && address.disp >= -512 && address.disp <= 504;
+}
+
+void masm_a64_store_pair64(masm_a64_t *m, asm_address_t address, asm_gpr_t first, asm_gpr_t second) {
+  if (pair_offset_fits(address)) {
+    a64_stp(&m->a, first, second, a64_pair_offset(address.base, address.disp));
+    return;
+  }
+  load_store(m, A64_MEM_STR_X, first, address);
+  load_store(m, A64_MEM_STR_X, second, asm_addr(address.base, address.disp + 8));
+}
+
+void masm_a64_zero_words(masm_a64_t *m, asm_address_t address, uint32_t words) {
+  for (; words >= 2; words -= 2, address.disp += 16) masm_a64_store_pair64(m, address, A64_XZR, A64_XZR);
+  if (words) load_store(m, A64_MEM_STR_X, A64_XZR, address);
 }
 
 void masm_a64_store_imm64(masm_a64_t *m, asm_address_t address, uint64_t imm) {

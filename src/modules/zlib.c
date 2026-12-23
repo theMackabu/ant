@@ -16,6 +16,7 @@
 
 #include "silver/call.h"
 #include "streams/brotli.h"
+#include "modules/async_context.h"
 #include "modules/buffer.h"
 #include "modules/events.h"
 #include "modules/stream.h"
@@ -656,7 +657,7 @@ static ant_value_t js_zlib_flush(ant_params_t) {
     GC_ROOT_SAVE(root_mark, js);
     r = js_take_thrown(js, r);
     GC_ROOT_PIN(js, r);
-    eventemitter_emit_args(js, st->obj, "error", &r, 1);
+    eventemitter_report_unhandled_error(js, st->obj, r);
     if (!Ant_Exception_Pending(js) && is_callable(cb)) {
       ant_value_t argv[1] = { r };
       sv_vm_call(js->vm, js, cb, Ant_Value_Undefined, argv, 1, NULL, Ant_Value_Undefined);
@@ -825,6 +826,7 @@ static ant_value_t zlib_create_stream(ant_t *js, zlib_kind_t kind, ant_value_t o
   js_set(js, obj, "_handle", handle_obj);
 
   st->obj = obj;
+  Ant_AsyncContext_Attach(js, obj);
   return obj;
 }
 

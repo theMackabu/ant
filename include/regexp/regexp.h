@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -107,6 +108,23 @@ void Ant_RegExp_ScopeEndSlow(ant_regexp_scope_t *scope);
 void Ant_RegExp_Arm(ant_regexp_context_t *context, ant_regexp_t *re);
 
 const char *Ant_RegExp_Find(const char *haystack, size_t haystack_len, const char *needle, size_t needle_len);
+static inline __attribute__((always_inline)) const char *Ant_RegExp_FindBytes(
+  const char *haystack, size_t haystack_len, const char *needle, size_t needle_len
+) {
+  enum { VECTOR_MIN = 64 };
+  if (needle_len == 0 || needle_len > haystack_len) return NULL;
+
+  const char *at = haystack, *last = haystack + (haystack_len - needle_len);
+  do {
+    at = (const char *)memchr(at, (unsigned char)needle[0], (size_t)(last - at) + 1);
+    if (!at || needle_len == 1 || memcmp(at + 1, needle + 1, needle_len - 1) == 0) return at;
+    at++;
+    if (last - at >= VECTOR_MIN) return Ant_RegExp_Find(at, (size_t)(last - at) + needle_len, needle, needle_len);
+  } while (at <= last);
+
+  return NULL;
+}
+
 size_t Ant_RegExp_FindSpans(
   const char *haystack, size_t haystack_len, const char *needle, size_t needle_len,
   size_t *cursor, size_t *spans, size_t capacity

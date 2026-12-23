@@ -28,6 +28,7 @@ libant_tests = [
   'gc-pin-permanent-oom',
   'gc-rope-table-oom',
   'compiler-grow-oom',
+  'ipc-oom',
   'jit-entry-stub',
   'gc-jit-entry-saves',
   'gc-jit-resume',

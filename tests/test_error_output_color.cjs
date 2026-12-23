@@ -37,11 +37,12 @@ if (script) {
   const env = { ...process.env };
   delete env.NO_COLOR;
   delete env.FORCE_COLOR;
-  const tty = spawnSync(script, args, { encoding: 'utf8', env });
+  const stdio = ['ignore', 'pipe', 'pipe'];
+  const tty = spawnSync(script, args, { encoding: 'utf8', env, stdio });
   assert.match(tty.stdout, /TypeError/);
   assert.match(tty.stdout, ESC, 'errors stay colored on a terminal');
 
-  const quiet = spawnSync(script, args, { encoding: 'utf8', env: { ...env, NO_COLOR: '1' } });
+  const quiet = spawnSync(script, args, { encoding: 'utf8', env: { ...env, NO_COLOR: '1' }, stdio });
   assert.match(quiet.stdout, /TypeError/);
   assert.doesNotMatch(quiet.stdout, ESC, 'NO_COLOR wins on a terminal');
 }

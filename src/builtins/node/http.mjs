@@ -10,6 +10,7 @@ import { EventEmitter } from 'node:events';
 import { STATUS_CODES } from 'ant:internal/http_metadata';
 
 const EMPTY_BUFFER = Buffer.alloc(0);
+const MAX_JOINED_WRITE = 64 * 1024;
 const CONTINUE_EXPRESSION = /(?:^|\W)100-continue(?:$|\W)/i;
 const INVALID_PATH_CHAR = /[^\u0021-\u00ff]/;
 
@@ -684,6 +685,9 @@ export class ClientRequest extends OutgoingMessage {
     this.reusedSocket = false;
     this._headers = createHeadersObject();
     this._bodyChunks = [];
+    this._bodyStream = null;
+    this._flushScheduled = false;
+    this._responded = false;
     this._controller = typeof AbortController === 'function' ? new AbortController() : null;
     this._timeout = 0;
     this._timeoutHandle = null;
@@ -728,7 +732,7 @@ export class ClientRequest extends OutgoingMessage {
     }, this._timeout);
   }
 
-  _dispatch() {
+  _dispatch(streaming) {
     if (this._dispatchStarted || this.destroyed) return;
     this._dispatchStarted = true;
     this._armTimeoutTimer();
@@ -738,17 +742,24 @@ export class ClientRequest extends OutgoingMessage {
       return;
     }
 
+    const init = {
+      method: this.method,
+      headers: buildRequestHeadersObject(this._headers),
+      signal: this._controller ? this._controller.signal : undefined
+    };
+
+    if (streaming) {
+      init.body = new ReadableStream({ start: controller => (this._bodyStream = controller) });
+      init.duplex = 'half';
+    } else init.body = getFetchBody(this._bodyChunks);
+
     Promise.resolve()
       .then(async () => {
-        const response = await fetch(this._requestUrl, {
-          method: this.method,
-          headers: buildRequestHeadersObject(this._headers),
-          body: getFetchBody(this._bodyChunks),
-          signal: this._controller ? this._controller.signal : undefined
-        });
+        const response = await fetch(this._requestUrl, init);
 
         if (this.destroyed) return;
         this._clearTimeoutTimer();
+        this._responded = true;
 
         const incoming = new FetchIncomingMessage(response);
         incoming.on('close', () => {
@@ -759,7 +770,8 @@ export class ClientRequest extends OutgoingMessage {
       })
       .catch(error => {
         this._clearTimeoutTimer();
-        if (this.destroyed || this._timedOut) {
+        if (this.destroyed) return;
+        if (this._timedOut) {
           this._emitClose();
           return;
         }
@@ -862,6 +874,7 @@ export class ClientRequest extends OutgoingMessage {
         return;
       }
 
+      this._responded = true;
       if (response.statusCode === 101) {
         this.emit('upgrade', response, socket, rest);
       } else {
@@ -890,6 +903,19 @@ export class ClientRequest extends OutgoingMessage {
 
     if (this.protocol === 'https:') socket.once('secureConnect', onConnect);
     else socket.once('connect', onConnect);
+  }
+
+  _drainBody() {
+    const body = getFetchBody(this._bodyChunks);
+    this._bodyChunks = [];
+    if (body && body.length > 0) this._bodyStream.enqueue(body);
+  }
+
+  _flushBody() {
+    this._flushScheduled = false;
+    if (this.destroyed || this.finished) return;
+    this._dispatch(true);
+    if (this._bodyStream) this._drainBody();
   }
 
   setHeader(name, value) {
@@ -927,7 +953,12 @@ export class ClientRequest extends OutgoingMessage {
 
   write(chunk, encoding, callback) {
     if (this.finished) throw new Error('write after end');
+    if (this.destroyed) return false;
     this._bodyChunks.push(bufferFrom(chunk, typeof encoding === 'string' ? encoding : undefined));
+    if (!this._flushScheduled && !hasUpgradeHeader(this._headers)) {
+      this._flushScheduled = true;
+      queueMicrotask(() => this._flushBody());
+    }
     if (typeof encoding === 'function') callback = encoding;
     if (typeof callback === 'function') callback();
     return true;
@@ -945,13 +976,18 @@ export class ClientRequest extends OutgoingMessage {
     }
 
     if (chunk !== undefined && chunk !== null) {
-      this.write(chunk, encoding);
+      if (this.destroyed) return this;
+      this._bodyChunks.push(bufferFrom(chunk, encoding));
     }
 
+    if (this._bodyStream && !this.destroyed) {
+      this._drainBody();
+      this._bodyStream.close();
+    }
     this.finished = true;
     this.emit('finish');
     if (typeof callback === 'function') callback();
-    this._dispatch();
+    this._dispatch(false);
     return this;
   }
 
@@ -966,8 +1002,11 @@ export class ClientRequest extends OutgoingMessage {
     this._clearTimeoutTimer();
     if (this._socket && typeof this._socket.destroy === 'function') this._socket.destroy();
     if (this._controller) this._controller.abort(error || createAbortError('Request destroyed'));
-    if (error) this.emit('error', error);
-    this._emitClose();
+    if (!error && !this._responded) error = connResetError('socket hang up');
+    setImmediate(() => {
+      if (error) this.emit('error', error);
+      this._emitClose();
+    });
     return this;
   }
 }
@@ -1130,6 +1169,7 @@ export class ServerResponse extends EventEmitter {
     this.writableFinished = false;
     this.finished = false;
     this._headerData = null;
+    this._pendingHead = null;
     this._headers = createHeadersObject();
     this._headerNames = createHeadersObject();
     this._socketState = socketState;
@@ -1292,7 +1332,24 @@ export class ServerResponse extends EventEmitter {
     this._chunked = !!bodyIsStream;
     this._keepAlive = keepAlive;
     this._headerData = head;
-    this.socket.write(head);
+    this._pendingHead = head;
+  }
+
+  _send(...parts) {
+    if (this._pendingHead !== null) {
+      parts.unshift(this._pendingHead);
+      this._pendingHead = null;
+    }
+
+    const length = parts.reduce((total, part) => total + part.length, 0);
+    if (length === 0) return;
+    if (parts.length > 1 && length <= MAX_JOINED_WRITE) this.socket.write(Buffer.concat(parts, length));
+    else for (const part of parts) if (part.length > 0) this.socket.write(part);
+  }
+
+  flushHeaders() {
+    if (!this.headersSent) this._implicitHeader();
+    this._send();
   }
 
   write(chunk, encoding, callback) {
@@ -1311,7 +1368,7 @@ export class ServerResponse extends EventEmitter {
     if (typeof encoding === 'function') callback = encoding;
     if (!this.headersSent) this.writeHead(this.statusCode, this.statusMessage, null, 0);
 
-    if (body.length > 0) this.socket.write(this._chunked ? httpWriter.writeChunk(body) : body);
+    this._send(this._chunked && body.length > 0 ? httpWriter.writeChunk(body) : body);
     if (typeof callback === 'function') callback();
     return true;
   }
@@ -1343,10 +1400,9 @@ export class ServerResponse extends EventEmitter {
 
     if (!this.headersSent) this.writeHead(this.statusCode, this.statusMessage, null, body.length);
 
-    if (this._chunked) {
-      if (body.length > 0) this.socket.write(httpWriter.writeChunk(body));
-      this.socket.write(httpWriter.writeFinalChunk());
-    } else if (body.length > 0) this.socket.write(body);
+    if (!this._chunked) this._send(body);
+    else if (body.length > 0) this._send(httpWriter.writeChunk(body), httpWriter.writeFinalChunk());
+    else this._send(httpWriter.writeFinalChunk());
 
     this.writableEnded = true;
     this.finished = true;

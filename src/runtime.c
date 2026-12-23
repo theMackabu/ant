@@ -195,6 +195,12 @@ void code_arenas_destroy(ant_t *js) {
   arena_free(&js->arenas.parse);
 }
 
+void Ant_Builtin_Expose(ant_t *js) {
+  ant_value_t global = js_glob(js);
+  js_set(js, global, "Ant", js->Ant);
+  js_set_descriptor(js, global, "Ant", 3, JS_DESC_E);
+}
+
 void ant_runtime_init(ant_t *js, int argc, char **argv, struct arg_file *ls_p) {
   ant_value_t global = js_glob(js);
 
@@ -208,6 +214,8 @@ void ant_runtime_init(ant_t *js, int argc, char **argv, struct arg_file *ls_p) {
   js->runtime.argv_lead = 2;
   js->runtime.exec_argc = 0;
   js->runtime.exec_argv = NULL;
+  js->runtime.eval_argc = 0;
+  js->runtime.eval_argv = NULL;
   js->runtime.pid = (int)ant_getpid();
 #ifdef ANT_WASM_EMBED
   (void)ls_p;

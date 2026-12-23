@@ -8,7 +8,7 @@ fn main() {
   #[cfg(feature = "sandbox")]
   generate_header("src/sandbox/mod.rs", "cbindgen.toml", "ANT_SANDBOX_HEADER", "ant_sandbox_devices.h");
   #[cfg(feature = "silverfir")]
-  generate_header("src/wasm.rs", "cbindgen-wasm.toml", "ANT_SILVERFIR_HEADER", "silverfir.h");
+  generate_header("src/wasm/mod.rs", "cbindgen-wasm.toml", "ANT_SILVERFIR_HEADER", "silverfir.h");
 }
 
 #[cfg(any(feature = "sandbox", feature = "silverfir"))]

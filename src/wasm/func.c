@@ -32,9 +32,8 @@ static ant_value_t js_wasm_exported_func_call(ant_params_t) {
   ant_value_t owner = js_get_slot(state, SLOT_ENTRIES);
   GC_ROOT_PIN(js, owner);
 
-  const wasm_valkind_t *params;
-  size_t count, nresults;
-  sf_signature(handle->module, handle->index, &params, &count, &nresults);
+  const wasm_valkind_t *params = handle->params;
+  size_t count = handle->param_count, nresults = handle->result_count;
   if (count > (size_t)nargs) return js_mkerr_typed(js, JS_ERR_TYPE, "Missing WebAssembly argument");
 
   js->wasm_call_depth++;
@@ -82,6 +81,7 @@ ant_value_t wasm_wrap_func(ant_t *js, ant_value_t owner, size_t index) {
   handle->instance = js_get_native(owner, WASM_INSTANCE_NATIVE_TAG);
   handle->module = module->module;
   handle->index = index;
+  sf_signature(handle->module, index, &handle->params, &handle->param_count, &handle->result_count);
 
   ant_value_t state = Ant_Object_CreateBare(js);
   js_set_native(state, handle, WASM_FUNC_STATE_TAG);

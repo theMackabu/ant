@@ -49,6 +49,7 @@
 
 #include "gc/modules.h"
 #include "net/listen_policy.h"
+#include "modules/async_context.h"
 #include "modules/microtasks.h"
 #include "modules/tls.h"
 #include "modules/buffer.h"
@@ -384,14 +385,16 @@ static bool tls_value_bytes(
   return true;
 }
 
-static ant_value_t tls_stream_error(ant_tls_socket_t *socket, int status, const char *fallback) {
-  const char *message = fallback;
-  if (socket) {
-    const char *detail = tlsuv_stream_get_error(&socket->stream);
-    if (detail && *detail) message = detail;
-    else if (status < 0) message = uv_strerror(status);
-  }
-  return Ant_Error_Create(socket->js, JS_ERR_TYPE, message ? message : "TLS error");
+static ant_value_t tls_stream_error(ant_tls_socket_t *socket, int status, const char *syscall) {
+  const char *detail = tlsuv_stream_get_error(&socket->stream);
+  const char *reason = status < 0 ? uv_strerror(status) : NULL;
+  bool specific = detail && *detail && (!reason || strcmp(detail, reason) != 0);
+
+  if (specific) return Ant_Error_Create(socket->js, JS_ERR_TYPE, detail);
+  if (!syscall) return Ant_Error_Create(socket->js, JS_ERR_TYPE, reason ? reason : "TLS handshake failed");
+
+  bool connecting = strcmp(syscall, "connect") == 0;
+  return net_syscall_error(socket->js, status, syscall, connecting ? socket->host : NULL, connecting ? socket->port : 0);
 }
 
 static bool tls_parse_write_args(
@@ -495,9 +498,9 @@ static void tls_socket_write_cb(uv_write_t *req, int status) {
 
   tls_write_remove(socket, write);
   if (status < 0) {
-    ant_value_t err = tls_stream_error(socket, status, "TLS write failed");
+    ant_value_t err = tls_stream_error(socket, status, "write");
     socket->had_error = true;
-    eventemitter_emit_args(js, socket->obj, "error", &err, 1);
+    eventemitter_report_error(js, socket->obj, err);
     tls_socket_close(socket);
   } else {
     socket->bytes_written += write->len;
@@ -540,16 +543,16 @@ static void tls_socket_on_read(uv_stream_t *stream, ssize_t nread, const uv_buf_
     if (is_err(chunk)) {
       chunk = js_take_thrown(js, chunk);
       socket->had_error = true;
-      eventemitter_emit_args(js, socket->obj, "error", &chunk, 1);
+      eventemitter_report_error(js, socket->obj, chunk);
       tls_socket_close(socket);
     }
   } else if (nread == UV_EOF && !socket->read_eof) {
     socket->read_eof = true;
     stream_readable_end(js, socket->obj);
   } else if (nread < 0 && nread != UV_EOF) {
-    ant_value_t err = tls_stream_error(socket, (int)nread, "TLS read failed");
+    ant_value_t err = tls_stream_error(socket, (int)nread, "read");
     socket->had_error = true;
-    eventemitter_emit_args(js, socket->obj, "error", &err, 1);
+    eventemitter_report_error(js, socket->obj, err);
     tls_socket_close(socket);
   }
 }
@@ -584,9 +587,9 @@ static void tls_socket_flush_pending_writes(ant_tls_socket_t *socket) {
 
     int rc = tls_socket_start_write(socket, write);
     if (rc != 0) {
-      ant_value_t err = tls_stream_error(socket, rc, "TLS write failed");
+      ant_value_t err = tls_stream_error(socket, rc, "write");
       socket->had_error = true;
-      eventemitter_emit_args(socket->js, socket->obj, "error", &err, 1);
+      eventemitter_report_error(socket->js, socket->obj, err);
       tls_socket_close(socket);
       return;
     }
@@ -605,11 +608,11 @@ static void tls_socket_on_connect(uv_connect_t *req, int status) {
 
   if (status < 0) {
     if (socket->closing || socket->destroyed) return;
-    ant_value_t err = tls_stream_error(socket, status, "TLS connect failed");
+    ant_value_t err = tls_stream_error(socket, status, "connect");
     socket->had_error = true;
     tls_socket_sync_state(socket);
     tls_socket_fail_pending_writes(socket, err);
-    eventemitter_emit_args(js, socket->obj, "error", &err, 1);
+    eventemitter_report_error(js, socket->obj, err);
     tls_socket_close(socket);
     return;
   }
@@ -692,9 +695,8 @@ static ant_value_t js_tls_socket_destroy(ant_params_t) {
   if (socket->destroyed || socket->closing) return call_this;
 
   if (nargs > 0 && vtype(args[0]) != kTypeUndefined && vtype(args[0]) != kTypeNull) {
-    ant_value_t err = args[0];
     socket->had_error = true;
-    eventemitter_emit_args(js, socket->obj, "error", &err, 1);
+    eventemitter_report_unhandled_error(js, socket->obj, args[0]);
   }
 
   tls_socket_close(socket);
@@ -1261,11 +1263,11 @@ static ant_value_t js_tls_connect_options(ant_t *js, ant_value_t options, ant_va
   if (rc == 0) tlsuv_stream_set_hostname(&socket->stream, socket->servername);
   
   if (rc != 0) {
-    ant_value_t err = tls_stream_error(socket, rc, "TLS connect failed");
+    ant_value_t err = tls_stream_error(socket, rc, "connect");
     socket->connecting = false;
     socket->had_error = true;
     tls_socket_sync_state(socket);
-    eventemitter_emit_args(js, socket->obj, "error", &err, 1);
+    eventemitter_report_error(js, socket->obj, err);
     tls_socket_close(socket);
   }
 
@@ -1320,7 +1322,7 @@ static tlsuv_stream_t *tls_server_on_accept(tlsuv_listener_t *l, const struct so
   if (status != 0) {
     if (status != UV_EMFILE && status != UV_ENFILE) {
       ant_value_t err = Ant_Error_Create(js, JS_ERR_TYPE, uv_strerror(status));
-      eventemitter_emit_args(js, server->obj, "error", &err, 1);
+      eventemitter_report_error(js, server->obj, err);
     }
     
     return NULL;
@@ -1354,6 +1356,7 @@ static tlsuv_stream_t *tls_server_on_accept(tlsuv_listener_t *l, const struct so
   }
 
   tls_socket_attach_object(js, socket);
+  Ant_AsyncContext_Inherit(js, socket->obj, server->obj);
   socket->stream.data = socket;
   return &socket->stream;
 }
@@ -1517,7 +1520,7 @@ static void tls_server_on_handshake(tlsuv_stream_t *clt, int status) {
 
   if (status != 0) {
     ant_value_t argv[2] = { socket->hook_error, socket->obj };
-    if (vtype(argv[0]) == kTypeUndefined) argv[0] = tls_stream_error(socket, status, "TLS handshake failed");
+    if (vtype(argv[0]) == kTypeUndefined) argv[0] = tls_stream_error(socket, status, NULL);
     socket->hook_error = Ant_Value_Undefined;
     socket->had_error = true;
     tls_socket_sync_state(socket);
@@ -1623,6 +1626,7 @@ static ant_value_t tls_server_create(ant_t *js, ant_value_t options, ant_value_t
   server->js = js;
   server->obj = obj;
   server->ctx_wrap = wrap;
+  Ant_AsyncContext_Attach(js, obj);
   server->secure_context = provided ? context : Ant_Value_Undefined;
   server->sni_callback = sni_callback;
   server->alpn_callback = alpn_callback;
@@ -1699,6 +1703,7 @@ static ant_value_t js_tls_server_listen(ant_params_t) {
   if (!net_parse_listen_args(js, args, nargs, &parsed)) return parsed.error;
   if (parsed.path) return js_mkerr_typed(js, JS_ERR_TYPE, "tls.Server cannot listen on a path");
   if (parsed.fd >= 0) return js_mkerr_typed(js, JS_ERR_TYPE, "tls.Server cannot listen on an fd");
+  Ant_AsyncContext_Rebind(js, server->obj);
 
   ant_value_t callback = parsed.callback;
   const char *host = parsed.host;
@@ -1773,7 +1778,8 @@ static ant_value_t js_tls_server_close(ant_params_t) {
     return call_this;
   }
 
-  if (is_callable(callback)) eventemitter_add_listener(js, server->obj, "close", callback, true);
+  if (is_callable(callback))
+    eventemitter_add_listener(js, server->obj, "close", Ant_AsyncContext_Capture(js, callback), true);
   server->listening = false;
   server->closing = true;
   

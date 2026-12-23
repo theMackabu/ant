@@ -621,6 +621,7 @@ static void opt_warn_exit(const opt_func_state_t *state, sv_func_t *func, uint32
 }
 
 ant_value_t opt_rt_enter_frame(sv_vm_t *vm, opt_entry_t *entry, const opt_code_t *code) {
+  Ant_Assert(code->uses_frame, "frame entered by a frameless function");
   ant_t *js = vm->js;
   sv_func_t *func = code->func;
   sv_closure_t *closure = entry->closure;

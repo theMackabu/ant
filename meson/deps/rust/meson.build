@@ -14,7 +14,7 @@ rust_want_sandbox = sandbox_supported and (darwin_hvf_supported or host_machine.
 rust_want_sandbox_wire = sandbox_supported
 
 rust_want_silverfir = host_machine.system() != 'wasi'
-if rust_want_silverfir or rust_want_temporal or rust_want_encoding or rust_want_intl or rust_want_sandbox or rust_want_sandbox_wire
+if is_wasi or rust_want_silverfir or rust_want_temporal or rust_want_encoding or rust_want_intl or rust_want_sandbox or rust_want_sandbox_wire
   temporal_capi_project = subproject(
     'temporal_capi',
     required: rust_want_silverfir or temporal_opt.enabled() or encoding_rs_opt.enabled() or intl_opt.enabled() or rust_want_sandbox,
@@ -26,7 +26,7 @@ if rust_want_silverfir or rust_want_temporal or rust_want_encoding or rust_want_
     rust_cc_syntax = cc.get_argument_syntax()
 
     if host_machine.system() == 'wasi'
-      rust_target = 'wasm32-wasip1'
+      rust_target = 'wasm32-unknown-unknown'
     elif rust_cpu != 'aarch64' and rust_cpu != 'x86_64'
       error('Rust does not support CPU family ' + rust_cpu)
     elif host_machine.system() == 'darwin'
@@ -120,6 +120,14 @@ if rust_want_silverfir or rust_want_temporal or rust_want_encoding or rust_want_
     foreach f : source_groups['rust']
       rust_sources += files(src_root / f)
     endforeach
+
+    if is_wasi
+      rust_sources += files(
+        src_root / 'packages/wasm/src/bindings.rs',
+        src_root / 'packages/wasm/src/values.rs',
+        src_root / 'packages/embedding/rust/ant-sys/src/lib.rs',
+      )
+    endif
 
     rust_outputs = [rust_lib_name]
     rust_header_args = []

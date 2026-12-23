@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "list.h"
+#include "silver/engine.h"
 #include "child_process_internal.h"
 
 static bool child_process_command_append(char **buf, size_t *len, size_t *cap, const char *text, size_t text_len) {
@@ -67,16 +68,14 @@ static void exec_output_encoding(ant_t *js, ant_value_t options, char out[SYNC_E
   memcpy(out, "utf8", 5);
 }
 
-static void exec_attach_callback(
-  ant_t *js, child_process_t *cp, ant_value_t callback, ant_value_t command, bool capture_spawn_error
-) {
-  cp->exec_callback = callback;
+static void exec_capture_spawn_error(ant_t *js, child_process_t *cp) {
+  ant_value_t listener = js_heavy_mkfun(js, exec_spawn_error_capture, cp->child_obj);
+  eventemitter_add_listener(js, cp->child_obj, "error", listener, true);
+}
+
+static void exec_attach_callback(ant_t *js, child_process_t *cp, ant_value_t callback, ant_value_t command) {
+  cp->exec_callback = Ant_AsyncContext_Capture(js, callback);
   cp->exec_command = command;
-  
-  if (capture_spawn_error) eventemitter_add_listener(
-    js, cp->child_obj, "error",
-    js_heavy_mkfun(js, exec_spawn_error_capture, cp->child_obj), true
-  );
   
   eventemitter_add_listener(
     js, cp->child_obj, "close",
@@ -181,8 +180,9 @@ ant_value_t child_builtin_exec(ant_params_t) {
     if (is_err(child_obj)) return child_obj;
     js_set(js, cp->child_obj, "pid", Ant_Value_Undefined);
 
+    exec_capture_spawn_error(js, cp);
     if (is_callable(callback)) {
-      exec_attach_callback(js, cp, callback, args[0], true);
+      exec_attach_callback(js, cp, callback, args[0]);
       child_schedule_spawn_result(js, cp);
       return cp->child_obj;
     }
@@ -200,7 +200,7 @@ ant_value_t child_builtin_exec(ant_params_t) {
 
   child_schedule_spawn_result(js, cp);
   if (is_callable(callback)) {
-    exec_attach_callback(js, cp, callback, args[0], false);
+    exec_attach_callback(js, cp, callback, args[0]);
     return cp->child_obj;
   }
 
@@ -362,17 +362,18 @@ ant_value_t child_builtin_execFile(ant_params_t) {
   spawn_args[2] = options;
 
   child = child_builtin_spawn(js, spawn_args, 3, Ant_Value_Undefined, call_this, call_func);
-  if (vtype(child) != kTypeObject || !is_callable(callback)) return child;
-
-  child_process_t *spawned = get_child_process(child);
+  child_process_t *spawned = vtype(child) == kTypeObject ? get_child_process(child) : NULL;
   if (!spawned) return child;
+
+  exec_capture_spawn_error(js, spawned);
+  if (!is_callable(callback)) return child;
 
   ant_value_t command = child_process_command_value(js, args[0], argv);
   if (vtype(command) != kTypeString) command = args[0];
 
   spawned->collect_output = true;
   exec_output_encoding(js, options, spawned->output_encoding);
-  exec_attach_callback(js, spawned, callback, command, true);
+  exec_attach_callback(js, spawned, callback, command);
 
   return child;
 }

@@ -9,13 +9,6 @@ export async function readAbi(path = new URL('../abi.json', import.meta.url)) {
   return abi;
 }
 
-export function renderAbiHeader(abi) {
-  const definitions = Object.entries(abi)
-    .map(([name, value]) => `#define ANT_WASM_${name} UINT32_C(${value})`)
-    .join('\n');
-  return `#ifndef ANT_WASM_ABI_H\n#define ANT_WASM_ABI_H\n\n` + `#include <stdint.h>\n\n${definitions}\n\n#endif\n`;
-}
-
 export function renderAbiModule(abi) {
   return Object.entries(abi)
     .map(([name, value]) => `export const ${name} = ${value};`)

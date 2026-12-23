@@ -1,8 +1,10 @@
 #include "utils.h"
 #include "messages.h"
+#include "download.h"
 
 #include <crprintf.h>
 #include <errno.h>
+#include <stdatomic.h>
 #include <skim.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -87,46 +89,37 @@ static int ant_join_app_path(
   return (written < 0 || (size_t)written >= out_size) ? -1 : 0;
 }
 
-static int ant_legacy_home_path(char *out, size_t out_size, const char *suffix) {
-  const char *home = ant_home_dir();
-  if (!home) return -1;
-  return ant_join_app_path(out, out_size, home, ".ant", suffix);
-}
-
-static bool ant_legacy_home_exists(void) {
+static bool ant_own_home_active(void) {
+#ifdef _WIN32
+  return true;
+#else
   char path[4096];
-  if (ant_legacy_home_path(path, sizeof(path), NULL) != 0) return false;
+  const char *home = ant_home_dir();
+  if (!home || ant_join_app_path(path, sizeof(path), home, ".ant", NULL) != 0) return false;
   struct stat st;
   return stat(path, &st) == 0;
+#endif
 }
 
 static int ant_xdg_path(
   char *out, size_t out_size,
   const char *env_name,
   const char *home_suffix,
+  const char *own_dir,
   const char *suffix
 ) {
-#ifdef _WIN32
   const char *home = ant_home_dir();
   if (!home) return -1;
-  return ant_join_app_path(out, out_size, home, ".ant", suffix);
-#else
-  if (ant_legacy_home_exists()) {
-    return ant_legacy_home_path(out, out_size, suffix);
-  }
+  if (ant_own_home_active()) return ant_join_app_path(out, out_size, home, own_dir, suffix);
 
   const char *base = ant_absolute_env(env_name);
   if (base) return ant_join_app_path(out, out_size, base, "ant", suffix);
 
-  const char *home = ant_home_dir();
-  if (!home) return -1;
   char fallback[4096];
-  
   int written = snprintf(fallback, sizeof(fallback), "%s/%s", home, home_suffix);
   if (written < 0 || (size_t)written >= sizeof(fallback)) return -1;
-  
+
   return ant_join_app_path(out, out_size, fallback, "ant", suffix);
-#endif
 }
 
 #ifdef _WIN32
@@ -185,25 +178,53 @@ int ant_mkdir_p(const char *path) {
   return ant_mkdir_one(tmp) ? 0 : -1;
 }
 
+static const char *const ant_own_cache_entries[] = {
+  "compile", "exec", "imports", "remote", "sandbox", "tools", "wasm", "version-check.json",
+};
+
+void ant_cache_home_migrate(void) {
+  static atomic_flag done = ATOMIC_FLAG_INIT;
+  if (atomic_flag_test_and_set(&done)) return;
+
+  const char *home = ant_home_dir();
+  if (!home || !ant_own_home_active()) return;
+
+  char marker[4096];
+  struct stat st;
+  if (ant_join_app_path(marker, sizeof(marker), home, ".ant/cache", ".migrated") != 0) return;
+  if (stat(marker, &st) == 0) return;
+
+  char cache[4096];
+  if (ant_join_app_path(cache, sizeof(cache), home, ".ant/cache", NULL) != 0) return;
+  if (ant_mkdir_p(cache) != 0) return;
+
+  size_t count = sizeof(ant_own_cache_entries) / sizeof(ant_own_cache_entries[0]);
+  for (size_t i = 0; i < count; i++) {
+    char from[4096];
+    char to[4096];
+    if (ant_join_app_path(from, sizeof(from), home, ".ant", ant_own_cache_entries[i]) != 0) continue;
+    if (ant_join_app_path(to, sizeof(to), home, ".ant/cache", ant_own_cache_entries[i]) != 0) continue;
+    if (rename(from, to) != 0 && (errno == ENOTEMPTY || errno == EEXIST)) (void)ant_remove_tree(from);
+  }
+
+  FILE *fp = fopen(marker, "w");
+  if (fp) fclose(fp);
+}
+
 int ant_xdg_cache_path(char *out, size_t out_size, const char *suffix) {
-  return ant_xdg_path(out, out_size, "XDG_CACHE_HOME", ".cache", suffix);
+  ant_cache_home_migrate();
+  return ant_xdg_path(out, out_size, "XDG_CACHE_HOME", ".cache", ".ant/cache", suffix);
 }
 
 int ant_xdg_state_path(char *out, size_t out_size, const char *suffix) {
-  return ant_xdg_path(out, out_size, "XDG_STATE_HOME", ".local/state", suffix);
+  return ant_xdg_path(out, out_size, "XDG_STATE_HOME", ".local/state", ".ant", suffix);
 }
 
 int ant_user_bin_path(char *out, size_t out_size) {
   const char *home = ant_home_dir();
   if (!home || !out || out_size == 0) return -1;
-#ifdef _WIN32
-  int written = snprintf(out, out_size, "%s/.ant/bin", home);
-#else
-  if (ant_legacy_home_exists()) {
-    return ant_legacy_home_path(out, out_size, "bin");
-  }
+  if (ant_own_home_active()) return ant_join_app_path(out, out_size, home, ".ant", "bin");
   int written = snprintf(out, out_size, "%s/.local/bin", home);
-#endif
   return (written < 0 || (size_t)written >= out_size) ? -1 : 0;
 }
 
