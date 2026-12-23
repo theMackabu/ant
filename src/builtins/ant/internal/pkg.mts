@@ -1,4 +1,4 @@
-// @ant: compact_on_build
+// @ant: mangle_on_build
 import { describe } from 'upm/src/util.ts';
 
 import { quickRun } from '../../../pkg/quick-run.ts';

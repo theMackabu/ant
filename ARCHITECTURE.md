@@ -149,7 +149,12 @@ freezes Ant before any user JavaScript runs.
 
 ### Tooling and generated inputs
 
-- `src/tools/gen_builtins.js` bundles independently loadable JavaScript modules.
+- `src/tools/gen_builtins.js` bundles independently loadable JavaScript modules
+  with Rolldown. Leading `// @ant:` directives set per-module options:
+  `compact_on_build` strips whitespace and simplifies syntax but keeps names;
+  `mangle_on_build` also shortens local names. Only mangle internal modules
+  whose errors never reach user code, so user-visible stack traces and function
+  names stay readable. `prefix_only` drops the unprefixed alias.
 - `src/cli/messages.toml` stores the runtime and command-line message catalog.
 - `src/pkg/` is the package manager's Ant layer: registry config, `ants.land`
   compatibility, lifecycle scripts, global installs, the `ant.lockb`

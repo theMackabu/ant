@@ -1,4 +1,4 @@
-// @ant: compact_on_build
+// @ant: mangle_on_build
 import ops from 'ant:internal/shell_ops';
 import { argString, define, defineSpecial } from 'ant:internal/shell/builtins/shared';
 
