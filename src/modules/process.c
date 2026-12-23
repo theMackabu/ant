@@ -427,7 +427,7 @@ static bool process_report_uncaught_exception_current(ant_t *js) {
     return true;
   }
 
-  if (embed_report_uncaught(js, Ant_Value_Undefined, reason)) return true;
+  if (js->uncaught_hook && js->uncaught_hook(js, Ant_Value_Undefined, reason)) return true;
   print_error_value(js, reason, stack, NULL);
   if (!js->uncaught_nonfatal) process_exit_with(js, EXIT_FAILURE);
 

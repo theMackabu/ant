@@ -229,10 +229,15 @@ static ant_value_t isolate_call_value(ant_t *js, ant_guest_t *g, guest_call_t *c
   }
 }
 
+static void isolate_set_busy(ant_guest_t *g, bool busy) {
+  if (g->mode == GUEST_THREAD_OWN) guest_own_set_busy(g, busy);
+  else guest_current_set_busy(g, busy);
+}
+
 static void isolate_pending_remove(ant_guest_t *g, guest_call_t *call) {
   for (guest_call_t **p = &g->pending; *p; p = &(*p)->pending_next) if (*p == call) {
     *p = call->pending_next;
-    if (--g->pending_count == 0 && g->mode == GUEST_THREAD_OWN) guest_own_set_busy(g, false);
+    if (--g->pending_count == 0) isolate_set_busy(g, false);
     return;
   }
 }
@@ -426,7 +431,7 @@ static ant_value_t isolate_submit(ant_t *js, ant_guest_t *g, guest_call_t *call,
   if (!sync) {
     call->pending_next = g->pending;
     g->pending = call;
-    if (g->pending_count++ == 0 && g->mode == GUEST_THREAD_OWN) guest_own_set_busy(g, true);
+    if (g->pending_count++ == 0) isolate_set_busy(g, true);
   }
 
   ant_value_t promise = call->promise;
@@ -724,6 +729,13 @@ static ant_value_t isolate_parse(ant_t *js, ant_value_t options, ant_guest_t *g)
       else if (strcmp(name, "web") == 0) g->globals = GUEST_GLOBALS_WEB;
       else if (strcmp(name, "bare") != 0) return Ant_Error_CreateInvalidArgValue(js, "options.globals", "'bare', 'web' or 'ant'", globals);
     } else if (vtype(globals) != kTypeUndefined) return Ant_Error_CreateInvalidArgValue(js, "options.globals", "'bare', 'web' or 'ant'", globals);
+
+    ant_value_t uncaught = js_get(js, options, "onUncaughtError");
+    if (is_callable(uncaught)) {
+      ant_value_t r = isolate_callback_id(js, g, uncaught, &g->uncaught_callback);
+      if (is_err(r)) return r;
+      g->has_uncaught_callback = true;
+    } else if (vtype(uncaught) != kTypeUndefined) return Ant_Error_CreateInvalidArgType(js, "options.onUncaughtError", "of type function", uncaught);
   }
 
   g->arena_bytes = (size_t)(memory * 1024 * 1024);

@@ -194,7 +194,26 @@ for (const thread of ['own', 'current']) {
   assert.deepEqual(await webA.eval(marks), [1, 1, 1, 1]);
   assert.deepEqual(await webB.eval(marks), [undefined, undefined, undefined, undefined]);
   assert.deepEqual(await webIso.mainContext.eval(marks), [undefined, undefined, undefined, undefined]);
+  assert.equal(
+    await webIso.mainContext.eval('new Promise(r => { const s = AbortSignal.timeout(5); s.onabort = () => r(s.reason.name) })', { promise: true }),
+    'TimeoutError'
+  );
+
   webIso.dispose();
+
+  const uncaught = [];
+  const reporting = new Isolate({ thread, onUncaughtError: error => {
+    uncaught.push(error);
+    if (uncaught.length === 1) throw new Error('a throwing handler is ignored');
+  } });
+  assert.equal(await reporting.mainContext.eval('Promise.reject(new RangeError("first")); 1'), 1);
+  assert.equal(await reporting.mainContext.eval('Promise.resolve().then(() => { throw new TypeError("second") }); 2'), 2);
+  assert.equal(await reporting.mainContext.eval('Promise.reject(3); 3'), 3);
+  assert.equal(await reporting.mainContext.eval('Promise.resolve(4)', { promise: true }), 4);
+  assert.deepEqual(uncaught.map(e => e?.message ?? e), ['first', 'second', 3]);
+  assert.ok(uncaught[0] instanceof RangeError && uncaught[1] instanceof TypeError);
+  reporting.dispose();
+  assert.throws(() => new Isolate({ onUncaughtError: 1 }), TypeError);
 
   const loud = new Isolate({ thread });
   assert.equal(await loud.mainContext.eval('Promise.reject(new Error("unhandled in guest")); 5'), 5);

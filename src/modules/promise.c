@@ -2079,7 +2079,7 @@ void js_promise_init_constructor(ant_t *js, ant_value_t ctor_obj) {
 
 static void report_unhandled_rejection(ant_t *js, ant_value_t promise, ant_value_t reason) {
   if (process_report_unhandled_rejection(js, promise, reason)) return;
-  if (embed_report_uncaught(js, promise, reason)) return;
+  if (js->uncaught_hook && js->uncaught_hook(js, promise, reason)) return;
   print_unhandled_promise_rejection(js, reason);
   if (!js->uncaught_nonfatal) process_exit_with(js, EXIT_FAILURE);
 }

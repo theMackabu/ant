@@ -34,6 +34,7 @@ typedef struct net_listen_args_s {
   int port;
   int fd;
   bool dup_fd;
+  bool ipv6_only;
   int backlog;
   
   ant_value_t callback;

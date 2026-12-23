@@ -190,7 +190,7 @@ static ant_value_t runtime_listen(server_runtime_t *server) {
 
     rc = ant_listener_listen_tcp(
       &server->listener, server->loop, config->hostname, config->port,
-      LISTEN_BACKLOG, config->idle_timeout_ms, &server_conn_callbacks, server
+      LISTEN_BACKLOG, false, config->idle_timeout_ms, &server_conn_callbacks, server
     );
   }
 

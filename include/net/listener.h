@@ -70,6 +70,7 @@ int ant_listener_listen_tcp(
   const char *hostname,
   int port,
   int backlog,
+  bool ipv6_only,
   uint64_t idle_timeout_ms,
   const ant_listener_callbacks_t *callbacks,
   void *user_data
@@ -128,6 +129,7 @@ void ant_conn_set_timeout_ms(ant_conn_t *conn, uint64_t timeout_ms);
 void ant_conn_set_timeout_reads_only(ant_conn_t *conn, bool enable);
 void ant_conn_consume(ant_conn_t *conn, size_t len);
 
+const char *ant_listener_any_host(void);
 const char *ant_conn_buffer(const ant_conn_t *conn);
 const char *ant_conn_local_addr(const ant_conn_t *conn);
 const char *ant_conn_remote_addr(const ant_conn_t *conn);

@@ -1,4 +1,4 @@
-import { render } from 'https://esm.sh/preact-render-to-string';
+import { render } from 'https://esm.sh/preact-render-to-string@6.8.4?deps=preact@10.29.8';
 
 const App = () => (
   <div id="root">

@@ -197,7 +197,7 @@ static ant_value_t Loader_Load(ant_t *js, const char *key, void *data) {
   return is_err(result) ? Ant_Value_Undefined : result;
 }
 
-bool embed_report_uncaught(ant_t *js, ant_value_t promise, ant_value_t reason) {
+static bool Embed_ReportUncaught(ant_t *js, ant_value_t promise, ant_value_t reason) {
   ant_embed_state_t *state = js->embed;
   if (!state || !state->uncaught) return false;
 
@@ -685,6 +685,7 @@ void Ant_Embed_SetUncaughtHandler(ant_t *js, ant_embed_uncaught_fn handler, void
   ant_embed_state_t *state = State_Get(js);
   state->uncaught = handler;
   state->uncaught_data = data;
+  js->uncaught_hook = handler ? Embed_ReportUncaught : NULL;
 }
 
 bool Ant_Embed_IsInterrupt(ant_value_t value) {

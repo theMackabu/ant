@@ -194,6 +194,7 @@ static void define_random_aliases(ant_t *js, ant_value_t lib) {
 void init_crypto_module(ant_t *js) {
   crypto_keys_init(js);
   js_set(js, js_glob(js), "crypto", create_webcrypto(js));
+  js_set_global_builtin(js, "CryptoKey", crypto_key_constructor(js));
 }
 
 ant_value_t crypto_library(ant_t *js) {

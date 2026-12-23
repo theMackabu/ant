@@ -14,6 +14,8 @@
 #include "net/connection.h"
 #include "net/listener.h"
 
+static bool listener_ipv6_available;
+
 static int sockaddr_from_addrinfo(const struct addrinfo *ai, int port, struct sockaddr_storage *out) {
   if (ai->ai_family == AF_INET) {
     struct sockaddr_in sa;
@@ -44,6 +46,27 @@ static int resolve_hostname(const char *hostname, int port, struct sockaddr_stor
   freeaddrinfo(res);
   
   return rc;
+}
+
+static void Listener_ProbeIpv6(void) {
+  static const struct sockaddr_in6 any = { .sin6_family = AF_INET6 };
+  uv_os_sock_t sock = socket(AF_INET6, SOCK_STREAM, 0);
+
+#ifdef _WIN32
+  if (sock == INVALID_SOCKET) return;
+  listener_ipv6_available = bind(sock, (const struct sockaddr *)&any, sizeof(any)) == 0;
+  closesocket(sock);
+#else
+  if (sock < 0) return;
+  listener_ipv6_available = bind(sock, (const struct sockaddr *)&any, sizeof(any)) == 0;
+  close(sock);
+#endif
+}
+
+const char *ant_listener_any_host(void) {
+  static uv_once_t once = UV_ONCE_INIT;
+  uv_once(&once, Listener_ProbeIpv6);
+  return listener_ipv6_available ? "::" : "0.0.0.0";
 }
 
 static void ant_listener_close_cb(uv_handle_t *handle) {
@@ -91,6 +114,7 @@ int ant_listener_listen_tcp(
   uv_loop_t *loop,
   const char *hostname,
   int port, int backlog,
+  bool ipv6_only,
   uint64_t idle_timeout_ms,
   const ant_listener_callbacks_t *callbacks,
   void *user_data
@@ -123,7 +147,7 @@ int ant_listener_listen_tcp(
   if (rc != 0) rc = resolve_hostname(hostname, port, &addr);
   if (rc != 0) return rc;
 
-  rc = uv_tcp_bind(&listener->handle.tcp, sockaddr, 0);
+  rc = uv_tcp_bind(&listener->handle.tcp, sockaddr, ipv6_only && addr.ss_family == AF_INET6 ? UV_TCP_IPV6ONLY : 0);
   if (rc != 0) return rc;
 
   rc = uv_listen((uv_stream_t *)&listener->handle.tcp, listener->backlog, ant_listener_accept_cb);

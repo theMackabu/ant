@@ -98,9 +98,9 @@ test('native-module', native_module_test)
 
 shape_transition_test = executable(
   'test-shape-transition-identity',
-  files(tests_root / 'test_shape_transition_identity.c', src_root / 'shapes.c'),
+  files(tests_root / 'test_shape_transition_identity.c', src_root / 'shapes.c', src_root / 'hash.c'),
   include_directories: include,
-  dependencies: [uthash_dep, masks_dep],
+  dependencies: [uthash_dep, masks_dep, libuv_dep],
   c_args: test_c_args,
   build_by_default: false
 )
@@ -108,9 +108,9 @@ test('shape-transition-identity', shape_transition_test)
 
 shape_oom_test = executable(
   'test-shape-descriptor-oom',
-  files(tests_root / 'test_shape_descriptor_oom.c'),
+  files(tests_root / 'test_shape_descriptor_oom.c', src_root / 'hash.c'),
   include_directories: include,
-  dependencies: [uthash_dep, masks_dep],
+  dependencies: [uthash_dep, masks_dep, libuv_dep],
   c_args: test_c_args,
   build_by_default: false
 )

@@ -28,6 +28,7 @@
 #include "gc/roots.h"
 #include "gc/modules.h"
 #include "silver/call.h"
+#include "arrays.h"
 #include "net/connection.h"
 #include "net/listener.h"
 #include "net/listen_policy.h"
@@ -58,6 +59,8 @@ struct net_socket_s {
   bool connecting;
   bool had_error;
   bool need_drain;
+  bool lookup_pending;
+  uint64_t connect_attempt_timeout_ms;
   bool synced_pending;
   bool synced_connecting;
   const char *synced_ready_state;
@@ -101,6 +104,8 @@ struct net_connect_args_s {
   bool no_delay;
   bool keep_alive;
   unsigned int keep_alive_initial_delay_secs;
+  uint64_t attempt_timeout_ms;
+  ant_value_t lookup;
   ant_value_t callback;
   ant_value_t error;
 };
@@ -331,6 +336,7 @@ bool net_parse_listen_args(ant_native_params_t, net_listen_args_t *out) {
     
     value = js_get(js, args[0], "backlog");
     if (vtype(value) == kTypeNumber) out->backlog = (int)Ant_Value_AsNumberUnchecked(value);
+    out->ipv6_only = js_truthy(js, js_get(js, args[0], "ipv6Only"));
     if (nargs > 1 && is_callable(args[1])) out->callback = args[1];
     
     return true;
@@ -367,10 +373,13 @@ static bool net_parse_connect_args(ant_native_params_t, net_connect_args_t *out)
 
   if (!out) return false;
   memset(out, 0, sizeof(*out));
+  
   out->host = "localhost";
   out->callback = Ant_Value_Undefined;
+  out->lookup = Ant_Value_Undefined;
   out->error = Ant_Value_Undefined;
   out->no_delay = true;
+  if (js->defaults.net_auto_select_family) out->attempt_timeout_ms = (uint64_t)js->defaults.net_auto_select_family_timeout;
 
   if (nargs == 0) {
     out->error = js_mkerr_typed(js, JS_ERR_TYPE, "net.connect requires options, port, or path");
@@ -422,6 +431,24 @@ static bool net_parse_connect_args(ant_native_params_t, net_connect_args_t *out)
     value = js_get(js, args[0], "keepAliveInitialDelay");
     if (vtype(value) == kTypeNumber && Ant_Value_AsNumberUnchecked(value) > 0)
       out->keep_alive_initial_delay_secs = (unsigned int)(Ant_Value_AsNumberUnchecked(value) / 1000.0);
+
+    value = js_get(js, args[0], "lookup");
+    if (is_callable(value)) out->lookup = value;
+    else if (vtype(value) != kTypeUndefined) {
+      out->error = Ant_Error_CreateInvalidArgType(js, "options.lookup", "of type function", value);
+      return false;
+    }
+
+    value = js_get(js, args[0], "autoSelectFamilyAttemptTimeout");
+    if (vtype(value) == kTypeNumber && Ant_Value_AsNumberUnchecked(value) > 0) {
+      double attempt_ms = Ant_Value_AsNumberUnchecked(value);
+      out->attempt_timeout_ms = attempt_ms < 10 ? 10 : (uint64_t)attempt_ms;
+    }
+
+    value = js_get(js, args[0], "autoSelectFamily");
+    if (vtype(value) != kTypeUndefined && !js_truthy(js, value)) out->attempt_timeout_ms = 0;
+    else if (js_truthy(js, value) && !out->attempt_timeout_ms)
+      out->attempt_timeout_ms = (uint64_t)js->defaults.net_auto_select_family_timeout;
 
     if (nargs > 1 && is_callable(args[1])) out->callback = args[1];
     return true;
@@ -620,17 +647,25 @@ static ant_value_t net_socket_emit_connect_error(ant_params_t) {
   socket->had_error = true;
   net_socket_sync_state(socket);
   
-  eventemitter_report_error(js, socket->obj, net_socket_connect_error_value(socket, status));
+  ant_value_t error = js_get(js, state, "error");
+  if (vtype(error) == kTypeUndefined) error = net_socket_connect_error_value(socket, status);
+
+  eventemitter_report_error(js, socket->obj, error);
   if (socket->conn) ant_conn_close(socket->conn);
 
   return Ant_Value_Undefined;
 }
 
-static void net_socket_schedule_connect_error(ant_t *js, net_socket_t *socket, int status) {
+static void net_socket_schedule_error(ant_t *js, net_socket_t *socket, int status, ant_value_t error) {
   ant_value_t state = Ant_Object_CreateBare(js);
   js_set(js, state, "socket", socket->obj);
   js_set(js, state, "status", Ant_Value_FromNumber((double)status));
+  js_set(js, state, "error", error);
   queue_microtask(js, js_heavy_mkfun(js, net_socket_emit_connect_error, state));
+}
+
+static void net_socket_schedule_connect_error(ant_t *js, net_socket_t *socket, int status) {
+  net_socket_schedule_error(js, socket, status, Ant_Value_Undefined);
 }
 
 static void net_socket_on_read_end(ant_t *js, ant_value_t stream_obj) {
@@ -848,6 +883,64 @@ static void net_socket_on_connect(ant_conn_t *conn, int status, void *user_data)
   eventemitter_emit_args(socket->js, socket->obj, "connect", NULL, 0);
 }
 
+static bool net_lookup_address(ant_t *js, ant_value_t entry, int port, struct sockaddr_storage *out) {
+  ant_value_t address = vtype(entry) == kTypeObject ? js_get(js, entry, "address") : entry;
+  if (vtype(address) != kTypeString) return false;
+
+  const char *text = js_getstr(js, address, NULL);
+  memset(out, 0, sizeof(*out));
+  return
+    uv_ip4_addr(text, port, (struct sockaddr_in *)out) == 0 ||
+    uv_ip6_addr(text, port, (struct sockaddr_in6 *)out) == 0;
+}
+
+static ant_value_t net_socket_lookup_done(ant_params_t) {
+  net_socket_t *socket = net_socket_data(js_func_data(call_func));
+  if (!socket || !socket->lookup_pending || !socket->conn) return Ant_Value_Undefined;
+  socket->lookup_pending = false;
+
+  ant_conn_t *conn = socket->conn;
+  ant_value_t error = nargs > 0 ? args[0] : Ant_Value_Undefined;
+  ant_value_t found = nargs > 1 ? args[1] : Ant_Value_Undefined;
+
+  if (js_truthy(js, error)) {
+    net_socket_schedule_error(js, socket, UV_EAI_FAIL, error);
+    return Ant_Value_Undefined;
+  }
+
+  struct sockaddr_storage targets[16];
+  uint32_t count = 0;
+
+  if (vtype(found) == kTypeArray) {
+    ant_offset_t len = get_array_length(js, found);
+    for (ant_offset_t i = 0; i < len && count < countof(targets); i++)
+      if (net_lookup_address(js, arr_get(js, found, i), socket->connect_port, &targets[count])) count++;
+  } else if (net_lookup_address(js, found, socket->connect_port, &targets[0])) count = 1;
+
+  int rc = count
+    ? ant_conn_connect_addresses(conn, targets, count, socket->connect_attempt_timeout_ms, net_socket_on_connect, socket)
+    : UV_EAI_NONAME;
+  if (rc != 0) net_socket_schedule_connect_error(js, socket, rc);
+
+  return Ant_Value_Undefined;
+}
+
+static int net_socket_connect_lookup(ant_t *js, net_socket_t *socket, ant_value_t lookup, const char *host) {
+  ant_value_t options = Ant_Object_Create(js);
+  js_set(js, options, "all", Ant_Value_True);
+  js_set(js, options, "family", Ant_Value_FromNumber(0));
+
+  ant_value_t argv[3] = { js_mkstr(js, host, strlen(host)), options, js_heavy_mkfun(js, net_socket_lookup_done, socket->obj) };
+  socket->lookup_pending = true;
+
+  ant_value_t result = sv_vm_call(js->vm, js, lookup, Ant_Value_Undefined, argv, 3, NULL, Ant_Value_Undefined);
+  if (!is_err(result)) return 0;
+
+  js_take_thrown(js, result);
+  socket->lookup_pending = false;
+  return UV_EAI_FAIL;
+}
+
 static void net_server_schedule_listen_error(net_server_t *server);
 
 static void net_server_on_listener_close(ant_listener_t *listener, void *user_data) {
@@ -892,7 +985,7 @@ static void net_server_on_accept(ant_listener_t *listener, ant_conn_t *conn, voi
 
 static bool net_server_parse_host(const char *input, const char **out) {
   if (!input || !*input) {
-    *out = "0.0.0.0";
+    *out = ant_listener_any_host();
     return true;
   }
   *out = input;
@@ -1186,10 +1279,15 @@ static ant_value_t net_socket_connect_parsed(ant_t *js, net_socket_t *socket, co
   if (parsed->keep_alive)
     ant_conn_set_keep_alive(conn, true, parsed->keep_alive_initial_delay_secs);
 
+  socket->connect_attempt_timeout_ms = parsed->attempt_timeout_ms;
+  struct sockaddr_storage literal;
+
   if (parsed->path)
     rc = ant_conn_connect_pipe(conn, target, net_socket_on_connect, socket);
+  else if (is_callable(parsed->lookup) && !net_lookup_address(js, js_mkstr(js, target, strlen(target)), 0, &literal))
+    rc = net_socket_connect_lookup(js, socket, parsed->lookup, target);
   else
-    rc = ant_conn_connect_tcp(conn, target, parsed->port, net_socket_on_connect, socket);
+    rc = ant_conn_connect_tcp(conn, target, parsed->port, parsed->attempt_timeout_ms, net_socket_on_connect, socket);
 
   if (rc != 0) {
     socket->connecting = false;
@@ -1278,12 +1376,12 @@ static int net_server_bind_listener(
   net_server_parse_host(host, &host);
 
   free(server->host);
-  server->host = strdup(host ? host : "0.0.0.0");
+  server->host = strdup(host ? host : ant_listener_any_host());
   if (!server->host) return UV_ENOMEM;
 
   return ant_listener_listen_tcp(
     &server->listener, loop, server->host, parsed->port,
-    server->backlog, 0, callbacks, server
+    server->backlog, parsed->ipv6_only, 0, callbacks, server
   );
 }
 

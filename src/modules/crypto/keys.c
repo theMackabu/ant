@@ -10,6 +10,7 @@
 #include <openssl/objects.h>
 
 #include "ant.h"
+#include "cfunc.h"
 #include "errors.h"
 #include "gc.h"
 #include "internal.h"
@@ -297,7 +298,6 @@ static void seed_key_record(ant_t *js, ant_value_t seed) {
   mkprop(js, seed, Ant_String_FromLiteral(js, "extractable"), Ant_Value_False, ANT_PROP_ATTR_ENUMERABLE);
   mkprop(js, seed, Ant_String_FromLiteral(js, "algorithm"), Ant_Value_Undefined, ANT_PROP_ATTR_ENUMERABLE);
   mkprop(js, seed, Ant_String_FromLiteral(js, "usages"), Ant_Value_Undefined, ANT_PROP_ATTR_ENUMERABLE);
-  js_set_tostringtag(js, seed, Ant_String_FromLiteral(js, "CryptoKey"));
 }
 
 static void seed_algorithm_record(ant_t *js, ant_value_t seed, key_record_t record) {
@@ -317,6 +317,7 @@ static ant_value_t new_record(ant_t *js, key_record_t record) {
 
   GC_ROOT_SAVE(mark, js);
   GC_ROOT_PIN(js, seed);
+  js_set_proto_init(seed, record == RECORD_KEY ? js->mutable_roots.crypto_protos[CRYPTO_PROTO_KEY] : js->sym.object_proto);
 
   if (record == RECORD_KEY) seed_key_record(js, seed);
   else seed_algorithm_record(js, seed, record);
@@ -548,7 +549,22 @@ ant_value_t crypto_subtle_export_key(ant_params_t) {
   return create_arraybuffer_copy(js, key->key, key->key_len);
 }
 
+static ant_value_t key_ctor(ant_params_t) {
+  return js_mkerr_typed(js, JS_ERR_TYPE, "Illegal constructor");
+}
+
+ant_value_t crypto_key_constructor(ant_t *js) {
+  return js_get(js, js->mutable_roots.crypto_protos[CRYPTO_PROTO_KEY], "constructor");
+}
+
 void crypto_keys_init(ant_t *js) {
+  if (is_object_type(js->mutable_roots.crypto_protos[CRYPTO_PROTO_KEY])) return;
+
+  ant_value_t proto = Ant_Object_Create(js);
+  js->mutable_roots.crypto_protos[CRYPTO_PROTO_KEY] = proto;
+  
+  js_set_tostringtag(js, proto, Ant_String_FromLiteral(js, "CryptoKey"));
+  Ant_Function_CreateIntrinsicConstructor(js, key_ctor, proto, "CryptoKey", 0);
   js->mutable_roots.crypto_array_iterator_next = js_get(js, js->sym.array_iterator_proto, "next");
 
   for (unsigned i = 0; i < CRYPTO_KEY_USAGE_COUNT; i++) {

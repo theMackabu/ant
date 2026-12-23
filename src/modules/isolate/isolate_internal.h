@@ -167,6 +167,9 @@ struct ant_guest {
 
   ant_value_t *callbacks;
   uint32_t callback_count, callback_cap;
+  uint32_t uncaught_callback;
+  bool has_uncaught_callback;
+  bool reporting_uncaught;
   guest_host_call_t *awaiting;
 
   _Atomic uint64_t cpu_ns;
@@ -203,5 +206,6 @@ ant_value_t guest_current_start(ant_t *js, ant_guest_t *g);
 ant_value_t guest_current_submit(ant_t *js, ant_guest_t *g, guest_call_t *call);
 ant_value_t guest_current_host_call(ant_t *js, ant_guest_t *g, guest_host_call_t *call);
 void guest_current_dispose(ant_guest_t *g);
+void guest_current_set_busy(ant_guest_t *g, bool busy);
 
 ant_value_t guest_finish_host(ant_t *js, ant_guest_t *g, guest_call_t *call);

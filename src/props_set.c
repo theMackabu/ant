@@ -576,6 +576,17 @@ static ant_value_t setprop_string(ant_t *js, ant_value_t obj, ant_value_t receiv
   return v;
 }
 
+static __attribute__((noinline, cold)) ant_value_t setprop_nullish_error(ant_t *js, uint8_t ot, ant_value_t k) {
+  const char *holder = ot == kTypeNull ? "null" : "undefined";
+  if (vtype(k) != kTypeString) return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot set properties of %s", holder);
+
+  ant_offset_t klen; ant_offset_t koff = vstr(js, k, &klen);
+  return js_mkerr_typed(
+    js, JS_ERR_TYPE, "Cannot set properties of %s (setting '%.*s')",
+    holder, (int)klen, (const char *)(uintptr_t)koff
+  );
+}
+
 ant_value_t setprop_impl_receiver(
   ant_t *js, ant_value_t obj, ant_value_t receiver, ant_value_t k, ant_value_t v, bool keyed, bool *declined
 ) {
@@ -586,6 +597,7 @@ ant_value_t setprop_impl_receiver(
   }
   
   if (is_boxable_primitive_type(ot)) return setprop_primitive(js, obj, ot, k, v);
+  if (__builtin_expect(ot == kTypeNull || ot == kTypeUndefined, 0)) return setprop_nullish_error(js, ot, k);
   if (ot == kTypeFunction) obj = js_func_obj(obj);
 
   return vtype(k) == kTypeSymbol

@@ -711,6 +711,7 @@ struct ant_isolate_t {
   bool owns_loop;
   bool fatal_error;
   bool uncaught_nonfatal;
+  ant_uncaught_fn uncaught_hook;
 
   struct {
     ant_pool_t young;

@@ -34,14 +34,23 @@ typedef struct {
   ant_conn_t *conn;
 } ant_conn_shutdown_req_t;
 
+typedef struct {
+  uv_timer_t timer;
+  struct ant_conn_connect_req_s *req;
+} ant_conn_attempt_timer_t;
+
 struct ant_conn_connect_req_s {
   uv_connect_t connect_req;
   uv_getaddrinfo_t resolver_req;
+  ant_conn_attempt_timer_t *attempt;
+  uint64_t attempt_timeout_ms;
+  bool attempt_timed_out;
   ant_conn_t *conn;
   ant_conn_connect_cb cb;
   void *user_data;
-  struct addrinfo *addresses;
-  const struct addrinfo *next_address;
+  struct sockaddr_storage *targets;
+  uint32_t target_count;
+  uint32_t target_next;
   struct sockaddr_storage target;
   int port;
 };
@@ -410,8 +419,16 @@ static bool ant_conn_is_any_addr(const struct sockaddr_storage *addr) {
   return addr->ss_family == AF_INET6 && IN6_IS_ADDR_UNSPECIFIED(&((const struct sockaddr_in6 *)addr)->sin6_addr);
 }
 
+static void ant_conn_attempt_closed(uv_handle_t *handle) {
+  free(handle->data);
+}
+
 static void ant_conn_connect_req_free(ant_conn_connect_req_t *req) {
-  if (req->addresses) uv_freeaddrinfo(req->addresses);
+  if (req->attempt) {
+    req->attempt->req = NULL;
+    uv_close((uv_handle_t *)&req->attempt->timer, ant_conn_attempt_closed);
+  }
+  free(req->targets);
   free(req);
 }
 
@@ -490,18 +507,46 @@ static int sockaddr_from_ip_literal(const char *hostname, int port, struct socka
 }
 
 static void ant_conn_connect_cb_impl(uv_connect_t *connect_req, int status);
+static void ant_conn_connect_failed(ant_conn_connect_req_t *req, int status);
+
+static void ant_conn_attempt_timeout_cb(uv_timer_t *timer) {
+  GC_UV_CALLBACK();
+  ant_conn_connect_req_t *req = ((ant_conn_attempt_timer_t *)timer->data)->req;
+  if (!req || req->conn->closing || req->conn->connect_waiting) return;
+
+  req->attempt_timed_out = true;
+  ant_conn_connect_failed(req, UV_ETIMEDOUT);
+}
+
+static void ant_conn_attempt_arm(ant_conn_connect_req_t *req) {
+  if (!req->attempt_timeout_ms || req->target_next >= req->target_count) return;
+
+  if (!req->attempt) {
+    ant_conn_attempt_timer_t *attempt = calloc(1, sizeof(*attempt));
+    if (!attempt) return;
+    uv_timer_init(req->conn->handle.tcp.loop, &attempt->timer);
+    attempt->timer.data = attempt;
+    attempt->req = req;
+    req->attempt = attempt;
+  }
+
+  if (req->conn->unrefd) uv_unref((uv_handle_t *)&req->attempt->timer);
+  uv_timer_start(&req->attempt->timer, ant_conn_attempt_timeout_cb, req->attempt_timeout_ms, 0);
+}
 
 static int ant_conn_start_connect(ant_conn_connect_req_t *req) {
   const struct sockaddr *target = (const struct sockaddr *)&req->target;
   req->connect_req.data = req;
-  return uv_tcp_connect(&req->connect_req, &req->conn->handle.tcp, target, ant_conn_connect_cb_impl);
+  int rc = uv_tcp_connect(&req->connect_req, &req->conn->handle.tcp, target, ant_conn_connect_cb_impl);
+  if (rc == 0) ant_conn_attempt_arm(req);
+  return rc;
 }
 
 static void ant_conn_connect_retry_cb(uv_handle_t *handle);
 
 static void ant_conn_connect_failed(ant_conn_connect_req_t *req, int status) {
   ant_conn_t *conn = req->conn;
-  if (conn->closing || !req->next_address) {
+  if (conn->closing || req->target_next >= req->target_count) {
     ant_conn_connect_finish(req, status);
     return;
   }
@@ -511,17 +556,26 @@ static void ant_conn_connect_failed(ant_conn_connect_req_t *req, int status) {
 }
 
 static void ant_conn_connect_next(ant_conn_connect_req_t *req) {
-  const struct addrinfo *address = req->next_address;
+  if (req->target_next >= req->target_count) {
+    ant_conn_connect_finish(req, UV_EAI_NODATA);
+    return;
+  }
 
-  req->next_address = address ? address->ai_next : NULL;
-  int rc = sockaddr_from_addrinfo(address, req->port, &req->target);
-  if (rc == 0) rc = ant_conn_start_connect(req);
+  req->target = req->targets[req->target_next++];
+  int rc = ant_conn_start_connect(req);
   if (rc != 0) ant_conn_connect_failed(req, rc);
 }
 
 static void ant_conn_connect_cb_impl(uv_connect_t *connect_req, int status) {
   GC_UV_CALLBACK();
   ant_conn_connect_req_t *req = (ant_conn_connect_req_t *)connect_req->data;
+  if (req->attempt) uv_timer_stop(&req->attempt->timer);
+
+  if (req->attempt_timed_out) {
+    req->attempt_timed_out = false;
+    return;
+  }
+
   if (status == 0) ant_conn_connect_finish(req, 0);
   else ant_conn_connect_failed(req, status);
 }
@@ -547,11 +601,24 @@ static void ant_conn_connect_retry_cb(uv_handle_t *handle) {
   ant_conn_connect_next(req);
 }
 
+static bool ant_conn_targets_from_addrinfo(ant_conn_connect_req_t *req, const struct addrinfo *res) {
+  uint32_t count = 0;
+  for (const struct addrinfo *it = res; it; it = it->ai_next) count++;
+
+  req->targets = calloc(count ? count : 1, sizeof(*req->targets));
+  if (!req->targets) return false;
+
+  for (const struct addrinfo *it = res; it; it = it->ai_next)
+    if (sockaddr_from_addrinfo(it, req->port, &req->targets[req->target_count]) == 0) req->target_count++;
+
+  return true;
+}
+
 static void ant_conn_resolved_cb(uv_getaddrinfo_t *resolver, int status, struct addrinfo *res) {
   GC_UV_CALLBACK();
   ant_conn_connect_req_t *req = (ant_conn_connect_req_t *)resolver->data;
-  req->addresses = res;
-  req->next_address = res;
+  if (status == 0 && !ant_conn_targets_from_addrinfo(req, res)) status = UV_ENOMEM;
+  if (res) uv_freeaddrinfo(res);
 
   if (!ant_conn_connect_resume(req)) return;
   if (status == 0) ant_conn_connect_next(req);
@@ -582,6 +649,7 @@ int ant_conn_connect_tcp(
   ant_conn_t *conn,
   const char *hostname,
   int port,
+  uint64_t attempt_timeout_ms,
   ant_conn_connect_cb cb,
   void *user_data
 ) {
@@ -591,6 +659,7 @@ int ant_conn_connect_tcp(
 
   ant_conn_connect_req_t *req = ant_conn_connect_begin(conn, port, cb, user_data);
   if (!req) return UV_ENOMEM;
+  req->attempt_timeout_ms = attempt_timeout_ms;
 
   if (sockaddr_from_ip_literal(hostname, port, &req->target) == 0) {
     int rc = ant_conn_start_connect(req);
@@ -601,6 +670,31 @@ int ant_conn_connect_tcp(
   conn->connect_waiting = true;
   req->resolver_req.data = req;
   int rc = uv_getaddrinfo(conn->handle.tcp.loop, &req->resolver_req, ant_conn_resolved_cb, hostname, NULL, &hints);
+  return rc == 0 ? 0 : ant_conn_connect_abort(req, rc);
+}
+
+int ant_conn_connect_addresses(
+  ant_conn_t *conn,
+  const struct sockaddr_storage *addresses,
+  uint32_t count,
+  uint64_t attempt_timeout_ms,
+  ant_conn_connect_cb cb,
+  void *user_data
+) {
+  if (!conn || conn->kind != ANT_CONN_KIND_TCP || !addresses || count == 0) return UV_EINVAL;
+
+  ant_conn_connect_req_t *req = ant_conn_connect_begin(conn, 0, cb, user_data);
+  if (!req) return UV_ENOMEM;
+  req->attempt_timeout_ms = attempt_timeout_ms;
+
+  req->targets = malloc((size_t)count * sizeof(*req->targets));
+  if (!req->targets) return ant_conn_connect_abort(req, UV_ENOMEM);
+  memcpy(req->targets, addresses, (size_t)count * sizeof(*req->targets));
+  req->target_count = count;
+  req->target_next = 1;
+  req->target = req->targets[0];
+
+  int rc = ant_conn_start_connect(req);
   return rc == 0 ? 0 : ant_conn_connect_abort(req, rc);
 }
 

@@ -17,6 +17,9 @@ typedef struct {
   ant_guest_t *g;
   uv_poll_t poll;
   uv_timer_t timer;
+  uv_async_t keepalive;
+  bool keepalive_open;
+  bool busy;
   bool poll_open;
   bool polling;
   bool timer_open;
@@ -122,6 +125,7 @@ static void current_destroy(ant_guest_t *g) {
   child->terminating = false;
   atomic_store_explicit(&child->interrupt_pending, 0, memory_order_relaxed);
   g->child = NULL;
+  st->keepalive_open = false;
   Ant_Destroy(child);
 
   g->transport = NULL;
@@ -170,6 +174,9 @@ ant_value_t guest_current_start(ant_t *js, ant_guest_t *g) {
   st->poll_open = fd >= 0 && uv_poll_init(js->loop, &st->poll, fd) == 0;
   if (st->poll_open) st->poll.data = st;
 
+  st->keepalive_open = uv_async_init(child->loop, &st->keepalive, NULL) == 0;
+  if (st->keepalive_open) uv_unref((uv_handle_t *)&st->keepalive);
+
   if (!ok) {
     g->disposed = true;
     current_destroy(g);
@@ -178,6 +185,20 @@ ant_value_t guest_current_start(ant_t *js, ant_guest_t *g) {
 
   current_rearm(g);
   return Ant_Value_Undefined;
+}
+
+static void current_keepalive(current_state_t *st, bool on) {
+  if (!st->keepalive_open) return;
+  if (on) uv_ref((uv_handle_t *)&st->keepalive);
+  else uv_unref((uv_handle_t *)&st->keepalive);
+}
+
+void guest_current_set_busy(ant_guest_t *g, bool busy) {
+  current_state_t *st = current_state(g);
+  if (!st) return;
+  st->busy = busy;
+  current_keepalive(st, busy);
+  current_rearm(g);
 }
 
 ant_value_t guest_current_submit(ant_t *js, ant_guest_t *g, guest_call_t *call) {
@@ -192,10 +213,14 @@ ant_value_t guest_current_submit(ant_t *js, ant_guest_t *g, guest_call_t *call) 
   current_saved_t saved;
   current_enter(g, &saved);
   guest_child_execute(g, call);
+  
+  if (sync) current_keepalive(current_state(g), false);
   while (sync && !call->done && !g->disposed && g->child && uv_loop_alive(g->child->loop)) {
     ant_uv_run(g->child->loop, UV_RUN_ONCE);
     process_microtasks(g->child);
   }
+  
+  if (sync && g->transport) current_keepalive(current_state(g), current_state(g)->busy);
   current_exit(g, &saved);
   current_rearm(g);
 

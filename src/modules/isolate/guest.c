@@ -261,6 +261,32 @@ static ant_value_t guest_child_callback_fn(ant_params_t) {
   return terminated ? js_interrupt_raise(js) : result;
 }
 
+static bool guest_report_uncaught(ant_t *js, ant_value_t promise, ant_value_t reason) {
+  ant_guest_t *g = js->guest;
+  if (!g || !g->has_uncaught_callback || !g->call_host || g->reporting_uncaught) return false;
+
+  guest_host_call_t *call = calloc(1, sizeof(*call));
+  guest_value_t *encoded = calloc(1, sizeof(*encoded));
+  if (!call || !encoded) {
+    free(call);
+    free(encoded);
+    return false;
+  }
+
+  call->callback = g->uncaught_callback;
+  call->args = encoded;
+  call->argc = 1;
+  call->promise = Ant_Value_Undefined;
+  guest_error_out(js, reason, encoded);
+
+  g->reporting_uncaught = true;
+  bool owned = g->call_host(g, call);
+  g->reporting_uncaught = false;
+
+  if (owned) guest_host_call_free(call);
+  return true;
+}
+
 static ant_realm_t *guest_context(ant_guest_t *g, uint32_t id) {
   return id < g->context_count ? g->contexts[id] : NULL;
 }
@@ -561,6 +587,7 @@ bool guest_child_boot(ant_guest_t *g, ant_t *child) {
   child->guest = g;
   g->child = child;
   child->uncaught_nonfatal = true;
+  child->uncaught_hook = guest_report_uncaught;
 
   bool ok;
   if (g->globals == GUEST_GLOBALS_ANT) {

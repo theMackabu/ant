@@ -18,6 +18,7 @@ typedef enum {
   CRYPTO_PROTO_HASH,
   CRYPTO_PROTO_HMAC,
   CRYPTO_PROTO_CIPHER,
+  CRYPTO_PROTO_KEY,
   CRYPTO_PROTO_COUNT,
 } crypto_proto_t;
 
@@ -87,6 +88,7 @@ const EVP_MD *crypto_web_digest(const char *name, size_t len, bool dashed_only);
 const EVP_MD *crypto_digest_from_algorithm(ant_t *js, ant_value_t algorithm);
 
 void crypto_keys_init(ant_t *js);
+ant_value_t crypto_key_constructor(ant_t *js);
 void crypto_subtle_define(ant_t *js, ant_value_t subtle);
 crypto_key_t *crypto_key_get(ant_value_t value);
 

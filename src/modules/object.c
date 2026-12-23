@@ -101,7 +101,7 @@ static ant_value_t builtin_object_entries(ant_params_t) {
 }
 
 static ant_value_t builtin_object_getPrototypeOf(ant_params_t) {
-  if (nargs == 0) return js_mkerr(js, "Object.getPrototypeOf requires an argument");
+  if (nargs == 0 || is_nullish(args[0])) return object_nullish_error(js);
   ant_value_t obj = args[0];
   uint8_t t = vtype(obj);
   
@@ -1009,7 +1009,7 @@ static inline bool own_prop_names_is_dense_shadow(
 }
 
 static ant_value_t builtin_object_getOwnPropertyNames(ant_params_t) {
-  if (nargs == 0) return Ant_Array_Create(js);
+  if (nargs == 0 || is_nullish(args[0])) return object_nullish_error(js);
   ant_value_t obj = js_object_view(args[0]);
 
   if (vtype(obj) == kTypeString) {
@@ -1103,7 +1103,7 @@ static ant_value_t proxy_own_symbols(ant_t *js, ant_value_t proxy) {
 }
 
 static ant_value_t builtin_object_getOwnPropertySymbols(ant_params_t) {
-  if (nargs == 0) return Ant_Array_Create(js);
+  if (nargs == 0 || is_nullish(args[0])) return object_nullish_error(js);
   ant_value_t obj = args[0];
 
   if (vtype(obj) == kTypeBuiltin) {
@@ -1168,6 +1168,11 @@ static bool object_has_symbol_keys(const ant_object_t *ptr) {
     if (prop && prop->type == ANT_SHAPE_KEY_SYMBOL) return true;
   }
   return false;
+}
+
+static ant_value_t builtin_object_getOwnPropertyDescriptor_checked(ant_params_t) {
+  if (nargs == 0 || is_nullish(args[0])) return object_nullish_error(js);
+  return builtin_object_getOwnPropertyDescriptor(js, args, nargs, call_new_target, call_this, call_func);
 }
 
 static ant_value_t builtin_object_getOwnPropertyDescriptors(ant_params_t) {
@@ -1459,7 +1464,7 @@ void js_object_init_constructor(ant_t *js, ant_value_t obj_func_obj, ant_value_t
   defmethod(js, obj_func_obj, "seal", 4, Ant_Function_CreateWithArity(builtin_object_seal, 1));
   defmethod(js, obj_func_obj, "isSealed", 8, Ant_Function_CreateWithArity(builtin_object_isSealed, 1));
   defmethod(js, obj_func_obj, "fromEntries", 11, Ant_Function_CreateWithArity(builtin_object_fromEntries, 1));
-  defmethod(js, obj_func_obj, "getOwnPropertyDescriptor", 24, Ant_Function_CreateWithArity(builtin_object_getOwnPropertyDescriptor, 2));
+  defmethod(js, obj_func_obj, "getOwnPropertyDescriptor", 24, Ant_Function_CreateWithArity(builtin_object_getOwnPropertyDescriptor_checked, 2));
   defmethod(js, obj_func_obj, "getOwnPropertyDescriptors", 25, Ant_Function_CreateWithArity(builtin_object_getOwnPropertyDescriptors, 1));
   defmethod(js, obj_func_obj, "getOwnPropertyNames", 19, Ant_Function_CreateWithArity(builtin_object_getOwnPropertyNames, 1));
   defmethod(js, obj_func_obj, "getOwnPropertySymbols", 21, Ant_Function_CreateWithArity(builtin_object_getOwnPropertySymbols, 1));

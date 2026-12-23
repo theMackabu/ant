@@ -260,7 +260,7 @@ bool ant_inspector_start(ant_t *js, const ant_inspector_options_t *options) {
   
   if (ant_listener_listen_tcp(
     &g_inspector.listener, js->loop, 
-    bind_host, g_inspector.port, 16, 0, &callbacks, NULL
+    bind_host, g_inspector.port, 16, false, 0, &callbacks, NULL
   ) != 0) return false;
   
   if (!options->wait_for_session) ant_listener_unref(&g_inspector.listener);
