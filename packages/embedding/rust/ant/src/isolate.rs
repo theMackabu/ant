@@ -15,6 +15,7 @@ use crate::value::{IntoValue, Value};
 #[derive(Clone, Debug, Default)]
 pub struct Options {
     pub bare: bool,
+    pub web: bool,
     pub interruptible: bool,
     pub heap_limit: usize,
     pub args: Vec<String>,
@@ -70,6 +71,10 @@ impl Isolate {
         Isolate::with_options(Options { bare: true, ..Options::default() })
     }
 
+    pub fn web() -> Result<Isolate> {
+        Isolate::with_options(Options { web: true, ..Options::default() })
+    }
+
     pub fn interruptible() -> Result<Isolate> {
         Isolate::with_options(Options { interruptible: true, ..Options::default() })
     }
@@ -78,6 +83,9 @@ impl Isolate {
         let mut flags = 0;
         if options.bare {
             flags |= sys::ANT_EMBED_BARE;
+        }
+        if options.web {
+            flags |= sys::ANT_EMBED_WEB;
         }
         if options.interruptible {
             flags |= sys::ANT_EMBED_INTERRUPTIBLE;

@@ -9,6 +9,7 @@ pub const ErrorKind = c.ErrorKind;
 
 pub const Options = struct {
     bare: bool = false,
+    web: bool = false,
     interruptible: bool = false,
     args: []const []const u8 = &.{},
     stack_base: ?*anyopaque = null,
@@ -65,6 +66,7 @@ pub const Isolate = struct {
 
         var flags: u32 = 0;
         if (options.bare) flags |= c.flag_bare;
+        if (options.web) flags |= c.flag_web;
         if (options.interruptible) flags |= c.flag_interruptible;
 
         const raw_options: c.Options = .{
@@ -548,6 +550,10 @@ pub const Value = struct {
 
     pub fn isError(self: Value) bool {
         return c.Ant_Embed_IsError(self.raw);
+    }
+
+    pub fn isProxy(self: Value) bool {
+        return c.Ant_Embed_IsProxy(self.raw);
     }
 
     pub fn isInterrupt(self: Value) bool {

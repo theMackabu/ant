@@ -11,6 +11,7 @@ typedef uint32_t ant_embed_handle_t;
 enum {
   ANT_EMBED_BARE = 1u << 0,
   ANT_EMBED_INTERRUPTIBLE = 1u << 1,
+  ANT_EMBED_WEB = 1u << 2,
 };
 
 typedef struct ant_embed_options {
@@ -99,6 +100,7 @@ ant_embed_type_t Ant_Embed_TypeOf(ant_value_t value);
 bool Ant_Embed_IsArray(ant_value_t value);
 bool Ant_Embed_IsPromise(ant_value_t value);
 bool Ant_Embed_IsError(ant_value_t value);
+bool Ant_Embed_IsProxy(ant_value_t value);
 bool Ant_Embed_StrictEquals(ant_t *js, ant_value_t left, ant_value_t right);
 
 bool Ant_Embed_ToBoolean(ant_t *js, ant_value_t value);

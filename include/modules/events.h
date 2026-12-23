@@ -20,6 +20,7 @@ typedef void (*eventemitter_listener_change_fn)(
 
 __attribute__((cold, minsize)) 
 void init_events_module(ant_t *js);
+void init_event_classes(ant_t *js);
 void cleanup_events_module(ant_t *js);
 void js_dispatch_global_event(ant_t *js, ant_value_t event_obj);
 

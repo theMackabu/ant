@@ -659,16 +659,35 @@ void init_intrinsic_symbols(ant_t *js) {
 bool js_realm_finish_intrinsics(ant_t *js) {
   js_set_global_builtin(js, "globalThis", js->global);
   
-  static const char *const not_ecmascript[] = { "Buffer", "atob", "btoa", "AsyncIterator", "InternalError", "import" };
+  static const char *const not_ecmascript[] = { "Buffer", "AsyncIterator", "InternalError", "import" };
   for (size_t i = 0; i < sizeof(not_ecmascript) / sizeof(*not_ecmascript); i++)
     js_delete_prop_ordinary(js, js->global, not_ecmascript[i], strlen(not_ecmascript[i]));
+
+  static const char *const web_only[] = { "atob", "btoa" };
+  if (!js->web_realms) for (size_t i = 0; i < sizeof(web_only) / sizeof(*web_only); i++)
+    js_delete_prop_ordinary(js, js->global, web_only[i], strlen(web_only[i]));
     
   ant_realm_install_console(js);
   return !Ant_Exception_Pending(js);
 }
 
+static void realm_inherit_web_builtins(ant_t *js) {
+  const ant_realm_t *source = js->main_realm;
+  
+  #define ANT_BUILTIN(name)
+  #define ANT_BUILTIN_ARR(name, n)
+  #define ANT_REALM_BUILTIN(name)
+  #define ANT_REALM_BUILTIN_ARR(name, n)
+  #define ANT_WEB_BUILTIN(name) js->builtins.name = source->builtins.name;
+  #include "isolate_values.h"
+}
+
 bool js_realm_init_intrinsics(ant_t *js) {
   realm_init_core(js);
   ant_bootstrap_realm_intrinsics(js);
+  
+  if (js->web_realms) ant_bootstrap_web_globals(js);
+  else realm_inherit_web_builtins(js);
+  
   return js_realm_finish_intrinsics(js);
 }

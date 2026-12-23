@@ -87,6 +87,11 @@ public final class Value {
     return Ant_Embed_IsError(raw)
   }
 
+  public var isProxy: Bool {
+    _ = core.enter()
+    return Ant_Embed_IsProxy(raw)
+  }
+
   public var isTruthy: Bool {
     Ant_Embed_ToBoolean(core.enter(), raw)
   }

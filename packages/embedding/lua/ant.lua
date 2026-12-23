@@ -94,6 +94,7 @@ if not pcall(ffi.typeof, "ant_embed_call_t") then
     bool Ant_Embed_IsArray(ant_value_t value);
     bool Ant_Embed_IsPromise(ant_value_t value);
     bool Ant_Embed_IsError(ant_value_t value);
+    bool Ant_Embed_IsProxy(ant_value_t value);
     bool Ant_Embed_StrictEquals(ant_t *js, ant_value_t left, ant_value_t right);
 
     bool Ant_Embed_ToBoolean(ant_t *js, ant_value_t value);
@@ -198,6 +199,7 @@ local P_PENDING, P_FULFILLED, P_REJECTED = 1, 2, 3
 local MAX_DEPTH = 128
 local BARE = 1
 local INTERRUPTIBLE = 2
+local WEB = 4
 
 local TYPE_NAMES = {
   [0] = "undefined", "null", "boolean", "number", "bigint", "string", "symbol", "object", "function",
@@ -769,6 +771,10 @@ function Value:is_error()
   return C.Ant_Embed_IsError(live(self))
 end
 
+function Value:is_proxy()
+  return C.Ant_Embed_IsProxy(live(self))
+end
+
 function Value:truthy()
   local S, raw, mark = enter(self)
   local result = C.Ant_Embed_ToBoolean(S._ptr, raw)
@@ -1296,7 +1302,7 @@ local function create(options)
   local anchors
 
   local interruptible = options.interruptible and true or false
-  raw_options.flags = (options.bare and BARE or 0) + (interruptible and INTERRUPTIBLE or 0)
+  raw_options.flags = (options.bare and BARE or 0) + (options.web and WEB or 0) + (interruptible and INTERRUPTIBLE or 0)
   if options.stack_limit then raw_options.stack_limit = options.stack_limit end
   if options.heap_limit then raw_options.heap_limit = options.heap_limit end
 
@@ -1359,6 +1365,14 @@ function ant.bare(options)
   local merged = { bare = true }
   for key, item in pairs(options or {}) do
     if key ~= "bare" then merged[key] = item end
+  end
+  return create(merged)
+end
+
+function ant.web(options)
+  local merged = { web = true }
+  for key, item in pairs(options or {}) do
+    if key ~= "web" then merged[key] = item end
   end
   return create(merged)
 end

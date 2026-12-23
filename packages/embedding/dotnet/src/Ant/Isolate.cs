@@ -51,7 +51,7 @@ public sealed unsafe class Isolate : IDisposable
 
             NativeOptions native = new()
             {
-                Flags = (options.Bare ? Native.Bare : 0) | (options.Interruptible ? Native.Interruptible : 0),
+                Flags = (options.Bare ? Native.Bare : 0) | (options.Web ? Native.Web : 0) | (options.Interruptible ? Native.Interruptible : 0),
                 Argc = _argc,
                 Argv = _argv,
                 HeapLimit = checked((nuint)options.HeapLimit),
@@ -73,6 +73,8 @@ public sealed unsafe class Isolate : IDisposable
     public static string Version => Marshal.PtrToStringUTF8((nint)Native.Ant_Embed_Version()) ?? string.Empty;
 
     public static Isolate CreateBare() => new(new IsolateOptions { Bare = true });
+
+    public static Isolate CreateWeb() => new(new IsolateOptions { Web = true });
 
     public bool IsDisposed => _raw == 0;
 

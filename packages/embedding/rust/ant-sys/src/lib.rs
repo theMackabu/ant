@@ -27,6 +27,7 @@ pub type ant_embed_promise_state_t = c_int;
 
 pub const ANT_EMBED_BARE: u32 = 1 << 0;
 pub const ANT_EMBED_INTERRUPTIBLE: u32 = 1 << 1;
+pub const ANT_EMBED_WEB: u32 = 1 << 2;
 
 pub const ANT_EMBED_TYPE_UNDEFINED: ant_embed_type_t = 0;
 pub const ANT_EMBED_TYPE_NULL: ant_embed_type_t = 1;
@@ -140,6 +141,7 @@ extern "C" {
     pub fn Ant_Embed_IsArray(value: ant_value_t) -> bool;
     pub fn Ant_Embed_IsPromise(value: ant_value_t) -> bool;
     pub fn Ant_Embed_IsError(value: ant_value_t) -> bool;
+    pub fn Ant_Embed_IsProxy(value: ant_value_t) -> bool;
     pub fn Ant_Embed_StrictEquals(js: *mut ant_t, left: ant_value_t, right: ant_value_t) -> bool;
 
     pub fn Ant_Embed_ToBoolean(js: *mut ant_t, value: ant_value_t) -> bool;

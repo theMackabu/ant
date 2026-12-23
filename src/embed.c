@@ -237,9 +237,10 @@ static bool Stack_IsThreadStack(void) {
 
 static bool Bootstrap(ant_t *js, const ant_embed_options_t *options) {
 #ifdef ANT_WASM_EMBED
-  if (options->flags & ANT_EMBED_BARE) return false;
+  if (options->flags & (ANT_EMBED_BARE | ANT_EMBED_WEB)) return false;
   ant_runtime_init(js, 0, NULL, NULL);
 #else
+  if (options->flags & ANT_EMBED_WEB) return ant_bootstrap_web(js);
   if (options->flags & ANT_EMBED_BARE) return ant_bootstrap_bare(js);
 
   static char *default_argv[] = { "ant", NULL };
@@ -417,6 +418,10 @@ bool Ant_Embed_IsPromise(ant_value_t value) {
 
 bool Ant_Embed_IsError(ant_value_t value) {
   return vtype(value) == kTypeObject && js_get_slot(value, SLOT_ERROR_BRAND) == Ant_Value_True;
+}
+
+bool Ant_Embed_IsProxy(ant_value_t value) {
+  return is_proxy(value);
 }
 
 bool Ant_Embed_StrictEquals(ant_t *js, ant_value_t left, ant_value_t right) {

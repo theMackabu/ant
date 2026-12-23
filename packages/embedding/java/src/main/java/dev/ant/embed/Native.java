@@ -49,6 +49,7 @@ final class Native {
   private static final MethodHandle IS_ARRAY = link("IsArray", Z, J);
   private static final MethodHandle IS_PROMISE = link("IsPromise", Z, J);
   private static final MethodHandle IS_ERROR = link("IsError", Z, J);
+  private static final MethodHandle IS_PROXY = link("IsProxy", Z, J);
   private static final MethodHandle STRICT_EQUALS = link("StrictEquals", Z, P, J, J);
   private static final MethodHandle TO_BOOLEAN = link("ToBoolean", Z, P, J);
   private static final MethodHandle AS_NUMBER = link("AsNumber", D, J);
@@ -330,6 +331,14 @@ final class Native {
   static boolean isError(long value) {
     try {
       return (boolean) IS_ERROR.invokeExact(value);
+    } catch (Throwable error) {
+      throw failure(error);
+    }
+  }
+
+  static boolean isProxy(long value) {
+    try {
+      return (boolean) IS_PROXY.invokeExact(value);
     } catch (Throwable error) {
       throw failure(error);
     }

@@ -29,6 +29,7 @@ internal static unsafe partial class Native
     internal const string Library = "ant";
     internal const uint Bare = 1u << 0;
     internal const uint Interruptible = 1u << 1;
+    internal const uint Web = 1u << 2;
 
     static Native() => AntLibrary.Register();
 
@@ -104,6 +105,9 @@ internal static unsafe partial class Native
 
     [LibraryImport(Library), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial byte Ant_Embed_IsError(ulong value);
+
+    [LibraryImport(Library), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial byte Ant_Embed_IsProxy(ulong value);
 
     [LibraryImport(Library), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial byte Ant_Embed_StrictEquals(nint js, ulong left, ulong right);

@@ -16,6 +16,7 @@ typedef enum {
 
 typedef enum {
   GUEST_GLOBALS_BARE,
+  GUEST_GLOBALS_WEB,
   GUEST_GLOBALS_ANT,
 } guest_globals_t;
 

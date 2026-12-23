@@ -96,6 +96,8 @@ test "primitive values round-trip between Zig and JS" {
     try expect((try js.eval("[1, 2]")).isArray());
     try expect(!(try js.eval("({ length: 2 })")).isArray());
     try expect((try js.eval("new RangeError('x')")).isError());
+    try expect((try js.eval("new Proxy({}, {})")).isProxy());
+    try expect(!(try js.eval("({})")).isProxy());
 
     try expect(js.string("ab").strictEquals(try js.eval("'a' + 'b'")));
     try expect(!js.number(1).strictEquals(js.string("1")));
@@ -550,6 +552,19 @@ const Sandbox = struct {
         return error.UnknownModuleKey;
     }
 };
+
+test "a web isolate has the web globals and no host access" {
+    const js = try ant.Isolate.init(.{ .web = true, .allocator = testing.allocator });
+    defer js.deinit();
+
+    const probe = "[typeof ReadableStream, typeof URL, typeof crypto.subtle, typeof process].join()";
+    try expectString("function,function,object,undefined", try js.eval(probe));
+    try expectError(error.JsException, js.evalModule("sandbox/untrusted.mjs", "import fs from 'node:fs';"));
+
+    const bare = try ant.Isolate.init(.{ .bare = true, .allocator = testing.allocator });
+    defer bare.deinit();
+    try expectString("undefined", try bare.eval("typeof ReadableStream"));
+}
 
 test "a bare isolate only sees modules served by the host loader" {
     const js = try ant.Isolate.init(.{ .bare = true, .allocator = testing.allocator });

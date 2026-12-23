@@ -4,12 +4,16 @@ import Foundation
 public final class Isolate {
   public struct Options {
     public var bare: Bool
+    public var web: Bool
     public var interruptible: Bool
     public var arguments: [String]
     public var heapLimit: Int
 
-    public init(bare: Bool = false, interruptible: Bool = false, arguments: [String] = [], heapLimit: Int = 0) {
+    public init(
+      bare: Bool = false, web: Bool = false, interruptible: Bool = false, arguments: [String] = [], heapLimit: Int = 0
+    ) {
       self.bare = bare
+      self.web = web
       self.interruptible = interruptible
       self.arguments = arguments
       self.heapLimit = heapLimit
@@ -21,7 +25,7 @@ public final class Isolate {
 
   public init(options: Options = Options()) throws {
     core = try Core(
-      bare: options.bare, interruptible: options.interruptible, arguments: options.arguments,
+      bare: options.bare, web: options.web, interruptible: options.interruptible, arguments: options.arguments,
       heapLimit: options.heapLimit)
     owner = true
   }
@@ -39,6 +43,10 @@ public final class Isolate {
 
   public static func bare() throws -> Isolate {
     try Isolate(options: Options(bare: true))
+  }
+
+  public static func web() throws -> Isolate {
+    try Isolate(options: Options(web: true))
   }
 
   public static var version: String {

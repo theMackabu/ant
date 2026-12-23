@@ -721,8 +721,9 @@ static ant_value_t isolate_parse(ant_t *js, ant_value_t options, ant_guest_t *g)
     if (vtype(globals) == kTypeString) {
       const char *name = js_getstr(js, globals, NULL);
       if (strcmp(name, "ant") == 0) g->globals = GUEST_GLOBALS_ANT;
-      else if (strcmp(name, "bare") != 0) return Ant_Error_CreateInvalidArgValue(js, "options.globals", "'bare' or 'ant'", globals);
-    } else if (vtype(globals) != kTypeUndefined) return Ant_Error_CreateInvalidArgValue(js, "options.globals", "'bare' or 'ant'", globals);
+      else if (strcmp(name, "web") == 0) g->globals = GUEST_GLOBALS_WEB;
+      else if (strcmp(name, "bare") != 0) return Ant_Error_CreateInvalidArgValue(js, "options.globals", "'bare', 'web' or 'ant'", globals);
+    } else if (vtype(globals) != kTypeUndefined) return Ant_Error_CreateInvalidArgValue(js, "options.globals", "'bare', 'web' or 'ant'", globals);
   }
 
   g->arena_bytes = (size_t)(memory * 1024 * 1024);

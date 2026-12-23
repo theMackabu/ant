@@ -55,6 +55,7 @@ enum class PromiseState {
 
 struct Options {
   bool bare = false;
+  bool web = false;
   bool interruptible = false;
   std::size_t heap_limit = 0;
   std::vector<std::string> argv;
@@ -236,6 +237,7 @@ public:
   bool is_array() const noexcept { return Ant_Embed_IsArray(raw_); }
   bool is_promise() const noexcept { return Ant_Embed_IsPromise(raw_); }
   bool is_error() const noexcept { return Ant_Embed_IsError(raw_); }
+  bool is_proxy() const noexcept { return Ant_Embed_IsProxy(raw_); }
   bool is_interrupt() const noexcept { return Ant_Embed_IsInterrupt(raw_); }
   bool is_heap_limit() const;
   bool is_external() const noexcept { return Ant_Embed_ExternalData(raw_, &detail::external_abi_tag) != nullptr; }
@@ -485,6 +487,7 @@ public:
 
     ant_embed_options_t native = {};
     if (options.bare) native.flags |= ANT_EMBED_BARE;
+    if (options.web) native.flags |= ANT_EMBED_WEB;
     if (options.interruptible) native.flags |= ANT_EMBED_INTERRUPTIBLE;
     native.argc = static_cast<int>(argv_.size());
     native.argv = argv_pointers_.data();

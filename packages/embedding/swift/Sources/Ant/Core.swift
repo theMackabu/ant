@@ -64,7 +64,7 @@ final class Core {
   private let hasPending = Atomic<Bool>(false)
   private let pending = Mutex<[ant_embed_handle_t]>([])
 
-  init(bare: Bool, interruptible: Bool, arguments: [String], heapLimit: Int) throws {
+  init(bare: Bool, web: Bool, interruptible: Bool, arguments: [String], heapLimit: Int) throws {
     thread = pthread_self()
     self.interruptible = interruptible
 
@@ -79,7 +79,9 @@ final class Core {
     }
 
     var options = ant_embed_options_t()
-    options.flags = (bare ? UInt32(ANT_EMBED_BARE) : 0) | (interruptible ? UInt32(ANT_EMBED_INTERRUPTIBLE) : 0)
+    options.flags =
+      (bare ? UInt32(ANT_EMBED_BARE) : 0) | (web ? UInt32(ANT_EMBED_WEB) : 0)
+      | (interruptible ? UInt32(ANT_EMBED_INTERRUPTIBLE) : 0)
     options.argc = Int32(argc)
     options.argv = argv
     options.heap_limit = heapLimit

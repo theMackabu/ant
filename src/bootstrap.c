@@ -90,16 +90,34 @@ void ant_bootstrap_realm_intrinsics(ant_t *js) {
   init_uri_module(js);
 }
 
-bool ant_bootstrap_bare(ant_t *js) {
+void ant_bootstrap_web_globals(ant_t *js) {
+  init_domexception_module(js);
+  init_event_classes(js);
+  init_abort_module(js);
+  init_structured_clone_module(js);
+  init_textcodec_module(js);
+  init_url_module(js);
+  init_queuing_strategies_module(js);
+  init_readable_stream_module(js);
+  init_writable_stream_module(js);
+  init_transform_stream_module(js);
+  init_codec_stream_module(js);
+  init_compression_stream_module(js);
+  init_crypto_module(js);
+}
+
+static bool bootstrap_sealed(ant_t *js, bool web) {
   js->primordials = Ant_Value_Undefined;
   for (size_t i = 0; i < ANT_PRIMORDIAL_COUNT; i++) js->primordial_values[i] = Ant_Value_Undefined;
   
   js->Ant = Ant_Object_Create(js);
   js->modules.sealed = true;
+  js->web_realms = web;
 
   init_well_known_symbols(js);
   js_init_function_has_instance(js);
   ant_bootstrap_realm_intrinsics(js);
+  if (web) ant_bootstrap_web_globals(js);
   
   if (!js_realm_finish_intrinsics(js)) return false;
   if (is_err(ant_capture_primordials(js))) return false;
@@ -108,6 +126,14 @@ bool ant_bootstrap_bare(ant_t *js) {
   init_builtin_bare_module(js);
 
   return !Ant_Exception_Pending(js);
+}
+
+bool ant_bootstrap_bare(ant_t *js) {
+  return bootstrap_sealed(js, false);
+}
+
+bool ant_bootstrap_web(ant_t *js) {
+  return bootstrap_sealed(js, true);
 }
 
 static inline void finish_bootstrap(ant_t *js) {

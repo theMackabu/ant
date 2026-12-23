@@ -118,6 +118,10 @@ impl<'js> Value<'js> {
         unsafe { sys::Ant_Embed_IsError(self.raw) }
     }
 
+    pub fn is_proxy(&self) -> bool {
+        unsafe { sys::Ant_Embed_IsProxy(self.raw) }
+    }
+
     pub fn is_interrupt(&self) -> bool {
         unsafe { sys::Ant_Embed_IsInterrupt(self.raw) }
     }

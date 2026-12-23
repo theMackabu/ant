@@ -281,6 +281,7 @@ struct ant_isolate_t {
   bool uncloneable_marked;
   bool terminating;
   bool quiet_errors;
+  bool web_realms;
   vm_interrupt_t *interrupt_run;
   
   ant_value_t length_str;
