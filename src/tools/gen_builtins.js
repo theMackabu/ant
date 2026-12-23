@@ -1,9 +1,17 @@
-import { build } from 'rolldown';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 
 import { fileURLToPath } from 'node:url';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { brotliCompressSync, constants as zlibConstants } from 'node:zlib';
+
+// MinGW builds of Node (MSYS2) make rolldown look for a win32-x64-gnu binding,
+// which is not published. The msvc binding resolves Node-API from libnode.dll.
+if (process.platform === 'win32' && process.arch === 'x64' && process.config.variables.shlib_suffix === 'dll.a') {
+  process.env.NAPI_RS_NATIVE_LIBRARY_PATH ??= createRequire(import.meta.url).resolve('@rolldown/binding-win32-x64-msvc');
+}
+
+const { build } = await import('rolldown');
 
 function toSpecifier(rootDir, filePath) {
   const relativePath = path.relative(rootDir, filePath).replaceAll('\\', '/');
