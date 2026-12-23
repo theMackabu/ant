@@ -205,7 +205,8 @@ void guest_own_set_busy(ant_guest_t *g, bool busy);
 ant_value_t guest_current_start(ant_t *js, ant_guest_t *g);
 ant_value_t guest_current_submit(ant_t *js, ant_guest_t *g, guest_call_t *call);
 ant_value_t guest_current_host_call(ant_t *js, ant_guest_t *g, guest_host_call_t *call);
-void guest_current_dispose(ant_guest_t *g);
+bool guest_current_dispose(ant_guest_t *g);
 void guest_current_set_busy(ant_guest_t *g, bool busy);
 
 ant_value_t guest_finish_host(ant_t *js, ant_guest_t *g, guest_call_t *call);
+void guest_finish_dispose(ant_guest_t *g);

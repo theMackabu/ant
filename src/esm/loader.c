@@ -2375,13 +2375,14 @@ static bool esm_pending_evaluations_add(esm_pending_evaluations_t *pending, ant_
   return true;
 }
 
-static void esm_prepare_registry_dependencies(ant_t *js, esm_module_t *mod, sv_ast_t *program) {
+__attribute__((noinline, cold)) 
+static void esm_prepare_registry_dependencies(ant_t *js, esm_module_t *mod, sv_ast_t *program, int first) {
   if (esm_hooks_present(js)) return;
 
   const char **specifiers = NULL;
   size_t count = 0;
 
-  for (int i = 0; i < ast_argc(program); i++) {
+  for (int i = first; i < ast_argc(program); i++) {
     sv_ast_t *spec = NULL;
     if (!esm_static_dependency_specifier(ast_arg(program, i), &spec)) continue;
     if (!spec || spec->type != N_STRING || !esm_registry_specifier(ast_str(spec))) continue;
@@ -2396,18 +2397,21 @@ static void esm_prepare_registry_dependencies(ant_t *js, esm_module_t *mod, sv_a
 }
 
 static ant_value_t esm_instantiate_static_dependencies(
-  ant_t *js, esm_module_t *mod,
-  sv_ast_t *program, ant_value_t ns,
-  esm_pending_evaluations_t *pending
+  ant_t *js, esm_module_t *mod, sv_ast_t *program, ant_value_t ns, esm_pending_evaluations_t *pending
 ) {
   if (!program || program->type != N_PROGRAM) return Ant_Value_Undefined;
 
   esm_predeclare_exports(js, program, ns);
-  esm_prepare_registry_dependencies(js, mod, program);
+  bool prepared = false;
 
   for (int i = 0; i < ast_argc(program); i++) {
     sv_ast_t *spec = NULL;
     if (!esm_static_dependency_specifier(ast_arg(program, i), &spec)) continue;
+
+    if (!prepared && spec && spec->type == N_STRING && esm_registry_specifier(ast_str(spec))) {
+      esm_prepare_registry_dependencies(js, mod, program, i);
+      prepared = true;
+    }
 
     ant_value_t dep = esm_load_static_dependency(js, mod, spec);
     if (is_err(dep)) return dep;

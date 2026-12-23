@@ -488,6 +488,7 @@ ant_value_t lkp_val(ant_t *js, ant_value_t obj, const char *buf, size_t len) {
   return lkp_interned_val(js, obj, interned);
 }
 
+__attribute__((always_inline))
 ant_prop_loc_t lkp_sym(ant_value_t obj, ant_offset_t sym_off) {
   obj = js_as_obj(obj);
   ant_object_t *ptr = js_obj_ptr(obj);

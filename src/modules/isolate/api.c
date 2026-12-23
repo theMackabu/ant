@@ -411,6 +411,7 @@ void guest_host_run_callback(ant_t *js, ant_guest_t *g, guest_host_call_t *call)
 }
 
 static ant_value_t isolate_submit(ant_t *js, ant_guest_t *g, guest_call_t *call, bool sync) {
+  bool own = g->mode == GUEST_THREAD_OWN;
   call->sync = sync;
   call->promise = sync ? Ant_Value_Undefined : js_mkpromise(js);
 
@@ -431,11 +432,12 @@ static ant_value_t isolate_submit(ant_t *js, ant_guest_t *g, guest_call_t *call,
   if (!sync) {
     call->pending_next = g->pending;
     g->pending = call;
-    if (g->pending_count++ == 0) isolate_set_busy(g, true);
+    if (g->pending_count++ == 0 && own) guest_own_set_busy(g, true);
   }
 
   ant_value_t promise = call->promise;
-  ant_value_t r = g->mode == GUEST_THREAD_OWN ? guest_own_submit(js, g, call) : guest_current_submit(js, g, call);
+  ant_value_t r = own ? guest_own_submit(js, g, call) : guest_current_submit(js, g, call);
+  if (!own && g->pending_count != 0) guest_current_set_busy(g, true);
 
   return sync ? r : promise;
 }
@@ -650,11 +652,7 @@ static ant_value_t js_isolate_main_context(ant_params_t) {
   return ctx;
 }
 
-static void isolate_dispose(ant_guest_t *g) {
-  if (!g || g->disposed) return;
-  if (g->mode == GUEST_THREAD_OWN) guest_own_dispose(g);
-  else guest_current_dispose(g);
-
+void guest_finish_dispose(ant_guest_t *g) {
   ant_t *js = g->host;
   while (g->pending) {
     guest_call_t *call = g->pending;
@@ -664,6 +662,13 @@ static void isolate_dispose(ant_guest_t *g) {
 
   g->obj = Ant_Value_Undefined;
   Ant_List_Remove(g);
+}
+
+static void isolate_dispose(ant_guest_t *g) {
+  if (!g || g->disposed) return;
+  if (g->mode == GUEST_THREAD_OWN) guest_own_dispose(g);
+  else if (!guest_current_dispose(g)) return;
+  guest_finish_dispose(g);
 }
 
 static ant_value_t js_isolate_dispose(ant_params_t) {
@@ -952,7 +957,11 @@ ant_value_t isolate_library(ant_t *js) {
 }
 
 void cleanup_isolate_module(ant_t *js) {
-  while (js->guests) isolate_dispose(js->guests);
+  while (js->guests) {
+    ant_guest_t *g = js->guests;
+    isolate_dispose(g);
+    if (js->guests == g) guest_finish_dispose(g);
+  }
 }
 
 void gc_mark_isolates(ant_t *js, gc_mark_fn mark) {

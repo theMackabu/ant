@@ -41,12 +41,14 @@ static inline __attribute__((always_inline)) void current_enter(ant_guest_t *g, 
 static void current_exit(ant_guest_t *g, current_saved_t *saved) {
   current_state_t *st = current_state(g);
   Ant_Isolate_Exit(saved->cfunc_realm);
-  if (--st->depth == 0 && st->destroy_pending) current_destroy(g);
+  if (--st->depth != 0 || !st->destroy_pending) return;
+  current_destroy(g);
+  guest_finish_dispose(g);
 }
 
 static void current_complete(ant_guest_t *g, guest_call_t *call) {
   call->done = true;
-  if (!call->sync && g->host) guest_finish_host(g->host, g, call);
+  if (!call->sync && !g->disposed && g->host) guest_finish_host(g->host, g, call);
 }
 
 static bool current_call_host(ant_guest_t *g, guest_host_call_t *call) {
@@ -195,7 +197,7 @@ static void current_keepalive(current_state_t *st, bool on) {
 
 void guest_current_set_busy(ant_guest_t *g, bool busy) {
   current_state_t *st = current_state(g);
-  if (!st) return;
+  if (!st || st->busy == busy) return;
   st->busy = busy;
   current_keepalive(st, busy);
   current_rearm(g);
@@ -229,10 +231,10 @@ ant_value_t guest_current_submit(ant_t *js, ant_guest_t *g, guest_call_t *call) 
   return guest_finish_host(js, g, call);
 }
 
-void guest_current_dispose(ant_guest_t *g) {
+bool guest_current_dispose(ant_guest_t *g) {
   current_state_t *st = current_state(g);
   g->disposed = true;
-  if (!st) return;
+  if (!st) return true;
 
   if (st->depth > 0) {
     st->destroy_pending = true;
@@ -240,8 +242,9 @@ void guest_current_dispose(ant_guest_t *g) {
       g->child->terminating = true;
       atomic_store_explicit(&g->child->interrupt_pending, 1, memory_order_relaxed);
     }
-    return;
+    return false;
   }
 
   current_destroy(g);
+  return true;
 }

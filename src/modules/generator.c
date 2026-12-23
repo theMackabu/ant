@@ -575,11 +575,13 @@ static ant_value_t generator_resume_kind_inner(
       
       if (vtype(coro->async_promise) != kTypePromise) {
         coro->async_promise = js_mkpromise(js);
+        gc_remember_coroutine(js, coro);
         GC_ROOT_PIN(js, coro->async_promise);
       }
-      if (coro->yield_tick) generator_queue_yield_tick(js, gen, coro, result);
       
+      if (coro->yield_tick) generator_queue_yield_tick(js, gen, coro, result);
       ant_value_t out = coro->async_promise;
+      
       return out;
     }
     

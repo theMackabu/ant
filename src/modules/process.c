@@ -2032,22 +2032,15 @@ bool process_env_assign(ant_t *js, const char *key, size_t key_len, const char *
   char *key_str = CSTR_INIT(buf, key, key_len);
   if (!key_str) return false;
 
-  CSTR_BUF(val_buf, 256);
-  char *val_str = CSTR_INIT(val_buf, value, val_len);
-  if (!val_str) {
-    cstr_free(&buf);
-    return false;
-  }
-
   ant_mutex_lock(&env_lock);
   const char *current = getenv(key_str);
-  bool changed = !current || strcmp(current, val_str) != 0;
-  bool stored = !changed || setenv(key_str, val_str, 1) == 0;
+  
+  bool changed = !current || strlen(current) != val_len || memcmp(current, value, val_len) != 0;
+  bool stored = !changed || setenv(key_str, value, 1) == 0;
 
   if (changed) atomic_fetch_add_explicit(&process_env_changes, 1, memory_order_relaxed);
   ant_mutex_unlock(&env_lock);
 
-  cstr_free(&val_buf);
   cstr_free(&buf);
   return stored;
 }

@@ -69,7 +69,17 @@ static void realm_load(ant_t *js, const ant_realm_t *realm) {
   #define ANT_REALM_BUILTIN(name) js->builtins.name = realm->builtins.name;
   #define ANT_REALM_BUILTIN_ARR(name, n) \
     memcpy(js->builtins.name, realm->builtins.name, sizeof(js->builtins.name));
+  #define ANT_WEB_BUILTIN(name)
   #include "isolate_values.h"
+
+  if (js->web_realms) {
+    #define ANT_BUILTIN(name)
+    #define ANT_BUILTIN_ARR(name, n)
+    #define ANT_REALM_BUILTIN(name)
+    #define ANT_REALM_BUILTIN_ARR(name, n)
+    #define ANT_WEB_BUILTIN(name) js->builtins.name = realm->builtins.name;
+    #include "isolate_values.h"
+  }
 
   #define ANT_MUTABLE_ROOT(name)
   #define ANT_MUTABLE_ROOT_ARR(name, n)

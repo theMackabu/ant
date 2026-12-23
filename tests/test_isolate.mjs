@@ -305,6 +305,32 @@ for (const thread of ['own', 'current']) {
   iso.dispose();
 }
 
+for (const thread of ['current', 'own']) for (const pick of ['main', 'created']) {
+  const open = async () => {
+    const iso = new Isolate({ thread, globals: 'ant' });
+    const ctx = pick === 'main' ? iso.mainContext : await iso.createContext();
+    await ctx.global.set('kill', new Callback(() => { iso.dispose(); return 1; }));
+    return { iso, ctx };
+  };
+
+  for (let i = 0; i < 8; i++) {
+    const { iso, ctx } = await open();
+    const waiting = ctx.eval('new Promise(() => {})', { promise: true });
+    const settling = ctx.eval('globalThis.p = new Promise(r => { globalThis.r = r })', { promise: true });
+    const running = ctx.eval('r(1); try { kill() } catch {} 9');
+    const results = await Promise.allSettled([waiting, settling, running]);
+    assert.deepEqual(results.map(r => r.reason?.code), Array(3).fill('ERR_ISOLATE_DISPOSED'));
+    assert.equal(iso.isDisposed, true);
+    await assert.rejects(ctx.eval('1'), { code: 'ERR_ISOLATE_DISPOSED' });
+  }
+
+  if (pick === 'main') {
+    const { iso, ctx } = await open();
+    await assert.rejects(ctx.eval('new Promise(() => setTimeout(() => kill(), 5))', { promise: true }), { code: 'ERR_ISOLATE_DISPOSED' });
+    assert.equal(iso.isDisposed, true);
+  }
+}
+
 const live = new Isolate({ thread: 'current', globals: 'ant' });
 live.mainContext.evalSync('setTimeout(() => {}, 20)');
 const leak = new Isolate();
