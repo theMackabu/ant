@@ -1,0 +1,13 @@
+diff --git a/rules.mk b/rules.mk
+index 31390dd..3b3a235 100644
+--- a/rules.mk
++++ b/rules.mk
+@@ -60,7 +60,7 @@ LCOV=		lcov
+ GENHTML=	genhtml
+ 
+ CFLAGS+=	-std=gnu11 -g
+-CFLAGS+=	-Wall -Werror -Wno-char-subscripts -Wno-format-truncation -Wno-unknown-warning-option -Wno-stringop-overflow
++CFLAGS+=	-Wall -Werror -Wno-char-subscripts -Wno-format-truncation -Wno-unknown-warning-option -Wno-stringop-overflow -Wno-unused-but-set-global
+ CFLAGS+=	-I$(OBJDIR)
+ 
+ DEPFLAGS=	-MD -MP -MT $@

@@ -30,7 +30,7 @@ on:
       nanos_ref:
         description: 'Nanos git ref to patch/build'
         required: false
-        default: 'ab823eb4bbcaf0874dc5e15568938bc02346d3d3'
+        default: '215b2365ec36209f7b12c179a56c0c71a4253be9'
         type: string
   workflow_dispatch:
     inputs:
@@ -60,7 +60,7 @@ on:
       nanos_ref:
         description: 'Nanos git ref to patch/build'
         required: false
-        default: 'ab823eb4bbcaf0874dc5e15568938bc02346d3d3'
+        default: '215b2365ec36209f7b12c179a56c0c71a4253be9'
         type: string
 
 permissions:
@@ -213,9 +213,6 @@ jobs:
             nanos-src/vendor
             nanos-src/output
           key: nanos-kernel-${{ runner.os }}-${{ runner.arch }}-${{ inputs.arch }}-${{ steps.nanos-source.outputs.revision }}-${{ hashFiles('packages/sandbox/patches/*.patch') }}
-          restore-keys: |
-            nanos-kernel-${{ runner.os }}-${{ runner.arch }}-${{ inputs.arch }}-${{ steps.nanos-source.outputs.revision }}-
-            nanos-kernel-${{ runner.os }}-${{ runner.arch }}-${{ inputs.arch }}-
 
       - name: Build patched Nanos kernel
         run: |

@@ -35,7 +35,7 @@ arch=native
 docker_no_cache=()
 skip_docker=false
 nanos_src="$nanos_cache_dir/nanos"
-nanos_ref=${NANOS_REF:-ab823eb4bbcaf0874dc5e15568938bc02346d3d3}
+nanos_ref=${NANOS_REF:-215b2365ec36209f7b12c179a56c0c71a4253be9}
 nanos_url=${NANOS_URL:-https://github.com/nanovms/nanos.git}
 
 while (($#)); do
@@ -247,6 +247,7 @@ if [[ -f "$nanos_patch_stamp" &&
   echo "==> reusing patched Nanos source"
 else
   git -C "$nanos_src" reset --hard FETCH_HEAD >/dev/null
+  rm -rf "$nanos_src/vendor" "$nanos_src/output"
   for patch in "$repo_root"/packages/sandbox/patches/*.patch; do
     if git -C "$nanos_src" apply --check "$patch" >/dev/null 2>&1; then
       git -C "$nanos_src" apply "$patch"

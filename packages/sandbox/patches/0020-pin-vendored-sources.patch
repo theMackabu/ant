@@ -1,0 +1,15 @@
+diff --git a/Makefile b/Makefile
+index 49d6e0b..d9cd544 100644
+--- a/Makefile
++++ b/Makefile
+@@ -54,8 +54,8 @@ endif
+ THIRD_PARTY= $(ACPICA_DIR)/.vendored $(LWIPDIR)/.vendored $(MBEDTLS_DIR)/.vendored
+ 
+ $(ACPICA_DIR)/.vendored: GITFLAGS= --depth 1  https://github.com/acpica/acpica.git -b R09_30_21
+-$(LWIPDIR)/.vendored: GITFLAGS= --depth 1  https://github.com/nanovms/lwip.git -b STABLE-2_1_x
+-$(MBEDTLS_DIR)/.vendored: GITFLAGS= --depth 1 https://github.com/nanovms/mbedtls.git
++$(LWIPDIR)/.vendored: GITFLAGS= --depth 1 --revision=e959b50d082ff69fd7692f73270eb6974726dd2c https://github.com/nanovms/lwip.git
++$(MBEDTLS_DIR)/.vendored: GITFLAGS= --depth 1 --revision=f93c44d01d716315dfebadcb799760b548e76822 https://github.com/nanovms/mbedtls.git
+ 
+ kernel: $(THIRD_PARTY) contgen
+ 	$(Q) $(MAKE) -C $(PLATFORMDIR) boot
