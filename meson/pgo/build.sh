@@ -59,18 +59,26 @@ remove_build_dir() {
 }
 
 SKIP_TRAIN=0
+TRAIN_ONLY=0
 for arg in "$@"; do
   case "$arg" in
     --skip-train) SKIP_TRAIN=1 ;;
+    --train-only) TRAIN_ONLY=1 ;;
     --help|-h)
-      echo "usage: $0 [--skip-train]"
+      echo "usage: $0 [--skip-train | --train-only]"
       echo "  --skip-train     reuse the existing merged .profdata"
+      echo "  --train-only     stop after writing the merged .profdata, without the final build"
       echo "  ANT_PGO_DEFAULT_TIER_WEIGHT=N   weight of the default-tier profile against the --jitless one (default 16)"
       exit 0
       ;;
     *) echo "unknown arg: $arg" >&2; exit 2 ;;
   esac
 done
+
+if [ "$SKIP_TRAIN" -eq 1 ] && [ "$TRAIN_ONLY" -eq 1 ]; then
+  echo "error: --skip-train and --train-only cannot be combined" >&2
+  exit 2
+fi
 
 if [ "$SKIP_TRAIN" -eq 0 ]; then
   echo "==> [1/3] Configuring instrumented build at $BUILD_DIR"
@@ -221,6 +229,13 @@ else
     exit 1
   fi
   echo "==> Reusing existing profile $PROFDATA"
+fi
+
+if [ "$TRAIN_ONLY" -eq 1 ]; then
+  echo
+  echo "PGO training complete."
+  echo "  profile: $PROFDATA"
+  exit 0
 fi
 
 echo "==> [3/3] Final PGO build at $BUILD_DIR"
