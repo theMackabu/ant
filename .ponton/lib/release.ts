@@ -28,6 +28,16 @@ export async function latestStableBuild() {
   return { tag, revision, repo: source.repository, runId: source.run_id };
 }
 
+function targetTriples(os: string, arch: string, libc?: string) {
+  const cpu = arch === 'x64' ? 'x86_64' : arch;
+  switch (os) {
+    case 'darwin': return [`${cpu}-apple-darwin`];
+    case 'linux': return [`${cpu}-unknown-linux-${libc === 'musl' ? 'musl' : 'gnu'}`];
+    case 'windows': return [`${cpu}-pc-windows-gnu`, `${cpu}-pc-windows-msvc`];
+    default: throw new Error(`Unsupported release platform: ${os}`);
+  }
+}
+
 export function collectAssets(work: string, build: Awaited<ReturnType<typeof latestStableBuild>>) {
   const { tag, repo, revision } = build;
   const artifacts = join(work, 'artifacts');
@@ -50,4 +60,10 @@ export function collectAssets(work: string, build: Awaited<ReturnType<typeof lat
 
   const manifest = releaseManifest(dist, repo, tag, revision);
   writeFileSync(join(dist, 'latest.json'), JSON.stringify(manifest, null, 2) + '\n');
+
+  const executables = Object.fromEntries(manifest.ant.map(({ download_url, os, arch, libc }) => [
+    download_url, { name: 'ant', target_triples: targetTriples(os, arch, libc) }
+  ]));
+  
+  writeFileSync(join(dist, 'dist-manifest.json'), JSON.stringify({ artifacts: executables }, null, 2) + '\n');
 }
