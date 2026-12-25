@@ -154,6 +154,16 @@ export const http1Seeds = [
     "name": "post_content_length",
     "seed": 7,
     "request": "POST /submit?x=1 HTTP/1.1\r\nHost: localhost:8080\r\nContent-Type: text/plain\r\nContent-Length: 11\r\n\r\nhello world"
+  },
+  {
+    "name": "upgrade_websocket",
+    "seed": 8,
+    "request": "GET /ws HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\nhead"
+  },
+  {
+    "name": "connect_tunnel",
+    "seed": 10,
+    "request": "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\nhead"
   }
 ];
 

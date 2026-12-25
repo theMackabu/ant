@@ -10,4 +10,5 @@
 
 - [ ] Give `ClientRequest` a socket transport; it sends through `fetch`.
 - [ ] Implement `Agent.createConnection`, `createSocket` and `addRequest`; they throw.
+- [ ] Pool connections in `Agent`; `requests`, `sockets` and `freeSockets` stay empty, `keepAlive` and the `max*` limits are ignored, and `removeSocket`, `keepSocketAlive`, `reuseSocket` and `destroy` do nothing.
 - [ ] Implement `OutgoingMessage`; it is an empty `EventEmitter`.
