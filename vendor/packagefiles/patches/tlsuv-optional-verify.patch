@@ -1,0 +1,265 @@
+diff --git a/include/tlsuv/tls_engine.h b/include/tlsuv/tls_engine.h
+--- a/include/tlsuv/tls_engine.h
++++ b/include/tlsuv/tls_engine.h
+@@ -215,6 +215,14 @@
+     void (*set_alpn_select_cb)(tlsuv_engine_t self, tlsuv_alpn_select_cb cb, void *ctx);
+     const char *(*get_server_name)(tlsuv_engine_t self);
+     void (*set_client_auth)(tlsuv_engine_t self, int enabled);
++
++    /**
++     * Client engines: still verify the server certificate, but complete the handshake
++     * when that fails. The outcome is available from get_verify_result().
++     */
++    void (*set_verify_optional)(tlsuv_engine_t self);
++    /** X509_V_* result of verifying the peer certificate, X509_V_OK (0) when it is trusted. */
++    long (*get_verify_result)(tlsuv_engine_t self);
+ };
+ 
+ typedef struct tls_context_s tls_context;
+diff --git a/include/tlsuv/tlsuv.h b/include/tlsuv/tlsuv.h
+--- a/include/tlsuv/tlsuv.h
++++ b/include/tlsuv/tlsuv.h
+@@ -213,11 +213,20 @@
+     tlsuv_stream_alpn_cb alpn_cb;
+     int in_server_name_cb;
+     int no_client_auth;
++    int verify_optional;
+ };
+ 
+ int tlsuv_stream_resolve_server_name(tlsuv_stream_t *clt, tls_context *tls, int status);
+ const char *tlsuv_stream_get_server_name(tlsuv_stream_t *clt);
+ 
++/**
++ * Client streams, before connecting: do not fail the handshake when the server certificate
++ * does not verify. Backends without support keep enforcing verification.
++ */
++void tlsuv_stream_set_verify_optional(tlsuv_stream_t *clt, int enabled);
++/** X509_V_* verification result, 0 when the peer is trusted, -1 when it is not known. */
++long tlsuv_stream_get_verify_result(const tlsuv_stream_t *clt);
++
+ size_t tlsuv_base64url_decode(const char *in, char **out, size_t *out_len);
+ int tlsuv_base64_encode(const uint8_t *in, size_t in_len, char **out, size_t *out_len);
+ #ifdef __cplusplus
+diff --git a/src/tlsuv.c b/src/tlsuv.c
+--- a/src/tlsuv.c
++++ b/src/tlsuv.c
+@@ -123,6 +123,17 @@
+     return clt->tls_engine->get_server_name(clt->tls_engine);
+ }
+ 
++void tlsuv_stream_set_verify_optional(tlsuv_stream_t *clt, int enabled) {
++    clt->verify_optional = enabled;
++}
++
++long tlsuv_stream_get_verify_result(const tlsuv_stream_t *clt) {
++    if (clt->tls_engine == NULL || clt->tls_engine->get_verify_result == NULL) {
++        return -1;
++    }
++    return clt->tls_engine->get_verify_result(clt->tls_engine);
++}
++
+ int tlsuv_stream_resolve_server_name(tlsuv_stream_t *clt, tls_context *tls, int status) {
+     if (clt->tls_engine == NULL || clt->tls_engine->resolve_server_name == NULL) {
+         return UV_ENOTSUP;
+@@ -439,6 +450,9 @@
+         if (server && clt->no_client_auth && clt->tls_engine->set_client_auth) {
+             clt->tls_engine->set_client_auth(clt->tls_engine, 0);
+         }
++        if (!server && clt->verify_optional && clt->tls_engine->set_verify_optional) {
++            clt->tls_engine->set_verify_optional(clt->tls_engine);
++        }
+         if (server && clt->alpn_cb && clt->tls_engine->set_alpn_select_cb) {
+             clt->tls_engine->set_alpn_select_cb(clt->tls_engine, stream_alpn_cb, clt);
+         }
+diff --git a/src/boringssl/engine.c b/src/boringssl/engine.c
+--- a/src/boringssl/engine.c
++++ b/src/boringssl/engine.c
+@@ -107,6 +107,11 @@
+     // kc_key_method. Holds a reference, it keeps the keychain handle alive.
+     EVP_PKEY* kc_pkey;
+ 
++    // set_verify_optional(): the last verification error, kept here because the
++    // verify callback continues past errors
++    int verify_optional;
++    long verify_result;
++
+     unsigned long error;
+ };
+ 
+@@ -186,6 +191,8 @@
+ }
+ 
+ static const char* get_server_name(tlsuv_engine_t self);
++static void set_verify_optional(tlsuv_engine_t self);
++static long get_verify_result(tlsuv_engine_t self);
+ static void set_client_auth(tlsuv_engine_t self, int enabled);
+ 
+ static BIO_METHOD* BIO_s_engine(void);
+@@ -232,6 +239,8 @@
+     .set_alpn_select_cb = set_alpn_select_cb,
+     .get_server_name = get_server_name,
+     .set_client_auth = set_client_auth,
++    .set_verify_optional = set_verify_optional,
++    .get_verify_result = get_verify_result,
+ };
+ 
+ int configure_boringssl() {
+@@ -677,14 +686,63 @@
+     return false;
+ }
+ 
++static struct openssl_engine* verify_engine(X509_STORE_CTX* st) {
++    SSL* ssl = X509_STORE_CTX_get_ex_data(st, SSL_get_ex_data_X509_STORE_CTX_idx());
++    struct openssl_engine* e = ssl ? SSL_get_app_data(ssl) : NULL;
++    return e != NULL && e->verify_optional ? e : NULL;
++}
++
++// Records verification errors and continues, so the handshake completes with the
++// outcome in verify_result. A name mismatch does not replace a chain error.
++static int verify_optional_cb(int ok, X509_STORE_CTX* st) {
++    if (ok) return 1;
++
++    struct openssl_engine* e = verify_engine(st);
++    if (e == NULL) return 0;
++
++    int err = X509_STORE_CTX_get_error(st);
++    int (*verify)(int, X509_STORE_CTX*) = SSL_CTX_get_verify_callback(SSL_get_SSL_CTX(e->ssl));
++    if (verify != NULL && verify(0, st)) return 1;
++
++    // OpenSSL goes on to report this one for a lone leaf, BoringSSL stops before it
++    if (err == X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY && sk_X509_num(X509_STORE_CTX_get0_chain(st)) == 1)
++        err = X509_V_ERR_UNABLE_TO_VERIFY_LEAF_SIGNATURE;
++
++    bool name_mismatch = err == X509_V_ERR_HOSTNAME_MISMATCH || err == X509_V_ERR_IP_ADDRESS_MISMATCH;
++    if (e->verify_result == X509_V_OK || !name_mismatch) e->verify_result = err;
++    return 1;
++}
++
++static void set_verify_optional(tlsuv_engine_t self) {
++    struct openssl_engine* e = (struct openssl_engine*)self;
++    if (e->is_server) return;
++    e->verify_optional = 1;
++    e->verify_result = X509_V_ERR_UNSPECIFIED; // until verification has run
++    SSL_set_verify(e->ssl, SSL_VERIFY_NONE, verify_optional_cb);
++}
++
++static long get_verify_result(tlsuv_engine_t self) {
++    struct openssl_engine* e = (struct openssl_engine*)self;
++    return e->verify_optional ? e->verify_result : SSL_get_verify_result(e->ssl);
++}
++
+ static int chain_verify_cb(X509_STORE_CTX* st, void* arg) {
+     (void)arg;
+-    if (X509_verify_cert(st) <= 0) return 0;
++    struct openssl_engine* e = verify_engine(st);
++    if (e != NULL) e->verify_result = X509_V_OK;
++    if (X509_verify_cert(st) <= 0) {
++        if (e != NULL && e->verify_result == X509_V_OK) {
++            int err = X509_STORE_CTX_get_error(st);
++            e->verify_result = err != X509_V_OK ? err : X509_V_ERR_UNSPECIFIED;
++        }
++        return 0;
++    }
+ 
+     STACK_OF(X509)* chain = X509_STORE_CTX_get0_chain(st);
+     for (size_t i = 0; i < sk_X509_num(chain); i++) {
+         if (!spki_blocked(sk_X509_value(chain, i))) continue;
+         X509_STORE_CTX_set_error(st, X509_V_ERR_CERT_REVOKED);
++        if (e != NULL) e->verify_result = X509_V_ERR_CERT_REVOKED;
+         return 0;
+     }
+     return 1;
+diff --git a/src/openssl/engine.c b/src/openssl/engine.c
+--- a/src/openssl/engine.c
++++ b/src/openssl/engine.c
+@@ -101,6 +101,11 @@
+     io_read read_f;
+     io_write write_f;
+ 
++    // set_verify_optional(): the last verification error, kept here because the
++    // verify callback continues past errors
++    int verify_optional;
++    long verify_result;
++
+     unsigned long error;
+ };
+ 
+@@ -133,6 +138,8 @@
+ }
+ 
+ static const char* get_server_name(tlsuv_engine_t self);
++static void set_verify_optional(tlsuv_engine_t self);
++static long get_verify_result(tlsuv_engine_t self);
+ static void set_client_auth(tlsuv_engine_t self, int enabled);
+ static int alpn_select_cb(SSL *ssl, const unsigned char **out, unsigned char *outlen,
+                           const unsigned char *in, unsigned int inlen, void *arg);
+@@ -236,6 +243,8 @@
+         .set_alpn_select_cb = set_alpn_select_cb,
+         .get_server_name = get_server_name,
+         .set_client_auth = set_client_auth,
++        .set_verify_optional = set_verify_optional,
++        .get_verify_result = get_verify_result,
+         .get_peer_cert = tls_get_peer_cert,
+ };
+ 
+@@ -726,14 +735,59 @@
+     return false;
+ }
+ 
++static struct openssl_engine* verify_engine(X509_STORE_CTX* st) {
++    SSL* ssl = X509_STORE_CTX_get_ex_data(st, SSL_get_ex_data_X509_STORE_CTX_idx());
++    struct openssl_engine* e = ssl ? SSL_get_app_data(ssl) : NULL;
++    return e != NULL && e->verify_optional ? e : NULL;
++}
++
++// Records verification errors and continues, so the handshake completes with the
++// outcome in verify_result. A name mismatch does not replace a chain error.
++static int verify_optional_cb(int ok, X509_STORE_CTX* st) {
++    if (ok) return 1;
++
++    struct openssl_engine* e = verify_engine(st);
++    if (e == NULL) return 0;
++
++    int err = X509_STORE_CTX_get_error(st);
++    int (*verify)(int, X509_STORE_CTX*) = SSL_CTX_get_verify_callback(SSL_get_SSL_CTX(e->ssl));
++    if (verify != NULL && verify(0, st)) return 1;
++
++    bool name_mismatch = err == X509_V_ERR_HOSTNAME_MISMATCH || err == X509_V_ERR_IP_ADDRESS_MISMATCH;
++    if (e->verify_result == X509_V_OK || !name_mismatch) e->verify_result = err;
++    return 1;
++}
++
++static void set_verify_optional(tlsuv_engine_t self) {
++    struct openssl_engine* e = (struct openssl_engine*)self;
++    if (e->is_server) return;
++    e->verify_optional = 1;
++    e->verify_result = X509_V_ERR_UNSPECIFIED; // until verification has run
++    SSL_set_verify(e->ssl, SSL_VERIFY_NONE, verify_optional_cb);
++}
++
++static long get_verify_result(tlsuv_engine_t self) {
++    struct openssl_engine* e = (struct openssl_engine*)self;
++    return e->verify_optional ? e->verify_result : SSL_get_verify_result(e->ssl);
++}
++
+ static int chain_verify_cb(X509_STORE_CTX *st, void *arg) {
+     (void)arg;
+-    if (X509_verify_cert(st) <= 0) return 0;
++    struct openssl_engine* e = verify_engine(st);
++    if (e != NULL) e->verify_result = X509_V_OK;
++    if (X509_verify_cert(st) <= 0) {
++        if (e != NULL && e->verify_result == X509_V_OK) {
++            int err = X509_STORE_CTX_get_error(st);
++            e->verify_result = err != X509_V_OK ? err : X509_V_ERR_UNSPECIFIED;
++        }
++        return 0;
++    }
+ 
+     STACK_OF(X509) *chain = X509_STORE_CTX_get0_chain(st);
+     for (int i = 0; i < sk_X509_num(chain); i++) {
+         if (!spki_blocked(sk_X509_value(chain, i))) continue;
+         X509_STORE_CTX_set_error(st, X509_V_ERR_CERT_REVOKED);
++        if (e != NULL) e->verify_result = X509_V_ERR_CERT_REVOKED;
+         return 0;
+     }
+     return 1;

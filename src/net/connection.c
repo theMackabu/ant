@@ -131,6 +131,8 @@ static bool ant_conn_store_local_addr(ant_conn_t *conn) {
   return stored;
 }
 
+static void ant_conn_restart_timer(ant_conn_t *conn);
+
 static void ant_conn_timeout_cb(uv_timer_t *handle) {
   ant_conn_t *conn = (ant_conn_t *)handle->data;
   ant_listener_t *listener = conn ? conn->listener : NULL;
@@ -141,6 +143,13 @@ static void ant_conn_timeout_cb(uv_timer_t *handle) {
   if (conn->timeout_deadline > now) {
     conn->timer_fires_at = conn->timeout_deadline;
     uv_timer_start(handle, ant_conn_timeout_cb, conn->timeout_deadline - now, 0);
+    return;
+  }
+
+  // a queued write that is still draining is activity
+  size_t queued = conn->timeout_reads_only ? 0 : ant_conn_write_queue_size(conn);
+  if (queued > 0 && queued != conn->timeout_queued) {
+    ant_conn_restart_timer(conn);
     return;
   }
 
@@ -160,6 +169,7 @@ static void ant_conn_restart_timer(ant_conn_t *conn) {
     return;
   }
 
+  conn->timeout_queued = ant_conn_write_queue_size(conn);
   conn->timeout_deadline = uv_now(conn->timer.loop) + conn->timeout_ms;
   if (uv_is_active((uv_handle_t *)&conn->timer) && conn->timer_fires_at <= conn->timeout_deadline) return;
 
@@ -928,6 +938,7 @@ int ant_conn_write(ant_conn_t *conn, char *data, size_t len, ant_conn_write_cb c
     return rc;
   }
 
+  conn->timeout_queued = ant_conn_write_queue_size(conn);
   return 0;
 }
 

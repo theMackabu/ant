@@ -550,13 +550,16 @@ static ant_value_t zlib_park(ant_t *js, ant_value_t stream_obj, ant_value_t inpu
   return Ant_Value_Undefined;
 }
 
-static ant_value_t zlib_finish_callback(ant_t *js, ant_value_t cb, ant_value_t result) {
+static ant_value_t zlib_finish_callback(ant_t *js, ant_value_t stream_obj, ant_value_t cb, ant_value_t result) {
+  ant_host_async_scope_t host_scope;
   if (is_err(result)) {
     GC_ROOT_SAVE(root_mark, js);
     ant_value_t error = js_take_thrown(js, result);
 
     GC_ROOT_PIN(js, error);
+    Ant_AsyncContext_EnterHostResource(js, &host_scope, stream_obj);
     ant_value_t r = is_callable(cb) ? sv_vm_call(js->vm, js, cb, Ant_Value_Undefined, &error, 1, NULL, Ant_Value_Undefined) : Ant_Value_Undefined;
+    Ant_AsyncContext_LeaveHostResource(js, &host_scope);
 
     GC_ROOT_RESTORE(js, root_mark);
     return is_err(r) ? r : Ant_Value_Undefined;
@@ -565,7 +568,9 @@ static ant_value_t zlib_finish_callback(ant_t *js, ant_value_t cb, ant_value_t r
   if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
   if (!is_callable(cb)) return Ant_Value_Undefined;
 
+  Ant_AsyncContext_EnterHostResource(js, &host_scope, stream_obj);
   ant_value_t r = sv_vm_call(js->vm, js, cb, Ant_Value_Undefined, NULL, 0, NULL, Ant_Value_Undefined);
+  Ant_AsyncContext_LeaveHostResource(js, &host_scope);
   return is_err(r) ? r : Ant_Value_Undefined;
 }
 
@@ -592,7 +597,7 @@ static ant_value_t js_zlib__transform(ant_params_t) {
   }
 
   if (paused) return zlib_park(js, call_this, args[0], cb, Z_NO_FLUSH);
-  return zlib_finish_callback(js, cb, r);
+  return zlib_finish_callback(js, st->obj, cb, r);
 }
 
 static ant_value_t js_zlib__flush(ant_params_t) {
@@ -605,7 +610,7 @@ static ant_value_t js_zlib__flush(ant_params_t) {
   if (paused) return zlib_park(js, call_this, Ant_Value_Undefined, cb, Z_FINISH);
 
   st->ended = true;
-  return zlib_finish_callback(js, cb, r);
+  return zlib_finish_callback(js, st->obj, cb, r);
 }
 
 static ant_value_t js_zlib__read(ant_params_t) {
@@ -623,7 +628,7 @@ static ant_value_t js_zlib__read(ant_params_t) {
     if (!paused) {
       js_set_slot(call_this, SLOT_AUX, Ant_Value_Undefined);
       if (flush == Z_FINISH) st->ended = true;
-      r = zlib_finish_callback(js, cb, r);
+      r = zlib_finish_callback(js, st->obj, cb, r);
     }
 
     GC_ROOT_RESTORE(js, root_mark);

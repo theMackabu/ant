@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import httpParser from 'ant:internal/http_parser';
 import { STATUS_CODES } from 'ant:internal/http_metadata';
 
 const HEAD_END = '\r\n\r\n';
@@ -20,24 +21,59 @@ export function upgradeEventName(head) {
   return head.method === 'CONNECT' ? 'connect' : 'upgrade';
 }
 
-export function handOffUpgrade(state, req, listeners) {
-  const { server, socket } = state;
-  const head = concatChunks(state.pending);
+export function takePending(state) {
+  const pending = state.pending;
   state.pending = [];
+  return concatChunks(pending);
+}
 
-  socket.removeListener('data', listeners.data);
-  socket.removeListener('error', listeners.error);
-  socket.removeListener('close', listeners.close);
-  socket.removeListener('timeout', listeners.timeout);
-  if (server.timeout > 0 && socket.setTimeout) socket.setTimeout(0);
+function hasReader(stream) {
+  return stream.readableFlowing === true || stream.listenerCount('readable') > 0;
+}
 
+// The body and the upgraded protocol share one connection. If only the protocol is being
+// read, a full body would block it for good, so discard the body as Node does.
+export function discardUnreadBody(state) {
+  const req = state.incoming;
+  if (!state.paused || !state.upgradeEmitted || !req || !hasReader(state.socket)) return;
+  if (req.readableFlowing === null && req.listenerCount('readable') === 0) req.resume();
+}
+
+// Feeds what arrives on the socket to onData without the application's listeners seeing it.
+// Returns false for sockets that are not native.
+export function attachRawReader(state, onData) {
+  const { socket } = state;
+  if (!httpParser.attachRawReader(socket, onData)) return false;
+  state.rawAttached = true;
+
+  const read = socket._read;
+  Object.defineProperty(socket, '_read', {
+    configurable: true,
+    writable: true,
+    value(size) {
+      process.nextTick(discardUnreadBody, state);
+      return read.call(this, size);
+    }
+  });
+
+  socket.removeListener('data', onData);
+  while (socket.readableLength > 0) {
+    const buffered = socket.read();
+    if (buffered === null) break;
+    state.pending.push(toBuffer(buffered));
+  }
   if (state.paused) {
-    state.paused = false;
     socket.resume();
+    httpParser.setRawPaused(socket, true);
   }
   if (socket.listenerCount('data') === 0) socket.readableFlowing = null;
+  return true;
+}
 
-  server.emit(state.upgradeEvent, req, socket, head);
+export function detachRawReader(state, extra) {
+  state.rawAttached = false;
+  delete state.socket._read;
+  httpParser.detachRawReader(state.socket, extra);
 }
 
 function parseResponseHead(text) {

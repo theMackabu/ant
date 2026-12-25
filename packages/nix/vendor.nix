@@ -44,5 +44,5 @@ stdenvNoCC.mkDerivation {
 
   outputHashMode = "recursive";
   outputHashAlgo = "sha256";
-  outputHash = "sha256-WCR/47/qIY1jsbMJxyECyjLhuJx0uQkI3G0gLjswD10=";
+  outputHash = "sha256-Bm3w3FUVh0vfojK+rPJs8PbDUpZgqdbmioM0uQ8JSck=";
 }
