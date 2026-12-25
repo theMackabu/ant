@@ -172,7 +172,7 @@ It needs a Silverfir-nano that builds without its JIT; Meson stops with an
 error when the one in `vendor/` does not. `-Dwasm=disabled` lifts that need.
 
 Rust is not a local build prerequisite. On the first build, `meson/rust.mjs`
-installs the pinned `nightly-2026-08-12` toolchain and its `rust-src`
+installs the pinned `nightly-2026-12-25` toolchain and its `rust-src`
 component into `.cache/rust/`, then builds the locked dependency graph. The
 cache is outside the Meson build directory, so it survives a clean
 build-directory setup.
@@ -649,10 +649,11 @@ Configure options are set via `meson setup` or `meson configure`:
 | `allocator`         | combo   | `system`   | Runtime malloc implementation (`system`, `mimalloc`)     |
 | `static_link`       | boolean | `false`    | Statically link the final binary                         |
 | `ssl`               | combo   | `bundled`  | `bundled` BoringSSL or `system` OpenSSL 3+ (pkg-config)  |
+| `sqlite`            | combo   | `auto`     | `system` library, `bundled`, or `disabled` `node:sqlite` |
 | `temporal`          | feature | `enabled`  | Build the Temporal API using the hermetic Rust toolchain |
 | `intl`              | feature | `enabled`  | Build `Intl` on ICU4X with English locale data           |
 | `pgo`               | feature | `auto`     | Use matching `meson/pgo/profiles/*.profdata` profiles    |
-| `pgo_profile`       | string  | (empty)    | Override the merged LLVM profile path                  |
+| `pgo_profile`       | string  | (empty)    | Override the merged LLVM profile path                    |
 | `runtime_binary`    | feature | `auto`     | Tooling-free `ant-runtime` used by `ant compile`         |
 | `sandbox`           | feature | `auto`     | MicroVM sandbox (`ant sandbox`, `ant:sandbox`)           |
 | `build_timestamp`   | string  | (auto)     | Embedded build timestamp metadata                        |

@@ -194,7 +194,8 @@ ant_deps = allocator_deps + ant_core_deps + ant_format_deps + ant_runtime_deps +
 
 sqlite_mode = get_option('sqlite')
 if sqlite_mode == 'auto'
-  sqlite_mode = host_machine.system() in ['darwin', 'windows'] ? 'system' : 'bundled'
+  static_unix = get_option('static_link') and host_machine.system() != 'windows'
+  sqlite_mode = static_unix ? 'bundled' : 'system'
 endif
 
 if sqlite_mode != 'disabled'

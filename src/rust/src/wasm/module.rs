@@ -11,6 +11,22 @@ impl Signature {
   }
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct FunctionTypes {
+  params: *const ValKind,
+  results: *const ValKind,
+  param_count: usize,
+  result_count: usize,
+  numeric: bool,
+}
+
+impl FunctionTypes {
+  pub(super) fn new(params: &[ValKind], results: &[ValKind], numeric: bool) -> Self {
+    Self { params: params.as_ptr(), results: results.as_ptr(), param_count: params.len(), result_count: results.len(), numeric }
+  }
+}
+
 pub(super) struct Entry {
   pub(super) module: String,
   pub(super) name: String,
@@ -55,7 +71,7 @@ pub struct Descriptor {
 #[no_mangle]
 pub unsafe extern "C" fn sf_compile(data: *const u8, size: usize, err: &mut Error) -> *mut Compiled {
   let bytes = view(data, size);
-  let Some(parsed) = err.report(Module::new(MODULE_NAME, bytes)) else {
+  let Some(parsed) = err.report(Module::new_parallel(MODULE_NAME, bytes)) else {
     return ptr::null_mut();
   };
   let functions = parsed
@@ -92,11 +108,9 @@ pub extern "C" fn sf_descriptor(m: &Compiled, import: bool, pos: usize, out: &mu
 }
 
 #[no_mangle]
-pub extern "C" fn sf_signature(m: &Compiled, index: usize, params: &mut *const ValKind, count: &mut usize, results: &mut usize) {
+pub extern "C" fn sf_function_types(m: &Compiled, index: usize) -> FunctionTypes {
   let f = &m.functions[index];
-  *params = f.params.as_ptr();
-  *count = f.params.len();
-  *results = f.results.len();
+  FunctionTypes::new(&f.params, &f.results, f.numeric())
 }
 
 #[no_mangle]

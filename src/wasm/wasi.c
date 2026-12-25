@@ -34,11 +34,8 @@ static bool wasi_is_entry_point(sf_module_t *module, const sf_descriptor_t *d) {
     wasm_name_equals(d->name, d->name_len, "_initialize", 11);
   if (!named) return false;
 
-  const wasm_valkind_t *params;
-  size_t count, results;
-  sf_signature(module, d->index, &params, &count, &results);
-
-  return count == 0 && results == 0;
+  sf_function_types_t types = sf_function_types(module, d->index);
+  return types.param_count == 0 && types.result_count == 0;
 }
 
 static bool wasi_has_entry_point(sf_module_t *module) {

@@ -72,6 +72,9 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
+[profile.release.package.sf-nano-core]
+opt-level = "s"
+
 [profile.release.build-override]
 opt-level = 2
 

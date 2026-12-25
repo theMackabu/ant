@@ -98,7 +98,8 @@ meson setup build                          \
   --buildtype=release                      \
   -Dbuild_timestamp="${BUILD_TIMESTAMP:-}" \
   -Dbuild_git_hash="${BUILD_GIT_HASH:-}" \
-  -Dsandbox="$SANDBOX"
+  -Dsandbox="$SANDBOX"                     \
+  -Dsqlite=bundled
 echo "$stamp" > build/.toolchain
 meson compile -C build
 mkdir -p /out

@@ -50,9 +50,7 @@ typedef struct {
   sf_instance_t *instance;
   sf_module_t *module;
   size_t index;
-  const wasm_valkind_t *params;
-  size_t param_count;
-  size_t result_count;
+  sf_function_types_t types;
 } wasm_func_handle_t;
 
 static constexpr uint32_t WASM_FUNC_STATE_TAG = Ant_NativeTag("WFST");
@@ -132,6 +130,25 @@ static inline bool wasm_name_equals(const char *name, size_t len, const char *ex
 
 static inline bool wasm_is_wasi_import(const sf_descriptor_t *d) {
   return wasm_name_equals(d->module, d->module_len, WASM_WASI_MODULE, sizeof(WASM_WASI_MODULE) - 1);
+}
+
+static inline ant_value_t wasm_slot_to_js(ant_t *js, wasm_valkind_t kind, uint64_t bits) {
+  if (kind == WASM_I32) return Ant_Value_FromNumber((int32_t)(uint32_t)bits);
+  return wasm_value_to_js(js, &(wasm_val_t){ .kind = kind, .of.bits = bits });
+}
+
+static inline bool js_value_to_wasm_slot(ant_t *js, ant_value_t value, wasm_valkind_t kind, uint64_t *out) {
+  if (kind == WASM_I32 && vtype(value) == kTypeNumber) {
+    double number = Ant_Value_AsNumberUnchecked(value);
+    bool in_range = number >= INT32_MIN && number <= INT32_MAX;
+    *out = (uint32_t)(in_range ? (int32_t)number : js_to_int32(number));
+    return true;
+  }
+
+  wasm_val_t converted;
+  if (!js_value_to_wasm(js, value, kind, &converted)) return false;
+  *out = converted.of.bits;
+  return true;
 }
 
 static inline sf_store_t *wasm_store(ant_t *js) {

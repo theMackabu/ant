@@ -59,7 +59,16 @@ pub extern "C" fn sf_wasi_enable(b: &mut Bindings) {
 }
 
 #[no_mangle]
-pub extern "C" fn sf_bind_callback(b: &mut Bindings, store: &StoreHandle, m: &Compiled, pos: usize, js: *mut AntIsolate, func: u64, call: Callback) {
+pub extern "C" fn sf_bind_callback(
+  b: &mut Bindings,
+  store: &StoreHandle,
+  m: &Compiled,
+  pos: usize,
+  js: *mut AntIsolate,
+  func: u64,
+  call: Callback,
+  call_slots: SlotCallback,
+) {
   let e = &m.imports[pos];
   let signature = &m.functions[e.index];
   if signature.numeric() {
@@ -73,22 +82,11 @@ pub extern "C" fn sf_bind_callback(b: &mut Bindings, store: &StoreHandle, m: &Co
       &e.module,
       &e.name,
       move |args, out| {
-        with_scratch(args.len() + results.len(), Val::new(0, 0), |vals| {
-          let (input, output) = vals.split_at_mut(args.len());
-          for ((slot, &bits), &kind) in input.iter_mut().zip(args).zip(&params) {
-            *slot = Val::new(kind, bits);
-          }
-          for (slot, &kind) in output.iter_mut().zip(&results) {
-            *slot = Val::new(kind, 0);
-          }
-          if !unsafe { call(js, func, input.as_ptr(), input.len(), output.as_mut_ptr(), output.len()) } {
-            return Err(WasmError::trap("JavaScript import failed"));
-          }
-          for (slot, v) in out.iter_mut().zip(output.iter()) {
-            *slot = v.bits();
-          }
-          Ok(())
-        })
+        let types = FunctionTypes::new(&params, &results, true);
+        if !unsafe { call_slots(js, func, &types, args.as_ptr(), out.as_mut_ptr()) } {
+          return Err(WasmError::trap("JavaScript import failed"));
+        }
+        Ok(())
       },
       ty,
     );

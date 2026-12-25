@@ -23,6 +23,42 @@ static ant_value_t wasm_results_to_js(ant_t *js, const wasm_val_t *results, size
   return arr;
 }
 
+static ant_value_t wasm_call_slots(ant_t *js, const wasm_func_handle_t *handle, ant_value_t *args) {
+  const sf_function_types_t *types = &handle->types;
+  size_t count = types->param_count, nresults = types->result_count;
+
+  uint64_t local[WASM_INLINE_VALUES];
+  size_t total = count + nresults;
+  uint64_t *slots = total <= WASM_INLINE_VALUES ? local : malloc(total * sizeof(*slots));
+  if (!slots) return Ant_Error_CreateOutOfMemory(js);
+  defer { if (slots != local) free(slots); }
+
+  for (size_t i = 0; i < count; i++) {
+    if (!js_value_to_wasm_slot(js, args[i], types->params[i], &slots[i]))
+      return js_mkerr_typed(js, JS_ERR_TYPE, "Unsupported WebAssembly argument type");
+  }
+
+  sf_error_t error;
+  uint64_t *results = slots + count;
+
+  wasm_clear_pending_import_throw(js);
+  bool ok = sf_call_slots(handle->instance, handle->index, slots, count, results, nresults, &error);
+  wasm_sync_memory_views(js);
+
+  if (!ok) return wasm_call_failure(js, &error);
+  if (nresults == 0) return Ant_Value_Undefined;
+  if (nresults == 1) return wasm_slot_to_js(js, types->results[0], results[0]);
+
+  GC_ROOT_SCOPE(mark, js);
+  ant_value_t arr = Ant_Array_Create(js);
+  GC_ROOT_PIN(js, arr);
+
+  for (size_t i = 0; i < nresults; i++)
+    js_arr_push(js, arr, wasm_slot_to_js(js, types->results[i], results[i]));
+
+  return arr;
+}
+
 static ant_value_t js_wasm_exported_func_call(ant_params_t) {
   ant_value_t state = js_get_slot(call_func, SLOT_DATA);
   wasm_func_handle_t *handle = js_get_native(state, WASM_FUNC_STATE_TAG);
@@ -32,12 +68,13 @@ static ant_value_t js_wasm_exported_func_call(ant_params_t) {
   ant_value_t owner = js_get_slot(state, SLOT_ENTRIES);
   GC_ROOT_PIN(js, owner);
 
-  const wasm_valkind_t *params = handle->params;
-  size_t count = handle->param_count, nresults = handle->result_count;
+  const wasm_valkind_t *params = handle->types.params;
+  size_t count = handle->types.param_count, nresults = handle->types.result_count;
   if (count > (size_t)nargs) return js_mkerr_typed(js, JS_ERR_TYPE, "Missing WebAssembly argument");
 
   js->wasm_call_depth++;
   defer js->wasm_call_depth--;
+  if (handle->types.numeric) return wasm_call_slots(js, handle, args);
 
   wasm_val_t local[WASM_INLINE_VALUES] = {0};
   size_t total = count + nresults;
@@ -81,7 +118,7 @@ ant_value_t wasm_wrap_func(ant_t *js, ant_value_t owner, size_t index) {
   handle->instance = js_get_native(owner, WASM_INSTANCE_NATIVE_TAG);
   handle->module = module->module;
   handle->index = index;
-  sf_signature(handle->module, index, &handle->params, &handle->param_count, &handle->result_count);
+  handle->types = sf_function_types(handle->module, index);
 
   ant_value_t state = Ant_Object_CreateBare(js);
   js_set_native(state, handle, WASM_FUNC_STATE_TAG);

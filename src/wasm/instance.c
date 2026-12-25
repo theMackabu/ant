@@ -48,6 +48,41 @@ static bool wasm_import_callback(
   return true;
 }
 
+static bool wasm_import_slot_callback(
+  ant_t *js, ant_value_t fn, const sf_function_types_t *types,
+  const uint64_t *args, uint64_t *results
+) {
+  wasm_sync_memory_views(js);
+
+  ant_value_t local[WASM_INLINE_VALUES];
+  gc_temp_root_scope_t roots;
+  gc_temp_root_scope_begin_with(js, &roots, local, WASM_INLINE_VALUES);
+  defer gc_temp_root_scope_end(&roots);
+
+  size_t count = types->param_count, nresults = types->result_count;
+  ant_value_t *argv = gc_temp_root_slots(&roots, count);
+  if (count && !argv) return false;
+  for (size_t i = 0; i < count; i++) argv[i] = wasm_slot_to_js(js, types->params[i], args[i]);
+
+  sv_callback_t callback = sv_callback_prepare(js, fn, Ant_Value_Undefined);
+  ant_value_t result = sv_callback_call(js->vm, js, &callback, argv, (int)count);
+  if (is_err(result)) {
+    wasm_set_pending_import_throw(js, Ant_Exception_Value(js, result));
+    return false;
+  }
+
+  if (nresults == 0) return true;
+  if (nresults == 1) return js_value_to_wasm_slot(js, result, types->results[0], results);
+  if (vtype(result) != kTypeArray) return false;
+
+  for (size_t i = 0; i < nresults; i++) {
+    ant_value_t item = js_arr_get(js, result, (ant_offset_t)i);
+    if (!js_value_to_wasm_slot(js, item, types->results[i], &results[i])) return false;
+  }
+
+  return true;
+}
+
 static bool wasm_bind_function(sf_bindings_t *bindings, sf_module_t *module, size_t pos, ant_value_t value) {
   ant_value_t state = js_get_slot(value, SLOT_DATA);
   if (!is_object_type(state)) return false;
@@ -76,7 +111,7 @@ static ant_value_t wasm_bind_func_import(
   if (!is_callable(value)) return wasm_make_link_error(js, "Missing function import");
   if (wasm_bind_function(bindings, module, pos, value)) return Ant_Value_Undefined;
 
-  sf_bind_callback(bindings, wasm_store(js), module, pos, js, value, wasm_import_callback);
+  sf_bind_callback(bindings, wasm_store(js), module, pos, js, value, wasm_import_callback, wasm_import_slot_callback);
   return Ant_Value_Undefined;
 }
 

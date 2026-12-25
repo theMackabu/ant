@@ -5,7 +5,6 @@ pub struct Instance {
   pub(super) id: InstanceId,
   pub(super) guest: sf_nano_core::Instance,
   pub(super) refs: Vec<u64>,
-  pub(super) numeric: Vec<Option<Vec<ValKind>>>,
 }
 
 impl Drop for Instance {
@@ -51,8 +50,7 @@ fn instantiate(store: &Rc<Store>, m: &Compiled, b: &Bindings) -> Result<Box<Inst
       }
     }
   }
-  let numeric = m.functions.iter().map(|f| f.numeric().then(|| f.results.clone())).collect();
-  let mut instance = Box::new(Instance { store: store.clone(), id, guest, refs: vec![0; m.functions.len()], numeric });
+  let mut instance = Box::new(Instance { store: store.clone(), id, guest, refs: vec![0; m.functions.len()] });
   let owner = &*instance as *const Instance;
   let mut functions = store.functions.borrow_mut();
   for (index, key) in instance.refs.iter_mut().enumerate() {
@@ -79,22 +77,6 @@ pub extern "C" fn sf_export(instance: &Instance, m: &Compiled, pos: usize) -> *m
 }
 
 unsafe fn call(instance: &Instance, index: usize, args: &[Val], out: *mut Val, nout: usize) -> Result<(), WasmError> {
-  if let Some(Some(kinds)) = instance.numeric.get(index) {
-    if kinds.len() != nout {
-      return Err(WasmError::trap("unexpected result count"));
-    }
-    return with_scratch(args.len() + nout, 0u64, |slots| {
-      let (input, output) = slots.split_at_mut(args.len());
-      for (slot, v) in input.iter_mut().zip(args) {
-        *slot = v.bits();
-      }
-      instance.store.access.call_slots(instance.id, index, input, output)?;
-      for (i, (&bits, &kind)) in output.iter().zip(kinds).enumerate() {
-        out.add(i).write(Val::new(kind, bits));
-      }
-      Ok(())
-    });
-  }
   with_scratch(args.len() + nout, Value::Unknown, |values| {
     let (input, output) = values.split_at_mut(args.len());
     for (slot, v) in input.iter_mut().zip(args) {
@@ -111,4 +93,10 @@ unsafe fn call(instance: &Instance, index: usize, args: &[Val], out: *mut Val, n
 #[no_mangle]
 pub unsafe extern "C" fn sf_call(instance: &Instance, index: usize, args: *const Val, count: usize, out: *mut Val, nout: usize, err: &mut Error) -> bool {
   err.report(call(instance, index, view(args, count), out, nout)).is_some()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sf_call_slots(instance: &Instance, index: usize, args: *const u64, count: usize, out: *mut u64, nout: usize, err: &mut Error) -> bool {
+  let results = if nout == 0 { &mut [][..] } else { slice::from_raw_parts_mut(out, nout) };
+  err.report(instance.guest.call_slots(index, view(args, count), results)).is_some()
 }

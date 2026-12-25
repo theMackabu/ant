@@ -10,7 +10,7 @@ option('encoding_rs', type: 'feature', value: 'enabled', description: 'decode le
 option('jit', type: 'feature', value: 'enabled', description: 'compile hot JavaScript, regular expressions and WebAssembly to native code; without it everything is interpreted')
 option('wasm', type: 'feature', value: 'auto', description: 'build the WebAssembly API on the Silverfir engine')
 option('ssl', type: 'combo', choices: ['bundled', 'system'], value: 'bundled', description: 'libssl/libcrypto: bundled BoringSSL, or the system OpenSSL 3+ found through pkg-config')
-option('sqlite', type: 'combo', choices: ['auto', 'bundled', 'system', 'disabled'], value: 'auto', description: 'node:sqlite backend: bundled amalgamation, the system library loaded at runtime, or auto (bundled on Linux, system on macOS and Windows)')
+option('sqlite', type: 'combo', choices: ['auto', 'bundled', 'system', 'disabled'], value: 'auto', description: 'node:sqlite backend: bundled amalgamation, the system library loaded at runtime, or auto (system, except bundled in static non-Windows builds, which cannot load it)')
 option('native_tuning', type: 'feature', value: 'disabled', description: 'optimize generated code for the current build host CPU')
 option('pgo', type: 'feature', value: 'auto', description: 'use meson/pgo/profiles profile data for the current platform when available')
 option('pgo_profile', type: 'string', value: '', description: 'override the LLVM profile path, absolute or relative to the source root; empty uses the platform profile')

@@ -20,6 +20,7 @@
 , linkFarm
 , darwin ? null
 , libiconv
+, sqlite
 , callPackage
 , gitRev ? "unknown"
 , enablePgo ? false
@@ -78,7 +79,7 @@ let
     src = rustToolchain;
     cargoRoot = "lib/rustlib/src/rust/library";
     name = "ant-rust-std-cargo-deps";
-    hash = "sha256-kUUC6D6xrFap7+gn+lq1i3lBawfzbnUmDfB5QIvLnYA=";
+    hash = "sha256-G/AXZlvLkd6kxny8uEg/CVVtP2fYXpfrJeVQ46Ad+zk=";
   };
   rustBuildCargoDeps = runCommand "ant-rust-build-cargo-deps" {} ''
     mkdir -p "$out"
@@ -192,7 +193,9 @@ antStdenv.mkDerivation (finalAttrs: {
     runHook postInstall
   '';
 
-  postFixup = lib.optionalString stdenv.hostPlatform.isDarwin ''
+  postFixup = lib.optionalString stdenv.hostPlatform.isLinux ''
+    patchelf --add-rpath "${lib.getLib sqlite}/lib" "$out/bin/ant"
+  '' + lib.optionalString stdenv.hostPlatform.isDarwin ''
     strip -S -x "$out/bin/ant"
     codesign --force --sign - --entitlements ${../../meson/ant.entitlements} "$out/bin/ant"
   '';
