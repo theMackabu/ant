@@ -906,6 +906,7 @@ static bool jit_throw_is_caught(ant_t *js) {
 #endif
 
 ant_value_t sv_jit_throw(ant_t *js, ant_value_t value) {
+  if (js_embed_exception_records(js)) return js_throw(js, value);
   if (is_err(value) || is_object_type(value)) return js_throw_unless(js, value, jit_throw_is_caught);
   if (jit_throw_is_caught(js)) return Ant_Exception_Raise(js, value, Ant_Value_Undefined);
   return js_throw(js, value);

@@ -877,6 +877,7 @@ static void TestUncaught(void) {
 static bool EvalHitsHeapLimit(ant_t *js, const char *source) {
   ant_value_t out = Ant_Embed_Undefined();
   if (Ant_Embed_Eval(js, source, strlen(source), &out)) return false;
+  assert(Ant_Embed_IsHeapLimit(js, out));
   return Ant_Embed_IsInterrupt(out) && StringIs(js, Get(js, out, "code"), "ERR_HEAP_LIMIT_EXCEEDED");
 }
 
@@ -933,6 +934,26 @@ static void TestHeapLimit(void) {
   assert(js);
   TestHeapLimitIn(js, false);
   Ant_Embed_Destroy(js);
+
+  options.flags = ANT_EMBED_EXCEPTION_RECORDS;
+  options.heap_limit = (size_t)92 << 20;
+  js = Ant_Embed_Create(&options);
+  assert(js);
+  ant_value_t first, second, plain;
+  const char *source = "(() => { const keep = []; for (;;) keep.push(new Array(1024).fill(0)) })()";
+  assert(!Ant_Embed_Eval(js, source, strlen(source), &first));
+  assert(Ant_Embed_IsHeapLimit(js, first));
+  ant_embed_handle_t saved = Ant_Embed_Retain(js, first);
+  assert(saved);
+  source = "(() => { const keep = []; try { for (;;) keep.push([keep.length]) } catch { globalThis.caught = true } })()";
+  assert(!Ant_Embed_Eval(js, source, strlen(source), &second));
+  assert(Ant_Embed_IsHeapLimit(js, second));
+  source = "throw new Error('plain')";
+  assert(!Ant_Embed_Eval(js, source, strlen(source), &plain));
+  assert(!Ant_Embed_IsHeapLimit(js, plain));
+  assert(StringIs(js, Get(js, Ant_Embed_ExceptionValue(js, plain), "message"), "plain"));
+  Ant_Embed_Release(js, saved);
+  Ant_Embed_Destroy(js);
 }
 
 static ant_t *created_on_signal_stack = (ant_t *)1;
@@ -962,6 +983,52 @@ static void TestForeignStack(void) {
 }
 #endif
 
+static void TestDiagnostics(void) {
+  ant_t *plain_js = Ant_Embed_Create(&(ant_embed_options_t){ .flags = ANT_EMBED_BARE });
+  assert(plain_js);
+  ant_value_t plain_error;
+  const char *plain_source = "(function ordinary() { throw new Error('plain') })()";
+  assert(!Ant_Embed_Eval(plain_js, plain_source, strlen(plain_source), &plain_error));
+  assert(Ant_Embed_IsError(plain_error));
+  ant_embed_diagnostics_t *plain_snapshot = Ant_Embed_CaptureDiagnostics(plain_js, plain_error);
+  assert(plain_snapshot && plain_snapshot->frame_count > 0);
+  assert(strcmp(plain_snapshot->frames[0].function_name, "ordinary") == 0);
+  Ant_Embed_FreeDiagnostics(plain_snapshot);
+  Ant_Embed_Destroy(plain_js);
+
+  ant_embed_options_t options = { .flags = ANT_EMBED_BARE | ANT_EMBED_EXCEPTION_RECORDS };
+  ant_t *js = Ant_Embed_Create(&options);
+  assert(js);
+  ant_value_t exception;
+  const char *source = "(function saved() { throw 'first' })()";
+  assert(!Ant_Embed_Eval(js, source, strlen(source), &exception));
+  assert(!Ant_Embed_IsInterrupt(exception));
+  assert(!Ant_Embed_IsHeapLimit(js, exception));
+  ant_embed_handle_t retained = Ant_Embed_Retain(js, exception);
+  assert(retained);
+  Eval(js, "globalThis.reads = 0");
+  assert(StringIs(js, Ant_Embed_ExceptionValue(js, exception), "first"));
+  source = "throw { get stack() { reads++; throw 1 }, toString() { reads++; throw 2 } }";
+  ant_value_t second;
+  assert(!Ant_Embed_Eval(js, source, strlen(source), &second));
+  ant_embed_diagnostics_t *plain = Ant_Embed_CaptureDiagnostics(js, second);
+  assert(plain && strcmp(plain->message, "uncaught exception") == 0);
+  assert(Ant_Embed_AsNumber(Eval(js, "reads")) == 0);
+  Ant_Embed_FreeDiagnostics(plain);
+  Ant_Embed_CollectGarbage(js);
+  exception = Ant_Embed_HandleValue(js, retained);
+  ant_embed_diagnostics_t *snapshot = Ant_Embed_CaptureDiagnostics(js, exception);
+  assert(snapshot && snapshot->frame_count > 0 && !snapshot->truncated);
+  assert(strcmp(snapshot->message, "first") == 0);
+  assert(strcmp(snapshot->frames[0].function_name, "saved") == 0);
+  Ant_Embed_Release(js, retained);
+  Ant_Embed_Destroy(js);
+  assert(snapshot->message_len == 5 && memcmp(snapshot->message, "first", 5) == 0);
+  assert(strcmp(snapshot->frames[0].function_name, "saved") == 0);
+  Ant_Embed_FreeDiagnostics(snapshot);
+  Ant_Embed_FreeDiagnostics(NULL);
+}
+
 int main(void) {
   ant_t *js = Ant_Embed_Create(NULL);
   assert(js);
@@ -985,6 +1052,7 @@ int main(void) {
   TestBare();
   TestWeb();
   TestStackBase();
+  TestDiagnostics();
 
 #ifndef _WIN32
   TestInterrupt();

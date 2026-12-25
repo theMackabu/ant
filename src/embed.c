@@ -16,6 +16,7 @@
 #include "interrupt.h"
 #include "bootstrap.h"
 
+#include "gc/objects.h"
 #include "gc/roots.h"
 #include "gc/modules.h"
 #include "esm/loader.h"
@@ -49,6 +50,7 @@ struct ant_embed_state {
   void *uncaught_data;
   void *data;
   uint32_t host_depth;
+  bool exception_records;
 };
 
 static ant_embed_state_t *State_Get(ant_t *js) {
@@ -56,6 +58,10 @@ static ant_embed_state_t *State_Get(ant_t *js) {
   js->embed = calloc(1, sizeof(*js->embed));
   if (!js->embed) gc_root_pin_failed();
   return js->embed;
+}
+
+bool js_embed_exception_records(ant_t *js) {
+  return js->embed && js->embed->exception_records;
 }
 
 static char *Name_Copy(const char *name, size_t len) {
@@ -74,6 +80,7 @@ static void Interrupt_Settle(ant_t *js) {
   js->terminating = false;
   js->gc.heap_limit_hit = false;
   atomic_store_explicit(&js->interrupt_pending, 0, memory_order_relaxed);
+  gc_scrub_dead_stack();
 }
 
 static bool Finish(ant_t *js, ant_value_t result, ant_value_t *out) {
@@ -88,7 +95,7 @@ static bool Finish(ant_t *js, ant_value_t result, ant_value_t *out) {
   Ant_Exception_Clear(js);
   Interrupt_Settle(js);
 
-  if (out) *out = thrown;
+  if (out) *out = js_embed_exception_records(js) ? completion : thrown;
   return false;
 }
 
@@ -103,7 +110,7 @@ static ant_value_t Plain(ant_t *js, ant_value_t value) {
 }
 
 static ant_value_t Rethrow(ant_t *js, ant_value_t value) {
-  return js_throw(js, is_err(value) ? Ant_Value_Undefined : value);
+  return js_throw(js, value);
 }
 
 static ant_value_t Key_FromName(ant_t *js, const char *key, size_t key_len) {
@@ -265,6 +272,7 @@ ant_t *Ant_Embed_Create(const ant_embed_options_t *options) {
   ant_t *js = Ant_Create(&isolate);
   if (!js) return NULL;
 
+  if (options->flags & ANT_EMBED_EXCEPTION_RECORDS) State_Get(js)->exception_records = true;
   js->uncaught_nonfatal = true;
   if (options->flags & ANT_EMBED_INTERRUPTIBLE || options->heap_limit) js->interrupts_armed = true;
 
@@ -426,6 +434,123 @@ bool Ant_Embed_IsProxy(ant_value_t value) {
 
 bool Ant_Embed_StrictEquals(ant_t *js, ant_value_t left, ant_value_t right) {
   return strict_eq_values(js, left, right);
+}
+
+ant_value_t Ant_Embed_ExceptionValue(ant_t *js, ant_value_t exception) {
+  return Ant_Exception_Value(js, exception);
+}
+
+enum { DIAGNOSTIC_FRAMES = 128, DIAGNOSTIC_TEXT = 64 * 1024 };
+
+typedef struct {
+  ant_embed_diagnostics_t *out;
+  char *text;
+  size_t used;
+} diagnostic_writer_t;
+
+static void Diagnostic_Append(diagnostic_writer_t *writer, const char *text, size_t len) {
+  size_t available = DIAGNOSTIC_TEXT - writer->used - 1;
+  if (len > available) {
+    len = available;
+    writer->out->truncated = true;
+  }
+  if (len) memcpy(writer->text + writer->used, text, len);
+  writer->used += len;
+  writer->text[writer->used] = '\0';
+}
+
+static const char *Diagnostic_Copy(diagnostic_writer_t *writer, const char *text, size_t *len) {
+  if (writer->used == DIAGNOSTIC_TEXT - 1) {
+    if (text && text[0]) writer->out->truncated = true;
+    *len = 0;
+    return "";
+  }
+  size_t start = writer->used;
+  Diagnostic_Append(writer, text, text ? strnlen(text, DIAGNOSTIC_TEXT) : 0);
+  *len = writer->used - start;
+  if (writer->used < DIAGNOSTIC_TEXT - 1) writer->used++;
+  return writer->text + start;
+}
+
+static bool Diagnostic_Frame(const js_error_frame_t *frame, void *data) {
+  diagnostic_writer_t *writer = data;
+  ant_embed_diagnostics_t *out = writer->out;
+  if (out->frame_count == DIAGNOSTIC_FRAMES) {
+    out->truncated = true;
+    return false;
+  }
+  ant_embed_stack_frame_t *copy = &out->frames[out->frame_count++];
+  copy->function_name = Diagnostic_Copy(writer, frame->name, &copy->function_name_len);
+  copy->file_name = Diagnostic_Copy(writer, frame->file, &copy->file_name_len);
+  copy->line = frame->line > 0 ? (uint32_t)frame->line : 0;
+  copy->column = frame->col > 0 ? (uint32_t)frame->col : 0;
+  copy->is_constructor = frame->construct;
+  return true;
+}
+
+ant_embed_diagnostics_t *Ant_Embed_CaptureDiagnostics(ant_t *js, ant_value_t exception) {
+  ant_embed_diagnostics_t *out = calloc(1, sizeof(*out));
+  if (!out) return NULL;
+  out->message = malloc(DIAGNOSTIC_TEXT);
+  out->frames = calloc(DIAGNOSTIC_FRAMES, sizeof(*out->frames));
+  if (!out->message || !out->frames) {
+    Ant_Embed_FreeDiagnostics(out);
+    return NULL;
+  }
+
+  GC_ROOT_SCOPE(mark, js);
+  GC_ROOT_PIN(js, exception);
+  ant_value_t value = Ant_Exception_Value(js, exception);
+  GC_ROOT_PIN(js, value);
+  diagnostic_writer_t writer = { out, (char *)out->message, 0 };
+  const char *name = NULL, *message = NULL;
+  size_t name_len = 0, message_len = 0;
+  char number[32];
+
+  if (is_object_type(value)) {
+    ant_value_t part;
+    bool native_error = Ant_Embed_IsError(value);
+    ant_value_t owner = value;
+    // Read data descriptors only, stopping at accessors and proxies.
+    for (int depth = 0; depth < 64 && is_object_type(owner) && !is_proxy(owner); depth++) {
+      if (js_try_get_own_data_prop(js, owner, "name", 4, &part)) {
+        name = js_getstr(js, part, &name_len);
+        break;
+      }
+      if (!native_error) break;
+      prop_meta_t meta;
+      if (lookup_string_prop_meta(js, owner, "name", 4, &meta)) break;
+      owner = js_get_slot(owner, SLOT_PROTO);
+    }
+    if (!name && native_error) { name = "Error"; name_len = 5; }
+    if (js_try_get_own_data_prop(js, value, "message", 7, &part)) message = js_getstr(js, part, &message_len);
+    if (!name && !message) { message = "uncaught exception"; message_len = 18; }
+  } else if (vtype(value) == kTypeString) message = js_getstr(js, value, &message_len);
+  else if (vtype(value) == kTypeNumber) {
+    message = number;
+    message_len = js_number_to_chars(value, number, sizeof(number));
+  } else {
+    message = vtype(value) == kTypeUndefined ? "undefined" : vtype(value) == kTypeNull ? "null"
+      : vtype(value) == kTypeBool ? (js_truthy(js, value) ? "true" : "false") : "uncaught exception";
+    message_len = strlen(message);
+  }
+  Diagnostic_Append(&writer, name, name_len);
+  if (name_len && message_len) Diagnostic_Append(&writer, ": ", 2);
+  Diagnostic_Append(&writer, message, message_len);
+  out->message_len = writer.used;
+  if (writer.used < DIAGNOSTIC_TEXT - 1) writer.used++;
+  if (!js_error_record_visit(js, Ant_Exception_DiagnosticRecord(js, exception), DIAGNOSTIC_FRAMES + 1, Diagnostic_Frame, &writer)) {
+    Ant_Embed_FreeDiagnostics(out);
+    return NULL;
+  }
+  return out;
+}
+
+void Ant_Embed_FreeDiagnostics(ant_embed_diagnostics_t *diagnostics) {
+  if (!diagnostics) return;
+  free((void *)diagnostics->message);
+  free(diagnostics->frames);
+  free(diagnostics);
 }
 
 bool Ant_Embed_ToBoolean(ant_t *js, ant_value_t value) {
@@ -639,6 +764,13 @@ ant_embed_promise_state_t Ant_Embed_PromiseState(ant_t *js, ant_value_t promise,
   return (ant_embed_promise_state_t)state;
 }
 
+ant_value_t Ant_Embed_PromiseException(ant_t *js, ant_value_t promise) {
+  ant_value_t reason;
+  if (js_promise_get_settlement(js, promise, &reason) != JS_PROMISE_REJECTED) return Ant_Value_Undefined;
+  ant_value_t record = js_get_slot(promise, SLOT_PROMISE_EXCEPTION);
+  return is_err(record) ? record : reason;
+}
+
 bool Ant_Embed_Await(ant_t *js, ant_value_t value, ant_value_t *out) {
   if (vtype(value) != kTypePromise) return Finish(js, value, out);
 
@@ -650,7 +782,7 @@ bool Ant_Embed_Await(ant_t *js, ant_value_t value, ant_value_t *out) {
 
   Ant_Exception_Clear(js);
   Interrupt_Settle(js);
-  if (out) *out = settled;
+  if (out) *out = js_embed_exception_records(js) ? Ant_Embed_PromiseException(js, value) : settled;
 
   return false;
 }
@@ -689,14 +821,24 @@ void Ant_Embed_SetUncaughtHandler(ant_t *js, ant_embed_uncaught_fn handler, void
 }
 
 bool Ant_Embed_IsInterrupt(ant_value_t value) {
-  return js_is_termination(value);
+  return js_is_termination(Ant_Exception_Value(NULL, value));
+}
+
+bool Ant_Embed_IsHeapLimit(ant_t *js, ant_value_t value) {
+  value = Ant_Exception_Value(js, value);
+  ant_value_t code;
+  if (!js_is_termination(value) || !js_try_get_own_data_prop(js, value, "code", 4, &code)) return false;
+  size_t len;
+  const char *text = js_getstr(js, code, &len);
+  return text && len == 23 && memcmp(text, "ERR_HEAP_LIMIT_EXCEEDED", 23) == 0;
 }
 
 ant_embed_handle_t Ant_Embed_Retain(ant_t *js, ant_value_t value) {
   if (!is_tagged(value)) return 0;
 
   ant_value_type_t type = vtype_tagged(value);
-  if (type == kTypeUndefined || type == kTypeNull || type == kTypeBool || type == kTypeError) return 0;
+  if (type == kTypeUndefined || type == kTypeNull || type == kTypeBool) return 0;
+  if (type == kTypeError && vdata(value) < 2) return 0;
 
   ant_embed_state_t *state = State_Get(js);
 

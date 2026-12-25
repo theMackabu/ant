@@ -36,6 +36,28 @@ class CallInfo(Structure):
     ]
 
 
+class StackFrame(Structure):
+    _fields_ = [
+        ("function_name", c_void_p),
+        ("function_name_len", c_size_t),
+        ("file_name", c_void_p),
+        ("file_name_len", c_size_t),
+        ("line", c_uint32),
+        ("column", c_uint32),
+        ("is_constructor", c_bool),
+    ]
+
+
+class Diagnostics(Structure):
+    _fields_ = [
+        ("message", c_void_p),
+        ("message_len", c_size_t),
+        ("frames", POINTER(StackFrame)),
+        ("frame_count", c_size_t),
+        ("truncated", c_bool),
+    ]
+
+
 class Options(Structure):
     _fields_ = [
         ("flags", c_uint32),
@@ -50,6 +72,7 @@ class Options(Structure):
 BARE = 1
 INTERRUPTIBLE = 2
 WEB = 4
+EXCEPTION_RECORDS = 8
 
 FunctionFn = CFUNCTYPE(c_bool, c_void_p, POINTER(CallInfo), POINTER(c_uint64))
 ResolveFn = CFUNCTYPE(c_bool, c_void_p, c_char_p, c_char_p, c_void_p, POINTER(c_uint64))
@@ -70,6 +93,7 @@ _PROTOTYPES: Dict[str, Tuple[Any, Sequence[Any]]] = {
     "Ant_Embed_Interrupt": (None, (_js,)),
     "Ant_Embed_ClearInterrupt": (None, (_js,)),
     "Ant_Embed_IsInterrupt": (c_bool, (_value,)),
+    "Ant_Embed_IsHeapLimit": (c_bool, (_js, _value)),
     "Ant_Embed_Undefined": (_value, ()),
     "Ant_Embed_Null": (_value, ()),
     "Ant_Embed_FromBoolean": (_value, (c_bool,)),
@@ -88,6 +112,9 @@ _PROTOTYPES: Dict[str, Tuple[Any, Sequence[Any]]] = {
     "Ant_Embed_IsError": (c_bool, (_value,)),
     "Ant_Embed_IsProxy": (c_bool, (_value,)),
     "Ant_Embed_StrictEquals": (c_bool, (_js, _value, _value)),
+    "Ant_Embed_ExceptionValue": (_value, (_js, _value)),
+    "Ant_Embed_CaptureDiagnostics": (POINTER(Diagnostics), (_js, _value)),
+    "Ant_Embed_FreeDiagnostics": (None, (POINTER(Diagnostics),)),
     "Ant_Embed_ToBoolean": (c_bool, (_js, _value)),
     "Ant_Embed_AsNumber": (c_double, (_value,)),
     "Ant_Embed_ExternalData": (c_void_p, (_value, c_void_p)),
@@ -119,6 +146,7 @@ _PROTOTYPES: Dict[str, Tuple[Any, Sequence[Any]]] = {
     "Ant_Embed_ResolvePromise": (None, (_js, _value, _value)),
     "Ant_Embed_RejectPromise": (None, (_js, _value, _value)),
     "Ant_Embed_PromiseState": (c_int, (_js, _value, _out)),
+    "Ant_Embed_PromiseException": (_value, (_js, _value)),
     "Ant_Embed_Await": (c_bool, (_js, _value, _out)),
     "Ant_Embed_RunMicrotasks": (None, (_js,)),
     "Ant_Embed_RunLoop": (None, (_js,)),
