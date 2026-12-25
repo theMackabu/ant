@@ -24,6 +24,7 @@ typedef struct {
   bool target_borrowed;
   bool absolute_target;
   bool keep_alive;
+  bool upgrade;
 } ant_http1_parsed_request_t;
 
 typedef struct {

@@ -290,6 +290,7 @@ static bool parser_take_head(llhttp_t *parser, parser_ctx_t *ctx, ant_http1_pars
     strncmp(ctx->req.target, "https://", 8) == 0;
 
   ctx->req.keep_alive = llhttp_should_keep_alive(parser) == 1;
+  ctx->req.upgrade = llhttp_get_upgrade(parser) == 1;
   ctx->req.http_major = parser->http_major;
   ctx->req.http_minor = parser->http_minor;
 

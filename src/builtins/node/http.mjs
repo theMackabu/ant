@@ -138,13 +138,55 @@ function makeSocketState(server, socket) {
     draining: false,
     paused: false,
     closed: false,
+    upgrading: false,
     keepAliveTimer: null,
     active: false,
     awaitingHead: true,
     requestSeq: 0,
     watchSeq: -1,
-    watchSince: 0
+    watchSince: 0,
+    onData: null,
+    onError: null,
+    onClose: null,
+    onTimeout: null
   };
+}
+
+function takePendingBuffer(state) {
+  const pending = state.pending;
+  state.pending = [];
+  if (pending.length === 0) return Buffer.alloc(0);
+  if (pending.length === 1) return pending[0];
+  return Buffer.concat(pending);
+}
+
+function detachSocket(server, socket, state) {
+  if (state.keepAliveTimer !== null) {
+    clearTimeout(state.keepAliveTimer);
+    state.keepAliveTimer = null;
+  }
+  state.closed = true;
+  state.upgrading = false;
+  state.incoming = null;
+  state.activeResponse = null;
+  server._socketStates.delete(state);
+  if (server._socketStates.size === 0) stopConnectionsCheck(server);
+  httpParser.freeRequestParser(state.parser);
+
+  if (state.onData) socket.removeListener('data', state.onData);
+  if (state.onError) socket.removeListener('error', state.onError);
+  if (state.onClose) socket.removeListener('close', state.onClose);
+  if (state.onTimeout) {
+    socket.removeListener('timeout', state.onTimeout);
+    if (socket.setTimeout) socket.setTimeout(0);
+  }
+  state.onData = null;
+  state.onError = null;
+  state.onClose = null;
+  state.onTimeout = null;
+
+  if (state.paused) resumeSocket(state);
+  if (socket.listenerCount('data') === 0) socket.readableFlowing = null;
 }
 
 function expireRequest(server, state) {
@@ -1085,6 +1127,7 @@ export class IncomingMessage extends Readable {
     this._dumped = false;
     this.complete = false;
     this.aborted = false;
+    this.upgrade = false;
   }
 
   _read() {
@@ -1460,25 +1503,30 @@ export class Server extends net.Server {
     startConnectionsCheck(this);
 
     if (this.timeout > 0 && socket.setTimeout) {
-      socket.setTimeout(this.timeout, () => {
+      state.onTimeout = () => {
         this.emit('timeout', socket);
-      });
+      };
+      socket.setTimeout(this.timeout, state.onTimeout);
     }
 
-    socket.on('data', chunk => {
+    state.onData = chunk => {
       state.active = true;
       state.pending.push(bufferFrom(chunk));
       this._drainSocket(socket, state);
-    });
+    };
 
-    socket.on('error', error => {
+    state.onError = error => {
       handleClientError(this, socket, error);
-    });
+    };
 
-    socket.on('close', () => {
+    state.onClose = () => {
       const res = state.activeResponse;
-      if (state.keepAliveTimer !== null) clearTimeout(state.keepAliveTimer);
+      if (state.keepAliveTimer !== null) {
+        clearTimeout(state.keepAliveTimer);
+        state.keepAliveTimer = null;
+      }
       state.closed = true;
+      state.upgrading = false;
       state.pending = [];
       state.incoming = null;
       state.activeResponse = null;
@@ -1490,7 +1538,11 @@ export class Server extends net.Server {
         res.destroyed = true;
         res._emitClose();
       }
-    });
+    };
+
+    socket.on('data', state.onData);
+    socket.on('error', state.onError);
+    socket.on('close', state.onClose);
   }
 
   listen(...args) {
@@ -1517,7 +1569,7 @@ export class Server extends net.Server {
 
   closeIdleConnections() {
     for (const state of [...this._socketStates]) {
-      if (state.closed) continue;
+      if (state.closed || state.upgrading) continue;
       if (state.activeResponse && !state.activeResponse.writableEnded) continue;
       closeSocket(state.socket);
     }
@@ -1553,16 +1605,25 @@ export class Server extends net.Server {
         if (result.head) this._startRequest(socket, state, result.head);
         else if (result.begun) state.awaitingHead = true;
 
+        if (state.closed) return;
+
         const req = state.incoming;
         if (!req) continue;
 
         const body = result.body ?? (result.bodyEnd > result.bodyStart ? chunk.subarray(result.bodyStart, result.bodyEnd) : null);
-        if (body && !req._pushBody(body)) pauseSocket(state);
+        if (body && !req._pushBody(body) && !state.upgrading) pauseSocket(state);
 
         if (result.complete) {
           state.incoming = null;
           state.requestSeq++;
           req._finishBody();
+          if (state.upgrading) {
+            req._socketState = null;
+            const upgradeHead = takePendingBuffer(state);
+            detachSocket(this, socket, state);
+            this.emit(req.method === 'CONNECT' ? 'connect' : 'upgrade', req, socket, upgradeHead);
+            return;
+          }
           if (!state.activeResponse) resumeSocket(state);
         }
       }
@@ -1572,6 +1633,24 @@ export class Server extends net.Server {
   }
 
   _startRequest(socket, state, head) {
+    if (head.upgrade) {
+      const eventName = head.method === 'CONNECT' ? 'connect' : 'upgrade';
+      if (this.listenerCount(eventName) > 0) {
+        const req = new IncomingMessage(socket, head, state);
+        req.upgrade = true;
+        state.incoming = req;
+        state.upgrading = true;
+        state.awaitingHead = false;
+        return;
+      }
+      if (head.method === 'CONNECT') {
+        state.pending = [];
+        detachSocket(this, socket, state);
+        closeSocket(socket);
+        return;
+      }
+    }
+
     const req = new IncomingMessage(socket, head, state);
     const res = new ServerResponse(req, socket, state);
     state.incoming = req;
