@@ -69,7 +69,7 @@ let
     src = ../..;
     inherit cargoRoot;
     name = "ant-rust-cargo-deps";
-    hash = "sha256-WS9/FOrzU1hvgdkvP81qjQATu78OxSO52lyO5HyTp0E=";
+    hash = "sha256-cGoCunAaB55EFCYDaO/2dVjQ++vsNLG6P+vUIZXB77Q=";
   };
   intlSources = linkFarm "ant-intl-sources" (lib.mapAttrsToList (name: source: {
     inherit name;

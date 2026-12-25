@@ -90,7 +90,7 @@ const targetDir = path.join(cache, testing ? 'target-test' : 'target');
 
 const env = { ...process.env };
 env.CARGO_TARGET_DIR = targetDir;
-if (!testing) env.RUSTFLAGS = '-Zunstable-options -Cpanic=immediate-abort';
+if (!testing) env.RUSTFLAGS = '-Zunstable-options -Cpanic=immediate-abort -Cllvm-args=-machine-outliner-reruns=4';
 
 if (providedCargo) {
   try {

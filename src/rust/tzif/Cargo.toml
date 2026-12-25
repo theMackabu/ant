@@ -1,0 +1,6 @@
+[package]
+name = "tzif"
+version = "0.4.1"
+edition = "2021"
+publish = false
+description = "Small stand-in for the tzif crate, without its parser combinators"

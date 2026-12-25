@@ -57,6 +57,9 @@ script = ['''
 set -euo pipefail
 
 strip -x build/ant
+if [ "$(uname)" = Darwin ]; then
+  codesign --force --sign - --entitlements meson/ant.entitlements build/ant
+fi
 
 bytes=$(wc -c < build/ant | tr -d ' ')
 size=$(awk -v b="$bytes" 'BEGIN { printf "%.2f", b / 1048576 }')
