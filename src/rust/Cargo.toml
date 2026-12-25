@@ -65,6 +65,9 @@ intl = [
 sandbox-wire = []
 sandbox = ["sandbox-wire", "dep:libc", "dep:cbindgen"]
 
+[patch.crates-io]
+tzif = { path = "tzif" }
+
 [profile.release]
 opt-level = "z"
 lto = true
