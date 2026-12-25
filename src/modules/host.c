@@ -73,7 +73,9 @@ void Ant_Host_Free(ant_t *js) {
   free_napi_module(js);
   free_embed_module(js);
   Ant_Loop_Destroy(js);
+#ifdef ANT_HAVE_WASM
   wasm_isolate_destroy(js);
+#endif
 }
 
 void gc_mark_host_modules(ant_t *js, gc_mark_fn mark) {

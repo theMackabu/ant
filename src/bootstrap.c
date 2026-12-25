@@ -62,7 +62,9 @@
 #include "modules/async_context.h"
 #include "modules/websocket.h"
 #include "modules/eventsource.h"
+#ifdef ANT_HAVE_WASM
 #include "wasm/wasm.h"
+#endif
 #include "modules/worker_threads.h"
 #include "modules/message_port.h"
 #define NATIVE_ONLY(call) call
@@ -73,7 +75,9 @@ void ant_bootstrap_realm_intrinsics(ant_t *js) {
   init_iterator_module(js);
   init_generator_module(js);
   init_intl_module(js);
+  #ifdef ANT_HAVE_WASM
   init_wasm_module(js);
+  #endif
   init_buffer_module(js);
   init_math_module(js);
   init_bigint_module(js);
@@ -157,7 +161,9 @@ void ant_bootstrap_modules(ant_t *js) {
   init_domexception_module(js);
   init_globals_module(js);
   init_intl_module(js);
-  NATIVE_ONLY(init_wasm_module(js));
+  #ifdef ANT_HAVE_WASM
+  init_wasm_module(js);
+  #endif
   NATIVE_ONLY(init_builtin_module(js));
   init_buffer_module(js);
   init_structured_clone_module(js);

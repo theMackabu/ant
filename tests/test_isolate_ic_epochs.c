@@ -41,7 +41,9 @@ int main(void) {
   assert(num(a, "readX(200000)") == 200000);
   run(a, "for (let i = 0; i < 3000; i++) readX(100);");
   sv_func_t *read_x = js_func_closure(js_get(a, a->global, "readX"))->func;
+#ifdef ANT_HAVE_JIT
   assert(read_x->jit_code);
+#endif
 
   // B edits prototypes and shapes; A's epochs do not move
   uint32_t a_epoch = a->ic.epoch, a_obj_epoch = a->ic.obj_epoch;
@@ -67,7 +69,9 @@ int main(void) {
     "globalThis.G = 1;"
     "globalThis.readG = function (n) { let s = 0; for (let i = 0; i < n; i++) s += G; return s; };"
     "for (let i = 0; i < 3000; i++) readG(100);");
+#ifdef ANT_HAVE_JIT
   assert(js_func_closure(js_get(a, a->global, "readG"))->func->jit_code);
+#endif
   run(b, "for (let i = 0; i < 100; i++) Object.defineProperty(globalThis, 'H' + i, { get() { return i; } });");
   assert(num(a, "readG(1000)") == 1000);
   run(a, "Object.defineProperty(globalThis, 'G', { get() { return 5; }, configurable: true });");

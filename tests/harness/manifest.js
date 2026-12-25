@@ -1,7 +1,74 @@
+import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 
 const SPEC_SKIP = new Set(['run.js', 'helpers.js']);
 const SPEC_MANUAL = new Set([]);
+
+// These check what the JIT compiled, so they cannot pass without one. The other
+// test_jit_* and test_opt_* files check results, which must be the same.
+const NEEDS_JIT = new Set([
+  'test_jit_builtin_direct_call.cjs',
+  'test_jit_call_spread.cjs',
+  'test_jit_caught_throw_capture.cjs',
+  'test_jit_global_snapshot.cjs',
+  'test_jit_induction_locals_codegen.cjs',
+  'test_jit_inline_truthiness_codegen.cjs',
+  'test_jit_integer_index_specialization_codegen.cjs',
+  'test_jit_late_let_numeric_codegen.cjs',
+  'test_jit_loop_hoisting_codegen.cjs',
+  'test_jit_mod.cjs',
+  'test_jit_osr_entry_reject.cjs',
+  'test_jit_osr_late_locals.cjs',
+  'test_jit_param_counters_codegen.cjs',
+  'test_jit_private_define_global.cjs',
+  'test_jit_proto_method_snapshot.cjs',
+  'test_jit_snapshot_recovery.cjs',
+  'test_jit_snapshot_stale_exit.cjs',
+  'test_jit_spread_append.cjs',
+  'test_jit_strict_arguments.cjs',
+  'test_jit_tail_call_inline_codegen.cjs',
+  'test_jit_unreachable_loop_entry.cjs',
+  'test_jit_upvalue_tdz.cjs',
+  'test_opt_alloc.cjs',
+  'test_opt_arrays.cjs',
+  'test_opt_arrow_closures.cjs',
+  'test_opt_builtin_patterns.cjs',
+  'test_opt_calls.cjs',
+  'test_opt_captures.cjs',
+  'test_opt_closures.cjs',
+  'test_opt_code_values.cjs',
+  'test_opt_func_state.cjs',
+  'test_opt_generic.cjs',
+  'test_opt_inline_alloc.cjs',
+  'test_opt_learned_shapes.cjs',
+  'test_opt_loop_in_finally_parameter.cjs',
+  'test_opt_named_storage.cjs',
+  'test_opt_ops.cjs',
+  'test_opt_osr_nested_polling.cjs',
+  'test_opt_polymorphic_methods.cjs',
+  'test_opt_ranges.cjs',
+  'test_opt_receivers_strings.cjs',
+  'test_opt_recursive_calls.cjs',
+  'test_opt_shape_gc.cjs',
+  'test_opt_speculation.cjs',
+  'test_opt_stale_shapes.cjs',
+  'test_opt_state_table.cjs',
+  'test_opt_string_concat.cjs',
+  'test_opt_tdz.cjs',
+  'test_opt_throw_closes_upvalues.cjs',
+  'test_opt_throw_into_finally.cjs',
+  'test_opt_tier.cjs',
+  'test_opt_try.cjs',
+  'test_opt_watched_prototype.cjs',
+  'test_opt_widening.cjs',
+]);
+
+function hasJit() {
+  const hot = 'function f(n) { let s = 0; for (let i = 0; i < n; i++) s += i; return s; } for (let i = 0; i < 20; i++) f(1e5);';
+  const env = { ...process.env, ANT_DEBUG: 'dump/vm:op-warn dump/opt:stats' };
+  const { stdout, stderr } = spawnSync(process.env.ANT_TEST_BIN || process.execPath, ['-e', hot], { env, encoding: 'utf8' });
+  return `${stdout}${stderr}`.includes('jit:');
+}
 
 export function targets() {
   const list = [];
@@ -86,6 +153,7 @@ export function targets() {
     'test_bigint_symbol_receivers.cjs',
     'test_bigint_to_number_throws.cjs',
     'test_buffer_base64url.cjs',
+    'test_build_features.cjs',
     'test_buffer_fill_and_encoding_errors.cjs',
     'test_class_static_prototype_member.cjs',
     'test_buffer_inspect.cjs',
@@ -835,8 +903,10 @@ export function targets() {
     'test_vm_realm_gc.cjs',
     'test_vm_iterator_close_errors.cjs',
     'test_wasm_error_boundaries.cjs',
+    'test_wasm_hostile_input.cjs',
     'test_wasm_imported_global_mutability.cjs',
     'test_wasm_internal_memory_grow.cjs',
+    'test_wasm_runaway_recursion.cjs',
     'test_websocket_binary_type.cjs',
     'test_websocket_client_protocol.cjs',
     'test_websocket_close_during_connect.cjs',
@@ -859,7 +929,17 @@ export function targets() {
     'test_zlib_stream_instanceof.mjs',
     'test_zlib_stream_lifecycle.cjs',
   ];
-  for (const f of REGRESSION_TESTS) list.push({ group: 'tests', type: 'test', name: `tests/${f}`, entry: `tests/${f}` });
+  const jit = hasJit();
+  const missing = f => {
+    if (f.startsWith('test_wasm_') && !process.versions.silverfir) return 'built with -Dwasm=disabled';
+    if (!jit && NEEDS_JIT.has(f)) return 'built with -Djit=disabled';
+    return null;
+  };
+  for (const f of REGRESSION_TESTS) {
+    const name = `tests/${f}`;
+    const reason = missing(f);
+    list.push(reason ? { group: 'tests', type: 'skip', name, reason } : { group: 'tests', type: 'test', name, entry: name });
+  }
 
   const ASYNC_TESTS = [
     ['test_gc_async.js', 96],

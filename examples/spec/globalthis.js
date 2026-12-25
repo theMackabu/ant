@@ -65,7 +65,7 @@ const standardGlobals = [
   'JSON',
   'Reflect',
   'Intl',
-  'WebAssembly'
+  ...(typeof WebAssembly !== 'undefined' ? ['WebAssembly'] : [])
 ];
 
 for (const name of standardGlobals) {

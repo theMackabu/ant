@@ -1,4 +1,5 @@
 const assert = require('node:assert');
+const wasm = typeof WebAssembly !== 'undefined';
 
 const roots = {
   '%TypedArray%': Object.getPrototypeOf(Uint8Array),
@@ -68,7 +69,7 @@ const expected = [
   ['node:path.join', 0],
   ['AbortSignal.timeout', 1],
   ['DisposableStack.prototype.adopt', 2],
-  ['WebAssembly.instantiate', 1],
+  ...(wasm ? [['WebAssembly.instantiate', 1]] : []),
   ['Function.prototype', 0],
   ['Object', 1],
   ['Function', 1],
@@ -90,7 +91,7 @@ const expected = [
   ['File', 2],
   ['Request', 1],
   ['ReadableStreamDefaultReader', 1],
-  ['WebAssembly.Exception', 2],
+  ...(wasm ? [['WebAssembly.Exception', 2]] : []),
   ['Temporal.PlainDateTime', 3],
   ['fs.access', 3],
   ['fs.opendir', 3],
@@ -139,7 +140,7 @@ const protoAttrs = fn => {
   const d = Object.getOwnPropertyDescriptor(fn, 'prototype');
   return [d.writable, d.enumerable, d.configurable];
 };
-for (const ctor of [Map, Set, WeakMap, WeakSet, WeakRef, FinalizationRegistry, ReadableStream, URL, Event, TextEncoder, Temporal.Instant, Intl.Collator, WebAssembly.Module]) {
+for (const ctor of [Map, Set, WeakMap, WeakSet, WeakRef, FinalizationRegistry, ReadableStream, URL, Event, TextEncoder, Temporal.Instant, Intl.Collator, ...(wasm ? [WebAssembly.Module] : [])]) {
   assert.deepStrictEqual(protoAttrs(ctor), [false, false, false], ctor.name);
   assert.strictEqual(ctor.prototype.constructor, ctor, `${ctor.name}.prototype.constructor`);
 }

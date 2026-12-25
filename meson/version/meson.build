@@ -90,7 +90,9 @@ dep_versions = {
 unicode_version = subproject('ucd').get_variable('ucd_version').split('.')
 dep_versions += {'UNICODE': unicode_version[0] + '.' + unicode_version[1]}
 
-dep_versions += {'SILVERFIR': subproject('silverfir').get_variable('silverfir_version')}
+if wasm_supported
+  dep_versions += {'SILVERFIR': subproject('silverfir').get_variable('silverfir_version')}
+endif
 
 foreach define, wrap : {'BORINGSSL': 'boringssl'}
   revision = ''

@@ -35,6 +35,14 @@ if sandbox_opt.enabled() and not sandbox_supported
   error('the sandbox is not available on ' + host_machine.system())
 endif
 
+jit_supported = get_option('jit').allowed() and not is_wasi
+
+wasm_opt = get_option('wasm')
+wasm_supported = not wasm_opt.disabled() and not is_wasi
+if wasm_opt.enabled() and not wasm_supported
+  error('WebAssembly is not available on ' + host_machine.system())
+endif
+
 sandbox_shared_sources = files(source_groups['sandbox_backend:shared'])
 
 sandbox_backend_sources = []
@@ -110,12 +118,13 @@ if is_wasi
   subdir_done()
 endif
 
-lib_sources = []
+lib_sources = jit_supported ? [] : files('src/stub/jit.c')
 intl_sources = []
 foreach source : source_groups['engine']
-  if source.replace('\\', '/').startswith('src/modules/intl/')
+  path = source.replace('\\', '/')
+  if path.startswith('src/modules/intl/')
     intl_sources += files(source)
-  else
+  elif (wasm_supported or not path.startswith('src/wasm/')) and (jit_supported or not path.startswith('src/jit/'))
     lib_sources += files(source)
   endif
 endforeach
@@ -259,7 +268,13 @@ endif
 
 runtime_binary = get_option('runtime_binary')
 if not runtime_binary.disabled()
-  runtime_sources = files(source_groups['runtime'])
+  runtime_sources = jit_supported ? [] : files('src/stub/jit.c')
+  foreach source : source_groups['runtime']
+    path = source.replace('\\', '/')
+    if (wasm_supported or not path.startswith('src/wasm/')) and (jit_supported or not path.startswith('src/jit/'))
+      runtime_sources += files(source)
+    endif
+  endforeach
 
   build_runtime_by_default = runtime_binary.enabled()
 

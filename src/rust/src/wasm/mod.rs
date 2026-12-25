@@ -9,7 +9,7 @@ use core::slice;
 
 use sf_nano_core::value_type::{RefType, ValueType};
 use sf_nano_core::wasi::{wasi_imports, WasiContextBuilder};
-use sf_nano_core::{Caller, Config, Engine, FunctionType, Import, InstanceId, Limits, Module, RefValue, RuntimeWorld, Tier, Value, WasmError, WorldAccess};
+use sf_nano_core::{Caller, Config, Engine, FunctionType, Import, InstanceId, Limits, Module, RefValue, RuntimeWorld, Value, WasmError, WorldAccess};
 
 mod bindings;
 mod cache;

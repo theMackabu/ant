@@ -53,11 +53,8 @@ pub extern "C" fn sf_global_set(store: &StoreHandle, global: &External, val: Val
 
 #[no_mangle]
 pub extern "C" fn sf_table_new(min: u32, max: u32, element: ValKind) -> *mut External {
-  let Some(limits) = limits(min, max) else {
-    return ptr::null_mut();
-  };
   let ty = if element == WASM_FUNCREF { ValueType::funcref() } else { ValueType::externref() };
-  External::new(Import::host_table(limits, ty))
+  limits(min, max).and_then(|l| Import::host_table(l, ty).ok()).map_or(ptr::null_mut(), External::new)
 }
 
 #[no_mangle]

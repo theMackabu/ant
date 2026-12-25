@@ -112,7 +112,14 @@ base64_dep = declare_dependency(
   compile_args: ['-DBASE64_STATIC_DEFINE'],
 )
 
-mir_dep = subproject('mir').get_variable('mir_dep')
+if jit_supported
+  jit_dep = declare_dependency(
+    dependencies: subproject('mir').get_variable('mir_dep'),
+    compile_args: ['-DANT_HAVE_JIT=1'],
+  )
+else
+  jit_dep = declare_dependency()
+endif
 uthash_dep = subproject('uthash').get_variable('uthash_dep')
 uuidv7_dep = subproject('uuidv7').get_variable('uuidv7_dep')
 argtable3_dep = subproject('argtable3', default_options: ['optimization=s']).get_variable('argtable3_dep')
@@ -149,7 +156,7 @@ pcre2_dep = subproject('pcre2', default_options: [
   'warning_level=0',
   'grep=false',
   'test=false'
-]).get_variable('libpcre2_8')
+] + (jit_supported ? [] : ['jit=disabled'])).get_variable('libpcre2_8')
 
 skim_sub = subproject('skim', default_options: [
   'optimization=2',
@@ -183,7 +190,7 @@ ant_runtime_deps = [
   double_conversion_dep, dragonbox_dep, skim_dep,
 ]
 
-ant_deps = allocator_deps + ant_core_deps + ant_format_deps + ant_runtime_deps + win_deps + mir_dep
+ant_deps = allocator_deps + ant_core_deps + ant_format_deps + ant_runtime_deps + win_deps + jit_dep
 
 sqlite_mode = get_option('sqlite')
 if sqlite_mode == 'auto'

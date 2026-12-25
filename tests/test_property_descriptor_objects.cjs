@@ -48,12 +48,13 @@ assert.strictEqual(Object.create(null, { [Symbol.toStringTag]: { value: 'N' } })
 const hiddenSym = Object.defineProperty({}, sym, { value: { value: 9 }, enumerable: false });
 assert.strictEqual(Object.getOwnPropertySymbols(Object.defineProperties({}, hiddenSym)).length, 0);
 
-for (const name of ['JSON', 'Reflect', 'Atomics', 'WebAssembly'])
+const wasm = typeof WebAssembly !== 'undefined';
+for (const name of ['JSON', 'Reflect', 'Atomics', ...(wasm ? ['WebAssembly'] : [])])
   assert.strictEqual(Object.getPrototypeOf(globalThis[name]), Object.prototype, name);
 for (const name of ['crypto', 'performance', 'navigator'])
   assert.notStrictEqual(Object.getPrototypeOf(globalThis[name]), null, name);
 assert.strictEqual(String(JSON), '[object JSON]');
-assert.strictEqual(String(WebAssembly), '[object WebAssembly]');
+if (wasm) assert.strictEqual(String(WebAssembly), '[object WebAssembly]');
 
 assert.ok(Object.hasOwn(TypeError.prototype, 'message'));
 assert.strictEqual(TypeError.prototype.message, '');

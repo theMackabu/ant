@@ -146,6 +146,31 @@ script generates with `cbindgen`. Windows builds have no sandbox: there is no
 `ant:sandbox` module and no `ant sandbox` command. `-Dsandbox=disabled` builds
 any other target the same way.
 
+`-Dwasm=disabled` leaves out WebAssembly: there is no `WebAssembly` global and
+no `process.versions.silverfir`. Silverfir-nano is not compiled, but while other
+Rust features are on it is still fetched, because Cargo needs its manifest to
+check the lock file.
+
+`-Djit=disabled` leaves out everything that generates machine code at run time:
+Silver's JIT with MIR, the JIT in PCRE2, and the one in Silverfir-nano.
+JavaScript, regular expressions and WebAssembly are then interpreted, which is
+much slower. On Linux x64 such a build maps no executable memory besides the
+program and its libraries, `ant:ffi` callbacks included
+(`meson test -C build no-executable-memory`); other platforms are unchecked.
+WebAssembly has these limits without the JIT:
+
+- No SIMD. `WebAssembly.validate()` returns `false` for such a module and
+  compiling it throws a `CompileError`, so code that detects SIMD first uses
+  its fallback.
+- No garbage-collected objects (`struct`, `array`, `i31`). Such a module fails
+  with a `LinkError` when it is instantiated; `WebAssembly.validate()` still
+  accepts it.
+- WebAssembly calls nest at most 4,096 levels deep, also when they go through
+  JavaScript. A program that recurses deeper gets a `RuntimeError`.
+
+It needs a Silverfir-nano that builds without its JIT; Meson stops with an
+error when the one in `vendor/` does not. `-Dwasm=disabled` lifts that need.
+
 Rust is not a local build prerequisite. On the first build, `meson/rust.mjs`
 installs the pinned `nightly-2026-08-12` toolchain and its `rust-src`
 component into `.cache/rust/`, then builds the locked dependency graph. The
@@ -173,7 +198,8 @@ UTF-8, UTF-16, windows-1252, and ISO-8859-2 only. To build without the Rust
 dependencies, configure Meson with:
 
 ```bash
-meson setup build -Dtemporal=disabled -Dencoding_rs=disabled -Dintl=disabled
+meson setup build -Dtemporal=disabled -Dencoding_rs=disabled -Dintl=disabled \
+  -Dwasm=disabled -Dsandbox=disabled
 ```
 
 Without `intl` there is no `Intl` global, and the `toLocale*` methods fall back

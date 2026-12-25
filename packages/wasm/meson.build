@@ -19,7 +19,7 @@ wasm_sources += files(
   'src/bridge.c',
   'src/wasi.c',
   'src/stub/host.c',
-  'src/stub/jit.c',
+  '../../src/stub/jit.c',
   'src/stub/highlight.c',
   'src/stub/runtime.c',
 )

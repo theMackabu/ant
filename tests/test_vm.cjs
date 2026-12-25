@@ -202,8 +202,10 @@ async function main() {
 
     const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
     const nowasm = vm.createContext({ bytes }, { codeGeneration: { wasm: false } });
-    assert.throws(() => vm.runInContext('new WebAssembly.Module(bytes)', nowasm), (e) => e.name === 'CompileError');
-    assert.ok(vm.runInContext('new WebAssembly.Module(bytes)', vm.createContext({ bytes })));
+    if (typeof WebAssembly !== 'undefined') {
+      assert.throws(() => vm.runInContext('new WebAssembly.Module(bytes)', nowasm), (e) => e.name === 'CompileError');
+      assert.ok(vm.runInContext('new WebAssembly.Module(bytes)', vm.createContext({ bytes })));
+    }
     assert.throws(() => vm.createContext({}, { codeGeneration: { strings: 1 } }), (e) => e.code === 'ERR_INVALID_ARG_TYPE');
     assert.throws(() => vm.createContext({}, { name: 1 }), (e) => e.code === 'ERR_INVALID_ARG_TYPE');
     vm.createContext({}, { name: 'ctx', origin: 'https://example.com' });

@@ -25,7 +25,7 @@ assert.strictEqual(inspect(new Thrower()), 'Thrower {}');
 assert.strictEqual(inspect(Object.create(null, { [Symbol.toStringTag]: { value: 'N' } })), '[Object: null prototype] [N] {}');
 assert.strictEqual(inspect(Math), 'Object [Math] {}');
 assert.strictEqual(inspect(JSON), 'Object [JSON] {}');
-assert.strictEqual(inspect(new WebAssembly.Memory({ initial: 1 })), 'WebAssembly.Memory {}');
+if (typeof WebAssembly !== 'undefined') assert.strictEqual(inspect(new WebAssembly.Memory({ initial: 1 })), 'WebAssembly.Memory {}');
 assert.strictEqual(inspect(new Intl.DateTimeFormat('en')), 'Intl.DateTimeFormat {}');
 assert.strictEqual(inspect(new Intl.Collator('en')), 'Intl.Collator {}');
 class Q { get [Symbol.toStringTag]() { return 'Ns.Q'; } }

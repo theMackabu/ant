@@ -56,3 +56,16 @@ new WebAssembly.Instance(start, { env: { init() {
 } } });
 assert.equal(nested.echo(token), token);
 assert.equal(guest.read(), token);
+
+
+// (func (export "unwritten") (result externref) (local externref) (local.get 0))
+// (func (export "written_if") (param i32 externref) (result externref) (local externref)
+//   (if (local.get 0) (then (local.set 2 (local.get 1)))) (local.get 2))
+const locals = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([
+  0, 97, 115, 109, 1, 0, 0, 0, 1, 11, 2, 96, 0, 1, 111, 96, 2, 127, 111, 1, 111, 3, 3, 2, 0, 1,
+  7, 26, 2, 9, 117, 110, 119, 114, 105, 116, 116, 101, 110, 0, 0, 10, 119, 114, 105, 116, 116, 101, 110, 95, 105, 102, 0, 1,
+  10, 24, 2, 6, 1, 1, 111, 32, 0, 11, 15, 1, 1, 111, 32, 0, 4, 64, 32, 1, 33, 2, 11, 32, 2, 11,
+]))).exports;
+assert.equal(locals.unwritten(), null);
+assert.equal(locals.written_if(1, token), token);
+assert.equal(locals.written_if(0, token), null);

@@ -13,6 +13,7 @@ const { values: args } = parseArgs({
     'rustup-host': { type: 'string', default: '' },
     target: { type: 'string' },
     out: { type: 'string' },
+    depfile: { type: 'string' },
     features: { type: 'string', default: '' },
     'silverfir-header-out': { type: 'string' },
     'sandbox-header-out': { type: 'string' },
@@ -52,6 +53,30 @@ function copy(from, to) {
   fs.copyFileSync(from, to);
   const stat = fs.statSync(from);
   fs.utimesSync(to, stat.atime, stat.mtime);
+}
+
+function writeDepfile(cargoDepfile, target, depfile) {
+  const files = new Set();
+  const visited = new Set();
+
+  for (const line of fs.readFileSync(cargoDepfile, 'utf8').split('\n')) {
+    const [, ...inputs] = line.split(/(?<!\\) /);
+    for (const input of inputs) {
+      const file = input.replaceAll('\\ ', ' ');
+      if (!file.startsWith(targetDir + path.sep)) files.add(file);
+    }
+  }
+
+  for (const file of [...files]) {
+    for (let dir = path.dirname(file); !visited.has(dir); dir = path.dirname(dir)) {
+      visited.add(dir);
+      const manifest = path.join(dir, 'Cargo.toml');
+      if (fs.existsSync(manifest)) files.add(manifest);
+    }
+  }
+
+  const escape = file => file.replaceAll(path.sep, '/').replace(/[ #]/g, '\\$&').replaceAll('$', '$$$$');
+  fs.writeFileSync(depfile, `${escape(target)}: ${[...files].map(escape).join(' ')}\n`);
 }
 
 const rustupHost = args['rustup-host'] || detectRustupHost();
@@ -126,5 +151,7 @@ if (args.features) build.push('--features', args.features);
 run(cargo, build, { cwd: args.crate, env });
 
 const libName = args.target.endsWith('-windows-msvc') ? 'ant_rust.lib' : 'libant_rust.a';
-copy(path.join(targetDir, args.target, 'release', libName), args.out);
+const library = path.join(targetDir, args.target, 'release', libName);
+copy(library, args.out);
+if (args.depfile) writeDepfile(library.replace(/\.[^.]+$/, '.d'), args.out, args.depfile);
 for (const [variable, output] of headers) copy(env[variable], output);

@@ -94,6 +94,12 @@ static void TestValues(ant_t *js) {
   assert(Ant_Embed_TypeOf(Eval(js, "Math.max")) == ANT_EMBED_TYPE_FUNCTION);
   assert(Ant_Embed_TypeOf(Eval(js, "class A {}; A")) == ANT_EMBED_TYPE_FUNCTION);
 
+#ifdef ANT_HAVE_WASM
+  assert(Ant_Embed_TypeOf(Eval(js, "globalThis.WebAssembly")) == ANT_EMBED_TYPE_OBJECT);
+#else
+  assert(Ant_Embed_TypeOf(Eval(js, "globalThis.WebAssembly")) == ANT_EMBED_TYPE_UNDEFINED);
+#endif
+
   assert(Ant_Embed_IsArray(Eval(js, "[1, 2]")));
   assert(!Ant_Embed_IsArray(Eval(js, "({ length: 2 })")));
   assert(Ant_Embed_IsPromise(Eval(js, "Promise.resolve(1)")));

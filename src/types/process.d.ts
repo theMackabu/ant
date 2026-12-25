@@ -27,7 +27,7 @@ interface Versions {
   uv: string;
   modules: string;
   napi: string;
-  silverfir: string;
+  silverfir?: string;
   boringssl?: string;
   openssl?: string;
 }

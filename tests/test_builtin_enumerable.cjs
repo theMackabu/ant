@@ -35,7 +35,8 @@ for (const [name, obj] of Object.entries(targets)) {
   assert.deepStrictEqual(leaked.map(String), [], name);
 }
 
-for (const name of ['Module', 'Instance', 'Memory', 'Table', 'Global', 'CompileError', 'LinkError', 'RuntimeError'])
+const wasmNames = ['Module', 'Instance', 'Memory', 'Table', 'Global', 'CompileError', 'LinkError', 'RuntimeError'];
+for (const name of typeof WebAssembly !== 'undefined' ? wasmNames : [])
   assert.strictEqual(Object.getOwnPropertyDescriptor(WebAssembly, name).enumerable, false, `WebAssembly.${name}`);
 
 assert.strictEqual(Object.getOwnPropertyDescriptor(ReadableStream.prototype, Symbol.asyncIterator).enumerable, false);

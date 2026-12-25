@@ -145,8 +145,10 @@ const cases = {
     await rejected(a.doesNotReject(() => { throw reason; }), reason);
   `,
   wasmValidation: `
-    await rejected(WebAssembly.compile(), TypeError);
-    await rejected(WebAssembly.instantiate(), TypeError);
+    if (typeof WebAssembly !== 'undefined') {
+      await rejected(WebAssembly.compile(), TypeError);
+      await rejected(WebAssembly.instantiate(), TypeError);
+    }
   `,
   promiseControls: `
     const reason = new Error('ordinary rejection');

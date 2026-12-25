@@ -34,8 +34,8 @@ fn instantiate(store: &Rc<Store>, m: &Compiled, b: &Bindings) -> Result<Box<Inst
     Some(parsed) => parsed,
     None => Module::new(MODULE_NAME, &m.bytes)?,
   };
-  let slot = cache::Slot::find(&m.bytes);
-  let mut config = Config::new().tier(Tier::Jit);
+  let slot = if cfg!(feature = "silverfir") { cache::Slot::find(&m.bytes) } else { None };
+  let mut config = Config::new();
   if let Some(slot) = &slot {
     config = config.code_cache(true).code_cache_stamp(slot.stamp);
     if let Some(image) = slot.read() {

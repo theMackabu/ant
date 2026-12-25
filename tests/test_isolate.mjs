@@ -73,7 +73,7 @@ for (const thread of ['own', 'current']) {
   await assert.rejects(ctx.eval('Promise.reject(new RangeError("later"))', { promise: true }), RangeError);
 
   const bareTypes = await ctx.eval('[typeof require, typeof process, typeof setTimeout, typeof console, typeof Array, typeof Intl, typeof WebAssembly]');
-  assert.deepEqual(bareTypes, ['undefined', 'undefined', 'undefined', 'object', 'function', 'object', 'object']);
+  assert.deepEqual(bareTypes, ['undefined', 'undefined', 'undefined', 'object', 'function', 'object', typeof WebAssembly]);
   await assert.rejects(ctx.eval('import("node:fs")', { promise: true }), { code: 'ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING' });
   assert.equal(ctx.evalSync('typeof Function("return 1")'), 'function');
 

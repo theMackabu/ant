@@ -1,4 +1,4 @@
-#[cfg(feature = "silverfir")]
+#[cfg(any(feature = "silverfir", feature = "silverfir-interp"))]
 pub mod wasm;
 
 #[cfg(feature = "temporal")]

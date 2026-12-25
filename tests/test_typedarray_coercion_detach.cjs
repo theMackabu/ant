@@ -1,7 +1,12 @@
 const assert = require('node:assert');
 
+// Growing a memory detaches its buffer; without WebAssembly, transfer it.
+const newMemory = typeof WebAssembly !== 'undefined'
+  ? () => new WebAssembly.Memory({ initial: 64, maximum: 1024 })
+  : () => ({ buffer: new ArrayBuffer(64 << 16), grow() { this.buffer = this.buffer.transfer(); } });
+
 const wasmMemory = () => {
-  const memory = new WebAssembly.Memory({ initial: 64, maximum: 1024 });
+  const memory = newMemory();
   let grown = false;
   const grow = () => { if (!grown) memory.grow(512); grown = true; };
   return { memory, grow, view: new Uint8Array(memory.buffer) };

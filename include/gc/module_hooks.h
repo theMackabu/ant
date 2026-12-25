@@ -25,7 +25,9 @@ GC_MODULE_MARK(isolates)
 GC_MODULE_MARK(sandbox)
 #endif
 GC_MODULE_MARK(abort)
+#ifdef ANT_HAVE_WASM
 GC_MODULE_MARK(wasm)
+#endif
 GC_MODULE_MARK(napi)
 GC_MODULE_MARK(embed)
 GC_MODULE_MARK(inspector)
@@ -35,7 +37,9 @@ GC_MODULE_MARK(inspector)
 #ifdef GC_MODULE_WEAK
 GC_MODULE_WEAK(napi)
 GC_MODULE_WEAK(message_port)
+#ifdef ANT_HAVE_WASM
 GC_MODULE_WEAK(wasm)
+#endif
 #undef GC_MODULE_WEAK
 #endif
 
@@ -54,7 +58,9 @@ GC_CORE_WEAK(descriptors)
 GC_NATIVE_MARK(abort_signal_object)
 GC_NATIVE_MARK(eventemitter_object)
 GC_NATIVE_MARK(stream_object)
+#ifdef ANT_HAVE_WASM
 GC_NATIVE_MARK(wasm_object)
+#endif
 #undef GC_NATIVE_MARK
 #endif
 

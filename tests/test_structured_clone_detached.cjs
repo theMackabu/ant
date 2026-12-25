@@ -87,9 +87,11 @@ const viaGenerator = new ArrayBuffer(4);
 structuredClone(viaGenerator, { transfer: (function* () { yield viaGenerator; })() });
 assert.strictEqual(viaGenerator.detached, true);
 
-const memory = new WebAssembly.Memory({ initial: 1 });
-assert.throws(() => structuredClone(memory.buffer, { transfer: [memory.buffer] }), isDataCloneError);
-assert.strictEqual(memory.buffer.byteLength, 65536);
+if (typeof WebAssembly !== 'undefined') {
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  assert.throws(() => structuredClone(memory.buffer, { transfer: [memory.buffer] }), isDataCloneError);
+  assert.strictEqual(memory.buffer.byteLength, 65536);
+}
 
 const big = [];
 const before = Ant.stats().external.buffers;

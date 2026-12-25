@@ -7,11 +7,11 @@ fn main() {
   intl_data::generate().expect("generate English ICU4X data");
   #[cfg(feature = "sandbox")]
   generate_header("src/sandbox/mod.rs", "cbindgen.toml", "ANT_SANDBOX_HEADER", "ant_sandbox_devices.h");
-  #[cfg(feature = "silverfir")]
+  #[cfg(any(feature = "silverfir", feature = "silverfir-interp"))]
   generate_header("src/wasm/mod.rs", "cbindgen-wasm.toml", "ANT_SILVERFIR_HEADER", "silverfir.h");
 }
 
-#[cfg(any(feature = "sandbox", feature = "silverfir"))]
+#[cfg(any(feature = "sandbox", feature = "silverfir", feature = "silverfir-interp"))]
 fn generate_header(source: &str, config: &str, variable: &str, filename: &str) {
   let source = std::path::Path::new(source);
   let inputs = if source.ends_with("mod.rs") { source.parent().unwrap() } else { source };

@@ -13,7 +13,7 @@ rust_want_intl = intl_opt.allowed()
 rust_want_sandbox = sandbox_supported and (darwin_hvf_supported or host_machine.system() == 'linux')
 rust_want_sandbox_wire = sandbox_supported
 
-rust_want_silverfir = host_machine.system() != 'wasi'
+rust_want_silverfir = wasm_supported
 if is_wasi or rust_want_silverfir or rust_want_temporal or rust_want_encoding or rust_want_intl or rust_want_sandbox or rust_want_sandbox_wire
   temporal_capi_project = subproject(
     'temporal_capi',
@@ -91,8 +91,16 @@ if is_wasi or rust_want_silverfir or rust_want_temporal or rust_want_encoding or
     temporal_include = temporal_capi_source / 'bindings/c'
     silverfir_project = subproject('silverfir')
     rust_features = []
+    silverfir_inputs = []
     if rust_want_silverfir
-      rust_features += 'silverfir'
+      silverfir_inputs = silverfir_project.get_variable('silverfir_inputs')
+      if jit_supported
+        rust_features += 'silverfir'
+      elif silverfir_project.get_variable('silverfir_interpreter', false)
+        rust_features += 'silverfir-interp'
+      else
+        error('jit=disabled needs a Silverfir-nano that builds without its JIT; update vendor/silverfir.wrap or set wasm=disabled')
+      endif
     endif
     if rust_want_temporal
       rust_features += ['windows', 'wasi'].contains(host_machine.system()) ? 'tzdb-embedded' : 'fs-tzdb'
@@ -143,8 +151,9 @@ if is_wasi or rust_want_silverfir or rust_want_temporal or rust_want_encoding or
     endif
 
     rust_lib = custom_target('rust_staticlib',
-      input: rust_sources + temporal_capi_inputs + silverfir_project.get_variable('silverfir_inputs'),
+      input: rust_sources + temporal_capi_inputs + silverfir_inputs,
       output: rust_outputs,
+      depfile: 'rust_staticlib.d',
       build_by_default: true,
       command: [
         node, files(src_root / 'meson/rust.mjs'),
@@ -155,6 +164,7 @@ if is_wasi or rust_want_silverfir or rust_want_temporal or rust_want_encoding or
         '--rustup-host', rust_rustup_host,
         '--target', rust_target,
         '--out', '@OUTPUT0@',
+        '--depfile', '@DEPFILE@',
         '--features', ','.join(rust_features),
       ] + rust_header_args,
     )
@@ -177,6 +187,7 @@ if is_wasi or rust_want_silverfir or rust_want_temporal or rust_want_encoding or
       silverfir_headers = declare_dependency(
         sources: rust_lib[silverfir_header_index],
         include_directories: include_directories('.'),
+        compile_args: ['-DANT_HAVE_WASM=1'],
       )
       ant_deps += [silverfir_headers]
       ant_slim_deps += [silverfir_headers]

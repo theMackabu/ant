@@ -2,7 +2,7 @@
 
 #include "silver/engine.h"
 
-#if (defined(__aarch64__) || defined(__x86_64__)) && !defined(_WIN32) && !defined(ANT_WASM_EMBED)
+#if (defined(__aarch64__) || defined(__x86_64__)) && !defined(_WIN32) && defined(ANT_HAVE_JIT)
 #define ANT_JIT_ENTER_STUB 1
 
 ant_value_t ant_jit_enter_clean(
