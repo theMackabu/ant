@@ -53,6 +53,56 @@ jobs:
       platform: ${{ matrix.platform }}
       build_timestamp: ${{ needs.prepare.outputs.timestamp }}
 
+  runtime-tests:
+    name: Runtime tests (linux-glibc-x64)
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+
+      - name: Download Ant
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: ant-linux-x64
+          path: build
+
+      - name: Run networking tests
+        run: |
+          chmod +x build/ant
+          build/ant --version
+          for test in \
+            test_async_context_isolation \
+            test_node_http_server_upgrade \
+            test_node_net_tls_encoding_timeout_connect \
+            test_node_stream_consumers
+          do
+            echo "== $test"
+            timeout 120 build/ant "tests/$test.cjs"
+          done
+
+      - name: Install the hot reload test project
+        working-directory: tests/browser/vite-hmr
+        run: ../../../build/ant install
+
+      # the runner image includes Chrome
+      - name: Run Vite hot reload test in Chrome
+        env:
+          BROWSER_TEST_OUT: browser-test-results
+        run: timeout 240 build/ant tests/browser/vite_hmr.mjs
+
+      - name: Upload browser test results
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: browser-test-results
+          path: browser-test-results
+          if-no-files-found: ignore
+          retention-days: 7
+
   build-musl-x64:
     name: build (linux-musl-x64)
     needs: prepare
