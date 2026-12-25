@@ -96,6 +96,7 @@ pub unsafe extern "C" fn sf_call(instance: &Instance, index: usize, args: *const
 }
 
 #[no_mangle]
+#[optimize(speed)]
 pub unsafe extern "C" fn sf_call_slots(instance: &Instance, index: usize, args: *const u64, count: usize, out: *mut u64, nout: usize, err: &mut Error) -> bool {
   let results = if nout == 0 { &mut [][..] } else { slice::from_raw_parts_mut(out, nout) };
   err.report(instance.guest.call_slots(index, view(args, count), results)).is_some()
