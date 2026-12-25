@@ -2,9 +2,6 @@ const assert = require('node:assert');
 const http = require('node:http');
 const net = require('node:net');
 
-const once = (emitter, event) => new Promise(resolve => emitter.once(event, resolve));
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-
 function listen(server) {
   return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
 }
@@ -334,6 +331,45 @@ async function testUpgradeWithBody() {
   }
 }
 
+async function testUpgradeBodyIsBounded() {
+  const server = http.createServer(() => {
+    assert.fail('request must not fire');
+  });
+  server.on('upgrade', () => {
+    assert.fail('upgrade must not fire for a body that never completes');
+  });
+
+  const port = await listen(server);
+  const chunk = Buffer.alloc(64 * 1024, 97);
+  const limit = 64 * 1024 * 1024;
+  let sent = 0;
+  try {
+    const response = await new Promise(resolve => {
+      let data = '';
+      const c = net.connect(port, '127.0.0.1', () => {
+        c.write(`POST / HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: proto\r\nContent-Length: ${limit * 2}\r\n\r\n`);
+        const pump = () => {
+          if (c.destroyed || data || sent >= limit) return;
+          sent += chunk.length;
+          c.write(chunk, () => setImmediate(pump));
+        };
+        pump();
+      });
+      c.on('data', d => {
+        data += d.toString('utf8');
+        c.destroy();
+      });
+      c.on('error', () => {});
+      c.on('close', () => resolve(data));
+    });
+
+    assert.strictEqual(response.split('\r\n')[0], 'HTTP/1.1 413 Payload Too Large');
+    assert.ok(sent < limit, 'server must reject before the client sends everything');
+  } finally {
+    await closeServer(server);
+  }
+}
+
 async function testConnectEventAndFallback() {
   // With 'connect' listener
   {
@@ -467,6 +503,7 @@ async function testPipelinedRequestThenUpgrade() {
   await testUpgradeWithoutHostHeader();
   await testUpgradeDetachesTimeoutsListenersAndCloseHelpers();
   await testUpgradeWithBody();
+  await testUpgradeBodyIsBounded();
   await testConnectEventAndFallback();
   await testPipelinedRequestThenUpgrade();
   console.log('node-http:server-upgrade:ok');

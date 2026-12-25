@@ -9,6 +9,15 @@ import { Readable } from 'node:stream';
 import { EventEmitter } from 'node:events';
 import { STATUS_CODES } from 'ant:internal/http_metadata';
 
+import {
+  concatChunks,
+  createSocketBodyReader,
+  exchangeUpgrade,
+  handOffUpgrade,
+  hasUpgradeHeader,
+  upgradeEventName
+} from 'ant:internal/websocket';
+
 const EMPTY_BUFFER = Buffer.alloc(0);
 const MAX_JOINED_WRITE = 64 * 1024;
 const CONTINUE_EXPRESSION = /(?:^|\W)100-continue(?:$|\W)/i;
@@ -138,56 +147,64 @@ function makeSocketState(server, socket) {
     draining: false,
     paused: false,
     closed: false,
-    upgrading: false,
+    upgradeEvent: null,
     keepAliveTimer: null,
     active: false,
     awaitingHead: true,
     requestSeq: 0,
     watchSeq: -1,
-    watchSince: 0,
-    onData: null,
-    onError: null,
-    onClose: null,
-    onTimeout: null
+    watchSince: 0
   };
 }
 
-function takePendingBuffer(state) {
-  const pending = state.pending;
-  state.pending = [];
-  if (pending.length === 0) return Buffer.alloc(0);
-  if (pending.length === 1) return pending[0];
-  return Buffer.concat(pending);
-}
-
-function detachSocket(server, socket, state) {
+function releaseState(state) {
+  const server = state.server;
   if (state.keepAliveTimer !== null) {
     clearTimeout(state.keepAliveTimer);
     state.keepAliveTimer = null;
   }
   state.closed = true;
-  state.upgrading = false;
   state.incoming = null;
   state.activeResponse = null;
   server._socketStates.delete(state);
   if (server._socketStates.size === 0) stopConnectionsCheck(server);
   httpParser.freeRequestParser(state.parser);
-
-  if (state.onData) socket.removeListener('data', state.onData);
-  if (state.onError) socket.removeListener('error', state.onError);
-  if (state.onClose) socket.removeListener('close', state.onClose);
-  if (state.onTimeout) {
-    socket.removeListener('timeout', state.onTimeout);
-    if (socket.setTimeout) socket.setTimeout(0);
-  }
-  state.onData = null;
-  state.onError = null;
-  state.onClose = null;
-  state.onTimeout = null;
-
-  if (state.paused) resumeSocket(state);
-  if (socket.listenerCount('data') === 0) socket.readableFlowing = null;
 }
+
+function onSocketData(chunk) {
+  const state = this._httpState;
+  if (state.closed) return;
+  state.active = true;
+  state.pending.push(bufferFrom(chunk));
+  state.server._drainSocket(this, state);
+}
+
+function onSocketError(error) {
+  handleClientError(this._httpState.server, this, error);
+}
+
+function onSocketTimeout() {
+  this._httpState.server.emit('timeout', this);
+}
+
+function onSocketClose() {
+  const state = this._httpState;
+  const res = state.activeResponse;
+  state.pending = [];
+  releaseState(state);
+  if (res) {
+    if (!res.req.destroyed) res.req.destroy(connResetError('aborted'));
+    res.destroyed = true;
+    res._emitClose();
+  }
+}
+
+const SOCKET_LISTENERS = {
+  data: onSocketData,
+  error: onSocketError,
+  close: onSocketClose,
+  timeout: onSocketTimeout
+};
 
 function expireRequest(server, state) {
   if (state.incoming || state.activeResponse) {
@@ -280,12 +297,6 @@ function closeSocket(socket) {
   if (!socket || socket.destroyed) return;
   if (typeof socket.destroy === 'function') socket.destroy();
   else if (typeof socket.end === 'function') socket.end();
-}
-
-function appendSocketChunk(buffered, chunk) {
-  const next = bufferFrom(chunk);
-  if (buffered.length === 0) return next;
-  return Buffer.concat([buffered, next]);
 }
 
 function plainResponse(status) {
@@ -466,9 +477,7 @@ function buildHeadersFromFetch(response) {
 }
 
 function getFetchBody(chunks) {
-  if (!chunks || chunks.length === 0) return undefined;
-  if (chunks.length === 1) return chunks[0];
-  return Buffer.concat(chunks);
+  return chunks && chunks.length > 0 ? concatChunks(chunks) : undefined;
 }
 
 function bodyLengthFromHeaders(headers) {
@@ -476,100 +485,6 @@ function bodyLengthFromHeaders(headers) {
   if (value === undefined || value === null) return null;
   const length = Number(value);
   return Number.isFinite(length) && length >= 0 ? Math.trunc(length) : null;
-}
-
-function createSocketBodyReader(socket, initialBody, expectedLength, onDone) {
-  const queue = [];
-  let pending = null;
-  let received = 0;
-  let ended = false;
-  let failure = null;
-
-  const cleanup = () => {
-    socket.removeListener('data', onData);
-    socket.removeListener('end', onEnd);
-    socket.removeListener('close', onEnd);
-    socket.removeListener('error', onError);
-  };
-
-  const finish = () => {
-    if (ended) return;
-    ended = true;
-    cleanup();
-    if (typeof onDone === 'function') onDone();
-    settlePending();
-  };
-
-  const fail = error => {
-    if (ended) return;
-    failure = error;
-    ended = true;
-    cleanup();
-    if (typeof onDone === 'function') onDone();
-    settlePending();
-  };
-
-  const push = chunk => {
-    if (ended) return;
-    let bodyChunk = bufferFrom(chunk);
-    if (bodyChunk.length === 0) return;
-
-    if (expectedLength !== null) {
-      const remaining = expectedLength - received;
-      if (remaining <= 0) return finish();
-      if (bodyChunk.length > remaining) bodyChunk = bodyChunk.subarray(0, remaining);
-    }
-
-    received += bodyChunk.length;
-    queue.push(bodyChunk);
-    if (expectedLength !== null && received >= expectedLength) finish();
-    else settlePending();
-  };
-
-  function settlePending() {
-    if (!pending) return;
-    const { resolve, reject } = pending;
-    pending = null;
-
-    if (queue.length > 0) {
-      resolve({ done: false, value: queue.shift() });
-      return;
-    }
-    if (failure) reject(failure);
-    else if (ended) resolve({ done: true, value: undefined });
-    else pending = { resolve, reject };
-  }
-
-  const onData = chunk => push(chunk);
-  const onEnd = () => finish();
-  const onError = error => fail(error);
-
-  socket.on('data', onData);
-  socket.on('end', onEnd);
-  socket.on('close', onEnd);
-  socket.on('error', onError);
-  if (expectedLength === 0) finish();
-  else push(initialBody);
-
-  return {
-    read() {
-      if (queue.length > 0) return Promise.resolve({ done: false, value: queue.shift() });
-      if (failure) return Promise.reject(failure);
-      if (ended) return Promise.resolve({ done: true, value: undefined });
-      return new Promise((resolve, reject) => {
-        pending = { resolve, reject };
-      });
-    },
-    cancel(reason) {
-      fail(reason instanceof Error ? reason : new Error('socket body reader cancelled'));
-      return Promise.resolve();
-    }
-  };
-}
-
-function hasUpgradeHeader(headers) {
-  const value = headers && headers.upgrade;
-  return value !== undefined && value !== null;
 }
 
 function formatHostHeader(options) {
@@ -604,36 +519,6 @@ function buildRawRequestHeaders(options, headers) {
   }
 
   return rawHeaders;
-}
-
-function parseHttpResponseHead(head) {
-  const lines = String(head).split('\r\n');
-  const statusLine = lines.shift() || '';
-  const match = /^HTTP\/([0-9]+)\.([0-9]+)\s+(\d{3})(?:\s+(.*))?$/.exec(statusLine);
-  if (!match) throw new Error('Invalid HTTP response');
-
-  const rawHeaders = [];
-  for (const line of lines) {
-    if (!line) continue;
-    const sep = line.indexOf(':');
-    if (sep === -1) continue;
-    rawHeaders.push(line.slice(0, sep), line.slice(sep + 1).trimStart());
-  }
-
-  return {
-    statusCode: Number(match[3]),
-    statusMessage: match[4] || STATUS_CODES[Number(match[3])] || '',
-    httpVersion: `${match[1]}.${match[2]}`,
-    httpVersionMajor: Number(match[1]),
-    httpVersionMinor: Number(match[2]),
-    rawHeaders,
-    headers: buildHeaders(rawHeaders)
-  };
-}
-
-// compatibility stub only
-function createAgentState() {
-  return Object.create(null);
 }
 
 export class OutgoingMessage extends EventEmitter {}
@@ -738,7 +623,6 @@ export class ClientRequest extends OutgoingMessage {
     this._closeEmitted = false;
     this._timedOut = false;
     this._socket = null;
-    this._upgradeBuffer = Buffer.alloc(0);
 
     if (options.headers) {
       Object.keys(options.headers).forEach(name => {
@@ -849,102 +733,57 @@ export class ClientRequest extends OutgoingMessage {
     this.connection = socket;
     this.emit('socket', socket);
 
-    const onConnect = () => {
-      if (this.destroyed) return;
+    exchangeUpgrade(socket, {
+      request: this,
+      head: this._upgradeHead(),
+      connectEvent: this.protocol === 'https:' ? 'secureConnect' : 'connect',
+      maxHeaderSize,
+      onError: error => this._failUpgrade(socket, error),
+      onResponse: (response, rest) => this._finishUpgrade(socket, response, rest)
+    });
+  }
 
-      const rawHeaders = buildRawRequestHeaders(this, this._headers);
-      let head = `${this.method} ${this.path || '/'} HTTP/1.1\r\n`;
-      for (let i = 0; i + 1 < rawHeaders.length; i += 2) {
-        head += `${rawHeaders[i]}: ${rawHeaders[i + 1]}\r\n`;
-      }
-      head += '\r\n';
-      socket.write(head);
-    };
+  _upgradeHead() {
+    const rawHeaders = buildRawRequestHeaders(this, this._headers);
+    let head = `${this.method} ${this.path || '/'} HTTP/1.1\r\n`;
+    for (let i = 0; i + 1 < rawHeaders.length; i += 2) {
+      head += `${rawHeaders[i]}: ${rawHeaders[i + 1]}\r\n`;
+    }
+    return head + '\r\n';
+  }
 
-    const cleanup = () => {
-      socket.removeListener('data', onData);
-      socket.removeListener('error', onError);
-      socket.removeListener('end', onEnd);
-      socket.removeListener('close', onClose);
-      socket.removeListener('connect', onConnect);
-      socket.removeListener('secureConnect', onConnect);
-    };
+  _failUpgrade(socket, error) {
+    this._clearTimeoutTimer();
+    if (this.destroyed) return;
+    this.destroyed = true;
+    closeSocket(socket);
+    this.emit('error', error);
+    this._emitClose();
+  }
 
-    const fail = error => {
-      this._clearTimeoutTimer();
-      if (this.destroyed) return;
-      this.destroyed = true;
-      cleanup();
-      this._upgradeBuffer = Buffer.alloc(0);
-      closeSocket(socket);
-      this.emit('error', error);
-      this._emitClose();
-    };
+  _finishUpgrade(socket, response, rest) {
+    this._clearTimeoutTimer();
+    this._responded = true;
+    response.headers = buildHeaders(response.rawHeaders);
+    if (response.statusCode === 101) {
+      this.emit('upgrade', response, socket, rest);
+      return;
+    }
 
-    const onError = error => fail(error);
-    const onEnd = () => fail(new Error('socket hang up'));
-    const onClose = () => {
-      if (!this.destroyed) fail(new Error('socket hang up'));
-    };
-
-    const onData = chunk => {
-      if (this.destroyed) return;
-
-      this._upgradeBuffer = appendSocketChunk(this._upgradeBuffer, chunk);
-      const headerEnd = this._upgradeBuffer.indexOf('\r\n\r\n');
-      if (headerEnd === -1 && this._upgradeBuffer.length > maxHeaderSize) {
-        fail(new Error('HTTP response header exceeded maxHeaderSize'));
-        return;
-      }
-      if (headerEnd === -1) return;
-      if (headerEnd + 4 > maxHeaderSize) {
-        fail(new Error('HTTP response header exceeded maxHeaderSize'));
-        return;
-      }
-
-      const headText = this._upgradeBuffer.subarray(0, headerEnd).toString('latin1');
-      const rest = this._upgradeBuffer.subarray(headerEnd + 4);
-      this._upgradeBuffer = Buffer.alloc(0);
-      this._clearTimeoutTimer();
-      cleanup();
-
-      let response;
-      try {
-        response = parseHttpResponseHead(headText);
-      } catch (error) {
-        fail(error);
-        return;
-      }
-
-      this._responded = true;
-      if (response.statusCode === 101) {
-        this.emit('upgrade', response, socket, rest);
-      } else {
-        const bodyLength = bodyLengthFromHeaders(response.headers);
-        const incoming = new FetchIncomingMessage({
-          status: response.statusCode,
-          statusText: response.statusMessage,
-          headers: new Map(Object.entries(response.headers)),
-          body: {
-            getReader: () => createSocketBodyReader(socket, rest, bodyLength, () => closeSocket(socket))
-          },
-          url: this._requestUrl
-        });
-        incoming.rawHeaders = response.rawHeaders;
-        incoming.httpVersion = response.httpVersion;
-        incoming.httpVersionMajor = response.httpVersionMajor;
-        incoming.httpVersionMinor = response.httpVersionMinor;
-        this.emit('response', incoming);
-      }
-    };
-
-    socket.on('data', onData);
-    socket.on('error', onError);
-    socket.on('end', onEnd);
-    socket.on('close', onClose);
-
-    if (this.protocol === 'https:') socket.once('secureConnect', onConnect);
-    else socket.once('connect', onConnect);
+    const incoming = new FetchIncomingMessage({
+      status: response.statusCode,
+      statusText: response.statusMessage,
+      headers: new Map(Object.entries(response.headers)),
+      body: {
+        getReader: () => createSocketBodyReader(socket, rest, bodyLengthFromHeaders(response.headers), () => closeSocket(socket))
+      },
+      url: this._requestUrl
+    });
+    incoming.rawHeaders = response.rawHeaders;
+    incoming.httpVersion = response.httpVersion;
+    incoming.httpVersionMajor = response.httpVersionMajor;
+    incoming.httpVersionMinor = response.httpVersionMinor;
+    this.emit('response', incoming);
   }
 
   _drainBody() {
@@ -1057,9 +896,9 @@ export class Agent extends EventEmitter {
   constructor(options = {}) {
     super();
     this.options = options && typeof options === 'object' ? options : {};
-    this.requests = createAgentState();
-    this.sockets = createAgentState();
-    this.freeSockets = createAgentState();
+    this.requests = Object.create(null);
+    this.sockets = Object.create(null);
+    this.freeSockets = Object.create(null);
     this.keepAlive = !!this.options.keepAlive;
     this.keepAliveMsecs = this.options.keepAliveMsecs ?? 1000;
     this.maxSockets = this.options.maxSockets ?? Infinity;
@@ -1127,7 +966,6 @@ export class IncomingMessage extends Readable {
     this._dumped = false;
     this.complete = false;
     this.aborted = false;
-    this.upgrade = false;
   }
 
   _read() {
@@ -1173,6 +1011,7 @@ export class IncomingMessage extends Readable {
 
 IncomingMessage.prototype._responseToClose = null;
 IncomingMessage.prototype._bodyPushed = false;
+IncomingMessage.prototype.upgrade = false;
 
 function emitResponseClose(res) {
   res._emitClose();
@@ -1502,47 +1341,12 @@ export class Server extends net.Server {
     this._socketStates.add(state);
     startConnectionsCheck(this);
 
-    if (this.timeout > 0 && socket.setTimeout) {
-      state.onTimeout = () => {
-        this.emit('timeout', socket);
-      };
-      socket.setTimeout(this.timeout, state.onTimeout);
-    }
+    socket._httpState = state;
+    if (this.timeout > 0 && socket.setTimeout) socket.setTimeout(this.timeout, onSocketTimeout);
 
-    state.onData = chunk => {
-      state.active = true;
-      state.pending.push(bufferFrom(chunk));
-      this._drainSocket(socket, state);
-    };
-
-    state.onError = error => {
-      handleClientError(this, socket, error);
-    };
-
-    state.onClose = () => {
-      const res = state.activeResponse;
-      if (state.keepAliveTimer !== null) {
-        clearTimeout(state.keepAliveTimer);
-        state.keepAliveTimer = null;
-      }
-      state.closed = true;
-      state.upgrading = false;
-      state.pending = [];
-      state.incoming = null;
-      state.activeResponse = null;
-      this._socketStates.delete(state);
-      if (this._socketStates.size === 0) stopConnectionsCheck(this);
-      httpParser.freeRequestParser(state.parser);
-      if (res) {
-        if (!res.req.destroyed) res.req.destroy(connResetError('aborted'));
-        res.destroyed = true;
-        res._emitClose();
-      }
-    };
-
-    socket.on('data', state.onData);
-    socket.on('error', state.onError);
-    socket.on('close', state.onClose);
+    socket.on('data', onSocketData);
+    socket.on('error', onSocketError);
+    socket.on('close', onSocketClose);
   }
 
   listen(...args) {
@@ -1569,7 +1373,7 @@ export class Server extends net.Server {
 
   closeIdleConnections() {
     for (const state of [...this._socketStates]) {
-      if (state.closed || state.upgrading) continue;
+      if (state.closed || state.upgradeEvent !== null) continue;
       if (state.activeResponse && !state.activeResponse.writableEnded) continue;
       closeSocket(state.socket);
     }
@@ -1605,23 +1409,27 @@ export class Server extends net.Server {
         if (result.head) this._startRequest(socket, state, result.head);
         else if (result.begun) state.awaitingHead = true;
 
-        if (state.closed) return;
-
         const req = state.incoming;
         if (!req) continue;
 
         const body = result.body ?? (result.bodyEnd > result.bodyStart ? chunk.subarray(result.bodyStart, result.bodyEnd) : null);
-        if (body && !req._pushBody(body) && !state.upgrading) pauseSocket(state);
+        if (body && !req._pushBody(body)) {
+          if (state.upgradeEvent === null) pauseSocket(state);
+          else if (!result.complete) {
+            state.closed = true;
+            state.pending = [];
+            socket.end(plainResponse(413));
+            return;
+          }
+        }
 
         if (result.complete) {
           state.incoming = null;
           state.requestSeq++;
           req._finishBody();
-          if (state.upgrading) {
-            req._socketState = null;
-            const upgradeHead = takePendingBuffer(state);
-            detachSocket(this, socket, state);
-            this.emit(req.method === 'CONNECT' ? 'connect' : 'upgrade', req, socket, upgradeHead);
+          if (state.upgradeEvent !== null) {
+            releaseState(state);
+            handOffUpgrade(state, req, SOCKET_LISTENERS);
             return;
           }
           if (!state.activeResponse) resumeSocket(state);
@@ -1634,18 +1442,17 @@ export class Server extends net.Server {
 
   _startRequest(socket, state, head) {
     if (head.upgrade) {
-      const eventName = head.method === 'CONNECT' ? 'connect' : 'upgrade';
-      if (this.listenerCount(eventName) > 0) {
-        const req = new IncomingMessage(socket, head, state);
-        req.upgrade = true;
-        state.incoming = req;
-        state.upgrading = true;
+      const event = upgradeEventName(head);
+      if (this.listenerCount(event) > 0) {
+        state.upgradeEvent = event;
+        state.incoming = new IncomingMessage(socket, head, state);
+        state.incoming.upgrade = true;
         state.awaitingHead = false;
         return;
       }
-      if (head.method === 'CONNECT') {
+      if (event === 'connect') {
+        state.closed = true;
         state.pending = [];
-        detachSocket(this, socket, state);
         closeSocket(socket);
         return;
       }
