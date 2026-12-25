@@ -113,7 +113,8 @@ extern _Thread_local jit_call_tagging_t *jit_call_tagging;
 extern _Thread_local jit_code_info_ctx_t jit_code_info_ctx;
 
 MIR_insn_t jit_tag_new_call(MIR_context_t ctx, MIR_insn_t insn);
-#define MIR_new_call_insn(ctx, ...) jit_tag_new_call(ctx, (MIR_new_call_insn)(ctx, __VA_ARGS__))
+#undef MIR_new_call_insn
+#define MIR_new_call_insn(ctx, nops, ...) jit_tag_new_call(ctx, _MIR_INSN_OF_OPS(ctx, MIR_CALL, __VA_ARGS__))
 
 enum jit_slot_type { 
   SLOT_BOXED = 0,

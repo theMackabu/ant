@@ -1,0 +1,110 @@
+--- a/mir.h
++++ b/mir.h
+@@ -555,6 +555,15 @@
+ extern MIR_insn_t MIR_new_ret_insn (MIR_context_t ctx, size_t nops, ...);
+ extern MIR_insn_t MIR_copy_insn (MIR_context_t ctx, MIR_insn_t insn);
+ 
++#define _MIR_INSN_OF_OPS(ctx, code, ...)                                              \
++  ({                                                                                  \
++    MIR_op_t _mir_ops[] = {__VA_ARGS__};                                              \
++    MIR_new_insn_arr (ctx, code, sizeof (_mir_ops) / sizeof (_mir_ops[0]), _mir_ops); \
++  })
++#define MIR_new_insn(ctx, code, ...) _MIR_INSN_OF_OPS (ctx, code, __VA_ARGS__)
++#define MIR_new_call_insn(ctx, nops, ...) _MIR_INSN_OF_OPS (ctx, MIR_CALL, __VA_ARGS__)
++#define MIR_new_ret_insn(ctx, nops, ...) _MIR_INSN_OF_OPS (ctx, MIR_RET, __VA_ARGS__)
++
+ extern const char *MIR_insn_name (MIR_context_t ctx, MIR_insn_code_t code);
+ extern size_t MIR_insn_nops (MIR_context_t ctx, MIR_insn_t insn);
+ extern MIR_op_mode_t MIR_insn_op_mode (MIR_context_t ctx, MIR_insn_t insn, size_t nop, int *out_p);
+--- a/mir.c
++++ b/mir.c
+@@ -2379,7 +2379,7 @@
+   return MIR_new_insn_arr (ctx, code, nops, insn_ops);
+ }
+ 
+-MIR_insn_t MIR_new_insn (MIR_context_t ctx, MIR_insn_code_t code, ...) {
++MIR_insn_t (MIR_new_insn) (MIR_context_t ctx, MIR_insn_code_t code, ...) {
+   va_list argp;
+   size_t nops = insn_code_nops (ctx, code);
+ 
+@@ -2395,7 +2395,7 @@
+   return new_insn (ctx, code, nops, argp);
+ }
+ 
+-MIR_insn_t MIR_new_call_insn (MIR_context_t ctx, size_t nops, ...) {
++MIR_insn_t (MIR_new_call_insn) (MIR_context_t ctx, size_t nops, ...) {
+   va_list argp;
+ 
+   va_start (argp, nops);
+@@ -2409,7 +2409,7 @@
+   return new_insn (ctx, MIR_JCALL, nops, argp);
+ }
+ 
+-MIR_insn_t MIR_new_ret_insn (MIR_context_t ctx, size_t nops, ...) {
++MIR_insn_t (MIR_new_ret_insn) (MIR_context_t ctx, size_t nops, ...) {
+   va_list argp;
+ 
+   va_start (argp, nops);
+@@ -2528,7 +2528,7 @@
+   op->data = NULL;
+ }
+ 
+-MIR_op_t MIR_new_reg_op (MIR_context_t ctx MIR_UNUSED, MIR_reg_t reg) {
++__attribute__ ((noinline)) MIR_op_t MIR_new_reg_op (MIR_context_t ctx MIR_UNUSED, MIR_reg_t reg) {
+   MIR_op_t op;
+ 
+   init_op (&op, MIR_OP_REG);
+@@ -2544,7 +2544,7 @@
+   return op;
+ }
+ 
+-MIR_op_t MIR_new_int_op (MIR_context_t ctx MIR_UNUSED, int64_t i) {
++__attribute__ ((noinline)) MIR_op_t MIR_new_int_op (MIR_context_t ctx MIR_UNUSED, int64_t i) {
+   MIR_op_t op;
+ 
+   init_op (&op, MIR_OP_INT);
+@@ -2552,7 +2552,7 @@
+   return op;
+ }
+ 
+-MIR_op_t MIR_new_uint_op (MIR_context_t ctx MIR_UNUSED, uint64_t u) {
++__attribute__ ((noinline)) MIR_op_t MIR_new_uint_op (MIR_context_t ctx MIR_UNUSED, uint64_t u) {
+   MIR_op_t op;
+ 
+   init_op (&op, MIR_OP_UINT);
+@@ -2569,7 +2569,7 @@
+   return op;
+ }
+ 
+-MIR_op_t MIR_new_double_op (MIR_context_t ctx MIR_UNUSED, double d) {
++__attribute__ ((noinline)) MIR_op_t MIR_new_double_op (MIR_context_t ctx MIR_UNUSED, double d) {
+   MIR_op_t op;
+ 
+   mir_assert (sizeof (double) == 8); /* IEEE double */
+@@ -2590,7 +2590,7 @@
+   return op;
+ }
+ 
+-MIR_op_t MIR_new_ref_op (MIR_context_t ctx MIR_UNUSED, MIR_item_t item) {
++__attribute__ ((noinline)) MIR_op_t MIR_new_ref_op (MIR_context_t ctx MIR_UNUSED, MIR_item_t item) {
+   MIR_op_t op;
+ 
+   init_op (&op, MIR_OP_REF);
+@@ -2623,7 +2623,7 @@
+   return op;
+ }
+ 
+-MIR_op_t MIR_new_mem_op (MIR_context_t ctx, MIR_type_t type, MIR_disp_t disp, MIR_reg_t base,
++__attribute__ ((noinline)) MIR_op_t MIR_new_mem_op (MIR_context_t ctx, MIR_type_t type, MIR_disp_t disp, MIR_reg_t base,
+                          MIR_reg_t index, MIR_scale_t scale) {
+   return new_mem_op (ctx, type, disp, base, index, scale, 0, 0);
+ }
+@@ -2662,7 +2662,7 @@
+   return new_var_mem_op (ctx, type, disp, base, index, scale, alias, nonalias);
+ }
+ 
+-MIR_op_t MIR_new_label_op (MIR_context_t ctx MIR_UNUSED, MIR_label_t label) {
++__attribute__ ((noinline)) MIR_op_t MIR_new_label_op (MIR_context_t ctx MIR_UNUSED, MIR_label_t label) {
+   MIR_op_t op;
+ 
+   init_op (&op, MIR_OP_LABEL);

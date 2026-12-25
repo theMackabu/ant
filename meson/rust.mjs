@@ -90,7 +90,11 @@ const targetDir = path.join(cache, testing ? 'target-test' : 'target');
 
 const env = { ...process.env };
 env.CARGO_TARGET_DIR = targetDir;
-if (!testing) env.RUSTFLAGS = '-Zunstable-options -Cpanic=immediate-abort -Cllvm-args=-machine-outliner-reruns=4';
+if (!testing) {
+  const flags = ['-Zunstable-options', '-Cpanic=immediate-abort', '-Cllvm-args=-machine-outliner-reruns=4'];
+  if (args.target.includes('-linux-')) flags.push('-Cforce-unwind-tables=no');
+  env.RUSTFLAGS = flags.join(' ');
+}
 
 if (providedCargo) {
   try {
