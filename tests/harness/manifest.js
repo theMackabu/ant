@@ -140,6 +140,7 @@ export function targets() {
     'test_async_iterator_completed_result.cjs',
     'test_async_iterator_promise_errors.cjs',
     'test_async_iterator_helper_close.cjs',
+    'test_async_context_boundaries.cjs',
     'test_async_context_errors.cjs',
     'test_async_context_gc.cjs',
     'test_async_context_host.cjs',
@@ -926,6 +927,7 @@ export function targets() {
     'test_worker_stdin.cjs',
     'test_worker_threads.mjs',
     'test_zlib_callback_throws.cjs',
+    'test_zlib_oneshot_callbacks.cjs',
     'test_zlib_stream_instanceof.mjs',
     'test_zlib_stream_lifecycle.cjs',
   ];

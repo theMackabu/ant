@@ -10,6 +10,7 @@
 #include "silver/call.h"
 
 #include "modules/buffer.h"
+#include "modules/async_context.h"
 #include "modules/events.h"
 #include "modules/stream.h"
 #include "worker_internal.h"
@@ -39,6 +40,11 @@ static ant_value_t worker_make_readable(ant_t *js, ant_value_t read) {
   return obj;
 }
 
+static void worker_stdio_push(ant_t *js, ant_value_t stream, ant_value_t chunk) {
+  ANT_HOST_CALLBACK(js, stream);
+  stream_readable_push(js, stream, chunk, Ant_Value_Undefined);
+}
+
 void worker_stdio_child_wake(ant_t *js, ant_worker_t *w) {
   if (!is_object_type(w->child_stdin) || w->child_stdin_done) return;
   ant_mutex_lock(&w->lock);
@@ -57,14 +63,14 @@ void worker_stdio_child_wake(ant_t *js, ant_worker_t *w) {
     ant_value_t chunk = worker_stdio_bytes(js, e->bytes, e->len);
     free(e);
     if (is_err(chunk)) js_take_thrown(js, chunk);
-    else stream_readable_push(js, stream, chunk, Ant_Value_Undefined);
+    else worker_stdio_push(js, stream, chunk);
   }
 
   if (ended) {
     w->child_stdin_done = true;
     if (w->child_stdin_reading) uv_unref((uv_handle_t *)&w->child_async);
     w->child_stdin_reading = false;
-    stream_readable_push(js, stream, Ant_Value_Null, Ant_Value_Undefined);
+    worker_stdio_push(js, stream, Ant_Value_Null);
   }
 
   GC_ROOT_RESTORE(js, mark);
@@ -174,12 +180,12 @@ void worker_stdio_forward(ant_t *js, ant_worker_t *w, worker_event_t *e) {
 
   GC_ROOT_SAVE(mark, js);
   GC_ROOT_PIN(js, chunk);
-  stream_readable_push(js, stream, chunk, Ant_Value_Undefined);
+  worker_stdio_push(js, stream, chunk);
   GC_ROOT_RESTORE(js, mark);
   process_microtasks(js);
 }
 
 void worker_stdio_end(ant_t *js, ant_worker_t *w) {
-  if (is_object_type(w->stdout_obj)) stream_readable_push(js, w->stdout_obj, Ant_Value_Null, Ant_Value_Undefined);
-  if (is_object_type(w->stderr_obj)) stream_readable_push(js, w->stderr_obj, Ant_Value_Null, Ant_Value_Undefined);
+  if (is_object_type(w->stdout_obj)) worker_stdio_push(js, w->stdout_obj, Ant_Value_Null);
+  if (is_object_type(w->stderr_obj)) worker_stdio_push(js, w->stderr_obj, Ant_Value_Null);
 }

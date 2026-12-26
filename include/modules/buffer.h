@@ -76,6 +76,7 @@ typedef enum {
 } buffer_ta_access_t;
 
 static constexpr size_t BUFFER_INSPECT_MAX_BYTES = 50;
+static constexpr uint64_t BUFFER_MAX_LENGTH = 4294967296ULL;
 
 static constexpr uint32_t BUFFER_ARRAYBUFFER_NATIVE_TAG = Ant_NativeTag("ABUF");
 static constexpr uint32_t BUFFER_TYPEDARRAY_NATIVE_TAG  = Ant_NativeTag("TYAR");

@@ -48,6 +48,7 @@ struct crypto_random_job_s {
   ant_t *js;
   ant_value_t target;
   ant_value_t callback;
+  ant_value_t context;
   ArrayBufferData *storage;
   uint8_t *bytes;
   size_t size;
@@ -311,11 +312,13 @@ static void job_done(uv_work_t *work, int status) {
   ant_t *js = job->js;
   ant_value_t target = job->target;
   ant_value_t callback = job->callback;
+  ant_value_t context = job->context;
   bool failed = job->failed || status < 0;
 
   job_free(job);
   if (js->destroying) return;
 
+  ANT_HOST_CONTEXT(js, context);
   GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, target);
   GC_ROOT_PIN(js, callback);
@@ -348,7 +351,8 @@ static ant_value_t fill_async(
 
   job->js = js;
   job->target = target;
-  job->callback = Ant_AsyncContext_Capture(js, callback);
+  job->callback = callback;
+  job->context = js->async_context;
   job->storage = root;
   job->bytes = bytes;
   job->size = size;
@@ -366,6 +370,7 @@ void gc_mark_crypto(ant_t *js, gc_mark_fn mark) {
   for (crypto_random_job_t *job = js->crypto_random_jobs; job; job = job->next) {
     mark(js, job->target);
     mark(js, job->callback);
+    if (!is_undefined(job->context)) mark(js, job->context);
   }
 }
 

@@ -1,14 +1,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "list.h"
 #include "internal.h"
 #include "errors.h"
-#include "list.h"
 #include "gc/roots.h"
-#include "silver/call.h"
+#include "silver/vm.h"
+#include "dns_internal.h"
+
 #include "modules/process.h"
 #include "modules/async_context.h"
-#include "dns_internal.h"
 
 const dns_rr_info_t dns_rr_info[DNS_RR_COUNT] = {
 #define DNS_RECORD_TYPE(name, method, syscall, ares) [DNS_RR_##name] = { #name, #method, #syscall, ares },
@@ -21,7 +22,8 @@ dns_request_t *dns_request_new(ant_t *js, dns_req_kind_t kind, ant_value_t callb
 
   req->js = js;
   req->kind = kind;
-  req->callback = Ant_AsyncContext_Capture(js, callback);
+  req->callback = callback;
+  req->context = js->async_context;
   req->hostname = hostname;
   req->owner = Ant_Value_Undefined;
   req->promise = is_callable(callback) ? Ant_Value_Undefined : js_mkpromise(js);
@@ -46,6 +48,7 @@ static void dns_request_deliver(dns_request_t *req, ant_value_t error, ant_value
   ant_t *js = req->js;
   ant_value_t promise = req->promise;
   ant_value_t callback = req->callback;
+  ant_value_t context = req->context;
   bool deferred = req->issuing;
   if (req->completed) *req->completed = true;
 
@@ -59,6 +62,7 @@ static void dns_request_deliver(dns_request_t *req, ant_value_t error, ant_value
   GC_ROOT_PIN(js, value);
 
   if (vtype(promise) == kTypePromise) {
+    ANT_HOST_CONTEXT(js, context);
     if (vtype(error) != kTypeUndefined) js_reject_promise(js, promise, error);
     else js_resolve_promise(js, promise, value);
     return;
@@ -69,8 +73,9 @@ static void dns_request_deliver(dns_request_t *req, ant_value_t error, ant_value
   for (int i = 0; vtype(error) == kTypeUndefined && i < cb_argc && i < 3; i++) argv[argc++] = cb_args[i];
   for (int i = 0; i < argc; i++) GC_ROOT_PIN(js, argv[i]);
 
-  if (deferred) queue_next_tick_with_args(js, callback, argv, argc);
+  if (deferred) queue_next_tick_in_context(js, context, callback, argv, argc);
   else {
+    ANT_HOST_CONTEXT(js, context);
     sv_vm_call(js->vm, js, callback, Ant_Value_Undefined, argv, argc, NULL, Ant_Value_Undefined);
     process_report_uncaught_exception_if_pending(js);
     process_microtasks(js);

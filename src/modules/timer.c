@@ -502,31 +502,27 @@ static ant_value_t js_clear_timeout(ant_params_t) {
   return Ant_Value_Undefined;
 }
 
-// setImmediate(callback, ...args)
-static ant_value_t js_set_immediate(ant_params_t) {
-  if (nargs < 1) {
-    return js_mkerr(js, "setImmediate requires 1 argument (callback)");
-  }
-  
-  ant_value_t callback = args[0];
-  int argc = nargs - 1;
-  
-  immediate_entry_t *entry = calloc(1, sizeof(immediate_entry_t) + (size_t)argc * sizeof(ant_value_t));
-  if (entry == NULL) {
-    return js_mkerr(js, "failed to allocate immediate");
-  }
+static inline ant_value_t immediate_schedule(ant_t *js, ant_value_t callback, ant_args_t, bool with_handle) {
+  immediate_entry_t *entry = calloc(1, sizeof(immediate_entry_t) + (size_t)nargs * sizeof(ant_value_t));
+  if (entry == NULL) return js_mkerr(js, "failed to allocate immediate");
   
   entry->callback = callback;
   entry->async_context = js->async_context;
-  entry->argc = argc;
-  for (int i = 0; i < argc; i++) entry->argv[i] = args[i + 1];
-  entry->immediate_id = js->timers.next_immediate_id++;
+  entry->argc = nargs;
+  
+  for (int i = 0; i < nargs; i++) 
+    entry->argv[i] = args[i];
+  
   entry->active = 1;
   entry->refed = true;
   entry->handle = Ant_Value_Undefined;
   entry->next = NULL;
 
-  ant_value_t obj = immediate_make_object(js, entry);
+  if (with_handle) {
+    entry->immediate_id = js->timers.next_immediate_id++;
+    ant_value_t obj = immediate_make_object(js, entry);
+    if (is_err(obj)) { free(entry); return obj; }
+  }
   
   if (js->timers.immediates_tail == NULL) {
     js->timers.immediates = entry;
@@ -536,7 +532,17 @@ static ant_value_t js_set_immediate(ant_params_t) {
     js->timers.immediates_tail = entry;
   }
 
-  return obj;
+  return entry->handle;
+}
+
+ant_value_t queue_immediate_with_args(ant_t *js, ant_value_t callback, ant_args_t) {
+  return immediate_schedule(js, callback, args, nargs, false);
+}
+
+// setImmediate(callback, ...args)
+static ant_value_t js_set_immediate(ant_params_t) {
+  if (nargs < 1) return js_mkerr(js, "setImmediate requires 1 argument (callback)");
+  return immediate_schedule(js, args[0], args + 1, nargs - 1, true);
 }
 
 // clearImmediate(immediateId | immediateObject)
@@ -547,6 +553,7 @@ static ant_value_t js_clear_immediate(ant_params_t) {
   if (entry) entry->active = 0;
   else if (vtype(args[0]) == kTypeNumber) {
     int immediate_id = (int)Ant_Value_AsNumberUnchecked(args[0]);
+    if (immediate_id == 0) return Ant_Value_Undefined;
     immediate_entry_t *lists[2] = { js->timers.immediates_processing, js->timers.immediates };
     for (int l = 0; l < 2 && !entry; l++)
       for (immediate_entry_t *it = lists[l]; it; it = it->next)

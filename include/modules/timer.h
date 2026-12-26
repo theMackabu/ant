@@ -37,3 +37,5 @@ void process_immediates(ant_t *js);
 int has_pending_timers(ant_t *js);
 int has_pending_immediates(ant_t *js);
 int has_active_immediates(ant_t *js);
+
+ant_value_t queue_immediate_with_args(ant_t *js, ant_value_t callback, ant_args_t);

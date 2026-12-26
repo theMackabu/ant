@@ -74,7 +74,7 @@ static void exec_capture_spawn_error(ant_t *js, child_process_t *cp) {
 }
 
 static void exec_attach_callback(ant_t *js, child_process_t *cp, ant_value_t callback, ant_value_t command) {
-  cp->exec_callback = Ant_AsyncContext_Capture(js, callback);
+  cp->exec_callback = callback;
   cp->exec_command = command;
   
   eventemitter_add_listener(
