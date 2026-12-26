@@ -659,8 +659,10 @@ struct ant_isolate_t {
     uint16_t checkpoint_gate;
   };
   uint16_t async_scopes;
+  uint16_t async_loops;
   uint32_t microtask_siblings;
   ant_value_t async_context;
+  ant_value_t async_root;
   ant_value_t uncaught_context;
   ant_value_t uncaught_error;
   
