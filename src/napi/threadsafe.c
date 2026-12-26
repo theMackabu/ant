@@ -1,5 +1,6 @@
 #include "silver/call.h"
 #include "napi_internal.h"
+#include "modules/async_context.h"
 
 struct napi_tsfn_item {
   void *data;
@@ -53,8 +54,11 @@ static void ThreadsafeFunction_Dispatch(napi_threadsafe_function tsfn, void *dat
   ant_t *js = tsfn->env->js;
   ant_value_t callback = tsfn->func_val;
 
+  ant_async_scope_t scope;
+  Ant_AsyncContext_EnterHost(js, &scope, js->async_context);
   if (tsfn->call_js_cb) tsfn->call_js_cb(tsfn->env, Napi_Encode(callback), tsfn->context, data);
   else if (is_callable(callback)) sv_vm_call(js->vm, js, callback, Ant_Value_Undefined, NULL, 0, NULL, Ant_Value_Undefined);
+  Ant_AsyncContext_LeaveHost(js, &scope);
 }
 
 static void ThreadsafeFunction_OnAsync(uv_async_t *handle) {

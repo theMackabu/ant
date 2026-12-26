@@ -78,7 +78,9 @@ static ant_value_t AsyncLocalStorage_RunWith(
   GC_ROOT_PIN(js, entered);
 
   js->async_context = entered;
+  js->async_scopes++;
   result = sv_call_value(js, fn, Ant_Value_Undefined, args, nargs);
+  js->async_scopes--;
 
   if (js->async_context == entered) {
     js->async_context = outer;

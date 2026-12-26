@@ -15,7 +15,10 @@ void init_async_context_module(ant_t *js);
 void Ant_AsyncContext_RebindSlow(ant_t *js, ant_value_t resource);
 void Ant_AsyncContext_AttachSlow(ant_t *js, ant_value_t resource, ant_value_t context);
 void Ant_AsyncContext_EnterHost(ant_t *js, ant_async_scope_t *scope, ant_value_t context);
+void Ant_AsyncContext_LeaveScope(ant_t *js, ant_async_scope_t *scope);
 void Ant_AsyncContext_LeaveHost(ant_t *js, ant_async_scope_t *scope);
+void Ant_AsyncContext_EnterLoop(ant_t *js);
+void Ant_AsyncContext_LeaveLoop(ant_t *js);
 void Ant_AsyncContext_Settle(ant_t *js);
 
 bool Ant_AsyncContext_Find(ant_value_t context, ant_value_t key, ant_value_t *value);

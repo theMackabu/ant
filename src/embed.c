@@ -21,6 +21,7 @@
 #include "esm/loader.h"
 #include "esm/library.h"
 #include "silver/vm.h"
+#include "modules/async_context.h"
 #include "modules/atomics.h"
 #include "modules/microtasks.h"
 
@@ -589,9 +590,9 @@ bool Ant_Embed_Call(
 ) {
   if (!is_callable(function)) return Finish(js, js_mkerr(js, "value is not a function"), out);
 
-  ant_value_t result = sv_vm_call(
-    js->vm, js, function, this_value,
-    (ant_value_t *)args, (int)nargs, NULL, Ant_Value_Undefined
+  ant_value_t result = Ant_AsyncContext_CallHost(
+    js, js->async_context, function, this_value,
+    (ant_value_t *)args, (int)nargs
   );
 
   return Finish(js, result, out);
