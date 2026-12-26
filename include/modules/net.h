@@ -57,3 +57,5 @@ void net_emit_timeout(ant_t *js, ant_value_t socket_obj);
 bool net_value_is_port(ant_t *js, ant_value_t value);
 bool net_parse_listen_args(ant_native_params_t, net_listen_args_t *out);
 bool net_parse_port(ant_t *js, ant_value_t value, const char *range_name, int *out_port, ant_value_t *out_error);
+bool net_is_socket(ant_value_t value);
+bool net_socket_set_raw_paused(ant_value_t value, bool paused);

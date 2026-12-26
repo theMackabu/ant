@@ -15,6 +15,9 @@
 #include "http/http1_parser.h"
 #include "modules/buffer.h"
 #include "modules/http_parser.h"
+#include "modules/net.h"
+#include "modules/stream.h"
+#include "modules/tls.h"
 
 static constexpr uint32_t HTTP_REQUEST_PARSER_NATIVE_TAG = Ant_NativeTag("HRQP");
 
@@ -201,11 +204,40 @@ static ant_value_t js_http_parser_free_request_parser(ant_params_t) {
   return Ant_Value_Undefined;
 }
 
+static ant_value_t js_http_parser_attach_raw_reader(ant_params_t) {
+  if (nargs < 2 || !is_callable(args[1])) return Ant_Value_False;
+  if (!net_is_socket(args[0]) && !tls_is_socket(args[0])) return Ant_Value_False;
+  return Ant_Value_FromBool(stream_set_raw_reader(js, args[0], args[1]));
+}
+
+static ant_value_t js_http_parser_set_raw_paused(ant_params_t) {
+  if (nargs < 2) return Ant_Value_Undefined;
+  bool paused = js_truthy(js, args[1]);
+  stream_set_raw_paused(args[0], paused);
+  if (!net_socket_set_raw_paused(args[0], paused))
+    tls_socket_set_raw_paused(args[0], paused);
+  return Ant_Value_Undefined;
+}
+
+static ant_value_t js_http_parser_detach_raw_reader(ant_params_t) {
+  if (nargs < 1) return Ant_Value_Undefined;
+  ant_value_t extra = nargs > 1 ? args[1] : Ant_Value_Undefined;
+  ant_value_t res = stream_detach_raw_reader(js, args[0], extra);
+  if (is_err(res)) return res;
+  bool pause = res == Ant_Value_False;
+  if (!net_socket_set_raw_paused(args[0], pause))
+    tls_socket_set_raw_paused(args[0], pause);
+  return Ant_Value_Undefined;
+}
+
 ant_value_t internal_http_parser_library(ant_t *js) {
   ant_value_t lib = Ant_Object_CreateBare(js);
   js_set(js, lib, "parseRequest", Ant_Function_Create(js_http_parser_parse_request));
   js_set(js, lib, "createRequestParser", Ant_Function_Create(js_http_parser_create_request_parser));
   js_set(js, lib, "feedRequestParser", Ant_Function_Create(js_http_parser_feed_request_parser));
   js_set(js, lib, "freeRequestParser", Ant_Function_Create(js_http_parser_free_request_parser));
+  js_set(js, lib, "attachRawReader", Ant_Function_Create(js_http_parser_attach_raw_reader));
+  js_set(js, lib, "setRawPaused", Ant_Function_Create(js_http_parser_set_raw_paused));
+  js_set(js, lib, "detachRawReader", Ant_Function_Create(js_http_parser_detach_raw_reader));
   return lib;
 }

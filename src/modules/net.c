@@ -1107,14 +1107,14 @@ static ant_value_t js_net_socket_pause(ant_params_t) {
 static ant_value_t js_net_socket_resume(ant_params_t) {
   net_socket_t *socket = net_require_socket(js, call_this);
   if (!socket) return Ant_Exception_Current(js);
-  if (socket->conn) ant_conn_resume_read(socket->conn);
+  if (socket->conn && !stream_is_raw_paused(socket->obj)) ant_conn_resume_read(socket->conn);
   return stream_readable_resume(js, socket->obj);
 }
 
 static ant_value_t js_net_socket__read(ant_params_t) {
   net_socket_t *socket = net_require_socket(js, call_this);
   if (!socket) return Ant_Exception_Current(js);
-  if (socket->conn) ant_conn_resume_read(socket->conn);
+  if (socket->conn && !stream_is_raw_paused(socket->obj)) ant_conn_resume_read(socket->conn);
   return Ant_Value_Undefined;
 }
 
@@ -1125,6 +1125,20 @@ static void net_record_timeout_context(ant_t *js, ant_value_t socket_obj, bool a
   ant_value_t context = js->async_context == Ant_Value_Undefined ? Ant_Value_Null : js->async_context;
   js_set_slot_wb(js, socket_obj, SLOT_TIMEOUT_CONTEXT, armed ? context : Ant_Value_Undefined);
   js->async_resources = true;
+}
+
+bool net_is_socket(ant_value_t value) {
+  return net_socket_data(value) != NULL;
+}
+
+bool net_socket_set_raw_paused(ant_value_t value, bool paused) {
+  net_socket_t *socket = net_socket_data(value);
+  if (!socket) return false;
+  if (socket->conn) {
+    if (paused) ant_conn_pause_read(socket->conn);
+    else ant_conn_resume_read(socket->conn);
+  }
+  return true;
 }
 
 bool net_parse_timeout(ant_t *js, ant_value_t value, uint64_t *out, ant_value_t *error) {
