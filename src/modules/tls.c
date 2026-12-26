@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stddefer.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -87,7 +88,6 @@ struct ant_tls_socket_s {
   ant_value_t secure_context;
   char *host;
   char *servername;
-  const char *authorization_error;
   int port;
   char **alpn_protocols;
   int alpn_count;
@@ -106,7 +106,6 @@ struct ant_tls_socket_s {
   uint64_t bytes_written;
   ant_value_t hook_error;
   bool owns_ctx;
-  bool authorized;
   bool sni_pending;
   bool hook_failed;
   bool connecting;
@@ -114,7 +113,6 @@ struct ant_tls_socket_s {
   bool closing;
   bool stream_closed;
   bool timer_init;
-  bool timer_closing;
   bool had_error;
   bool read_eof;
   bool read_done;
@@ -203,11 +201,6 @@ static void tls_socket_sync_state(ant_tls_socket_t *socket) {
   else if (socket->connecting) ready_state = "opening";
 
   js_set(js, socket->obj, "encrypted", Ant_Value_True);
-  js_set(js, socket->obj, "authorized", Ant_Value_FromBool(socket->authorized));
-  js_set(js, socket->obj, "authorizationError",
-    socket->authorization_error
-      ? js_mkstr(js, socket->authorization_error, strlen(socket->authorization_error))
-      : Ant_Value_Null);
   js_set(js, socket->obj, "secureConnecting", Ant_Value_FromBool(socket->connecting));
   js_set(js, socket->obj, "connecting", Ant_Value_FromBool(socket->connecting));
   
@@ -227,7 +220,7 @@ static void tls_socket_sync_state(ant_tls_socket_t *socket) {
 static void tls_define_default_socket_state(ant_t *js, ant_value_t obj) {
   if (!is_object_type(obj)) return;
   if (vtype(js_get(js, obj, "encrypted")) == kTypeUndefined) js_set(js, obj, "encrypted", Ant_Value_True);
-  if (vtype(js_get(js, obj, "authorized")) == kTypeUndefined) js_set(js, obj, "authorized", Ant_Value_True);
+  if (vtype(js_get(js, obj, "authorized")) == kTypeUndefined) js_set(js, obj, "authorized", Ant_Value_False);
   if (vtype(js_get(js, obj, "authorizationError")) == kTypeUndefined) js_set(js, obj, "authorizationError", Ant_Value_Null);
   if (vtype(js_get(js, obj, "secureConnecting")) == kTypeUndefined) js_set(js, obj, "secureConnecting", Ant_Value_False);
   if (vtype(js_get(js, obj, "allowHalfOpen")) == kTypeUndefined) js_set(js, obj, "allowHalfOpen", Ant_Value_False);
@@ -323,34 +316,46 @@ static void tls_socket_timeout_cb(uv_timer_t *handle) {
 }
 
 static void tls_socket_restart_timer(ant_tls_socket_t *socket) {
-  if (!socket || socket->closing || socket->destroyed) return;
-  if (socket->timeout_ms == 0) {
+  if (!socket->timeout_ms || socket->closing || socket->destroyed) return;
+
+  uv_timer_t *timer = &socket->timeout_timer;
+  socket->timeout_queued = tlsuv_stream_get_write_queue_size(&socket->stream);
+  socket->timeout_deadline = uv_now(timer->loop) + socket->timeout_ms;
+
+  if (uv_is_active((uv_handle_t *)timer) && socket->timer_fires_at <= socket->timeout_deadline) return;
+
+  socket->timer_fires_at = socket->timeout_deadline;
+  uv_timer_start(timer, tls_socket_timeout_cb, socket->timeout_ms, 0);
+}
+
+static void tls_socket_set_timeout(ant_tls_socket_t *socket, uint64_t ms) {
+  if (socket->closing || socket->destroyed) return;
+
+  uv_timer_t *timer = &socket->timeout_timer;
+  socket->timeout_ms = ms;
+
+  if (!ms) {
     socket->timeout_deadline = 0;
-    if (socket->timer_init && !socket->timer_closing) uv_timer_stop(&socket->timeout_timer);
+    if (socket->timer_init) uv_timer_stop(timer);
     return;
   }
 
   if (!socket->timer_init) {
-    uv_timer_init(socket->js->loop, &socket->timeout_timer);
-    socket->timeout_timer.data = socket;
-    uv_unref((uv_handle_t *)&socket->timeout_timer);
+    uv_timer_init(socket->js->loop, timer);
+    timer->data = socket;
+    uv_unref((uv_handle_t *)timer);
     socket->timer_init = true;
   }
 
-  socket->timeout_queued = tlsuv_stream_get_write_queue_size(&socket->stream);
-  uv_update_time(socket->js->loop);
-  socket->timeout_deadline = uv_now(socket->js->loop) + socket->timeout_ms;
-  if (uv_is_active((uv_handle_t *)&socket->timeout_timer) && socket->timer_fires_at <= socket->timeout_deadline) return;
-
-  socket->timer_fires_at = socket->timeout_deadline;
-  uv_timer_start(&socket->timeout_timer, tls_socket_timeout_cb, socket->timeout_ms, 0);
+  uv_update_time(timer->loop);
+  tls_socket_restart_timer(socket);
 }
 
 static void tls_socket_timer_close_cb(uv_handle_t *handle) {
   ant_tls_socket_t *socket = (ant_tls_socket_t *)handle->data;
   if (!socket) return;
+
   socket->timer_init = false;
-  socket->timer_closing = false;
   tls_socket_maybe_release(socket);
 }
 
@@ -393,57 +398,22 @@ static void tls_socket_fail_pending_writes(ant_tls_socket_t *socket, ant_value_t
 
 static void tls_socket_close_with_error(ant_tls_socket_t *socket, ant_value_t cause) {
   if (!socket || socket->closing || socket->destroyed) return;
+
   socket->closing = true;
   net_cancel_writes(socket->js, &socket->writes, socket->connecting, cause);
   tls_socket_free_pending_writes(socket);
+
   socket->timeout_deadline = 0;
-  if (socket->timer_init && !socket->timer_closing) {
-    socket->timer_closing = true;
+  if (socket->timer_init) {
     uv_timer_stop(&socket->timeout_timer);
     uv_close((uv_handle_t *)&socket->timeout_timer, tls_socket_timer_close_cb);
   }
+
   tlsuv_stream_close(&socket->stream, tls_socket_close_cb);
 }
 
 static void tls_socket_close(ant_tls_socket_t *socket) {
   tls_socket_close_with_error(socket, Ant_Value_Undefined);
-}
-
-static bool tls_value_bytes(
-  ant_t *js,
-  ant_value_t value,
-  const char **bytes_out,
-  size_t *len_out,
-  ant_value_t *error_out
-) {
-  ant_value_t str_value = 0;
-  const uint8_t *buffer_bytes = NULL;
-
-  if (error_out) *error_out = Ant_Value_Undefined;
-  if (bytes_out) *bytes_out = NULL;
-  if (len_out) *len_out = 0;
-
-  if (vtype(value) == kTypeUndefined || vtype(value) == kTypeNull) return true;
-  if (buffer_source_get_bytes(js, value, &buffer_bytes, len_out)) {
-    if (bytes_out) *bytes_out = (const char *)buffer_bytes;
-    return true;
-  }
-
-  str_value = js_tostring_val(js, value);
-  if (is_err(str_value)) {
-    if (error_out) *error_out = str_value;
-    return false;
-  }
-
-  if (!bytes_out || !len_out) return true;
-  *bytes_out = js_getstr(js, str_value, len_out);
-  
-  if (!*bytes_out) {
-    if (error_out) *error_out = js_mkerr_typed(js, JS_ERR_TYPE, "Invalid TLS input");
-    return false;
-  }
-
-  return true;
 }
 
 static ant_value_t tls_stream_error(ant_tls_socket_t *socket, int status, const char *syscall) {
@@ -458,21 +428,42 @@ static ant_value_t tls_stream_error(ant_tls_socket_t *socket, int status, const 
   return net_syscall_error(socket->js, status, syscall, connecting ? socket->host : NULL, connecting ? socket->port : 0);
 }
 
-// tlsuv tries PEM input as a file name first, so it has to be NUL-terminated
-static bool tls_pem_copy(const char **bytes, size_t len, char **copy) {
-  if (!*bytes) return true;
-  *copy = malloc(len + 1);
-  if (!*copy) return false;
-  memcpy(*copy, *bytes, len);
-  (*copy)[len] = '\0';
-  *bytes = *copy;
-  return true;
+typedef struct {
+  char *data;
+  size_t len;
+} tls_pem_t;
+
+static ant_value_t tls_read_pem(ant_t *js, ant_value_t options, const char *name, tls_pem_t *pem) {
+  if (is_nullish(options)) return Ant_Value_Undefined;
+
+  ant_value_t value = js_get(js, options, name);
+  if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
+  if (is_nullish(value)) return Ant_Value_Undefined;
+
+  GC_ROOT_SCOPE(root_mark, js);
+  GC_ROOT_PIN(js, value);
+
+  const uint8_t *bytes = NULL;
+  if (!buffer_source_get_bytes(js, value, &bytes, &pem->len)) {
+    value = js_tostring_val(js, value);
+    if (is_err(value)) return value;
+
+    bytes = (const uint8_t *)js_getstr(js, value, &pem->len);
+    if (!bytes) return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid TLS input");
+  }
+
+  pem->data = malloc(pem->len + 1);
+  if (!pem->data) return Ant_Error_CreateOutOfMemory(js);
+
+  if (pem->len) memcpy(pem->data, bytes, pem->len);
+  pem->data[pem->len] = '\0';
+  return Ant_Value_Undefined;
 }
 
-static void tls_pem_free(char *copy, size_t len) {
-  if (!copy) return;
-  OPENSSL_cleanse(copy, len);
-  free(copy);
+static void tls_pem_free(tls_pem_t *pem) {
+  if (!pem->data) return;
+  OPENSSL_cleanse(pem->data, pem->len);
+  free(pem->data);
 }
 
 static void tls_context_close(ant_value_t context) {
@@ -563,6 +554,7 @@ static void tls_socket_write_cb(uv_write_t *req, int status) {
 
   socket->bytes_written += len;
   tls_socket_restart_timer(socket);
+
   if (socket->writes.head) net_flush_writes(socket->js, &socket->writes);
   tls_socket_sync_written(socket);
   tls_socket_finish_writes(socket);
@@ -622,16 +614,20 @@ static void tls_socket_resume_read(ant_tls_socket_t *socket) {
 
 static int tls_socket_start_write(ant_tls_socket_t *socket, tls_write_req_t *write, size_t offset) {
   uv_buf_t buf = uv_buf_init(write->data + offset, (unsigned int)(write->len - offset));
-  int rc = tlsuv_stream_write(&write->req, &socket->stream, &buf, tls_socket_write_cb);
-  if (socket->timeout_ms) socket->timeout_queued = tlsuv_stream_get_write_queue_size(&socket->stream);
+  bool queued = socket->timeout_ms && tlsuv_stream_get_write_queue_size(&socket->stream) > 0;
 
+  int rc = tlsuv_stream_write(&write->req, &socket->stream, &buf, tls_socket_write_cb);
   if (rc != 0) {
     socket->writes.submitted--;
     free(write->data);
     free(write);
+    return rc;
   }
 
-  return rc;
+  if (queued) socket->timeout_queued += buf.len;
+  else if (socket->timeout_ms) socket->timeout_queued = tlsuv_stream_get_write_queue_size(&socket->stream);
+
+  return 0;
 }
 
 static void tls_socket_flush_pending_writes(ant_tls_socket_t *socket) {
@@ -695,9 +691,14 @@ static void tls_socket_on_connect(uv_connect_t *req, int status) {
     return;
   }
 
-  if (socket->stream.verify_optional)
-    socket->authorization_error = tls_verify_error_code(tlsuv_stream_get_verify_result(&socket->stream));
-  socket->authorized = !socket->authorization_error;
+  const char *error = NULL;
+  if (socket->stream.verify_optional) {
+    long result = tlsuv_stream_get_verify_result(&socket->stream);
+    error = tls_verify_error_code(result);
+  }
+
+  js_set(js, socket->obj, "authorized", Ant_Value_FromBool(!error));
+  if (error) js_set(js, socket->obj, "authorizationError", js_mkstr(js, error, strlen(error)));
 
   protocol = tlsuv_stream_get_protocol(&socket->stream);
   if (protocol && *protocol)
@@ -728,7 +729,11 @@ static int tls_socket_submit(ant_tls_socket_t *socket, net_write_args_t *parsed)
   char *data = net_take_write_bytes(parsed, 0);
   if (!data) return UV_ENOMEM;
 
-  tls_socket_restart_timer(socket);
+  if (socket->timeout_ms && socket->writes.submitted == socket->writes.completed) {
+    uv_update_time(socket->js->loop);
+    tls_socket_restart_timer(socket);
+  }
+
   int n = tls_socket_try_write(socket, data, len);
   if (n < 0) {
     free(data);
@@ -889,10 +894,12 @@ static ant_value_t js_tls_socket_setTimeout(ant_params_t) {
 
   ant_value_t timeout = nargs > 0 ? args[0] : Ant_Value_Undefined;
   ant_value_t callback = nargs > 1 ? args[1] : Ant_Value_Undefined;
-  ant_value_t error = net_parse_timeout(js, timeout, callback, &socket->timeout_ms);
+
+  uint64_t ms;
+  ant_value_t error = net_parse_timeout(js, timeout, callback, &ms);
   if (is_err(error)) return error;
 
-  tls_socket_restart_timer(socket);
+  tls_socket_set_timeout(socket, ms);
   net_update_timeout(js, socket->obj, timeout, callback);
   return call_this;
 }
@@ -1067,63 +1074,40 @@ static ant_value_t tls_missing_client_ca(ant_t *js) {
 }
 
 static ant_value_t tls_create_context(ant_t *js, ant_value_t options, tls_context_mode_t mode) {
-  ant_value_t obj = 0;
-  ant_value_t error = Ant_Value_Undefined;
-  
-  ant_tls_context_wrap_t *wrap = NULL;
-  ant_value_t ca_v = Ant_Value_Undefined;
-  ant_value_t key_v = Ant_Value_Undefined;
-  ant_value_t cert_v = Ant_Value_Undefined;
-  ant_value_t partial_v = Ant_Value_Undefined;
-  
-  const char *ca = NULL;
-  const char *key_data = NULL;
-  const char *cert_data = NULL;
-  
-  size_t ca_len = 0;
-  size_t key_len = 0;
-  size_t cert_len = 0;
-
-  if (vtype(options) != kTypeUndefined && vtype(options) != kTypeNull && vtype(options) != kTypeObject)
+  if (!is_nullish(options) && vtype(options) != kTypeObject)
     return js_mkerr_typed(js, JS_ERR_TYPE, "TLS context options must be an object");
 
   tls_init_context_proto(js);
 
-  GC_ROOT_SCOPE(root_mark, js);
-  GC_ROOT_PIN(js, ca_v);
-  GC_ROOT_PIN(js, key_v);
-  GC_ROOT_PIN(js, cert_v);
-  GC_ROOT_PIN(js, partial_v);
+  tls_pem_t ca = {0}, key = {0}, cert = {0};
+  defer tls_pem_free(&ca);
+  defer tls_pem_free(&key);
+  defer tls_pem_free(&cert);
 
-  char *ca_copy = NULL;
-  char *key_copy = NULL;
-  char *cert_copy = NULL;
-  defer tls_pem_free(ca_copy, ca_len);
-  defer tls_pem_free(key_copy, key_len);
-  defer tls_pem_free(cert_copy, cert_len);
-
-  if (vtype(options) == kTypeObject) {
-    if (mode != TLS_CONTEXT_SERVER) ca_v = js_get(js, options, "ca");
-    key_v = js_get(js, options, "key");
-    cert_v = js_get(js, options, "cert");
-    partial_v = js_get(js, options, "allowPartialChain");
+  ant_value_t error;
+  if (mode != TLS_CONTEXT_SERVER) {
+    error = tls_read_pem(js, options, "ca", &ca);
+    if (is_err(error)) return error;
   }
 
-  // converting the next value can run user code or collect garbage, so copy each one first
-  if (!tls_value_bytes(js, ca_v, &ca, &ca_len, &error)) return error;
-  if (!tls_pem_copy(&ca, ca_len, &ca_copy)) return Ant_Error_CreateOutOfMemory(js);
-  if (mode == TLS_CONTEXT_SERVER_MTLS && (!ca || !ca_len)) return tls_missing_client_ca(js);
-  if (!tls_value_bytes(js, key_v, &key_data, &key_len, &error)) return error;
-  if (!tls_pem_copy(&key_data, key_len, &key_copy)) return Ant_Error_CreateOutOfMemory(js);
-  if (!tls_value_bytes(js, cert_v, &cert_data, &cert_len, &error)) return error;
-  if (!tls_pem_copy(&cert_data, cert_len, &cert_copy)) return Ant_Error_CreateOutOfMemory(js);
+  if (mode == TLS_CONTEXT_SERVER_MTLS && !ca.len) return tls_missing_client_ca(js);
 
-  if (cert_data && !key_data)
+  error = tls_read_pem(js, options, "key", &key);
+  if (is_err(error)) return error;
+
+  error = tls_read_pem(js, options, "cert", &cert);
+  if (is_err(error)) return error;
+
+  if (cert.data && !key.data)
     return js_mkerr_typed(js, JS_ERR_TYPE, "TLS certificate requires a private key");
-  if (key_data && !cert_data)
+  if (key.data && !cert.data)
     return js_mkerr_typed(js, JS_ERR_TYPE, "TLS private key requires a certificate");
 
-  wrap = calloc(1, sizeof(*wrap));
+  ant_value_t partial = is_nullish(options) ? Ant_Value_Undefined : js_get(js, options, "allowPartialChain");
+  if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
+
+  ant_value_t obj;
+  ant_tls_context_wrap_t *wrap = calloc(1, sizeof(*wrap));
   if (!wrap) return Ant_Error_CreateOutOfMemory(js);
 
   wrap->refs = 1;
@@ -1133,26 +1117,27 @@ static ant_value_t tls_create_context(ant_t *js, ant_value_t options, tls_contex
     return js_mkerr_typed(js, JS_ERR_TYPE, "Failed to create TLS context");
   }
 
-  if (ca && wrap->ctx->set_ca_bundle(wrap->ctx, ca, ca_len) != 0) {
+  if (ca.data && wrap->ctx->set_ca_bundle(wrap->ctx, ca.data, ca.len) != 0) {
     error = js_mkerr_typed(js, JS_ERR_TYPE, "Failed to load TLS CA bundle");
     goto fail;
   }
-  wrap->has_ca = ca && ca_len > 0;
 
-  if (wrap->ctx->allow_partial_chain && js_truthy(js, partial_v) &&
+  wrap->has_ca = ca.len > 0;
+
+  if (wrap->ctx->allow_partial_chain && js_truthy(js, partial) &&
       wrap->ctx->allow_partial_chain(wrap->ctx, 1) != 0) {
     error = js_mkerr_typed(js, JS_ERR_TYPE, "Failed to enable partial chain verification");
     goto fail;
   }
 
-  if (!key_data) goto done;
+  if (!key.data) goto done;
 
   if (!wrap->ctx->load_key) {
     error = js_mkerr_typed(js, JS_ERR_TYPE, "TLS engine does not support loading private keys");
     goto fail;
   }
 
-  if (wrap->ctx->load_key(&wrap->key, key_data, key_len) != 0) {
+  if (wrap->ctx->load_key(&wrap->key, key.data, key.len) != 0) {
     error = js_mkerr_typed(js, JS_ERR_TYPE, "Failed to load TLS private key: expected a PEM-encoded key");
     goto fail;
   }
@@ -1162,7 +1147,7 @@ static ant_value_t tls_create_context(ant_t *js, ant_value_t options, tls_contex
     goto fail;
   }
 
-  if (wrap->ctx->load_cert(&wrap->cert, cert_data, cert_len) != 0) {
+  if (wrap->ctx->load_cert(&wrap->cert, cert.data, cert.len) != 0) {
     error = js_mkerr_typed(js, JS_ERR_TYPE, "Failed to load TLS certificate: expected a PEM-encoded certificate");
     goto fail;
   }
@@ -1226,29 +1211,31 @@ static ant_value_t js_tls_set_config_path(ant_params_t) {
   return Ant_Value_Undefined;
 }
 
-static bool tls_parse_alpn(ant_t *js, ant_value_t protocols, char ***out, int *count) {
-  ant_offset_t len = 0;
+static ant_value_t tls_parse_alpn(ant_t *js, ant_value_t protocols, char ***out, int *count) {
+  if (vtype(protocols) != kTypeArray) return Ant_Value_Undefined;
 
-  if (vtype(protocols) != kTypeArray) return true;
-  len = js_arr_len(js, protocols);
-  if (len <= 0) return true;
+  ant_offset_t len = js_arr_len(js, protocols);
+  if (len <= 0) return Ant_Value_Undefined;
 
   *out = calloc((size_t)len, sizeof(char *));
-  if (!*out) return false;
+  if (!*out) return Ant_Error_CreateOutOfMemory(js);
 
   for (ant_offset_t i = 0; i < len; i++) {
     ant_value_t item = js_arr_get(js, protocols, i);
-    ant_value_t str_val = js_tostring_val(js, item);
-    const char *str = NULL;
-    if (is_err(str_val)) return false;
-    str = js_getstr(js, str_val, NULL);
-    if (!str) return false;
-    (*out)[*count] = strdup(str);
-    if (!(*out)[*count]) return false;
+    if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
+
+    ant_value_t value = js_tostring_val(js, item);
+    if (is_err(value)) return value;
+
+    const char *str = js_getstr(js, value, NULL);
+    if (!str) return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid TLS ALPN protocol");
+
+    (*out)[i] = strdup(str);
+    if (!(*out)[i]) return Ant_Error_CreateOutOfMemory(js);
     (*count)++;
   }
 
-  return true;
+  return Ant_Value_Undefined;
 }
 
 static void tls_socket_attach_object(ant_t *js, ant_tls_socket_t *socket) {
@@ -1273,31 +1260,35 @@ static void tls_socket_attach_object(ant_t *js, ant_tls_socket_t *socket) {
   tls_add_active_socket(socket);
 }
 
-static ant_value_t tls_copy_connect_options(ant_t *js, ant_value_t dst, ant_value_t src) {
-  static const char *const keys[] = {
-    "host", "hostname", "port", "servername", "secureContext", "ca",
-    "key", "cert", "allowPartialChain", "ALPNProtocols", "timeout"
+static ant_value_t tls_copy_connect_options(ant_t *js, ant_value_t options, ant_value_t source) {
+  static const char *const names[] = {
+    "host", "hostname", "port", "servername", "secureContext", "ca", "key", "cert",
+    "allowPartialChain", "ALPNProtocols", "timeout", "rejectUnauthorized"
   };
 
-  for (size_t i = 0; i < countof(keys); i++) {
-    ant_value_t value = js_get(js, src, keys[i]);
+  if (is_proxy(source)) return js_copy_data_props(js, options, source, NULL, 0);
+
+  for (size_t i = 0; i < countof(names); i++) {
+    const char *name = names[i];
+    ant_value_t key = js_mkstr(js, name, strlen(name));
+    if (is_err(key)) return key;
+
+    ant_value_t own = Ant_Object_PropertyIsEnumerable(js, source, key);
+    if (is_err(own)) return own;
+    if (own != Ant_Value_True) continue;
+
+    ant_value_t value = js_get(js, source, name);
     if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
-    if (!is_undefined(value)) js_set(js, dst, keys[i], value);
+    if (!is_undefined(value)) js_set(js, options, name, value);
   }
 
-  ant_value_t own = Ant_Object_HasOwn(js, src, js_mkstr(js, "rejectUnauthorized", 18));
-  if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
-  if (own != Ant_Value_True) return dst;
-
-  ant_value_t reject = js_get(js, src, "rejectUnauthorized");
-  if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
-  js_set(js, dst, "rejectUnauthorized", reject);
-  return dst;
+  return Ant_Value_Undefined;
 }
 
 static ant_value_t tls_normalize_connect_options(ant_native_params_t, ant_value_t *callback) {
   int argc = nargs;
   ant_value_t options = Ant_Object_CreateBare(js);
+
   GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, options);
   js_set_proto_init(options, Ant_Value_Null);
@@ -1306,36 +1297,53 @@ static ant_value_t tls_normalize_connect_options(ant_native_params_t, ant_value_
   if (argc && is_callable(args[argc - 1])) *callback = args[--argc];
   while (argc && is_nullish(args[argc - 1])) argc--;
 
-  if (argc == 1 && vtype(args[0]) == kTypeObject)
-    return tls_copy_connect_options(js, options, args[0]);
-
   if (argc > 0 && net_value_is_port(js, args[0])) js_set(js, options, "port", args[0]);
   if (argc > 1 && vtype(args[1]) == kTypeString) js_set(js, options, "host", args[1]);
 
-  for (int i = 1; i < argc && i <= 2; i++) {
+  for (int i = 0; i < argc && i < 3; i++) {
     if (vtype(args[i]) != kTypeObject) continue;
-    ant_value_t result = tls_copy_connect_options(js, options, args[i]);
-    if (is_err(result)) return result;
+
+    ant_value_t error = tls_copy_connect_options(js, options, args[i]);
+    if (is_err(error)) return error;
+    if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
   }
 
   return options;
 }
 
+static ant_value_t tls_client_context(ant_tls_socket_t *socket, ant_value_t options) {
+  ant_t *js = socket->js;
+  ant_value_t context = js_get(js, options, "secureContext");
+  ant_tls_context_wrap_t *wrap = tls_context_data(context);
+
+  if (wrap) {
+    tls_context_retain(wrap);
+    socket->secure_context = context;
+    socket->ctx_wrap = wrap;
+    socket->ctx = wrap->ctx;
+    return Ant_Value_Undefined;
+  }
+
+  if (is_undefined(js_get(js, options, "ca")) &&
+      is_undefined(js_get(js, options, "key")) &&
+      is_undefined(js_get(js, options, "cert"))) {
+    socket->ctx = default_tls_context();
+    if (!socket->ctx) return js_mkerr_typed(js, JS_ERR_TYPE, "Failed to create TLS context");
+
+    socket->owns_ctx = true;
+    return Ant_Value_Undefined;
+  }
+
+  context = tls_create_context(js, options, TLS_CONTEXT_DEFAULT);
+  if (is_err(context)) return context;
+
+  socket->ctx_wrap = tls_context_data(context);
+  socket->ctx = socket->ctx_wrap->ctx;
+  js_clear_native(context, TLS_CONTEXT_NATIVE_TAG);
+  return Ant_Value_Undefined;
+}
+
 static ant_value_t js_tls_connect_options(ant_t *js, ant_value_t options, ant_value_t callback) {
-  ant_value_t obj = 0;
-  ant_tls_socket_t *socket = NULL;
-  ant_tls_context_wrap_t *ctx_wrap = NULL;
-  
-  ant_value_t value = 0;
-  const char *host = "localhost";
-  const char *servername = NULL;
-  
-  int port = 443;
-  int rc = 0;
-
-  if (vtype(options) != kTypeObject)
-    return js_mkerr_typed(js, JS_ERR_TYPE, "tls.connect requires an options object");
-
   GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, options);
   GC_ROOT_PIN(js, callback);
@@ -1347,38 +1355,37 @@ static ant_value_t js_tls_connect_options(ant_t *js, ant_value_t options, ant_va
     if (is_err(error)) return error;
   }
 
-  static const char *const string_options[] = { "host", "hostname", "servername" };
-  for (size_t i = 0; i < countof(string_options); i++) {
-    ant_value_t nul = Ant_Error_CheckNoNullBytes(js, string_options[i], js_get(js, options, string_options[i]));
-    if (is_err(nul)) return nul;
+  int port = 443;
+  ant_value_t port_v = js_get(js, options, "port");
+  ant_value_t error = Ant_Value_Undefined;
+  if (!is_undefined(port_v) && !net_parse_port(js, port_v, "Port", &port, &error)) return error;
+
+  static const char *const names[] = { "host", "hostname", "servername" };
+  for (size_t i = 0; i < countof(names); i++) {
+    error = Ant_Error_CheckNoNullBytes(js, names[i], js_get(js, options, names[i]));
+    if (is_err(error)) return error;
   }
 
-  ant_value_t host_v = js_get(js, options, "host");
-  if (vtype(host_v) == kTypeString) host = js_getstr(js, host_v, NULL);
-  
-  ant_value_t hostname_v = js_get(js, options, "hostname");
-  if (vtype(hostname_v) == kTypeString) host = js_getstr(js, hostname_v, NULL);
-  
-  value = js_get(js, options, "port");
-  if (vtype(value) != kTypeUndefined) {
-    ant_value_t port_error = Ant_Value_Undefined;
-    if (!net_parse_port(js, value, "Port", &port, &port_error)) return port_error;
-  }
-  
+  ant_value_t host_v = js_get(js, options, "hostname");
+  if (vtype(host_v) != kTypeString) host_v = js_get(js, options, "host");
+
   ant_value_t servername_v = js_get(js, options, "servername");
-  if (vtype(servername_v) == kTypeString) servername = js_getstr(js, servername_v, NULL);
-  
+  const char *host = vtype(host_v) == kTypeString ? js_getstr(js, host_v, NULL) : NULL;
+  const char *servername = vtype(servername_v) == kTypeString ? js_getstr(js, servername_v, NULL) : NULL;
+
+  if (!host) host = "localhost";
   if (!servername || !*servername) servername = host;
+
   tls_init_socket_proto(js);
 
-  socket = calloc(1, sizeof(*socket));
+  ant_tls_socket_t *socket = calloc(1, sizeof(*socket));
   if (!socket) return Ant_Error_CreateOutOfMemory(js);
 
   socket->js = js;
   socket->secure_context = Ant_Value_Undefined;
   socket->hook_error = Ant_Value_Undefined;
-  socket->host = strdup(host ? host : "localhost");
-  socket->servername = strdup(servername ? servername : (host ? host : "localhost"));
+  socket->host = strdup(host);
+  socket->servername = strdup(servername);
   socket->port = port > 0 ? port : 443;
   socket->family = "IPv4";
   socket->connecting = true;
@@ -1388,70 +1395,44 @@ static ant_value_t js_tls_connect_options(ant_t *js, ant_value_t options, ant_va
     return Ant_Error_CreateOutOfMemory(js);
   }
 
-  bool reject_unauthorized = js_get(js, options, "rejectUnauthorized") != Ant_Value_False;
-  bool owns_wrap = false;
-
-  value = js_get(js, options, "secureContext");
-  ctx_wrap = tls_context_data(value);
-  
-  if (!ctx_wrap && (
-    vtype(js_get(js, options, "ca")) != kTypeUndefined  ||
-    vtype(js_get(js, options, "key")) != kTypeUndefined ||
-    vtype(js_get(js, options, "cert")) != kTypeUndefined)) {
-    value = tls_create_context(js, options, TLS_CONTEXT_DEFAULT);
-    
-    if (is_err(value)) {
-      tls_socket_free(socket);
-      return value;
-    }
-    
-    ctx_wrap = tls_context_data(value);
-    owns_wrap = true;
-  }
-
-  if (ctx_wrap && ctx_wrap->ctx) {
-    socket->ctx = ctx_wrap->ctx;
-    socket->ctx_wrap = ctx_wrap;
-    tls_context_retain(ctx_wrap);
-    if (owns_wrap) tls_context_close(value);
-    else socket->secure_context = value;
-  } else {
-    socket->ctx = default_tls_context();
-    socket->owns_ctx = true;
-    
-    if (!socket->ctx) {
-      tls_socket_free(socket);
-      return js_mkerr_typed(js, JS_ERR_TYPE, "Failed to create TLS context");
-    }
-  }
-
-  ant_value_t protocols_v = js_get(js, options, "ALPNProtocols");
-  if (!tls_parse_alpn(js, protocols_v, &socket->alpn_protocols, &socket->alpn_count)) {
+  error = tls_client_context(socket, options);
+  if (is_err(error)) {
     tls_socket_free(socket);
-    return js_mkerr_typed(js, JS_ERR_TYPE, "Failed to configure TLS ALPN protocols");
+    return error;
+  }
+
+  ant_value_t protocols = js_get(js, options, "ALPNProtocols");
+  error = tls_parse_alpn(js, protocols, &socket->alpn_protocols, &socket->alpn_count);
+  if (is_err(error)) {
+    tls_socket_free(socket);
+    return error;
   }
 
   tls_socket_attach_object(js, socket);
-  obj = socket->obj;
-
+  ant_value_t obj = socket->obj;
   if (is_callable(callback)) eventemitter_add_listener(js, obj, "secureConnect", callback, true);
+
   tlsuv_stream_init(js->loop, &socket->stream, socket->ctx);
-  if (!reject_unauthorized) tlsuv_stream_set_verify_optional(&socket->stream, 1);
   socket->stream.data = socket;
   socket->connect_req.data = socket;
+
+  if (js_get(js, options, "rejectUnauthorized") == Ant_Value_False)
+    tlsuv_stream_set_verify_optional(&socket->stream, 1);
+
   if (timeout) {
-    socket->timeout_ms = timeout;
-    tls_socket_restart_timer(socket);
+    tls_socket_set_timeout(socket, timeout);
     net_update_timeout(js, obj, timeout_v, Ant_Value_Undefined);
   }
   
   if (socket->alpn_count > 0)
     tlsuv_stream_set_protocols(&socket->stream, socket->alpn_count, (const char **)socket->alpn_protocols);
 
-  rc = tlsuv_stream_connect(&socket->connect_req, &socket->stream, socket->host, socket->port, tls_socket_on_connect);
+  int rc = tlsuv_stream_connect(
+    &socket->connect_req, &socket->stream, socket->host, socket->port, tls_socket_on_connect
+  );
+
   if (rc == 0) tlsuv_stream_set_hostname(&socket->stream, socket->servername);
-  
-  if (rc != 0) {
+  else {
     ant_value_t err = tls_stream_error(socket, rc, "connect");
     socket->connecting = false;
     socket->had_error = true;
@@ -1466,7 +1447,8 @@ static ant_value_t js_tls_connect_options(ant_t *js, ant_value_t options, ant_va
 static ant_value_t js_tls_connect(ant_params_t) {
   ant_value_t callback = Ant_Value_Undefined;
   ant_value_t options = tls_normalize_connect_options(js, args, nargs, &callback);
-  if (is_err(options) || Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
+  if (is_err(options)) return options;
+
   return js_tls_connect_options(js, options, callback);
 }
 
@@ -1709,8 +1691,8 @@ static void tls_server_on_handshake(tlsuv_stream_t *clt, int status) {
   socket->sni_pending = false;
   if (status == 0 && socket->hook_failed) status = UV_EPROTO;
   if (status == 0 && server && server->request_cert) {
-    socket->authorized = tls_server_has_verified_peer(clt->tls_engine);
-    if (!socket->authorized) status = UV_EPROTO;
+    if (tls_server_has_verified_peer(clt->tls_engine)) js_set(js, socket->obj, "authorized", Ant_Value_True);
+    else status = UV_EPROTO;
   }
 
   if (status != 0) {
@@ -1742,20 +1724,21 @@ static void tls_server_on_handshake(tlsuv_stream_t *clt, int status) {
   tls_socket_flush_pending_writes(socket);
 }
 
-static ant_value_t tls_server_create_context(ant_t *js, ant_value_t options, bool *provided) {
-  *provided = false;
-  if (vtype(options) != kTypeObject) return tls_create_context(js, options, TLS_CONTEXT_SERVER);
-
-  bool request_cert = js_truthy(js, js_get(js, options, "requestCert"));
+static ant_value_t tls_server_create_context(
+  ant_t *js, ant_value_t options, bool request_cert, bool *provided
+) {
   if (request_cert) {
-    ant_value_t value = js_get(js, options, "rejectUnauthorized");
-    if (vtype(value) != kTypeUndefined && !js_truthy(js, value))
+    ant_value_t reject = js_get(js, options, "rejectUnauthorized");
+    if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
+
+    if (!is_undefined(reject) && !js_truthy(js, reject))
       return js_mkerr_typed(js, JS_ERR_TYPE, "tls.Server does not support requestCert with rejectUnauthorized: false");
   }
 
   ant_value_t context = js_get(js, options, "secureContext");
-  ant_tls_context_wrap_t *wrap = tls_context_data(context);
+  if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
 
+  ant_tls_context_wrap_t *wrap = tls_context_data(context);
   if (!wrap) return tls_create_context(js, options, request_cert ? TLS_CONTEXT_SERVER_MTLS : TLS_CONTEXT_SERVER);
   if (request_cert && !wrap->has_ca) return tls_missing_client_ca(js);
 
@@ -1763,75 +1746,86 @@ static ant_value_t tls_server_create_context(ant_t *js, ant_value_t options, boo
   return context;
 }
 
+static ant_value_t tls_server_callback(ant_t *js, ant_value_t options, const char *name) {
+  ant_value_t callback = js_get(js, options, name);
+  if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
+  if (is_nullish(callback)) return Ant_Value_Undefined;
+  if (is_callable(callback)) return callback;
+
+  char argument[48];
+  snprintf(argument, sizeof(argument), "options.%s", name);
+  return Ant_Error_CreateInvalidArgType(js, argument, "of type function", callback);
+}
+
 static ant_value_t tls_server_create(ant_t *js, ant_value_t options, ant_value_t listener, ant_value_t new_target) {
-  ant_tls_server_t *server = NULL;
-  ant_tls_context_wrap_t *wrap = NULL;
-  
-  ant_value_t context = 0;
-  ant_value_t proto = 0;
-  ant_value_t obj = 0;
-  bool provided = false;
-
-  if (vtype(options) != kTypeUndefined && vtype(options) != kTypeNull && vtype(options) != kTypeObject)
-    return js_mkerr_typed(js, JS_ERR_TYPE, "tls.Server options must be an object");
-
-  ant_value_t sni_callback = Ant_Value_Undefined;
-  ant_value_t alpn_callback = Ant_Value_Undefined;
-
-  if (vtype(options) == kTypeObject) {
-    ant_value_t psk = js_get(js, options, "pskCallback");
-    if (vtype(psk) != kTypeUndefined && vtype(psk) != kTypeNull)
-      return js_mkerr_typed(js, JS_ERR_TYPE, "tls.Server does not support pskCallback");
-
-    sni_callback = js_get(js, options, "SNICallback");
-    if (vtype(sni_callback) == kTypeNull) sni_callback = Ant_Value_Undefined;
-    if (vtype(sni_callback) != kTypeUndefined && !is_callable(sni_callback))
-      return js_mkerr_code(js, JS_ERR_TYPE, "ERR_INVALID_ARG_TYPE", "The \"options.SNICallback\" property must be of type function");
-
-    alpn_callback = js_get(js, options, "ALPNCallback");
-    if (vtype(alpn_callback) == kTypeNull) alpn_callback = Ant_Value_Undefined;
-    if (vtype(alpn_callback) != kTypeUndefined && !is_callable(alpn_callback))
-      return js_mkerr_code(js, JS_ERR_TYPE, "ERR_INVALID_ARG_TYPE", "The \"options.ALPNCallback\" property must be of type function");
-
-    ant_value_t protocols = js_get(js, options, "ALPNProtocols");
-    if (vtype(alpn_callback) != kTypeUndefined && vtype(protocols) != kTypeUndefined && vtype(protocols) != kTypeNull)
-      return js_mkerr_code(js, JS_ERR_TYPE, "ERR_TLS_ALPN_CALLBACK_WITH_PROTOCOLS", "The ALPNCallback and ALPNProtocols TLS options are mutually exclusive");
+  if (is_nullish(options)) {
+    options = Ant_Object_CreateBare(js);
+    js_set_proto_init(options, Ant_Value_Null);
   }
 
+  if (vtype(options) != kTypeObject)
+    return js_mkerr_typed(js, JS_ERR_TYPE, "tls.Server options must be an object");
+
   GC_ROOT_SCOPE(root_mark, js);
-  GC_ROOT_PIN(js, context);
-  context = tls_server_create_context(js, options, &provided);
+  GC_ROOT_PIN(js, options);
+
+  ant_value_t psk = js_get(js, options, "pskCallback");
+  if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
+  if (!is_nullish(psk)) return js_mkerr_typed(js, JS_ERR_TYPE, "tls.Server does not support pskCallback");
+
+  ant_value_t sni_callback = tls_server_callback(js, options, "SNICallback");
+  if (is_err(sni_callback)) return sni_callback;
+  GC_ROOT_PIN(js, sni_callback);
+
+  ant_value_t alpn_callback = tls_server_callback(js, options, "ALPNCallback");
+  if (is_err(alpn_callback)) return alpn_callback;
+  GC_ROOT_PIN(js, alpn_callback);
+
+  ant_value_t protocols = js_get(js, options, "ALPNProtocols");
+  if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
+  if (!is_nullish(alpn_callback) && !is_nullish(protocols))
+    return js_mkerr_code(js, JS_ERR_TYPE, "ERR_TLS_ALPN_CALLBACK_WITH_PROTOCOLS",
+      "The ALPNCallback and ALPNProtocols TLS options are mutually exclusive");
+  GC_ROOT_PIN(js, protocols);
+
+  bool request_cert = js_truthy(js, js_get(js, options, "requestCert"));
+  if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
+
+  bool provided = false;
+  ant_value_t context = tls_server_create_context(js, options, request_cert, &provided);
   if (is_err(context)) return context;
-  wrap = tls_context_data(context);
+  GC_ROOT_PIN(js, context);
+
+  ant_tls_context_wrap_t *wrap = tls_context_data(context);
   if (!wrap || !wrap->ctx) return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid TLS secure context");
 
-  server = calloc(1, sizeof(*server));
+  ant_tls_server_t *server = calloc(1, sizeof(*server));
   if (!server) return Ant_Error_CreateOutOfMemory(js);
 
-  tls_context_retain(wrap);
-  if (!provided) tls_context_close(context);
+  if (provided) tls_context_retain(wrap);
+  else js_clear_native(context, TLS_CONTEXT_NATIVE_TAG);
 
-  if (vtype(options) == kTypeObject &&
-      !tls_parse_alpn(js, js_get(js, options, "ALPNProtocols"), &server->alpn_protocols, &server->alpn_count)) {
+  ant_value_t error = tls_parse_alpn(js, protocols, &server->alpn_protocols, &server->alpn_count);
+  if (is_err(error)) {
     tls_context_release(wrap);
     tls_free_alpn(&server->alpn_protocols, &server->alpn_count);
     free(server);
-    return js_mkerr_typed(js, JS_ERR_TYPE, "Failed to configure TLS ALPN protocols");
+    return error;
   }
 
-  obj = Ant_Object_CreateBare(js);
-  proto = js_instance_proto_from_new_target(js, js->builtins.tls_server_proto, new_target);
+  ant_value_t obj = Ant_Object_CreateBare(js);
+  ant_value_t proto = js_instance_proto_from_new_target(js, js->builtins.tls_server_proto, new_target);
   if (is_object_type(proto)) js_set_proto_init(obj, proto);
 
   server->js = js;
   server->obj = obj;
   server->ctx_wrap = wrap;
-  Ant_AsyncContext_Attach(js, obj);
   server->secure_context = provided ? context : Ant_Value_Undefined;
   server->sni_callback = sni_callback;
   server->alpn_callback = alpn_callback;
-  server->request_cert = vtype(options) == kTypeObject && js_truthy(js, js_get(js, options, "requestCert"));
-  
+  server->request_cert = request_cert;
+
+  Ant_AsyncContext_Attach(js, obj);
   js_set_native(obj, server, TLS_SERVER_NATIVE_TAG);
   js_set_finalizer(obj, tls_server_finalize);
   

@@ -25,6 +25,7 @@ typedef struct {
 
   uint64_t submitted;
   uint64_t completed;
+  bool started;
   bool finished;
 } net_write_queue_t;
 

@@ -62,6 +62,7 @@ struct net_socket_s {
   bool connecting;
   bool had_error;
   bool need_drain;
+  uint64_t timeout_ms;
   uint64_t connect_attempt_timeout_ms;
   bool synced_pending;
   bool synced_connecting;
@@ -336,7 +337,7 @@ static bool net_parse_connect_args(ant_native_params_t, net_connect_args_t *out)
   memset(out, 0, sizeof(*out));
   
   out->host = "localhost";
-  out->timeout = Ant_Value_FromNumber(0);
+  out->timeout = Ant_Value_Undefined;
   out->callback = Ant_Value_Undefined;
   out->lookup = Ant_Value_Undefined;
   out->error = Ant_Value_Undefined;
@@ -386,6 +387,7 @@ static bool net_parse_connect_args(ant_native_params_t, net_connect_args_t *out)
       out->error = Ant_Exception_Current(js);
       return false;
     }
+
     if (js_truthy(js, value)) {
       out->error = net_parse_timeout(js, value, Ant_Value_Undefined, &out->timeout_ms);
       if (is_err(out->error)) return false;
@@ -1137,17 +1139,24 @@ void net_update_timeout(ant_t *js, ant_value_t socket_obj, ant_value_t timeout, 
   else eventemitter_remove_listener(js, socket_obj, "timeout", callback);
 }
 
+static void net_socket_apply_timeout(net_socket_t *socket) {
+  if (!socket->conn) return;
+
+  if (socket->timeout_ms) uv_update_time(socket->js->loop);
+  ant_conn_set_timeout_ms(socket->conn, socket->timeout_ms);
+}
+
 static ant_value_t js_net_socket_setTimeout(ant_params_t) {
   net_socket_t *socket = net_require_socket(js, call_this);
   if (!socket) return Ant_Exception_Current(js);
 
   ant_value_t timeout = nargs > 0 ? args[0] : Ant_Value_Undefined;
   ant_value_t callback = nargs > 1 ? args[1] : Ant_Value_Undefined;
-  uint64_t ms;
-  ant_value_t error = net_parse_timeout(js, timeout, callback, &ms);
+
+  ant_value_t error = net_parse_timeout(js, timeout, callback, &socket->timeout_ms);
   if (is_err(error)) return error;
 
-  if (socket->conn) ant_conn_set_timeout_ms(socket->conn, ms);
+  net_socket_apply_timeout(socket);
   net_update_timeout(js, socket->obj, timeout, callback);
   return call_this;
 }
@@ -1225,6 +1234,9 @@ static void net_socket_on_write(ant_conn_t *conn, int status, void *user_data) {
 
 static int net_socket_submit(net_socket_t *socket, net_write_args_t *write) {
   ant_conn_t *conn = socket->conn;
+  if (socket->timeout_ms && socket->writes.submitted == socket->writes.completed)
+    uv_update_time(socket->js->loop);
+
   int n = ant_conn_try_write(conn, (const char *)write->bytes, write->len);
   if (n < 0) return n;
   if ((size_t)n == write->len) return 0;
@@ -1370,11 +1382,12 @@ static ant_value_t net_socket_connect_parsed(ant_t *js, net_socket_t *socket, co
   if (socket->conn || socket->connecting)
     return js_mkerr_typed(js, JS_ERR_TYPE, "Socket is already connected or connecting");
 
-  net_socket_init_client_listener(socket, parsed->timeout_ms);
+  uint64_t timeout_ms = is_undefined(parsed->timeout) ? socket->timeout_ms : parsed->timeout_ms;
+  net_socket_init_client_listener(socket, timeout_ms);
 
   conn = parsed->path
-    ? ant_conn_create_pipe(&socket->client_listener, parsed->timeout_ms)
-    : ant_conn_create_tcp(&socket->client_listener, parsed->timeout_ms);
+    ? ant_conn_create_pipe(&socket->client_listener, timeout_ms)
+    : ant_conn_create_tcp(&socket->client_listener, timeout_ms);
   if (!conn) return Ant_Error_CreateOutOfMemory(js);
 
   const char *target = parsed->path ? parsed->path : parsed->host ? parsed->host : "localhost";
@@ -1392,8 +1405,11 @@ static ant_value_t net_socket_connect_parsed(ant_t *js, net_socket_t *socket, co
   Ant_AsyncContext_Rebind(js, socket->obj);
   ant_conn_set_user_data(conn, socket);
   net_add_active_socket(socket);
-  js_set(js, socket->obj, "timeout", parsed->timeout);
   net_socket_sync_state(socket);
+
+  socket->timeout_ms = timeout_ms;
+  if (timeout_ms) net_socket_apply_timeout(socket);
+  if (!is_undefined(parsed->timeout)) net_update_timeout(js, socket->obj, parsed->timeout, Ant_Value_Undefined);
 
   if (is_callable(parsed->callback))
     eventemitter_add_listener(js, socket->obj, "connect", parsed->callback, true);

@@ -82,7 +82,6 @@ static void ant_listener_close_cb(uv_handle_t *handle) {
   listener->path = NULL;
   listener->closed = true;
 
-  // the callback may free the listener
   if (listener->callbacks.on_listener_close)
     listener->callbacks.on_listener_close(listener, listener->user_data);
 }

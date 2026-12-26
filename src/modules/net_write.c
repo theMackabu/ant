@@ -19,6 +19,7 @@ struct net_write_callback_s {
   ant_value_t callback;
   ant_value_t context;
   uint64_t after;
+  bool first;
   bool empty;
 };
 
@@ -102,6 +103,9 @@ char *net_take_write_bytes(net_write_args_t *write, size_t offset) {
 }
 
 bool net_defer_write(ant_t *js, net_write_queue_t *queue, const net_write_args_t *write, bool connecting) {
+  bool first = connecting && !queue->started;
+  if (first) queue->started = true;
+
   if (write->callback == Ant_Value_Undefined) return true;
 
   if (!write->ending && !connecting && queue->submitted == queue->completed) {
@@ -115,6 +119,7 @@ bool net_defer_write(ant_t *js, net_write_queue_t *queue, const net_write_args_t
   entry->callback = write->callback;
   entry->context = js->async_context;
   entry->after = write->ending ? NET_WAIT_FOR_SHUTDOWN : queue->submitted;
+  entry->first = first && !write->ending;
   entry->empty = write->len == 0;
   entry->next = NULL;
 
@@ -174,18 +179,23 @@ void net_cancel_writes(ant_t *js, net_write_queue_t *queue, bool connecting, ant
   net_write_callback_t *head = queue->head;
   if (!head) return;
 
-  bool active = !head->empty && head->after == queue->completed + 1;
-  if (connecting && head->after == 0) active = true;
+  bool active = connecting ? head->first : !head->empty && head->after == queue->completed + 1;
 
-  if (active || is_nullish(cause)) {
-    ant_value_t error = connecting || queue->submitted == queue->completed
-      ? net_write_closed_error(js, connecting)
-      : net_syscall_error(js, UV_ECANCELED, "write", NULL, 0);
-
-    if (is_nullish(cause)) cause = error;
-    else net_flush_one(js, queue, error);
+  if (!active && !is_nullish(cause)) {
+    net_finish_writes(js, queue, cause);
+    return;
   }
 
+  ant_value_t error = connecting || queue->submitted == queue->completed
+    ? net_write_closed_error(js, connecting)
+    : net_syscall_error(js, UV_ECANCELED, "write", NULL, 0);
+
+  if (is_nullish(cause)) {
+    net_finish_writes(js, queue, error);
+    return;
+  }
+
+  net_flush_one(js, queue, error);
   net_finish_writes(js, queue, cause);
 }
 
