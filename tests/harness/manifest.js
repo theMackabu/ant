@@ -140,6 +140,7 @@ export function targets() {
     'test_async_iterator_completed_result.cjs',
     'test_async_iterator_promise_errors.cjs',
     'test_async_iterator_helper_close.cjs',
+    'test_async_context_boundaries.cjs',
     'test_async_context_errors.cjs',
     'test_async_context_gc.cjs',
     'test_async_context_host.cjs',

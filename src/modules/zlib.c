@@ -295,10 +295,15 @@ static ant_value_t zlib_make_buffer(ant_t *js, const uint8_t *data, size_t len) 
   return create_typed_array(js, TYPED_ARRAY_UINT8, ab, 0, len, js->builtins.buffer_proto);
 }
 
-static ant_value_t zlib_emit_data(ant_t *js, ant_value_t obj, const uint8_t *data, size_t len) {
+static inline __attribute__((always_inline)) ant_value_t zlib_push(ant_t *js, ant_value_t obj, ant_value_t chunk) {
+  ANT_HOST_CALLBACK(js, obj);
+  return stream_readable_push(js, obj, chunk, Ant_Value_Undefined);
+}
+
+static inline __attribute__((always_inline)) ant_value_t zlib_emit_data(ant_t *js, ant_value_t obj, const uint8_t *data, size_t len) {
   ant_value_t buf = zlib_make_buffer(js, data, len);
   if (is_err(buf)) return buf;
-  return stream_readable_push(js, obj, buf, Ant_Value_Undefined);
+  return zlib_push(js, obj, buf);
 }
 
 typedef struct { ant_t *js; ant_value_t obj; ant_value_t error; } brotli_emit_ctx_t;
@@ -388,7 +393,7 @@ static ant_value_t zlib_pump(ant_t *js, zlib_stream_t *st, int flush, bool *paus
     
     if (ret == Z_STREAM_END) {
       if ((st->kind == ZLIB_KIND_INFLATE || st->kind == ZLIB_KIND_INFLATE_RAW) && st->strm.avail_in > 0)
-        stream_readable_push(js, st->obj, Ant_Value_Null, Ant_Value_Undefined);
+        zlib_push(js, st->obj, Ant_Value_Null);
       break;
     }
 
@@ -570,14 +575,8 @@ static ant_value_t zlib_call_back(ant_t *js, ant_value_t cb, ant_value_t result)
 }
 
 static ant_value_t zlib_finish_callback(ant_t *js, ant_value_t stream_obj, ant_value_t cb, ant_value_t result) {
-  if (__builtin_expect(!js->async_resources, 1)) return zlib_call_back(js, cb, result);
-
-  ant_async_scope_t scope;
-  Ant_AsyncContext_Enter(js, &scope, Ant_AsyncContext_Recorded(stream_obj, Ant_Value_Undefined));
-  ant_value_t returned = zlib_call_back(js, cb, result);
-  Ant_AsyncContext_LeaveHost(js, &scope);
-
-  return returned;
+  ANT_HOST_CALLBACK(js, stream_obj);
+  return zlib_call_back(js, cb, result);
 }
 
 static ant_value_t js_zlib__transform(ant_params_t) {

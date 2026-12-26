@@ -113,7 +113,6 @@ function applyDefaultHttpsProtocol(input, options) {
 const HTTP_SERVER_METHODS = [
   '_initHttpServer',
   '_attachSocket',
-  '_drainSocket',
   '_startRequest',
   'closeAllConnections',
   'closeIdleConnections',

@@ -931,7 +931,10 @@ int ant_conn_write(ant_conn_t *conn, char *data, size_t len, ant_conn_write_cb c
   return 0;
 }
 
-int ant_conn_write_copy(ant_conn_t *conn, const char *data, size_t len, ant_conn_write_cb cb, void *user_data) {
+int ant_conn_write_copy(
+  ant_conn_t *conn, const char *data, size_t len,
+  ant_conn_write_cb on_queued, ant_conn_write_cb on_inline, void *user_data
+) {
   uv_stream_t *stream = NULL;
   size_t done = 0;
   char *rest = NULL;
@@ -950,7 +953,7 @@ int ant_conn_write_copy(ant_conn_t *conn, const char *data, size_t len, ant_conn
 
   if (done == len) {
     if (!conn->timeout_reads_only) ant_conn_restart_timer(conn);
-    if (cb) cb(conn, 0, user_data);
+    if (on_inline) on_inline(conn, 0, user_data);
     return 0;
   }
 
@@ -958,7 +961,7 @@ int ant_conn_write_copy(ant_conn_t *conn, const char *data, size_t len, ant_conn
   if (!rest) return UV_ENOMEM;
   memcpy(rest, data + done, len - done);
 
-  return ant_conn_write(conn, rest, len - done, cb, user_data);
+  return ant_conn_write(conn, rest, len - done, on_queued, user_data);
 }
 
 size_t ant_conn_write_queue_size(const ant_conn_t *conn) {

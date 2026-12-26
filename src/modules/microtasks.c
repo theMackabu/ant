@@ -509,16 +509,24 @@ static bool drain_pending(ant_t *js, ant_timer_state_t *t) {
   return completed;
 }
 
+static inline bool checkpoint_ready(ant_t *js) {
+  if (__builtin_expect(js->checkpoint_gate == 0, 1)) return true;
+  if (js->microtasks_draining) return false;
+  Ant_AsyncContext_Settle(js);
+  return true;
+}
+
 __attribute__((noinline))
 static void process_microtasks_internal(ant_t *js, bool check_unhandled_rejections) {
-  if (!js || js->microtasks_draining || js->destroying) return;
+  if (!js || !checkpoint_ready(js) || js->destroying) return;
 
   bool at_job_boundary = js->vm_exec_depth == 0;
   bool completed = true;
   js->microtasks_draining = true;
 
   if (has_pending_microtasks(js)) completed = drain_pending(js, &js->timers);
-  if (check_unhandled_rejections && completed) js_check_unhandled_rejections(js);
+  if (check_unhandled_rejections && completed && js->pending_rejections.len)
+    js_check_unhandled_rejections(js);
 
   js->microtasks_draining = false;
   if (!at_job_boundary) return;
@@ -532,13 +540,13 @@ void ant_realm_run_microtasks(ant_t *js, ant_realm_t *realm) {
   realm->microtasks_draining = true;
 
   ant_async_scope_t async_scope;
-  Ant_AsyncContext_Enter(js, &async_scope, js->async_context);
+  Ant_AsyncContext_EnterHost(js, &async_scope, js->async_context);
 
   microtask_queue_t *q = &realm->microtasks;
   while (q->head != q->tail) process_job(js, microtask_queue_shift(q));
 
   microtask_queue_settle(q);
-  Ant_AsyncContext_Leave(js, &async_scope);
+  Ant_AsyncContext_LeaveHost(js, &async_scope);
   realm->microtasks_draining = false;
 }
 
@@ -547,13 +555,9 @@ void process_microtasks(ant_t *js) {
 }
 
 bool js_maybe_drain_microtasks(ant_t *js) {
-  if (!js) return false;
-  if (js->microtasks_draining) return false;
-  if (js->vm_exec_depth != 0 || js->jit_active_depth != 0) return false;
-  
-  if (!has_pending_microtasks(js)) return false;
+  if (!js || js->vm_exec_depth != 0 || js->jit_active_depth != 0) return false;
+  if (!checkpoint_ready(js) || !has_pending_microtasks(js)) return false;
   process_microtasks_internal(js, false);
-  
   return true;
 }
 

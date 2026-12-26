@@ -417,12 +417,14 @@ static void fs_stream_on_open(uv_fs_t *uv_req) {
   GC_ROOT_PIN(js, stream_obj);
   GC_ROOT_PIN(js, callback);
   free_fs_request(req);
+  ANT_HOST_CALLBACK(js, stream_obj);
 
   if (result < 0)
     fs_stream_callback(js, callback, fs_stream_error(js, stream_obj, "open", result));
   else {
     ant_value_t fd = Ant_Value_FromNumber((double)result);
     js_set(js, stream_obj, "fd", fd);
+
     eventemitter_emit_args(js, stream_obj, "open", &fd, 1);
     eventemitter_emit_args(js, stream_obj, "ready", NULL, 0);
     fs_stream_callback(js, callback, Ant_Value_Null);
@@ -487,6 +489,7 @@ static void fs_stream_on_close(uv_fs_t *uv_req) {
 
   ant_t *js = fs_req_isolate(req);
   ant_value_t stream_obj = req->owner;
+  ANT_HOST_CALLBACK(js, stream_obj);
   ant_value_t callback = req->callback_fn;
   ant_value_t err = req->stream_error;
   int result = (int)uv_req->result;
@@ -781,6 +784,7 @@ static void fs_readstream_on_read(uv_fs_t *uv_req) {
 
   ant_t *js = fs_req_isolate(req);
   ant_value_t stream_obj = req->owner;
+  ANT_HOST_CALLBACK(js, stream_obj);
   ant_value_t chunk = req->target_buffer;
   ant_value_t callback = req->callback_fn;
   ant_value_t err = req->stream_error;
@@ -811,6 +815,7 @@ static ant_value_t fs_readstream_take_tick(ant_params_t) {
   ant_value_t stream_obj = nargs > 0 ? args[0] : Ant_Value_Undefined;
   fs_readstream_state_t *st = fs_readstream_state(stream_obj);
   if (!st || stream_is_destroyed(js, stream_obj)) return Ant_Value_Undefined;
+  ANT_HOST_CALLBACK(js, stream_obj);
 
   fs_readstream_take(js, stream_obj, st, nargs > 1 ? (size_t)Ant_Value_AsNumberUnchecked(args[1]) : 0);
   return Ant_Value_Undefined;
@@ -1554,6 +1559,7 @@ static void fs_watcher_on_event(
   fs_watcher_t *watcher = (fs_watcher_t *)handle->data;
 
   if (!watcher) return;
+  ANT_HOST_CALLBACK(fs_watcher_isolate(watcher), watcher->obj);
   if (status < 0) {
     fs_watcher_emit_error(watcher, status);
     return;
@@ -1573,6 +1579,7 @@ static void fs_watcher_on_poll(
   uv_stat_t missing = {0};
 
   if (!watcher) return;
+  ANT_HOST_CALLBACK(fs_watcher_isolate(watcher), watcher->obj);
   if (status < 0 && status != UV_ENOENT) return;
   if (status == UV_ENOENT) {
     if (watcher->last_stat_valid) fs_watcher_invoke_watchfile_stats(watcher, &missing, &watcher->last_stat);

@@ -316,6 +316,7 @@ static void uv_signal_handler(uv_signal_t *handle, int signum) {
   ant_t *js = handle->data;
   const char *name = process_signal_name(signum);
   if (name) {
+    ANT_HOST_CONTEXT(js, js->async_root);
     ant_value_t sig_arg = js_mkstr(js, name, strlen(name));
     emit_process_event(js, name, &sig_arg, 1);
   }
@@ -372,20 +373,14 @@ static bool process_report_uncaught_exception_current(ant_t *js);
 
 bool process_report_uncaught_exception(ant_t *js) {
   if (!js || !Ant_Exception_Pending(js)) return false;
-  if (__builtin_expect(js->uncaught_error != js->exception, 1)) {
-    js->uncaught_context = Ant_Value_Undefined;
-    js->uncaught_error = Ant_Value_Undefined;
-    return process_report_uncaught_exception_current(js);
-  }
-
-  ant_value_t context = js->uncaught_context;
+  ant_value_t context = js->uncaught_error == js->exception ? js->uncaught_context : js->async_context;
   js->uncaught_context = Ant_Value_Undefined;
   js->uncaught_error = Ant_Value_Undefined;
 
   ant_async_scope_t scope;
-  Ant_AsyncContext_Enter(js, &scope, context);
+  Ant_AsyncContext_EnterHost(js, &scope, context);
   bool reported = process_report_uncaught_exception_current(js);
-  Ant_AsyncContext_Leave(js, &scope);
+  Ant_AsyncContext_LeaveHost(js, &scope);
 
   return reported;
 }
@@ -974,6 +969,9 @@ static void stdin_deliver(ant_t *js, const char *base, size_t len) {
 }
 
 static void stdin_handle_read(ant_t *js, const char *base, ssize_t nread) {
+  ant_process_state_t *ps = js->process_state;
+  if (!ps) return;
+  ANT_HOST_CALLBACK(js, ps->stdin_obj);
   if (nread > 0) {
     stdin_deliver(js, base, (size_t)nread);
     stdin_update_reading(js);
@@ -1082,6 +1080,7 @@ static void on_sigwinch(uv_signal_t *handle, int signum) {
 
   ant_process_state_t *ps = process_state(js);
   if (!ps) return;
+  ANT_HOST_CALLBACK(js, ps->stdout_obj);
   ant_value_t process_obj = js_get(js, js_glob(js), "process");
   if (!is_special_object(process_obj)) return;
 

@@ -144,7 +144,6 @@ function makeSocketState(server, socket) {
     pending: [],
     incoming: null,
     activeResponse: null,
-    draining: false,
     paused: false,
     closed: false,
     upgradeEvent: null,
@@ -171,12 +170,66 @@ function releaseState(state) {
   httpParser.freeRequestParser(state.parser);
 }
 
+function drainNext(state) {
+  const { server, socket } = state;
+  if (!state.incoming && state.activeResponse && !state.activeResponse.writableEnded) {
+    pauseSocket(state);
+    return false;
+  }
+
+  const chunk = state.pending[0];
+  let result = null;
+
+  try {
+    result = httpParser.feedRequestParser(state.parser, chunk);
+  } catch (error) {
+    state.closed = true;
+    state.pending = [];
+    handleClientError(server, socket, error);
+    return false;
+  }
+
+  if (result.consumed < chunk.length) state.pending[0] = chunk.subarray(result.consumed);
+  else state.pending.shift();
+
+  if (result.head) server._startRequest(socket, state, result.head);
+  else if (result.begun) state.awaitingHead = true;
+
+  const req = state.incoming;
+  if (!req) return !state.closed && state.pending.length > 0;
+
+  const body = result.body ?? (result.bodyEnd > result.bodyStart ? chunk.subarray(result.bodyStart, result.bodyEnd) : null);
+  if (body && !req._pushBody(body)) {
+    if (state.upgradeEvent === null) pauseSocket(state);
+    else if (!result.complete) {
+      state.closed = true;
+      state.pending = [];
+      socket.end(plainResponse(413));
+      return false;
+    }
+  }
+
+  if (result.complete) {
+    state.incoming = null;
+    state.requestSeq++;
+    req._finishBody();
+    if (state.upgradeEvent !== null) {
+      releaseState(state);
+      handOffUpgrade(state, req, SOCKET_LISTENERS);
+      return false;
+    }
+    if (!state.activeResponse) resumeSocket(state);
+  }
+
+  return !state.closed && state.pending.length > 0;
+}
+
 function onSocketData(chunk) {
   const state = this._httpState;
   if (state.closed) return;
   state.active = true;
   state.pending.push(bufferFrom(chunk));
-  state.server._drainSocket(this, state);
+  httpParser.drainRequestParser(state.parser, drainNext, state);
 }
 
 function onSocketError(error) {
@@ -271,7 +324,7 @@ function armKeepAlive(state) {
   const timeout = state.server.keepAliveTimeout;
   if (!(timeout > 0)) return;
   state.active = false;
-  state.keepAliveTimer = setTimeout(checkKeepAlive, timeout, state);
+  state.keepAliveTimer = httpParser.runInParserContext(state.parser, setTimeout, checkKeepAlive, timeout, state);
   state.keepAliveTimer.unref?.();
 }
 
@@ -281,10 +334,14 @@ function pauseSocket(state) {
   state.socket.pause();
 }
 
+function resumeStateSocket(state) {
+  state.socket.resume();
+}
+
 function resumeSocket(state) {
   if (!state.paused) return;
   state.paused = false;
-  state.socket.resume();
+  httpParser.runInParserContext(state.parser, resumeStateSocket, state);
 }
 
 function connResetError(message) {
@@ -1031,7 +1088,7 @@ function finishResponse(res, req, state, keepAlive, callback) {
 
   if (keepAlive && !state.closed) {
     if (!state.incoming) resumeSocket(state);
-    state.server._drainSocket(res.socket, state);
+    if (state.pending.length > 0) httpParser.drainRequestParser(state.parser, drainNext, state);
     if (state.keepAliveTimer === null) armKeepAlive(state);
   }
 }
@@ -1378,66 +1435,6 @@ export class Server extends net.Server {
       closeSocket(state.socket);
     }
     return this;
-  }
-
-  _drainSocket(socket, state) {
-    if (state.draining) return;
-    state.draining = true;
-
-    try {
-      while (!state.closed && state.pending.length > 0) {
-        if (!state.incoming && state.activeResponse && !state.activeResponse.writableEnded) {
-          pauseSocket(state);
-          return;
-        }
-
-        const chunk = state.pending[0];
-        let result = null;
-
-        try {
-          result = httpParser.feedRequestParser(state.parser, chunk);
-        } catch (error) {
-          state.closed = true;
-          state.pending = [];
-          handleClientError(this, socket, error);
-          return;
-        }
-
-        if (result.consumed < chunk.length) state.pending[0] = chunk.subarray(result.consumed);
-        else state.pending.shift();
-
-        if (result.head) this._startRequest(socket, state, result.head);
-        else if (result.begun) state.awaitingHead = true;
-
-        const req = state.incoming;
-        if (!req) continue;
-
-        const body = result.body ?? (result.bodyEnd > result.bodyStart ? chunk.subarray(result.bodyStart, result.bodyEnd) : null);
-        if (body && !req._pushBody(body)) {
-          if (state.upgradeEvent === null) pauseSocket(state);
-          else if (!result.complete) {
-            state.closed = true;
-            state.pending = [];
-            socket.end(plainResponse(413));
-            return;
-          }
-        }
-
-        if (result.complete) {
-          state.incoming = null;
-          state.requestSeq++;
-          req._finishBody();
-          if (state.upgradeEvent !== null) {
-            releaseState(state);
-            handOffUpgrade(state, req, SOCKET_LISTENERS);
-            return;
-          }
-          if (!state.activeResponse) resumeSocket(state);
-        }
-      }
-    } finally {
-      state.draining = false;
-    }
   }
 
   _startRequest(socket, state, head) {

@@ -142,6 +142,7 @@ static void on_handle_close(uv_handle_t *handle) {
 
   if (cp->pending_closes == 0 && cp->close_after_handles) {
     cp->close_after_handles = false;
+    ANT_HOST_CALLBACK(cp->js, cp->child_obj);
     child_check_completion(cp);
   } else try_free_child(cp);
 }
@@ -157,6 +158,7 @@ void child_on_process_exit(
 ) {
   child_process_t *cp = process ? process->owner : NULL;
   if (!cp) return;
+  ANT_HOST_CALLBACK(cp->js, cp->child_obj);
   cp->exit_code = exit_status;
   cp->term_signal = term_signal;
   cp->exited = true;
@@ -321,7 +323,7 @@ void child_set_stdio_array(ant_t *js, child_process_t *cp, stdio_spec_t *spec) {
 ant_value_t child_create_object(ant_t *js, child_process_t *cp) {
   ant_value_t obj = Ant_Object_CreateBare(js);
   cp->child_obj = obj;
-  Ant_AsyncContext_Attach(js, obj);
+  Ant_AsyncContext_Record(js, obj);
 
   if (is_object_type(js->builtins.child_process_proto))
     js_set_proto_init(obj, js->builtins.child_process_proto);

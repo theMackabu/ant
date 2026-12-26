@@ -19,7 +19,6 @@
 #include "gc.h"
 #include "gc/modules.h"
 #include "modules/abort.h"
-#include "modules/async_context.h"
 #include "modules/events.h"
 #include "modules/iterator.h"
 #include "modules/process.h"
@@ -117,8 +116,7 @@ struct ant_event_list {
   struct {
     EventType *evt;
     uint32_t gen;
-    uint8_t len;
-    char key[23];
+    char key[24];
   } cstr_cache[4];
   uint32_t cstr_next;
   uint32_t types_gen;
@@ -422,13 +420,10 @@ static EventType *evt_list_find_cstr(ant_event_list_t *list, const char *name, s
 
 static EventType *evt_list_find_cstr_cached(ant_event_list_t *list, const char *name) {
   for (unsigned int i = 0; i < 4; i++) {
-    uint8_t len = list->cstr_cache[i].len;
-    if (!len || list->cstr_cache[i].gen != list->types_gen) continue;
-
     const char *key = list->cstr_cache[i].key;
-    unsigned int j = 0;
-    while (j < len && key[j] == name[j]) j++;
-    if (j == len && name[len] == '\0') return list->cstr_cache[i].evt;
+    if (!key[0] || list->cstr_cache[i].gen != list->types_gen) continue;
+    for (unsigned int j = 0; key[j] == name[j]; j++)
+      if (!key[j]) return list->cstr_cache[i].evt;
   }
 
   size_t len = strlen(name);
@@ -437,8 +432,7 @@ static EventType *evt_list_find_cstr_cached(ant_event_list_t *list, const char *
     unsigned int slot = list->cstr_next++ & 3;
     list->cstr_cache[slot].evt = evt;
     list->cstr_cache[slot].gen = list->types_gen;
-    list->cstr_cache[slot].len = (uint8_t)len;
-    memcpy(list->cstr_cache[slot].key, name, len);
+    memcpy(list->cstr_cache[slot].key, name, len + 1);
   }
   return evt;
 }
@@ -571,7 +565,6 @@ static int eventemitter_get_max_listeners_impl(ant_value_t target) {
 static inline __attribute__((always_inline)) ant_value_t eventemitter_call_listener(
   ant_t *js, ant_value_t listener, ant_value_t this_val, ant_args_t
 ) {
-  if (!is_callable(listener)) return Ant_Value_Undefined;
   if (sv_check_c_stack_overflow(js)) return Ant_Error_CreateStackOverflow(js);
 
   if (vtype(listener) == kTypeFunction) {
@@ -1189,10 +1182,11 @@ static ant_value_t eventtarget_handler_trampoline(void) {
 
 static ant_value_t eventtarget_data_listener(ant_params_t) {
   ant_value_t listener = js_get_slot(call_func, SLOT_DATA);
+  if (!is_callable(listener)) return Ant_Value_Undefined;
   ant_value_t event = nargs > 0 ? args[0] : Ant_Value_Undefined;
   event_data_t *data = get_event_data(event);
   ant_value_t arg = data && data->kind == ANT_EVENT_MESSAGE ? data->fields[ANT_EVENT_FIELD_MESSAGE_data] : event;
-  return sv_vm_call(js->vm, js, listener, call_this, &arg, 1, NULL, Ant_Value_Undefined);
+  return eventemitter_call_listener(js, listener, call_this, &arg, 1);
 }
 
 static ant_value_t dispatch_event_to(ant_t *js, ant_value_t event_obj, EventType *evt, ant_value_t target) {
@@ -1550,28 +1544,7 @@ static ant_value_t js_eventemitter_emit(ant_params_t) {
   return eventemitter_throw_unhandled_error(js, nargs > 1 ? args[1] : Ant_Value_Undefined);
 }
 
-__attribute__((noinline))
-static bool eventemitter_dispatch_resource(ant_t *js, ant_value_t target, EventType *evt, ant_args_t) {
-  ant_async_scope_t scope;
-  bool entered = Ant_AsyncContext_EnterResourceSlow(js, &scope, target);
-  bool invoked = eventemitter_dispatch(js, target, evt, args, nargs);
-  if (entered) Ant_AsyncContext_LeaveHost(js, &scope);
-
-  return invoked;
-}
-
-static inline __attribute__((always_inline))
-bool eventemitter_dispatch_native(ant_t *js, ant_value_t target, EventType *evt, ant_args_t) {
-  if (__builtin_expect(js->async_resources, 0)) return eventemitter_dispatch_resource(js, target, evt, args, nargs);
-  return eventemitter_dispatch(js, target, evt, args, nargs);
-}
-
 bool eventemitter_emit_args(ant_t *js, ant_value_t target, const char *event_type, ant_args_t) {
-  if (!is_object_type(target) || !event_type) return false;
-  return eventemitter_dispatch_native(js, target, find_emitter_event_type_cstr_cached(target, event_type), args, nargs);
-}
-
-bool eventemitter_emit_in_context(ant_t *js, ant_value_t target, const char *event_type, ant_args_t) {
   if (!is_object_type(target) || !event_type) return false;
   return eventemitter_dispatch(js, target, find_emitter_event_type_cstr_cached(target, event_type), args, nargs);
 }
@@ -1582,21 +1555,15 @@ ant_value_t eventemitter_emit_error(ant_t *js, ant_value_t target, ant_value_t e
 }
 
 void eventemitter_report_unhandled_error(ant_t *js, ant_value_t target, ant_value_t error) {
-  ant_async_scope_t scope;
-  bool entered = Ant_AsyncContext_EnterResource(js, &scope, target);
   if (!eventemitter_emit_args(js, target, "error", &error, 1)) {
     eventemitter_throw_unhandled_error(js, error);
     process_report_uncaught_exception_if_pending(js);
   }
-  if (entered) Ant_AsyncContext_LeaveHost(js, &scope);
 }
 
 void eventemitter_report_error(ant_t *js, ant_value_t target, ant_value_t error) {
-  ant_async_scope_t scope;
-  bool entered = Ant_AsyncContext_EnterResource(js, &scope, target);
   eventemitter_emit_error(js, target, error);
   process_report_uncaught_exception_if_pending(js);
-  if (entered) Ant_AsyncContext_LeaveHost(js, &scope);
 }
 
 static EventType *evt_ref_resolve(ant_value_t target, eventemitter_ref_t *ref) {
@@ -1624,7 +1591,7 @@ bool eventemitter_emit_ref_counted(
 ) {
   EventType *evt = evt_ref_resolve(target, ref);
   *before = (ant_offset_t)evt_live_count(evt);
-  bool invoked = evt ? eventemitter_dispatch_native(js, target, evt, args, nargs) : false;
+  bool invoked = eventemitter_dispatch(js, target, evt, args, nargs);
   *after = (ant_offset_t)evt_live_count(evt_ref_resolve(target, ref));
   return invoked;
 }

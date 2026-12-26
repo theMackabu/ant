@@ -52,6 +52,8 @@ static ant_value_t AsyncLocalStorage_Construct(ant_params_t) {
 
   js_set_slot_wb(js, storage, SLOT_AUX, name);
   js_set_slot_wb(js, storage, SLOT_DATA, default_value);
+  js->async_resources = true;
+  
   return storage;
 }
 
@@ -76,10 +78,13 @@ static ant_value_t AsyncLocalStorage_RunWith(
   if (is_err(entered)) return entered;
   GC_ROOT_PIN(js, entered);
 
+  ant_offset_t entered_len = js_arr_len(js, entered);
   js->async_context = entered;
+  js->async_scopes++;
   result = sv_call_value(js, fn, Ant_Value_Undefined, args, nargs);
+  js->async_scopes--;
 
-  if (js->async_context == entered) {
+  if (js->async_context == entered && js_arr_len(js, entered) == entered_len) {
     js->async_context = outer;
     return result;
   }
@@ -125,6 +130,7 @@ static ant_value_t AsyncLocalStorage_EnterWith(ant_params_t) {
   if (is_err(context)) return context;
 
   js->async_context = context;
+  js->async_context_dirty = true;
   return Ant_Value_Undefined;
 }
 
@@ -137,11 +143,7 @@ static ant_value_t AsyncLocalStorage_GetStore(ant_params_t) {
 static ant_value_t AsyncLocalStorage_Disable(ant_params_t) {
   ant_value_t checked = AsyncLocalStorage_Check(js, call_this, "disable");
   if (is_err(checked)) return checked;
-
-  ant_value_t context = Ant_AsyncContext_Without(js, js->async_context, call_this);
-  if (is_err(context)) return context;
-
-  js->async_context = context;
+  Ant_AsyncContext_Disable(js, js->async_context, call_this);
   return Ant_Value_Undefined;
 }
 

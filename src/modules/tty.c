@@ -168,6 +168,7 @@ static void tty_read_stream_on_read(uv_stream_t *stream, ssize_t nread, const uv
 
   defer { if (buf->base) free(buf->base); }
   if (!state || !state->js) return;
+  ANT_HOST_CALLBACK(state->js, state->stream_obj);
 
   if (nread > 0) {
     tty_read_stream_push_chunk(state, buf->base, (size_t)nread);

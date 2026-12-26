@@ -22,6 +22,8 @@ ant_value_t net_socket_share_server(ant_value_t value, char out[NET_SERVER_KEY_M
 
 void net_socket_handoff(ant_value_t value, bool keep_open);
 void net_server_remote_closed(ant_value_t value);
+void net_server_close_inactive(ant_t *js, ant_value_t server, ant_value_t callback, bool closing);
+void net_server_emit_close(ant_t *js, ant_value_t server);
 
 ant_value_t net_socket_from_fd(ant_t *js, int fd);
 ant_value_t net_server_from_fd(ant_t *js, int fd);
