@@ -1496,7 +1496,7 @@ static ant_value_t js_net_server_listen(ant_params_t) {
   if (!server) return Ant_Exception_Current(js);
   if (server->listening || server->listen_error != 0) return js_mkerr_typed(js, JS_ERR_TYPE, "Server is already listening");
   if (!net_parse_listen_args(js, args, nargs, &parsed)) return parsed.error;
-  Ant_AsyncContext_Rebind(js, server->obj);
+  Ant_AsyncContext_Record(js, server->obj);
   
   if (parsed.fd >= 0 && Ant_Net_ListenPolicy_Restricted(js)) return js_mkerr_typed(
     js, JS_ERR_TYPE | JS_ERR_NO_STACK,

@@ -70,7 +70,7 @@ static ant_value_t child_exit_code_value(child_process_t *cp) {
     : Ant_Value_FromNumber((double)cp->exit_code);
 }
 
-void child_check_completion(child_process_t *cp) {
+static void child_complete(child_process_t *cp, bool in_exit_callback) {
   if (cp->exited && cp->stdout_closed && cp->stderr_closed && !cp->ipc && !cp->close_emitted) {
     cp->close_emitted = true;
     
@@ -81,7 +81,8 @@ void child_check_completion(child_process_t *cp) {
     js_set(cp->js, cp->child_obj, "signalCode", signal_val);
     
     ant_value_t close_args[2] = { exit_code_val, signal_val };
-    emit_event(cp, "close", close_args, 2);
+    if (in_exit_callback) eventemitter_emit_in_context(cp->js, cp->child_obj, "close", close_args, 2);
+    else emit_event(cp, "close", close_args, 2);
     
     if (vtype(cp->promise) != kTypeUndefined) {
       ant_value_t stdout_val = child_sync_make_output(cp->js, cp->stdout_buf, cp->stdout_len, cp->output_encoding);
@@ -116,6 +117,10 @@ void child_check_completion(child_process_t *cp) {
     
     try_free_child(cp);
   }
+}
+
+void child_check_completion(child_process_t *cp) {
+  child_complete(cp, false);
 }
 
 ant_value_t child_syscall_error(ant_t *js, int uv_code, const char *syscall, const char *path) {
@@ -175,11 +180,11 @@ void child_on_process_exit(
   bool entered = Ant_AsyncContext_EnterResource(js, &scope, cp->child_obj);
 
   ant_value_t exit_args[2] = { exit_code_val, signal_val };
-  emit_event(cp, "exit", exit_args, 2);
+  eventemitter_emit_in_context(js, cp->child_obj, "exit", exit_args, 2);
 
   close_child_pipe(cp, CHILD_STREAM_STDIN, false);
   
-  child_check_completion(cp);
+  child_complete(cp, true);
   if (entered) Ant_AsyncContext_LeaveHost(js, &scope);
 }
 

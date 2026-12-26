@@ -635,8 +635,8 @@ static void tls_socket_on_connect(uv_connect_t *req, int status) {
 
   ant_async_scope_t scope;
   bool entered = Ant_AsyncContext_EnterResource(js, &scope, socket->obj);
-  eventemitter_emit_args(js, socket->obj, "secureConnect", NULL, 0);
-  eventemitter_emit_args(js, socket->obj, "connect", NULL, 0);
+  eventemitter_emit_in_context(js, socket->obj, "secureConnect", NULL, 0);
+  eventemitter_emit_in_context(js, socket->obj, "connect", NULL, 0);
   if (entered) Ant_AsyncContext_LeaveHost(js, &scope);
 
   tls_socket_flush_pending_writes(socket);
@@ -1562,8 +1562,8 @@ static void tls_server_on_handshake(tlsuv_stream_t *clt, int status) {
 
   ant_async_scope_t scope;
   bool entered = Ant_AsyncContext_EnterResource(js, &scope, socket->obj);
-  eventemitter_emit_args(js, socket->obj, "secure", NULL, 0);
-  if (server) eventemitter_emit_args(js, server->obj, "secureConnection", &socket->obj, 1);
+  eventemitter_emit_in_context(js, socket->obj, "secure", NULL, 0);
+  if (server) eventemitter_emit_in_context(js, server->obj, "secureConnection", &socket->obj, 1);
   if (entered) Ant_AsyncContext_LeaveHost(js, &scope);
 
   tls_socket_flush_pending_writes(socket);
@@ -1727,7 +1727,7 @@ static ant_value_t js_tls_server_listen(ant_params_t) {
   if (!net_parse_listen_args(js, args, nargs, &parsed)) return parsed.error;
   if (parsed.path) return js_mkerr_typed(js, JS_ERR_TYPE, "tls.Server cannot listen on a path");
   if (parsed.fd >= 0) return js_mkerr_typed(js, JS_ERR_TYPE, "tls.Server cannot listen on an fd");
-  Ant_AsyncContext_Rebind(js, server->obj);
+  Ant_AsyncContext_Record(js, server->obj);
 
   ant_value_t callback = parsed.callback;
   const char *host = parsed.host;

@@ -125,10 +125,13 @@ void Ant_AsyncContext_AttachSlow(ant_t *js, ant_value_t resource, ant_value_t co
   js->async_resources = true;
 }
 
-void Ant_AsyncContext_RebindSlow(ant_t *js, ant_value_t resource) {
+void Ant_AsyncContext_Record(ant_t *js, ant_value_t resource) {
   if (!is_special_object(resource)) return;
-  js_set_slot_wb(js, resource, SLOT_ASYNC_CONTEXT, js->async_context);
-  if (js->async_context != Ant_Value_Undefined) js->async_resources = true;
+  // Null distinguishes an explicitly empty mapping from a missing slot.
+  ant_value_t context = js->async_context;
+  if (context == Ant_Value_Undefined) context = Ant_Value_Null;
+  else js->async_resources = true;
+  js_set_slot_wb(js, resource, SLOT_ASYNC_CONTEXT, context);
 }
 
 static inline bool Host_AtBoundary(ant_t *js) {
@@ -161,6 +164,7 @@ void Ant_AsyncContext_LeaveHost(ant_t *js, ant_async_scope_t *scope) {
 void Ant_AsyncContext_EnterLoop(ant_t *js) {
   if (js->async_loops++ != 0) return;
   js->async_root = js->async_context;
+  js->async_context_dirty = false;
   js->async_scopes--;
 }
 
@@ -169,17 +173,20 @@ void Ant_AsyncContext_LeaveLoop(ant_t *js) {
 }
 
 void Ant_AsyncContext_Settle(ant_t *js) {
-  if (js->async_context == js->async_root || !Host_AtBoundary(js)) return;
+  if (!Host_AtBoundary(js)) return;
+  js->async_context_dirty = false;
+  if (js->async_context == js->async_root) return;
   Host_RecordUncaught(js);
   js->async_context = js->async_root;
 }
 
 ant_value_t Ant_AsyncContext_Recorded(ant_value_t resource, ant_value_t fallback) {
   ant_value_t context = js_get_slot(resource, SLOT_ASYNC_CONTEXT);
+  if (is_null(context)) return Ant_Value_Undefined;
   return vtype(context) == kTypeArray ? context : fallback;
 }
 
-bool Ant_AsyncContext_EnterResourceSlow(ant_t *js, ant_async_scope_t *scope, ant_value_t resource) {
+bool Ant_AsyncContext_EnterResource(ant_t *js, ant_async_scope_t *scope, ant_value_t resource) {
   ant_value_t context = Ant_AsyncContext_Recorded(resource, T_EMPTY);
   if (is_empty_slot(context)) {
     if (!Host_AtBoundary(js)) return false;

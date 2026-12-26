@@ -128,6 +128,7 @@ static ant_value_t AsyncLocalStorage_EnterWith(ant_params_t) {
   if (is_err(context)) return context;
 
   js->async_context = context;
+  js->async_context_dirty = true;
   return Ant_Value_Undefined;
 }
 
@@ -145,6 +146,7 @@ static ant_value_t AsyncLocalStorage_Disable(ant_params_t) {
   if (is_err(context)) return context;
 
   js->async_context = context;
+  js->async_context_dirty = true;
   return Ant_Value_Undefined;
 }
 

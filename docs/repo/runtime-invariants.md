@@ -181,45 +181,38 @@ Host resources capture in one of two ways:
   `child_process.exec`, `server.close`) is wrapped with
   `Ant_AsyncContext_Capture` at the call.
 
-Both are no-ops while no mapping is active: `Attach` and `Capture` test the
-slot, and the dispatch entries test `js->async_resources`. That flag is set by
-the first `AsyncLocalStorage` constructed or the first mapping attached.
+The first `AsyncLocalStorage` or attachment enables resource lookup through
+`js->async_resources`. An accepted socket inherits the successful listen
+mapping, including an empty mapping. In its resource slot, `null` means
+explicitly empty and a missing slot means the host can use the loop root.
 
-While the event loop runs, `js->async_context` is `js->async_root` between host
-callbacks. `Ant_AsyncContext_EnterLoop` sets the root to whatever the program
-left in the slot when the loop started, so a store entered at startup reaches
-resources that never record a mapping of their own. Outside the loop (startup,
-the REPL prompt, an embedder between polls) nothing is cleared, but each
-`Ant_Embed_Call` is a scope of its own.
+Between host callbacks, `js->async_context` is `js->async_root`. The outermost
+`Ant_AsyncContext_EnterLoop` saves the startup mapping there. This lets
+signals, workers and other sources without their own mapping see stores
+entered at startup. `js->async_scopes` counts open scopes, starting at one
+for startup. Entering the outer loop releases that scope. The REPL prompt
+and embedders between polls keep their mappings. Each `Ant_Embed_Call` opens
+its own scope.
 
-Only `AsyncLocalStorage.prototype.enterWith` and `disable` replace the slot
-without restoring it, so nothing has to be undone until an `AsyncLocalStorage`
-exists, and all of the cleanup sits behind branches that programs without one
-already take:
+Apply these rules when calling JS from the host.
 
-- `eventemitter_dispatch_native` and `stream_readable_push` restore the slot
-  when they return, so listeners of one event share a mapping but the next
-  event does not see it.
-- The microtask checkpoint ends every other host callback.
-  `js->checkpoint_gate` overlays `microtasks_draining` and `async_resources`,
-  so one load tests both, and `Ant_AsyncContext_Settle` puts the root back when
-  no JS is running and no scope is open.
-
-`js->async_scopes` counts the open scopes. A checkpoint inside a scope leaves
-the mapping alone, and a native emit inside one shares it instead of opening
-its own. The count starts at one and `EnterLoop` releases that one, which is
-what makes startup a scope. Use `Ant_AsyncContext_EnterHost` with:
-
-- `LeaveHost` when the host is the caller. It also records the mapping an
-  exception was thrown under, for `uncaughtException`.
-- `LeaveScope` when user code asked for the mapping, as in `run` and `bind`. An
-  exception that leaves it belongs to the caller's mapping.
-
-A host callback that calls JS once needs no code of its own as long as it uses
-`sv_vm_call` or drains microtasks when it ends. One that calls JS more than
-once, or emits more than one event, must open a scope around all of it.
-Listeners must be called through `eventemitter_call_listener`, which has no
-checkpoint, so that listeners of one event share a mapping.
+- One callback can use `sv_vm_call` or a final microtask checkpoint.
+  `enterWith` and `disable` set `async_context_dirty`. The checkpoint tests
+  this flag together with `microtasks_draining` in `checkpoint_gate`.
+  `Ant_AsyncContext_Settle` restores the root only outside JS and open scopes.
+- Native events and readable pushes also finish at dispatch return. The
+  first storage can be constructed inside a listener, so a dispatch that
+  skipped resource lookup must still check for a changed mapping on return.
+  Use `eventemitter_call_listener` to avoid a checkpoint between listeners.
+- For related events from one callback, enter the resource once and use
+  `eventemitter_emit_in_context` throughout. Re-entering the captured resource
+  for each event would undo an earlier listener's `enterWith`.
+- Each HTTP parser step starts in the accepted socket's context, even when
+  one read contains multiple requests or a response resumes the parser.
+  The outer drain owns the queue and restores its caller's mapping on exit.
+- Pair `Ant_AsyncContext_EnterHost` with `LeaveHost` to preserve the mapping
+  for `uncaughtException`. User-requested scopes such as `run` and `bind`
+  use `LeaveScope` so an escaping error belongs to their caller.
 
 ## JIT Fallback Must Preserve Effects
 

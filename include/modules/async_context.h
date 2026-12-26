@@ -12,7 +12,7 @@ typedef struct {
 __attribute__((cold, minsize))
 void init_async_context_module(ant_t *js);
 
-void Ant_AsyncContext_RebindSlow(ant_t *js, ant_value_t resource);
+void Ant_AsyncContext_Record(ant_t *js, ant_value_t resource);
 void Ant_AsyncContext_AttachSlow(ant_t *js, ant_value_t resource, ant_value_t context);
 void Ant_AsyncContext_EnterHost(ant_t *js, ant_async_scope_t *scope, ant_value_t context);
 void Ant_AsyncContext_LeaveScope(ant_t *js, ant_async_scope_t *scope);
@@ -22,7 +22,7 @@ void Ant_AsyncContext_LeaveLoop(ant_t *js);
 void Ant_AsyncContext_Settle(ant_t *js);
 
 bool Ant_AsyncContext_Find(ant_value_t context, ant_value_t key, ant_value_t *value);
-bool Ant_AsyncContext_EnterResourceSlow(ant_t *js, ant_async_scope_t *scope, ant_value_t resource);
+bool Ant_AsyncContext_EnterResource(ant_t *js, ant_async_scope_t *scope, ant_value_t resource);
 
 ant_value_t Ant_AsyncContext_Recorded(ant_value_t resource, ant_value_t fallback);
 ant_value_t Ant_AsyncContext_Capture(ant_t *js, ant_value_t fn);
@@ -54,15 +54,18 @@ static inline void Ant_AsyncContext_Attach(ant_t *js, ant_value_t resource) {
 
 static inline void Ant_AsyncContext_Inherit(ant_t *js, ant_value_t resource, ant_value_t parent) {
   if (__builtin_expect(!js->async_resources, 1)) return;
-  Ant_AsyncContext_AttachSlow(js, resource, js_get_slot(parent, SLOT_ASYNC_CONTEXT));
+  // Copy the listen mapping even when it is explicitly empty. The socket
+  // constructor may already have attached the loop's startup mapping.
+  js_set_slot_wb(js, resource, SLOT_ASYNC_CONTEXT, js_get_slot(parent, SLOT_ASYNC_CONTEXT));
 }
 
-static inline bool Ant_AsyncContext_EnterResource(ant_t *js, ant_async_scope_t *scope, ant_value_t resource) {
-  if (__builtin_expect(!js->async_resources, 1)) return false;
-  return Ant_AsyncContext_EnterResourceSlow(js, scope, resource);
+// A listener can construct the isolate's first AsyncLocalStorage during an
+// otherwise unscoped dispatch. Settle only after all its listeners returned.
+static inline void Ant_AsyncContext_AfterDispatch(ant_t *js) {
+  if (__builtin_expect(js->async_context_dirty, 0)) Ant_AsyncContext_Settle(js);
 }
 
 static inline void Ant_AsyncContext_Rebind(ant_t *js, ant_value_t resource) {
   if (__builtin_expect(js->async_context == Ant_Value_Undefined && !js->async_resources, 1)) return;
-  Ant_AsyncContext_RebindSlow(js, resource);
+  Ant_AsyncContext_Record(js, resource);
 }

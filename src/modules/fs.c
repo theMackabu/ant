@@ -426,8 +426,8 @@ static void fs_stream_on_open(uv_fs_t *uv_req) {
 
     ant_async_scope_t scope;
     bool entered = Ant_AsyncContext_EnterResource(js, &scope, stream_obj);
-    eventemitter_emit_args(js, stream_obj, "open", &fd, 1);
-    eventemitter_emit_args(js, stream_obj, "ready", NULL, 0);
+    eventemitter_emit_in_context(js, stream_obj, "open", &fd, 1);
+    eventemitter_emit_in_context(js, stream_obj, "ready", NULL, 0);
     fs_stream_callback(js, callback, Ant_Value_Null);
     if (entered) Ant_AsyncContext_LeaveHost(js, &scope);
   }

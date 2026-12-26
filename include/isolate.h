@@ -654,12 +654,13 @@ struct ant_isolate_t {
   union {
     struct {
       bool microtasks_draining;
-      bool async_resources;
+      bool async_context_dirty;
     };
     uint16_t checkpoint_gate;
   };
   uint16_t async_scopes;
   uint16_t async_loops;
+  bool async_resources;
   uint32_t microtask_siblings;
   ant_value_t async_context;
   ant_value_t async_root;

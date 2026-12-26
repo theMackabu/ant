@@ -1553,7 +1553,7 @@ static ant_value_t js_eventemitter_emit(ant_params_t) {
 __attribute__((noinline))
 static bool eventemitter_dispatch_resource(ant_t *js, ant_value_t target, EventType *evt, ant_args_t) {
   ant_async_scope_t scope;
-  bool entered = Ant_AsyncContext_EnterResourceSlow(js, &scope, target);
+  bool entered = Ant_AsyncContext_EnterResource(js, &scope, target);
   bool invoked = eventemitter_dispatch(js, target, evt, args, nargs);
   if (entered) Ant_AsyncContext_LeaveHost(js, &scope);
 
@@ -1562,8 +1562,11 @@ static bool eventemitter_dispatch_resource(ant_t *js, ant_value_t target, EventT
 
 static inline __attribute__((always_inline))
 bool eventemitter_dispatch_native(ant_t *js, ant_value_t target, EventType *evt, ant_args_t) {
+  if (!evt) return false;
   if (__builtin_expect(js->async_resources, 0)) return eventemitter_dispatch_resource(js, target, evt, args, nargs);
-  return eventemitter_dispatch(js, target, evt, args, nargs);
+  bool invoked = eventemitter_dispatch(js, target, evt, args, nargs);
+  Ant_AsyncContext_AfterDispatch(js);
+  return invoked;
 }
 
 bool eventemitter_emit_args(ant_t *js, ant_value_t target, const char *event_type, ant_args_t) {
