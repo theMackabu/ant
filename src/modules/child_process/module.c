@@ -170,12 +170,17 @@ void child_on_process_exit(
   js_set(cp->js, cp->child_obj, "exitCode", exit_code_val);
   js_set(cp->js, cp->child_obj, "signalCode", signal_val);
 
+  ant_t *js = cp->js;
+  ant_async_scope_t scope;
+  bool entered = Ant_AsyncContext_EnterResource(js, &scope, cp->child_obj);
+
   ant_value_t exit_args[2] = { exit_code_val, signal_val };
   emit_event(cp, "exit", exit_args, 2);
 
   close_child_pipe(cp, CHILD_STREAM_STDIN, false);
   
   child_check_completion(cp);
+  if (entered) Ant_AsyncContext_LeaveHost(js, &scope);
 }
 
 void child_on_process_close(ant_process_stage_t *process) {

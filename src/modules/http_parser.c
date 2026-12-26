@@ -10,10 +10,12 @@
 #include "cfunc.h"
 #include "errors.h"
 #include "internal.h"
+#include "silver/engine.h"
 #include "ptr.h"
 
 #include "http/http1_parser.h"
 #include "modules/buffer.h"
+#include "modules/async_context.h"
 #include "modules/http_parser.h"
 #include "modules/net.h"
 #include "modules/stream.h"
@@ -230,11 +232,32 @@ static ant_value_t js_http_parser_detach_raw_reader(ant_params_t) {
   return Ant_Value_Undefined;
 }
 
+static ant_value_t js_http_parser_capture_context(ant_params_t) {
+  ant_value_t holder = Ant_Object_CreateBare(js);
+  if (!is_err(holder)) js_set_slot_wb(js, holder, SLOT_DATA, js->async_context);
+  return holder;
+}
+
+static ant_value_t js_http_parser_enter_context(ant_params_t) {
+  js->async_context = js_get_slot(args[0], SLOT_DATA);
+  return Ant_Value_Undefined;
+}
+
+static ant_value_t js_http_parser_run_in_context(ant_params_t) {
+  return Ant_AsyncContext_CallHost(
+    js, js_get_slot(args[0], SLOT_DATA), args[1], Ant_Value_Undefined,
+    nargs > 2 ? args + 2 : NULL, nargs > 2 ? nargs - 2 : 0
+  );
+}
+
 ant_value_t internal_http_parser_library(ant_t *js) {
   ant_value_t lib = Ant_Object_CreateBare(js);
   js_set(js, lib, "parseRequest", Ant_Function_Create(js_http_parser_parse_request));
   js_set(js, lib, "createRequestParser", Ant_Function_Create(js_http_parser_create_request_parser));
   js_set(js, lib, "feedRequestParser", Ant_Function_Create(js_http_parser_feed_request_parser));
+  js_set(js, lib, "captureContext", Ant_Function_Create(js_http_parser_capture_context));
+  js_set(js, lib, "enterContext", Ant_Function_Create(js_http_parser_enter_context));
+  js_set(js, lib, "runInContext", Ant_Function_Create(js_http_parser_run_in_context));
   js_set(js, lib, "freeRequestParser", Ant_Function_Create(js_http_parser_free_request_parser));
   js_set(js, lib, "attachRawReader", Ant_Function_Create(js_http_parser_attach_raw_reader));
   js_set(js, lib, "setRawPaused", Ant_Function_Create(js_http_parser_set_raw_paused));
