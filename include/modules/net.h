@@ -42,6 +42,15 @@ typedef struct net_listen_args_s {
   ant_value_t error;
 } net_listen_args_t;
 
+typedef struct net_write_args_s {
+  const uint8_t *bytes;
+  size_t len;
+  ant_value_t encoded_buf;
+  ant_value_t callback;
+  ant_value_t error;
+} net_write_args_t;
+
+bool net_parse_write_args(ant_native_params_t, net_write_args_t *out);
 void net_update_timeout_listener(ant_t *js, ant_value_t socket_obj, uint64_t timeout, ant_value_t callback);
 void net_emit_timeout(ant_t *js, ant_value_t socket_obj);
 bool net_value_is_port(ant_t *js, ant_value_t value);
