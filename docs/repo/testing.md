@@ -110,6 +110,22 @@ This guide keeps validation proportional to the change while still protecting ru
 - If the right validation is expensive or unavailable, say so in the change
   description.
 
+## Browser tests
+
+`tests/browser/vite_hmr.mjs` starts a Vite dev server on Ant, opens it in
+headless Chrome, and checks that edits arrive over the hot reload WebSocket
+without a page reload. It is off by default because it needs Chrome and
+installed dependencies:
+
+```sh
+(cd tests/browser/vite-hmr && ../../../build/ant install)
+./build/ant tests/harness/run.js browser
+```
+
+Set `CHROME` to use a specific browser. The `runtime-tests` job in
+`.github/workflows/build.yml` runs this test and the networking regression tests
+against the Linux x64 build.
+
 ## test262
 
 `tools/test262/run.sh <ant-binary> <results.json>` runs the full test262 suite.
