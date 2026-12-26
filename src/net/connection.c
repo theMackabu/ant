@@ -1,4 +1,4 @@
-#include <compat.h> // IWYU pragma: keep
+#include <compat.h>
 
 #ifndef _WIN32
 #include <netdb.h>
@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "common.h"
 #include "gc/uv.h"
 #include "net/connection.h"
 #include "net/listener.h"
@@ -233,29 +234,30 @@ static void ant_conn_read_cb(uv_stream_t *stream, ssize_t nread, const uv_buf_t 
     listener->callbacks.on_read(conn, nread, listener->user_data);
 }
 
-static void ant_conn_write_finish(ant_conn_write_req_t *wr, int status) {
-  if (wr->cb) wr->cb(wr->conn, status, wr->user_data);
-  free(wr->buf.base);
-  free(wr);
-}
-
-static ant_conn_write_req_t *ant_conn_take_early_write(ant_conn_t *conn) {
-  ant_conn_write_req_t *wr = conn->early_writes;
-  if (!wr) return NULL;
-
-  conn->early_writes = wr->next;
-  if (!conn->early_writes) conn->early_writes_tail = NULL;
-  conn->early_bytes -= wr->buf.len;
-  return wr;
+static void ant_conn_finish_writes(ant_conn_write_req_t *wr, int status) {
+  while (wr) {
+    ant_conn_write_req_t *next = wr->next;
+    if (status >= 0) wr->conn->bytes_written += (uint64_t)wr->buf.len;
+    if (wr->cb) wr->cb(wr->conn, status, wr->user_data);
+    free(wr->buf.base);
+    free(wr);
+    wr = next;
+  }
 }
 
 static void ant_conn_write_cb_impl(uv_write_t *req, int status) {
   GC_UV_CALLBACK();
-  ant_conn_write_req_t *wr = (ant_conn_write_req_t *)req;
+  ant_conn_finish_writes((ant_conn_write_req_t *)req, status);
+}
 
-  if (status >= 0 && wr->conn)
-    wr->conn->bytes_written += (uint64_t)wr->buf.len;
-  ant_conn_write_finish(wr, status);
+static void ant_conn_finish_shutdown(ant_conn_t *conn, int status) {
+  ant_listener_t *listener = conn->listener;
+  conn->write_done = true;
+
+  if (listener && listener->callbacks.on_shutdown)
+    listener->callbacks.on_shutdown(conn, status, listener->user_data);
+
+  if (!conn->close_after_read_done || conn->read_done || status < 0) ant_conn_close(conn);
 }
 
 static void ant_conn_shutdown_cb(uv_shutdown_t *req, int status) {
@@ -265,17 +267,17 @@ static void ant_conn_shutdown_cb(uv_shutdown_t *req, int status) {
   ant_conn_t *conn = shutdown_req ? shutdown_req->conn : NULL;
   free(shutdown_req);
   
-  if (!conn) return;
-  conn->write_done = true;
-  
-  if (!conn->close_after_read_done || conn->read_done || status < 0) ant_conn_close(conn);
+  if (conn) ant_conn_finish_shutdown(conn, status);
 }
 
 static void ant_conn_finish_close(ant_conn_t *conn) {
   ant_listener_t *listener = conn ? conn->listener : NULL;
   if (!conn) return;
 
-  for (ant_conn_write_req_t *wr; (wr = ant_conn_take_early_write(conn));) ant_conn_write_finish(wr, UV_ECANCELED);
+  ant_conn_write_req_t *pending = conn->early_writes;
+  conn->early_writes = conn->early_writes_tail = NULL;
+  conn->early_bytes = 0;
+  ant_conn_finish_writes(pending, UV_ECANCELED);
 
   if (listener) {
     ant_listener_remove_conn(listener, conn);
@@ -434,10 +436,28 @@ static void ant_conn_connect_req_free(ant_conn_connect_req_t *req) {
 
 static void ant_conn_flush_early(ant_conn_t *conn) {
   uv_stream_t *stream = ant_conn_stream(conn);
+  uv_buf_t buffers[16];
 
-  for (ant_conn_write_req_t *wr; (wr = ant_conn_take_early_write(conn));) {
-    int rc = uv_write(&wr->req, stream, &wr->buf, 1, ant_conn_write_cb_impl);
-    if (rc != 0) ant_conn_write_finish(wr, rc);
+  while (conn->early_writes) {
+    ant_conn_write_req_t *first = conn->early_writes;
+    ant_conn_write_req_t *last;
+    unsigned count = 0;
+
+    do {
+      last = conn->early_writes;
+      conn->early_writes = last->next;
+      conn->early_bytes -= last->buf.len;
+      buffers[count++] = last->buf;
+    } while (conn->early_writes && count < countof(buffers));
+
+    last->next = NULL;
+    if (!conn->early_writes) conn->early_writes_tail = NULL;
+
+    int rc = uv_write(&first->req, stream, buffers, count, ant_conn_write_cb_impl);
+    if (rc == 0) continue;
+
+    ant_conn_finish_writes(first, rc);
+    if (conn->closing) return;
   }
 
   if (conn->shutting_down) ant_conn_submit_shutdown(conn);
@@ -803,20 +823,21 @@ void ant_conn_resume_read(ant_conn_t *conn) {
 static void ant_conn_submit_shutdown(ant_conn_t *conn) {
   ant_conn_shutdown_req_t *req = calloc(1, sizeof(*req));
   if (!req) {
-    ant_conn_close(conn);
+    ant_conn_finish_shutdown(conn, UV_ENOMEM);
     return;
   }
 
   req->conn = conn;
-  if (uv_shutdown(&req->req, ant_conn_stream(conn), ant_conn_shutdown_cb) == 0) return;
+  int rc = uv_shutdown(&req->req, ant_conn_stream(conn), ant_conn_shutdown_cb);
+  if (rc == 0) return;
   free(req);
-  ant_conn_close(conn);
+  ant_conn_finish_shutdown(conn, rc);
 }
 
 void ant_conn_shutdown(ant_conn_t *conn) {
   if (!conn || conn->closing || conn->shutting_down) return;
   conn->shutting_down = true;
-  if (!conn->connect) ant_conn_submit_shutdown(conn);
+  if (!conn->connect && !conn->resolving) ant_conn_submit_shutdown(conn);
 }
 
 void ant_conn_shutdown_write(ant_conn_t *conn) {
@@ -913,7 +934,7 @@ int ant_conn_write(ant_conn_t *conn, char *data, size_t len, ant_conn_write_cb c
   wr->user_data = user_data;
 
   if (!conn->timeout_reads_only) ant_conn_restart_timer(conn);
-  if (conn->connect) {
+  if (conn->connect || conn->resolving) {
     if (conn->early_writes_tail) conn->early_writes_tail->next = wr;
     else conn->early_writes = wr;
     conn->early_writes_tail = wr;
@@ -931,33 +952,36 @@ int ant_conn_write(ant_conn_t *conn, char *data, size_t len, ant_conn_write_cb c
   return 0;
 }
 
+int ant_conn_try_write(ant_conn_t *conn, const char *data, size_t len) {
+  if (!conn || conn->closing) return UV_EPIPE;
+  if (conn->connect || conn->resolving) return 0;
+
+  uv_stream_t *stream = ant_conn_stream(conn);
+  if (uv_stream_get_write_queue_size(stream)) return 0;
+
+  uv_buf_t buf = uv_buf_init((char *)data, (unsigned int)len);
+  int n = uv_try_write(stream, &buf, 1);
+  if (n <= 0) return 0;
+
+  conn->bytes_written += (uint64_t)n;
+  if ((size_t)n == len && !conn->timeout_reads_only) ant_conn_restart_timer(conn);
+  return n;
+}
+
 int ant_conn_write_copy(
   ant_conn_t *conn, const char *data, size_t len,
   ant_conn_write_cb on_queued, ant_conn_write_cb on_inline, void *user_data
 ) {
-  uv_stream_t *stream = NULL;
-  size_t done = 0;
-  char *rest = NULL;
+  int n = ant_conn_try_write(conn, data, len);
+  if (n < 0) return n;
 
-  if (!conn || conn->closing) return UV_EPIPE;
-  stream = ant_conn_stream(conn);
-
-  if (!conn->connect && uv_stream_get_write_queue_size(stream) == 0) {
-    uv_buf_t buf = uv_buf_init((char *)data, (unsigned int)len);
-    int n = uv_try_write(stream, &buf, 1);
-    if (n > 0) {
-      done = (size_t)n;
-      conn->bytes_written += (uint64_t)n;
-    }
-  }
-
+  size_t done = (size_t)n;
   if (done == len) {
-    if (!conn->timeout_reads_only) ant_conn_restart_timer(conn);
     if (on_inline) on_inline(conn, 0, user_data);
     return 0;
   }
 
-  rest = malloc(len - done);
+  char *rest = malloc(len - done);
   if (!rest) return UV_ENOMEM;
   memcpy(rest, data + done, len - done);
 

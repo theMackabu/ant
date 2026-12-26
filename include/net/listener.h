@@ -23,6 +23,7 @@ typedef struct {
   void (*on_accept)(ant_listener_t *listener, ant_conn_t *conn, void *user_data);
   void (*on_read)(ant_conn_t *conn, ssize_t nread, void *user_data);
   void (*on_end)(ant_conn_t *conn, void *user_data);
+  void (*on_shutdown)(ant_conn_t *conn, int status, void *user_data);
   void (*on_error)(ant_conn_t *conn, int status, void *user_data);
   void (*on_timeout)(ant_conn_t *conn, void *user_data);
   void (*on_conn_close)(ant_conn_t *conn, void *user_data);
