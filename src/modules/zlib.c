@@ -20,6 +20,7 @@
 #include "modules/buffer.h"
 #include "modules/events.h"
 #include "modules/stream.h"
+#include "modules/timer.h"
 #include "modules/zlib.h"
 
 static constexpr int ZLIB_CHUNK = 16384;
@@ -919,16 +920,11 @@ static ant_value_t zlib_too_large(ant_t *js, size_t limit) {
 }
 
 static ant_value_t zlib_sync_op(
-  ant_t *js, zlib_kind_t kind,
-  const uint8_t *input, size_t input_len,
-  ant_value_t opts_val
+  ant_t *js, zlib_kind_t kind, const uint8_t *input, size_t input_len, zlib_options_t opts
 ) {
-  zbuf_t out = {0};
+  zbuf_t out = { .limit = opts.max_output_length };
   bool compress = zlib_kind_is_compress(kind);
-  zlib_options_t opts;
-  ant_value_t opt_err = zlib_read_options(js, kind, opts_val, &opts);
-  if (is_err(opt_err)) return opt_err;
-  out.limit = opts.max_output_length;
+  
   uint8_t *tmp = malloc((size_t)opts.chunk_size);
   if (!tmp) return Ant_Error_CreateOutOfMemory(js);
 
@@ -1058,48 +1054,36 @@ static ant_value_t get_input_bytes(ant_t *js, ant_value_t val, const uint8_t **o
   return Ant_Value_Undefined;
 }
 
-static ant_value_t zlib_sync_fn(ant_native_params_t, zlib_kind_t kind) {
+static ant_value_t zlib_one_shot(ant_native_params_t, zlib_kind_t kind, ant_value_t callback) {
   if (nargs < 1) return js_mkerr(js, "argument required");
+
+  zlib_options_t opts;
+  ant_value_t options = nargs > 1 && args[1] != callback ? args[1] : Ant_Value_Undefined;
+  ant_value_t checked = zlib_read_options(js, kind, options, &opts);
+  if (is_err(checked)) return checked;
+
   const uint8_t *bytes = NULL;
   size_t len = 0;
   ant_value_t input = get_input_bytes(js, args[0], &bytes, &len);
   if (is_err(input)) return input;
-  return zlib_sync_op(js, kind, bytes, len, nargs > 1 ? args[1] : Ant_Value_Undefined);
-}
 
-static ant_value_t zlib_async_fn(ant_native_params_t, zlib_kind_t kind) {
-  if (nargs < 1) return js_mkerr(js, "argument required");
-
-  const uint8_t *bytes = NULL;
-  size_t len = 0;
-  ant_value_t cb = pick_callback(args, nargs);
-
-  ant_value_t input = get_input_bytes(js, args[0], &bytes, &len);
-  if (is_err(input)) return input;
-
-  ant_value_t opts = (nargs > 1 && is_object_type(args[1])) ? args[1] : Ant_Value_Undefined;
   ant_value_t result = zlib_sync_op(js, kind, bytes, len, opts);
-
-  if (is_callable(cb)) {
-    if (is_err(result)) {
-      ant_value_t argv[1] = { js_take_thrown(js, result) };
-      sv_vm_call(js->vm, js, cb, Ant_Value_Undefined, argv, 1, NULL, Ant_Value_Undefined);
-    } else {
-      ant_value_t null_val = Ant_Value_Null;
-      ant_value_t argv[2] = { null_val, result };
-      sv_vm_call(js->vm, js, cb, Ant_Value_Undefined, argv, 2, NULL, Ant_Value_Undefined);
-    }
-    return Ant_Value_Undefined;
+  if (is_undefined(callback)) return result;
+  
+  if (is_err(result)) {
+    ant_value_t error = js_take_thrown(js, result);
+    return queue_immediate_with_args(js, callback, &error, 1);
   }
 
-  return result;
+  ant_value_t argv[] = { Ant_Value_Null, result };
+  return queue_immediate_with_args(js, callback, argv, 2);
 }
 
 #define ZLIB_SYNC_FN(name, kind) \
-  static ant_value_t js_##name##Sync(ant_params_t) { return zlib_sync_fn(js, args, nargs, kind); }
+  static ant_value_t js_##name##Sync(ant_params_t) { return zlib_one_shot(js, args, nargs, kind, Ant_Value_Undefined); }
 
 #define ZLIB_ASYNC_FN(name, kind) \
-  static ant_value_t js_##name(ant_params_t) { return zlib_async_fn(js, args, nargs, kind); }
+  static ant_value_t js_##name(ant_params_t) { return zlib_one_shot(js, args, nargs, kind, pick_callback(args, nargs)); }
 
 ZLIB_SYNC_FN(gzip,             ZLIB_KIND_GZIP)
 ZLIB_SYNC_FN(gunzip,           ZLIB_KIND_GUNZIP)

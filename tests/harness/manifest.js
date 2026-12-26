@@ -927,6 +927,7 @@ export function targets() {
     'test_worker_stdin.cjs',
     'test_worker_threads.mjs',
     'test_zlib_callback_throws.cjs',
+    'test_zlib_oneshot_callbacks.cjs',
     'test_zlib_stream_instanceof.mjs',
     'test_zlib_stream_lifecycle.cjs',
   ];
