@@ -470,6 +470,27 @@ static void TestModules(ant_t *js) {
   assert(!Ant_Embed_Import(js, "host:missing", 12, &out));
 }
 
+static bool Reenter(ant_t *js, const ant_embed_call_t *call, ant_value_t *result) {
+  assert(call->nargs == 1);
+  return Ant_Embed_Call(js, call->args[0], Ant_Embed_Undefined(), NULL, 0, result);
+}
+
+static void TestAsyncContextReentry(ant_t *js) {
+  ant_value_t args[2], out;
+  assert(Ant_Embed_Import(js, "node:async_hooks", 16, &args[0]));
+  args[1] = Ant_Embed_CreateFunction(js, "reenter", 7, 1, Reenter, NULL, NULL);
+  ant_value_t probe = Eval(js,
+    "(({ AsyncLocalStorage }, reenter) => {"
+    "  const storage = new AsyncLocalStorage();"
+    "  return storage.run('outer', () => {"
+    "    reenter(() => storage.enterWith('inner'));"
+    "    return storage.getStore();"
+    "  });"
+    "})");
+  assert(Ant_Embed_Call(js, probe, Ant_Embed_Undefined(), args, 2, &out));
+  assert(StringIs(js, out, "inner"));
+}
+
 static void TestAsync(ant_t *js) {
   ant_value_t out = Ant_Embed_Undefined();
 
@@ -983,6 +1004,7 @@ int main(void) {
   TestHandles(js);
   TestSourceLifetime(js);
   TestModules(js);
+  TestAsyncContextReentry(js);
   TestAsync(js);
 
   Ant_Embed_Destroy(js);

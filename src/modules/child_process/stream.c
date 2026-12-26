@@ -76,6 +76,7 @@ static void on_child_read(
   size_t *acc_len = is_stdout ? &cp->stdout_len : &cp->stderr_len;
   size_t *acc_cap = is_stdout ? &cp->stdout_cap : &cp->stderr_cap;
   ant_value_t obj = child_stream_obj(cp, kind);
+  ANT_HOST_CALLBACK(cp->js, cp->child_obj);
   bool in_place = *acc_len < *acc_cap && buf->base == *acc + *acc_len;
 
   if (nread > 0) {
@@ -166,6 +167,7 @@ static void on_child_write_done(uv_write_t *req, int status) {
     );
   } else if (status < 0 && write->cp && !write->cp->suppress_stdin_errors &&
              vtype(write->cp->stdin_obj) == kTypeObject) {
+    ANT_HOST_CALLBACK(cp->js, cp->child_obj);
     callback_args[0] = Ant_Error_Create(
       write->cp->js, JS_ERR_TYPE, uv_strerror(status)
     );

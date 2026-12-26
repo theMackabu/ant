@@ -10,7 +10,7 @@
 #include "cfunc.h"
 #include "errors.h"
 #include "internal.h"
-#include "silver/engine.h"
+#include "silver/call.h"
 #include "ptr.h"
 
 #include "http/http1_parser.h"
@@ -51,19 +51,24 @@ static ant_value_t http_parser_raw_headers_array(ant_t *js, const ant_http1_pars
   return raw_headers;
 }
 
+static inline void http_parser_add_field(ant_t *js, ant_value_t obj, const char *name, ant_value_t value) {
+  if (!is_err(value)) mkprop_append_fast(js, obj, name, strlen(name), value);
+}
+
 static ant_value_t http_parser_head_object(ant_t *js, const ant_http1_parsed_request_t *parsed) {
   const char version[3] = {(char)('0' + parsed->http_major), '.', (char)('0' + parsed->http_minor)};
   ant_value_t out = Ant_Object_CreateBare(js);
+  if (is_err(out)) return out;
 
-  js_set(js, out, "method", js_mkstr(js, parsed->method, strlen(parsed->method)));
-  js_set(js, out, "target", js_mkstr(js, parsed->target, strlen(parsed->target)));
-  js_set(js, out, "host", parsed->host ? js_mkstr(js, parsed->host, strlen(parsed->host)) : Ant_Value_Null);
-  js_set(js, out, "rawHeaders", http_parser_raw_headers_array(js, parsed));
-  js_set(js, out, "keepAlive", Ant_Value_FromBool(parsed->keep_alive));
-  js_set(js, out, "upgrade", Ant_Value_FromBool(parsed->upgrade));
-  js_set(js, out, "httpVersionMajor", Ant_Value_FromNumber((double)parsed->http_major));
-  js_set(js, out, "httpVersionMinor", Ant_Value_FromNumber((double)parsed->http_minor));
-  js_set(js, out, "httpVersion", js_mkstr(js, version, sizeof(version)));
+  http_parser_add_field(js, out, "method", js_mkstr(js, parsed->method, strlen(parsed->method)));
+  http_parser_add_field(js, out, "target", js_mkstr(js, parsed->target, strlen(parsed->target)));
+  http_parser_add_field(js, out, "host", parsed->host ? js_mkstr(js, parsed->host, strlen(parsed->host)) : Ant_Value_Null);
+  http_parser_add_field(js, out, "rawHeaders", http_parser_raw_headers_array(js, parsed));
+  http_parser_add_field(js, out, "keepAlive", Ant_Value_FromBool(parsed->keep_alive));
+  http_parser_add_field(js, out, "upgrade", Ant_Value_FromBool(parsed->upgrade));
+  http_parser_add_field(js, out, "httpVersionMajor", Ant_Value_FromNumber((double)parsed->http_major));
+  http_parser_add_field(js, out, "httpVersionMinor", Ant_Value_FromNumber((double)parsed->http_minor));
+  http_parser_add_field(js, out, "httpVersion", js_mkstr(js, version, sizeof(version)));
 
   return out;
 }
@@ -151,6 +156,7 @@ static ant_value_t js_http_parser_create_request_parser(ant_params_t) {
 
   ant_value_t obj = Ant_Object_CreateBare(js);
   js_set_native(obj, cp, HTTP_REQUEST_PARSER_NATIVE_TAG);
+  Ant_AsyncContext_Attach(js, obj);
   js_set_finalizer(obj, http_request_parser_finalize);
   
   return obj;
@@ -180,29 +186,37 @@ static ant_value_t js_http_parser_feed_request_parser(ant_params_t) {
   }
 
   ant_value_t out = Ant_Object_CreateBare(js);
-  js_set(js, out, "consumed", Ant_Value_FromNumber((double)consumed));
-  js_set(js, out, "complete", Ant_Value_FromBool(result == ANT_HTTP1_PARSE_OK));
+  if (is_err(out)) {
+    if (head.method) ant_http1_free_parsed_request(&head);
+    return out;
+  }
+
+  http_parser_add_field(js, out, "consumed", Ant_Value_FromNumber((double)consumed));
+  http_parser_add_field(js, out, "complete", Ant_Value_FromBool(result == ANT_HTTP1_PARSE_OK));
 
   if (head.method) {
-    js_set(js, out, "head", http_parser_head_object(js, &head));
+    http_parser_add_field(js, out, "head", http_parser_head_object(js, &head));
     ant_http1_free_parsed_request(&head);
-  } else if (cp->ctx.message_begun && !cp->ctx.headers_complete) js_set(js, out, "begun", Ant_Value_True);
+  } else if (cp->ctx.message_begun && !cp->ctx.headers_complete) http_parser_add_field(js, out, "begun", Ant_Value_True);
 
   if (cp->ctx.body_span) {
     size_t start = (size_t)((const uint8_t *)cp->ctx.body_span - bytes);
-    js_set(js, out, "bodyStart", Ant_Value_FromNumber((double)start));
-    js_set(js, out, "bodyEnd", Ant_Value_FromNumber((double)(start + cp->ctx.body_span_len)));
+    http_parser_add_field(js, out, "bodyStart", Ant_Value_FromNumber((double)start));
+    http_parser_add_field(js, out, "bodyEnd", Ant_Value_FromNumber((double)(start + cp->ctx.body_span_len)));
   } else if (cp->ctx.body.len > 0) {
     ant_value_t body = http_parser_make_buffer(js, (const uint8_t *)cp->ctx.body.data, cp->ctx.body.len);
     if (is_err(body)) return body;
-    js_set(js, out, "body", body);
+    http_parser_add_field(js, out, "body", body);
   }
 
   return out;
 }
 
 static ant_value_t js_http_parser_free_request_parser(ant_params_t) {
-  if (nargs > 0) http_request_parser_free(args[0]);
+  if (nargs > 0 && js_check_native_tag(args[0], HTTP_REQUEST_PARSER_NATIVE_TAG)) {
+    if (js->async_resources) js_set_slot(args[0], SLOT_ASYNC_CONTEXT, Ant_Value_Undefined);
+    http_request_parser_free(args[0]);
+  }
   return Ant_Value_Undefined;
 }
 
@@ -232,20 +246,43 @@ static ant_value_t js_http_parser_detach_raw_reader(ant_params_t) {
   return Ant_Value_Undefined;
 }
 
-static ant_value_t js_http_parser_capture_context(ant_params_t) {
-  ant_value_t holder = Ant_Object_CreateBare(js);
-  if (!is_err(holder)) js_set_slot_wb(js, holder, SLOT_DATA, js->async_context);
-  return holder;
+static inline ant_value_t http_parser_context(ant_t *js, ant_value_t parser) {
+  if (__builtin_expect(!js->async_resources, 1)) return Ant_Value_Undefined;
+  return Ant_AsyncContext_Recorded(parser, Ant_Value_Undefined);
 }
 
-static ant_value_t js_http_parser_enter_context(ant_params_t) {
-  js->async_context = js_get_slot(args[0], SLOT_DATA);
-  return Ant_Value_Undefined;
+static ant_value_t js_http_parser_drain_request_parser(ant_params_t) {
+  if (nargs < 3 || !js_check_native_tag(args[0], HTTP_REQUEST_PARSER_NATIVE_TAG) || !is_callable(args[1]))
+    return js_mkerr_typed(js, JS_ERR_TYPE, "Expected a request parser, callback and state");
+
+  ant_value_t parser = args[0];
+  ant_value_t state = args[2];
+  if (js_get_slot(parser, SLOT_DATA) == Ant_Value_True) return Ant_Value_Undefined;
+  js_set_slot(parser, SLOT_DATA, Ant_Value_True);
+
+  GC_ROOT_SCOPE(mark, js);
+  ant_value_t context = http_parser_context(js, parser);
+  if (context != Ant_Value_Undefined) GC_ROOT_PIN(js, context);
+
+  ant_async_scope_t scope;
+  Ant_AsyncContext_EnterHost(js, &scope, context);
+  sv_callback_t next = sv_callback_prepare(js, args[1], Ant_Value_Undefined);
+  ant_value_t result;
+  for (;;) {
+    result = sv_callback_call(js->vm, js, &next, &state, 1);
+    if (result != Ant_Value_True) break;
+    js->async_context = context;
+  }
+  Ant_AsyncContext_LeaveHost(js, &scope);
+  js_set_slot(parser, SLOT_DATA, Ant_Value_False);
+  return result;
 }
 
 static ant_value_t js_http_parser_run_in_context(ant_params_t) {
+  if (nargs < 2 || !is_callable(args[1])) return js_mkerr_typed(js, JS_ERR_TYPE, "Expected a request parser and callback");
+  ant_value_t context = http_parser_context(js, args[0]);
   return Ant_AsyncContext_CallHost(
-    js, js_get_slot(args[0], SLOT_DATA), args[1], Ant_Value_Undefined,
+    js, context, args[1], Ant_Value_Undefined,
     nargs > 2 ? args + 2 : NULL, nargs > 2 ? nargs - 2 : 0
   );
 }
@@ -255,9 +292,8 @@ ant_value_t internal_http_parser_library(ant_t *js) {
   js_set(js, lib, "parseRequest", Ant_Function_Create(js_http_parser_parse_request));
   js_set(js, lib, "createRequestParser", Ant_Function_Create(js_http_parser_create_request_parser));
   js_set(js, lib, "feedRequestParser", Ant_Function_Create(js_http_parser_feed_request_parser));
-  js_set(js, lib, "captureContext", Ant_Function_Create(js_http_parser_capture_context));
-  js_set(js, lib, "enterContext", Ant_Function_Create(js_http_parser_enter_context));
-  js_set(js, lib, "runInContext", Ant_Function_Create(js_http_parser_run_in_context));
+  js_set(js, lib, "drainRequestParser", Ant_Function_Create(js_http_parser_drain_request_parser));
+  js_set(js, lib, "runInParserContext", Ant_Function_Create(js_http_parser_run_in_context));
   js_set(js, lib, "freeRequestParser", Ant_Function_Create(js_http_parser_free_request_parser));
   js_set(js, lib, "attachRawReader", Ant_Function_Create(js_http_parser_attach_raw_reader));
   js_set(js, lib, "setRawPaused", Ant_Function_Create(js_http_parser_set_raw_paused));

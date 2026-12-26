@@ -23,6 +23,7 @@ typedef struct {
   void (*on_accept)(ant_listener_t *listener, ant_conn_t *conn, void *user_data);
   void (*on_read)(ant_conn_t *conn, ssize_t nread, void *user_data);
   void (*on_end)(ant_conn_t *conn, void *user_data);
+  void (*on_shutdown)(ant_conn_t *conn, int status, void *user_data);
   void (*on_error)(ant_conn_t *conn, int status, void *user_data);
   void (*on_timeout)(ant_conn_t *conn, void *user_data);
   void (*on_conn_close)(ant_conn_t *conn, void *user_data);
@@ -107,7 +108,7 @@ int ant_conn_remote_port(const ant_conn_t *conn);
 int ant_conn_set_no_delay(ant_conn_t *conn, bool enable);
 int ant_conn_set_keep_alive(ant_conn_t *conn, bool enable, unsigned int delay_secs);
 int ant_conn_write(ant_conn_t *conn, char *data, size_t len, ant_conn_write_cb cb, void *user_data);
-int ant_conn_write_copy(ant_conn_t *conn, const char *data, size_t len, ant_conn_write_cb cb, void *user_data);
+int ant_conn_write_copy(ant_conn_t *conn, const char *data, size_t len, ant_conn_write_cb on_queued, ant_conn_write_cb on_inline, void *user_data);
 
 bool ant_listener_has_connections(const ant_listener_t *listener);
 bool ant_listener_is_closed(const ant_listener_t *listener);

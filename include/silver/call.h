@@ -64,8 +64,7 @@ static inline __attribute__((always_inline)) ant_value_t sv_invoke_native(
 }
 
 static inline __attribute__((always_inline)) ant_value_t sv_invoke_builtin(
-  ant_t *js, ant_value_t builtin, ant_value_t this_val,
-  ant_value_t func, ant_call_params_t
+  ant_t *js, ant_value_t builtin, ant_value_t this_val, ant_value_t func, ant_call_params_t
 ) {
   const ant_cfunc_meta_t *meta = js_as_cfunc_meta(builtin);
   if (__builtin_expect(ant_cfunc_meta_realm(meta) != js->builtin_realm, 0))
@@ -75,10 +74,12 @@ static inline __attribute__((always_inline)) ant_value_t sv_invoke_builtin(
 
 static inline void sv_vm_maybe_checkpoint_microtasks(ant_t *js) {
   if (!js || js->microtasks_draining || js->vm_exec_depth != 0 || js->jit_active_depth != 0) return;
+
   if (__builtin_expect(Ant_Exception_Pending(js), 0)) {
     Ant_AsyncContext_Settle(js);
     return;
   }
+
   js_maybe_drain_microtasks(js);
 }
 

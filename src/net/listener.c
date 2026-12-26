@@ -78,13 +78,12 @@ static void ant_listener_close_cb(uv_handle_t *handle) {
     unlink(listener->path);
 #endif
 
-  free(listener->path);
-  listener->path = NULL;
   listener->closed = true;
-
-  // the callback may free the listener
   if (listener->callbacks.on_listener_close)
     listener->callbacks.on_listener_close(listener, listener->user_data);
+
+  free(listener->path);
+  listener->path = NULL;
 }
 
 static void ant_listener_accept_cb(uv_stream_t *server_stream, int status) {

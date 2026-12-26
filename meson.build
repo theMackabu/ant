@@ -61,9 +61,9 @@ endif
 subdir('meson')
 subdir('include')
 
-ant_deps += [masks_dep]
+ant_deps += [masks_dep, async_context_macros_dep]
 if not is_wasi
-  ant_slim_deps += [masks_dep]
+  ant_slim_deps += [masks_dep, async_context_macros_dep]
 endif
 
 messages_h = custom_target('messages_h',

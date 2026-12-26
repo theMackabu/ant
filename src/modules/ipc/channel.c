@@ -20,6 +20,7 @@
 #include "silver/vm.h"
 #include "silver/engine.h"
 
+#include "modules/async_context.h"
 #include "modules/events.h"
 #include "modules/microtasks.h"
 #include "modules/net.h"
@@ -179,7 +180,10 @@ static ant_value_t Channel_FlushInbox(ant_params_t) {
     GC_ROOT_SAVE(root_mark, js);
     GC_ROOT_PIN(js, argv[0]);
     GC_ROOT_PIN(js, argv[1]);
-    eventemitter_emit_args(js, ch->target, "message", argv, is_undefined(item.handle) ? 1 : 2);
+    {
+      ANT_HOST_CONTEXT(js, js->async_context);
+      eventemitter_emit_args(js, ch->target, "message", argv, is_undefined(item.handle) ? 1 : 2);
+    }
     GC_ROOT_RESTORE(js, root_mark);
 
     if (!Ant_Exception_Pending(js)) continue;
@@ -460,6 +464,7 @@ static void Channel_Allocate(uv_handle_t *handle, size_t suggested_size, uv_buf_
 static void Channel_OnRead(uv_stream_t *stream, ssize_t nread, const uv_buf_t *buf) {
   GC_UV_CALLBACK();
   ant_ipc_channel_t *ch = (ant_ipc_channel_t *)stream->data;
+  ANT_HOST_CONTEXT(ch->js, Ant_AsyncContext_Recorded(ch->target, ch->js->async_root));
   if (nread > 0 && ch->open) IPC_Codec_Consume(ch, buf->base, (size_t)nread);
   free(buf->base);
   if (nread < 0) Channel_Teardown(ch, false);

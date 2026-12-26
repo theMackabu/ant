@@ -8,15 +8,16 @@
 #include "gc/roots.h"
 #include "silver/vm.h"
 
+#include "modules/wire.h"
 #include "modules/blob.h"
-#include "modules/buffer.h"
-#include "modules/collections.h"
 #include "modules/date.h"
+#include "modules/buffer.h"
+#include "modules/regex.h"
+#include "modules/collections.h"
 #include "modules/domexception.h"
 #include "modules/iterator.h"
 #include "modules/message_port.h"
-#include "modules/regex.h"
-#include "modules/wire.h"
+#include "modules/async_context.h"
 
 enum {
   WIRE_UNDEFINED = 'u',
@@ -1069,17 +1070,22 @@ static ant_value_t wire_read(wire_reader_t *r) {
   return value;
 }
 
-ant_value_t ant_wire_deserialize(ant_t *js, ant_wire_t *wire, ant_value_t *ports_out) {
+static ant_value_t wire_deserialize(ant_t *js, ant_wire_t *wire, ant_value_t *ports_out, bool queued) {
   GC_ROOT_SCOPE(root_mark, js);
   wire_reader_t r = {
     .js = js, .wire = wire,
     .p = wire->data, .end = wire->data + wire->len,
     .refs = Ant_Array_Create(js), .ports = Ant_Array_Create(js),
   };
+  
   GC_ROOT_PIN(js, r.refs);
   GC_ROOT_PIN(js, r.ports);
 
   if (wire->port_count) {
+    ant_async_scope_t scope;
+    if (queued) Ant_AsyncContext_Enter(js, &scope, Ant_Value_Undefined);
+    _Defer { if (queued) Ant_AsyncContext_Leave(js, &scope); }
+
     for (uint32_t i = 0; i < wire->port_count; i++) {
       ant_port_end_t *end = wire->ports[i];
       wire->ports[i] = NULL;
@@ -1093,6 +1099,14 @@ ant_value_t ant_wire_deserialize(ant_t *js, ant_wire_t *wire, ant_value_t *ports
   ant_value_t value = wire_read(&r);
   if (ports_out) *ports_out = r.ports;
   return value;
+}
+
+ant_value_t ant_wire_deserialize(ant_t *js, ant_wire_t *wire, ant_value_t *ports_out) {
+  return wire_deserialize(js, wire, ports_out, false);
+}
+
+ant_value_t ant_wire_deserialize_message(ant_t *js, ant_wire_t *wire, ant_value_t *ports_out) {
+  return wire_deserialize(js, wire, ports_out, true);
 }
 
 static ant_value_t wire_weakset_add(ant_t *js, ant_value_t *root, ant_value_t value) {

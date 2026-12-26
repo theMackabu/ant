@@ -164,7 +164,7 @@ static void thread_request_timeout(uv_timer_t *timer) {
 static thread_msg_status_t mailbox_deliver(ant_t *js, thread_msg_t *msg) {
   if (!process_has_event_listeners(js, "workerMessage")) return THREAD_MSG_FAILED;
   
-  ant_value_t value = ant_wire_deserialize(js, msg->wire, NULL);
+  ant_value_t value = ant_wire_deserialize_message(js, msg->wire, NULL);
   if (is_err(value)) {
     js_take_thrown(js, value);
     return THREAD_MSG_ERRORED;

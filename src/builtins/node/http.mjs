@@ -148,7 +148,6 @@ function makeSocketState(server, socket) {
     pending: [],
     incoming: null,
     activeResponse: null,
-    draining: false,
     paused: false,
     closed: false,
     eof: false,
@@ -241,7 +240,7 @@ function drainNext(state) {
   if (state.closed || (!state.incoming && socket.destroyed)) return false;
 
   const req = state.incoming;
-  if (!req) return true;
+  if (!req) return !state.closed && state.pending.length > 0;
 
   const body = result.body ?? (result.bodyEnd > result.bodyStart ? chunk.subarray(result.bodyStart, result.bodyEnd) : null);
 
@@ -261,7 +260,7 @@ function drainNext(state) {
     // only native sockets can split the body from the protocol, so others wait for all of it
     if (!attachRawReader(state, onSocketData)) {
       if (body) req._pushBody(body);
-      if (req.readableLength <= MAX_DEFERRED_UPGRADE_BODY) return true;
+      if (req.readableLength <= MAX_DEFERRED_UPGRADE_BODY) return state.pending.length > 0;
       state.closed = true;
       state.pending = [];
       socket.end(plainResponse(413));
@@ -274,7 +273,7 @@ function drainNext(state) {
     server.emit(state.upgradeEvent, req, socket, EMPTY_BUFFER);
     if (state.closed || socket.destroyed) return false;
     process.nextTick(discardUnreadBody, state);
-    return true;
+    return state.pending.length > 0;
   }
 
   if (body && !req._pushBody(body)) {
@@ -296,11 +295,7 @@ function drainNext(state) {
     if (!state.activeResponse) resumeSocket(state);
   }
 
-  return true;
-}
-
-function drainState(state) {
-  state.server._drainSocket(state.socket, state);
+  return !state.closed && state.pending.length > 0;
 }
 
 function onSocketData(chunk) {
@@ -308,7 +303,7 @@ function onSocketData(chunk) {
   if (state.closed) return;
   state.active = true;
   state.pending.push(bufferFrom(chunk));
-  state.server._drainSocket(this, state);
+  httpParser.drainRequestParser(state.parser, drainNext, state);
 }
 
 function onSocketEnd() {
@@ -424,7 +419,7 @@ function armKeepAlive(state) {
   const timeout = state.server.keepAliveTimeout;
   if (!(timeout > 0)) return;
   state.active = false;
-  state.keepAliveTimer = httpParser.runInContext(state.server._asyncContext, setTimeout, checkKeepAlive, timeout, state);
+  state.keepAliveTimer = httpParser.runInParserContext(state.parser, setTimeout, checkKeepAlive, timeout, state);
   state.keepAliveTimer.unref?.();
 }
 
@@ -443,7 +438,7 @@ function resumeSocket(state) {
   if (!state.paused) return;
   state.paused = false;
   if (state.rawAttached) httpParser.setRawPaused(state.socket, false);
-  else httpParser.runInContext(state.server._asyncContext, resumeStateSocket, state);
+  else httpParser.runInParserContext(state.parser, resumeStateSocket, state);
 }
 
 function connResetError(message) {
@@ -1132,7 +1127,7 @@ export class IncomingMessage extends Readable {
     const state = this._socketState;
     if (state && state.incoming === this) {
       resumeSocket(state);
-      if (state.pending.length > 0) httpParser.runInContext(state.server._asyncContext, drainState, state);
+      if (state.pending.length > 0) httpParser.drainRequestParser(state.parser, drainNext, state);
     }
   }
 
@@ -1193,7 +1188,7 @@ function finishResponse(res, req, state, keepAlive, callback) {
 
   if (keepAlive && !state.closed) {
     if (!state.incoming) resumeSocket(state);
-    if (state.pending.length > 0) httpParser.runInContext(state.server._asyncContext, drainState, state);
+    if (state.pending.length > 0) httpParser.drainRequestParser(state.parser, drainNext, state);
     if (state.eof && !state.closed && !state.activeResponse && state.upgradeEvent === null) {
       if (res.socket.writable) res.socket.end();
       return;
@@ -1497,7 +1492,6 @@ export class Server extends net.Server {
     if (options?.shouldUpgradeCallback !== undefined && typeof options.shouldUpgradeCallback !== 'function') {
       throw httpError(TypeError, 'ERR_INVALID_ARG_TYPE', 'The "options.shouldUpgradeCallback" property must be of type function');
     }
-    this._asyncContext = httpParser.captureContext();
     this.timeout = 0;
     this.headersTimeout = options?.headersTimeout ?? DEFAULT_HEADERS_TIMEOUT;
     this.requestTimeout = options?.requestTimeout ?? DEFAULT_REQUEST_TIMEOUT;
@@ -1528,7 +1522,6 @@ export class Server extends net.Server {
 
   listen(...args) {
     this._closing = false;
-    this._asyncContext = httpParser.captureContext();
     return super.listen(...args);
   }
 
@@ -1556,21 +1549,6 @@ export class Server extends net.Server {
       closeSocket(state.socket);
     }
     return this;
-  }
-
-  _drainSocket(socket, state) {
-    if (state.draining) return;
-    state.draining = true;
-
-    try {
-      let more = !state.closed && state.pending.length > 0 && drainNext(state);
-      while (more && !state.closed && state.pending.length > 0) {
-        httpParser.enterContext(this._asyncContext);
-        more = drainNext(state);
-      }
-    } finally {
-      state.draining = false;
-    }
   }
 
   _startRequest(socket, state, head) {
