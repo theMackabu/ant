@@ -69,6 +69,7 @@ struct child_write_req_s {
   uv_write_t req;
   child_process_t *cp;
   ant_value_t callback;
+  ant_value_t context;
   char *data;
   child_write_req_t *next;
   child_write_req_t **pprev;
