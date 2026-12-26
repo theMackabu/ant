@@ -397,50 +397,6 @@ static ant_value_t tls_stream_error(ant_tls_socket_t *socket, int status, const 
   return net_syscall_error(socket->js, status, syscall, connecting ? socket->host : NULL, connecting ? socket->port : 0);
 }
 
-static bool tls_parse_write_args(
-  ant_native_params_t,
-  const uint8_t **bytes_out,
-  size_t *len_out,
-  ant_value_t *callback_out,
-  ant_value_t *error_out
-) {
-  ant_value_t value = 0;
-
-  if (bytes_out) *bytes_out = NULL;
-  if (len_out) *len_out = 0;
-  if (callback_out) *callback_out = Ant_Value_Undefined;
-  if (error_out) *error_out = Ant_Value_Undefined;
-
-  if (nargs < 1 || vtype(args[0]) == kTypeUndefined || vtype(args[0]) == kTypeNull) return true;
-  value = args[0];
-
-  if (!buffer_source_get_bytes(js, value, bytes_out, len_out)) {
-    size_t slen = 0;
-    ant_value_t str_val = js_tostring_val(js, value);
-    const char *str = NULL;
-
-    if (is_err(str_val)) {
-      if (error_out) *error_out = str_val;
-      return false;
-    }
-
-    str = js_getstr(js, str_val, &slen);
-    if (!str) {
-      if (error_out) *error_out = js_mkerr_typed(js, JS_ERR_TYPE, "Invalid socket write data");
-      return false;
-    }
-
-    if (bytes_out) *bytes_out = (const uint8_t *)str;
-    if (len_out) *len_out = slen;
-  }
-
-  if (callback_out) {
-    if (nargs > 1 && is_callable(args[1])) *callback_out = args[1];
-    else if (nargs > 2 && is_callable(args[2])) *callback_out = args[2];
-  }
-  return true;
-}
-
 static ant_value_t js_tls_context_close(ant_params_t) {
   ant_tls_context_wrap_t *wrap = tls_context_data(call_this);
   if (!wrap) return call_this;
@@ -634,36 +590,36 @@ static void tls_socket_on_connect(uv_connect_t *req, int status) {
 
 static ant_value_t js_tls_socket_write(ant_params_t) {
   ant_tls_socket_t *socket = tls_require_socket(js, call_this);
-  const uint8_t *bytes = NULL;
-  
-  size_t len = 0;
-  ant_value_t callback = Ant_Value_Undefined;
-  ant_value_t err = Ant_Value_Undefined;
-  
+  net_write_args_t parsed;
   tls_write_req_t *write = NULL;
 
   if (!socket) return Ant_Exception_Current(js);
   if (socket->destroyed || socket->closing) return Ant_Value_False;
-  if (!tls_parse_write_args(js, args, nargs, &bytes, &len, &callback, &err)) return err;
+
+  GC_ROOT_SCOPE(root_mark, js);
+  if (!net_parse_write_args(js, args, nargs, &parsed)) return parsed.error;
+  GC_ROOT_PIN(js, parsed.encoded_buf);
+  GC_ROOT_PIN(js, parsed.callback);
+  if (socket->destroyed || socket->closing) return Ant_Value_False;
   
-  if (len == 0) {
-    if (is_callable(callback)) sv_call_value(js, callback, Ant_Value_Undefined, NULL, 0);
+  if (parsed.len == 0) {
+    if (is_callable(parsed.callback)) sv_call_value(js, parsed.callback, Ant_Value_Undefined, NULL, 0);
     return Ant_Value_True;
   }
 
   write = calloc(1, sizeof(*write));
   if (!write) return Ant_Error_CreateOutOfMemory(js);
-  write->data = malloc(len);
+  write->data = malloc(parsed.len);
   
   if (!write->data) {
     free(write);
     return Ant_Error_CreateOutOfMemory(js);
   }
   
-  memcpy(write->data, bytes, len);
+  memcpy(write->data, parsed.bytes, parsed.len);
   write->socket = socket;
-  write->callback = Ant_AsyncContext_Capture(js, callback);
-  write->len = len;
+  write->callback = Ant_AsyncContext_Capture(js, parsed.callback);
+  write->len = parsed.len;
 
   if (socket->connecting || socket->pending_writes) {
     if (socket->pending_writes_tail) socket->pending_writes_tail->next = write;
@@ -680,7 +636,13 @@ static ant_value_t js_tls_socket_end(ant_params_t) {
   ant_value_t result = call_this;
 
   if (!socket) return Ant_Exception_Current(js);
-  if (nargs > 0 && vtype(args[0]) != kTypeUndefined && vtype(args[0]) != kTypeNull) {
+  if (nargs > 0 && is_callable(args[0])) {
+    socket->write_ended = true;
+    tls_socket_finish_writes(socket);
+    sv_call_value(js, args[0], Ant_Value_Undefined, NULL, 0);
+    return call_this;
+  }
+  if (nargs > 0) {
     result = js_tls_socket_write(js, args, nargs, Ant_Value_Undefined, call_this, call_func);
     if (is_err(result)) return result;
   }
