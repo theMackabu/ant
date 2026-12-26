@@ -48,7 +48,6 @@ static ant_value_t http_parser_raw_headers_array(ant_t *js, const ant_http1_pars
   return raw_headers;
 }
 
-// Each parser step builds fresh bare objects with distinct data properties.
 static inline void http_parser_add_field(ant_t *js, ant_value_t obj, const char *name, ant_value_t value) {
   if (!is_err(value)) mkprop_append_fast(js, obj, name, strlen(name), value);
 }
@@ -222,8 +221,6 @@ static ant_value_t js_http_parser_drain_request_parser(ant_params_t) {
   if (nargs < 4 || !js_check_native_tag(args[0], HTTP_REQUEST_PARSER_NATIVE_TAG) || !is_callable(args[2]))
     return js_mkerr_typed(js, JS_ERR_TYPE, "Expected a request parser, socket, callback and state");
 
-  // A synchronous response can resume this parser. Only the outer drain owns
-  // the queue. The wrapper survives an upgrade that frees the native parser.
   ant_value_t parser = args[0];
   ant_value_t state = args[3];
   if (js_get_slot(parser, SLOT_DATA) == Ant_Value_True) return Ant_Value_Undefined;

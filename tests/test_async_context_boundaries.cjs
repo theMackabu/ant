@@ -21,7 +21,6 @@ function firstUse() {
     if (seen.length === 4) finish(seen, Array(4).fill(undefined));
   });
   server.listen(0, host, () => {
-    // Queue multiple accepts in one poll, with no microtask checkpoint between them.
     for (let i = 0; i < 4; i++) net.connect(server.address().port, host).resume();
   });
 }
@@ -52,7 +51,6 @@ function pipeline(retry) {
   server.on('connection', socket => {
     assert.strictEqual(storage.getStore(), expected);
     socket.on('data', () => {
-      // The request's store must not escape to other socket listeners.
       assert.notStrictEqual(storage.getStore(), 'request');
       if (seen.length === 2) finish(seen, [expected, expected]);
     });
@@ -88,7 +86,6 @@ const cases = {
   lateStartup: () => pipeline(false),
 };
 
-// Startup mappings and the first AsyncLocalStorage are isolate-wide.
 if (process.argv[2]) {
   setTimeout(() => assert.fail('callback did not fire'), 5000);
   cases[process.argv[2]]();

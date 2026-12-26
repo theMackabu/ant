@@ -127,7 +127,6 @@ void Ant_AsyncContext_AttachSlow(ant_t *js, ant_value_t resource, ant_value_t co
 
 void Ant_AsyncContext_Record(ant_t *js, ant_value_t resource) {
   if (!is_special_object(resource)) return;
-  // Null distinguishes an explicitly empty mapping from a missing slot.
   ant_value_t context = js->async_context;
   if (context == Ant_Value_Undefined) context = Ant_Value_Null;
   else js->async_resources = true;

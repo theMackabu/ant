@@ -54,13 +54,9 @@ static inline void Ant_AsyncContext_Attach(ant_t *js, ant_value_t resource) {
 
 static inline void Ant_AsyncContext_Inherit(ant_t *js, ant_value_t resource, ant_value_t parent) {
   if (__builtin_expect(!js->async_resources, 1)) return;
-  // Copy the listen mapping even when it is explicitly empty. The socket
-  // constructor may already have attached the loop's startup mapping.
   js_set_slot_wb(js, resource, SLOT_ASYNC_CONTEXT, js_get_slot(parent, SLOT_ASYNC_CONTEXT));
 }
 
-// A listener can construct the isolate's first AsyncLocalStorage during an
-// otherwise unscoped dispatch. Settle only after all its listeners returned.
 static inline void Ant_AsyncContext_AfterDispatch(ant_t *js) {
   if (__builtin_expect(js->async_context_dirty, 0)) Ant_AsyncContext_Settle(js);
 }
