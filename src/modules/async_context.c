@@ -104,10 +104,10 @@ ant_value_t Ant_AsyncContext_Without(ant_t *js, ant_value_t context, ant_value_t
 
 ant_value_t Ant_AsyncContext_Run(ant_t *js, ant_value_t context, ant_value_t fn, ant_value_t this_val, ant_args_t) {
   ant_async_scope_t scope;
-  Ant_AsyncContext_Enter(js, &scope, context);
+  Ant_AsyncContext_EnterHost(js, &scope, context);
 
   ant_value_t result = sv_call_value(js, fn, this_val, args, nargs);
-  Ant_AsyncContext_Leave(js, &scope);
+  Ant_AsyncContext_LeaveScope(js, &scope);
   return result;
 }
 
@@ -148,16 +148,30 @@ void Ant_AsyncContext_EnterHost(ant_t *js, ant_async_scope_t *scope, ant_value_t
   js->async_scopes++;
 }
 
-void Ant_AsyncContext_LeaveHost(ant_t *js, ant_async_scope_t *scope) {
-  Host_RecordUncaught(js);
+void Ant_AsyncContext_LeaveScope(ant_t *js, ant_async_scope_t *scope) {
   js->async_scopes--;
   Ant_AsyncContext_Leave(js, scope);
 }
 
-void Ant_AsyncContext_Settle(ant_t *js) {
-  if (js->async_context == Ant_Value_Undefined || !Host_AtBoundary(js)) return;
+void Ant_AsyncContext_LeaveHost(ant_t *js, ant_async_scope_t *scope) {
   Host_RecordUncaught(js);
-  js->async_context = Ant_Value_Undefined;
+  Ant_AsyncContext_LeaveScope(js, scope);
+}
+
+void Ant_AsyncContext_EnterLoop(ant_t *js) {
+  if (js->async_loops++ != 0) return;
+  js->async_root = js->async_context;
+  js->async_scopes--;
+}
+
+void Ant_AsyncContext_LeaveLoop(ant_t *js) {
+  if (--js->async_loops == 0) js->async_scopes++;
+}
+
+void Ant_AsyncContext_Settle(ant_t *js) {
+  if (js->async_context == js->async_root || !Host_AtBoundary(js)) return;
+  Host_RecordUncaught(js);
+  js->async_context = js->async_root;
 }
 
 ant_value_t Ant_AsyncContext_Recorded(ant_value_t resource, ant_value_t fallback) {
@@ -168,7 +182,7 @@ ant_value_t Ant_AsyncContext_Recorded(ant_value_t resource, ant_value_t fallback
 bool Ant_AsyncContext_EnterResourceSlow(ant_t *js, ant_async_scope_t *scope, ant_value_t resource) {
   ant_value_t context = Ant_AsyncContext_Recorded(resource, T_EMPTY);
   if (is_empty_slot(context)) {
-    if (js->vm_exec_depth != 0 || js->jit_active_depth != 0) return false;
+    if (!Host_AtBoundary(js)) return false;
     context = js->async_context;
   }
 

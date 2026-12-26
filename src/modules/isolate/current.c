@@ -8,6 +8,7 @@
 #include "reactor.h"
 #include "isolate_internal.h"
 #include "net/listen_policy.h"
+#include "modules/async_context.h"
 
 typedef struct {
   ant_realm_t *cfunc_realm;
@@ -67,12 +68,19 @@ ant_value_t guest_current_host_call(ant_t *js, ant_guest_t *g, guest_host_call_t
   return Ant_Value_Undefined;
 }
 
+static void current_run_loop(ant_guest_t *g, uv_run_mode mode) {
+  Ant_AsyncContext_EnterLoop(g->child);
+  ant_uv_run(g->child->loop, mode);
+  if (!g->child) return;
+  process_microtasks(g->child);
+  if (g->child) Ant_AsyncContext_LeaveLoop(g->child);
+}
+
 static void current_drive(ant_guest_t *g) {
   if (g->disposed || !g->child) return;
   current_saved_t saved;
   current_enter(g, &saved);
-  ant_uv_run(g->child->loop, UV_RUN_NOWAIT);
-  process_microtasks(g->child);
+  current_run_loop(g, UV_RUN_NOWAIT);
   current_exit(g, &saved);
   current_rearm(g);
 }
@@ -218,8 +226,7 @@ ant_value_t guest_current_submit(ant_t *js, ant_guest_t *g, guest_call_t *call) 
   
   if (sync) current_keepalive(current_state(g), false);
   while (sync && !call->done && !g->disposed && g->child && uv_loop_alive(g->child->loop)) {
-    ant_uv_run(g->child->loop, UV_RUN_ONCE);
-    process_microtasks(g->child);
+    current_run_loop(g, UV_RUN_ONCE);
   }
   
   if (sync && g->transport) current_keepalive(current_state(g), current_state(g)->busy);

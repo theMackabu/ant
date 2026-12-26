@@ -7,7 +7,6 @@ import httpWriter from 'ant:internal/http_writer';
 import { Buffer } from 'node:buffer';
 import { Readable } from 'node:stream';
 import { EventEmitter } from 'node:events';
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { STATUS_CODES } from 'ant:internal/http_metadata';
 
 import {
@@ -172,8 +171,58 @@ function releaseState(state) {
   httpParser.freeRequestParser(state.parser);
 }
 
-function startNextRequest(state, head) {
-  state.server._startRequest(state.socket, state, head);
+function drainNext(state) {
+  const { server, socket } = state;
+  if (!state.incoming && state.activeResponse && !state.activeResponse.writableEnded) {
+    pauseSocket(state);
+    return false;
+  }
+
+  const chunk = state.pending[0];
+  let result = null;
+
+  try {
+    result = httpParser.feedRequestParser(state.parser, chunk);
+  } catch (error) {
+    state.closed = true;
+    state.pending = [];
+    handleClientError(server, socket, error);
+    return false;
+  }
+
+  if (result.consumed < chunk.length) state.pending[0] = chunk.subarray(result.consumed);
+  else state.pending.shift();
+
+  if (result.head) server._startRequest(socket, state, result.head);
+  else if (result.begun) state.awaitingHead = true;
+
+  const req = state.incoming;
+  if (!req) return true;
+
+  const body = result.body ?? (result.bodyEnd > result.bodyStart ? chunk.subarray(result.bodyStart, result.bodyEnd) : null);
+  if (body && !req._pushBody(body)) {
+    if (state.upgradeEvent === null) pauseSocket(state);
+    else if (!result.complete) {
+      state.closed = true;
+      state.pending = [];
+      socket.end(plainResponse(413));
+      return false;
+    }
+  }
+
+  if (result.complete) {
+    state.incoming = null;
+    state.requestSeq++;
+    req._finishBody();
+    if (state.upgradeEvent !== null) {
+      releaseState(state);
+      handOffUpgrade(state, req, SOCKET_LISTENERS);
+      return false;
+    }
+    if (!state.activeResponse) resumeSocket(state);
+  }
+
+  return true;
 }
 
 function drainState(state) {
@@ -280,7 +329,7 @@ function armKeepAlive(state) {
   const timeout = state.server.keepAliveTimeout;
   if (!(timeout > 0)) return;
   state.active = false;
-  state.keepAliveTimer = state.server._runInContext(setTimeout, checkKeepAlive, timeout, state);
+  state.keepAliveTimer = httpParser.runInContext(state.server._asyncContext, setTimeout, checkKeepAlive, timeout, state);
   state.keepAliveTimer.unref?.();
 }
 
@@ -297,7 +346,7 @@ function resumeStateSocket(state) {
 function resumeSocket(state) {
   if (!state.paused) return;
   state.paused = false;
-  state.server._runInContext(resumeStateSocket, state);
+  httpParser.runInContext(state.server._asyncContext, resumeStateSocket, state);
 }
 
 function connResetError(message) {
@@ -1044,7 +1093,7 @@ function finishResponse(res, req, state, keepAlive, callback) {
 
   if (keepAlive && !state.closed) {
     if (!state.incoming) resumeSocket(state);
-    if (state.pending.length > 0) state.server._runInContext(drainState, state);
+    if (state.pending.length > 0) httpParser.runInContext(state.server._asyncContext, drainState, state);
     if (state.keepAliveTimer === null) armKeepAlive(state);
   }
 }
@@ -1337,7 +1386,7 @@ export class Server extends net.Server {
   }
 
   _initHttpServer(options) {
-    this._runInContext = AsyncLocalStorage.snapshot();
+    this._asyncContext = httpParser.captureContext();
     this.timeout = 0;
     this.headersTimeout = options?.headersTimeout ?? DEFAULT_HEADERS_TIMEOUT;
     this.requestTimeout = options?.requestTimeout ?? DEFAULT_REQUEST_TIMEOUT;
@@ -1365,7 +1414,7 @@ export class Server extends net.Server {
 
   listen(...args) {
     this._closing = false;
-    this._runInContext = AsyncLocalStorage.snapshot();
+    this._asyncContext = httpParser.captureContext();
     return super.listen(...args);
   }
 
@@ -1398,62 +1447,12 @@ export class Server extends net.Server {
   _drainSocket(socket, state) {
     if (state.draining) return;
     state.draining = true;
-    let started = false;
 
     try {
-      while (!state.closed && state.pending.length > 0) {
-        if (!state.incoming && state.activeResponse && !state.activeResponse.writableEnded) {
-          pauseSocket(state);
-          return;
-        }
-
-        const chunk = state.pending[0];
-        let result = null;
-
-        try {
-          result = httpParser.feedRequestParser(state.parser, chunk);
-        } catch (error) {
-          state.closed = true;
-          state.pending = [];
-          handleClientError(this, socket, error);
-          return;
-        }
-
-        if (result.consumed < chunk.length) state.pending[0] = chunk.subarray(result.consumed);
-        else state.pending.shift();
-
-        if (result.head) {
-          if (started) this._runInContext(startNextRequest, state, result.head);
-          else this._startRequest(socket, state, result.head);
-          started = true;
-        }
-        else if (result.begun) state.awaitingHead = true;
-
-        const req = state.incoming;
-        if (!req) continue;
-
-        const body = result.body ?? (result.bodyEnd > result.bodyStart ? chunk.subarray(result.bodyStart, result.bodyEnd) : null);
-        if (body && !req._pushBody(body)) {
-          if (state.upgradeEvent === null) pauseSocket(state);
-          else if (!result.complete) {
-            state.closed = true;
-            state.pending = [];
-            socket.end(plainResponse(413));
-            return;
-          }
-        }
-
-        if (result.complete) {
-          state.incoming = null;
-          state.requestSeq++;
-          req._finishBody();
-          if (state.upgradeEvent !== null) {
-            releaseState(state);
-            handOffUpgrade(state, req, SOCKET_LISTENERS);
-            return;
-          }
-          if (!state.activeResponse) resumeSocket(state);
-        }
+      let more = !state.closed && state.pending.length > 0 && drainNext(state);
+      while (more && !state.closed && state.pending.length > 0) {
+        httpParser.enterContext(this._asyncContext);
+        more = drainNext(state);
       }
     } finally {
       state.draining = false;
