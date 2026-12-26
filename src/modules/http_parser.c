@@ -153,6 +153,7 @@ static ant_value_t js_http_parser_create_request_parser(ant_params_t) {
 
   ant_value_t obj = Ant_Object_CreateBare(js);
   js_set_native(obj, cp, HTTP_REQUEST_PARSER_NATIVE_TAG);
+  Ant_AsyncContext_Attach(js, obj);
   js_set_finalizer(obj, http_request_parser_finalize);
   
   return obj;
@@ -208,31 +209,34 @@ static ant_value_t js_http_parser_feed_request_parser(ant_params_t) {
 }
 
 static ant_value_t js_http_parser_free_request_parser(ant_params_t) {
-  if (nargs > 0) http_request_parser_free(args[0]);
+  if (nargs > 0 && js_check_native_tag(args[0], HTTP_REQUEST_PARSER_NATIVE_TAG)) {
+    if (js->async_resources) js_set_slot(args[0], SLOT_ASYNC_CONTEXT, Ant_Value_Undefined);
+    http_request_parser_free(args[0]);
+  }
   return Ant_Value_Undefined;
 }
 
-static inline ant_value_t http_socket_context(ant_t *js, ant_value_t socket) {
+static inline ant_value_t http_parser_context(ant_t *js, ant_value_t parser) {
   if (__builtin_expect(!js->async_resources, 1)) return Ant_Value_Undefined;
-  return Ant_AsyncContext_Recorded(socket, Ant_Value_Undefined);
+  return Ant_AsyncContext_Recorded(parser, Ant_Value_Undefined);
 }
 
 static ant_value_t js_http_parser_drain_request_parser(ant_params_t) {
-  if (nargs < 4 || !js_check_native_tag(args[0], HTTP_REQUEST_PARSER_NATIVE_TAG) || !is_callable(args[2]))
-    return js_mkerr_typed(js, JS_ERR_TYPE, "Expected a request parser, socket, callback and state");
+  if (nargs < 3 || !js_check_native_tag(args[0], HTTP_REQUEST_PARSER_NATIVE_TAG) || !is_callable(args[1]))
+    return js_mkerr_typed(js, JS_ERR_TYPE, "Expected a request parser, callback and state");
 
   ant_value_t parser = args[0];
-  ant_value_t state = args[3];
+  ant_value_t state = args[2];
   if (js_get_slot(parser, SLOT_DATA) == Ant_Value_True) return Ant_Value_Undefined;
   js_set_slot(parser, SLOT_DATA, Ant_Value_True);
 
   GC_ROOT_SCOPE(mark, js);
-  ant_value_t context = http_socket_context(js, args[1]);
+  ant_value_t context = http_parser_context(js, parser);
   if (context != Ant_Value_Undefined) GC_ROOT_PIN(js, context);
 
   ant_async_scope_t scope;
   Ant_AsyncContext_EnterHost(js, &scope, context);
-  sv_callback_t next = sv_callback_prepare(js, args[2], Ant_Value_Undefined);
+  sv_callback_t next = sv_callback_prepare(js, args[1], Ant_Value_Undefined);
   ant_value_t result;
   for (;;) {
     result = sv_callback_call(js->vm, js, &next, &state, 1);
@@ -244,9 +248,9 @@ static ant_value_t js_http_parser_drain_request_parser(ant_params_t) {
   return result;
 }
 
-static ant_value_t js_http_parser_run_in_socket_context(ant_params_t) {
-  if (nargs < 2 || !is_callable(args[1])) return js_mkerr_typed(js, JS_ERR_TYPE, "Expected a socket and callback");
-  ant_value_t context = http_socket_context(js, args[0]);
+static ant_value_t js_http_parser_run_in_context(ant_params_t) {
+  if (nargs < 2 || !is_callable(args[1])) return js_mkerr_typed(js, JS_ERR_TYPE, "Expected a request parser and callback");
+  ant_value_t context = http_parser_context(js, args[0]);
   return Ant_AsyncContext_CallHost(
     js, context, args[1], Ant_Value_Undefined,
     nargs > 2 ? args + 2 : NULL, nargs > 2 ? nargs - 2 : 0
@@ -259,7 +263,7 @@ ant_value_t internal_http_parser_library(ant_t *js) {
   js_set(js, lib, "createRequestParser", Ant_Function_Create(js_http_parser_create_request_parser));
   js_set(js, lib, "feedRequestParser", Ant_Function_Create(js_http_parser_feed_request_parser));
   js_set(js, lib, "drainRequestParser", Ant_Function_Create(js_http_parser_drain_request_parser));
-  js_set(js, lib, "runInSocketContext", Ant_Function_Create(js_http_parser_run_in_socket_context));
+  js_set(js, lib, "runInParserContext", Ant_Function_Create(js_http_parser_run_in_context));
   js_set(js, lib, "freeRequestParser", Ant_Function_Create(js_http_parser_free_request_parser));
   return lib;
 }

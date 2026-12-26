@@ -133,9 +133,12 @@ values through `done`; otherwise a nullish throw becomes a successful write.
 ## Async Context Propagation
 
 `js->async_context` is the agent's current AsyncContext mapping. It is either
-`undefined` (empty) or a dense array of key/value pairs that is never mutated
-after creation; `Ant_AsyncContext_Extend` and `Ant_AsyncContext_Without` build
-a new array. `AsyncContext.Variable`, `AsyncLocalStorage` and `AsyncResource`
+`undefined` (empty) or a dense array of key/value pairs.
+`Ant_AsyncContext_Extend` and `Ant_AsyncContext_Without` build new arrays.
+`disable()` removes just its own pair from the current array so callbacks
+sharing that mapping cannot restore a disabled store. Scopes created with
+`run()` check the length as well as the identity when restoring the caller.
+`AsyncContext.Variable`, `AsyncLocalStorage` and `AsyncResource`
 all read and replace this one slot, so a new holder of deferred work only has
 to copy the slot when the work is queued and install it when the work runs.
 
@@ -181,10 +184,11 @@ Host resources capture in one of two ways:
   `child_process.exec`, `server.close`) is wrapped with
   `Ant_AsyncContext_Capture` at the call.
 
-The first `AsyncLocalStorage` or attachment enables resource lookup through
-`js->async_resources`. An accepted socket inherits the successful listen
-mapping, including an empty mapping. In its resource slot, `null` means
-explicitly empty and a missing slot means the host can use the loop root.
+Constructing an `AsyncLocalStorage`, entering a variable mapping or attaching
+a mapping enables resource lookup through `js->async_resources`. An accepted
+socket inherits the successful listen mapping, including an empty mapping.
+In its resource slot, `null` means explicitly empty and a missing slot means
+the host can use the loop root.
 
 Between host callbacks, `js->async_context` is `js->async_root`. The outermost
 `Ant_AsyncContext_EnterLoop` saves the startup mapping there. This lets
@@ -197,19 +201,25 @@ its own scope.
 Apply these rules when calling JS from the host.
 
 - One callback can use `sv_vm_call` or a final microtask checkpoint.
-  `enterWith` and `disable` set `async_context_dirty`. The checkpoint tests
+  `enterWith` sets `async_context_dirty`. The checkpoint tests
   this flag together with `microtasks_draining` in `checkpoint_gate`.
   `Ant_AsyncContext_Settle` restores the root only outside JS and open scopes.
-- Native events and readable pushes also finish at dispatch return. The
-  first storage can be constructed inside a listener, so a dispatch that
-  skipped resource lookup must still check for a changed mapping on return.
+- Native host events and readable pushes restore their mapping at dispatch
+  return. While `async_resources` is false the incoming slot is known to be
+  empty. Restore that value directly, even when a listener creates the first
+  storage. This also covers synchronous native pushes during startup.
   Use `eventemitter_call_listener` to avoid a checkpoint between listeners.
+  Use `eventemitter_emit_nested` for stream events within an existing job
+  that can have a recorded resource mapping of their own.
 - For related events from one callback, enter the resource once and use
   `eventemitter_emit_in_context` throughout. Re-entering the captured resource
   for each event would undo an earlier listener's `enterWith`.
-- Each HTTP parser step starts in the accepted socket's context, even when
-  one read contains multiple requests or a response resumes the parser.
+- Each HTTP parser captures the mapping active when the HTTP server attaches
+  to the connection. This also covers a manually forwarded socket or Duplex.
+  Each parser step starts in that mapping, even when one read contains
+  multiple requests or a response resumes the parser.
   The outer drain owns the queue and restores its caller's mapping on exit.
+  Freeing the parser releases its mapping even if the socket remains reachable.
 - Pair `Ant_AsyncContext_EnterHost` with `LeaveHost` to preserve the mapping
   for `uncaughtException`. User-requested scopes such as `run` and `bind`
   use `LeaveScope` so an escaping error belongs to their caller.

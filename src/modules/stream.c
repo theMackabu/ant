@@ -1369,7 +1369,7 @@ static void stream_init_duplex(ant_t *js, ant_value_t obj, ant_value_t options) 
 }
 
 static ant_value_t stream_emit_named(ant_t *js, ant_value_t stream_obj, const char *event_name) {
-  return Ant_Value_FromBool(eventemitter_emit_args(js, stream_obj, event_name, NULL, 0));
+  return Ant_Value_FromBool(eventemitter_emit_nested(js, stream_obj, event_name, NULL, 0));
 }
 
 static void stream_set_errored(ant_t *js, stream_private_state_t *priv, ant_value_t error) {
@@ -1594,7 +1594,7 @@ static ant_value_t js_stream_pipe(ant_params_t) {
   stream_add_listener(js, source, "close", on_close, true);
   stream_add_listener(js, source, "error", on_error, false);
   stream_add_listener(js, dest, "drain", on_drain, false);
-  eventemitter_emit_args(js, dest, "pipe", &source, 1);
+  eventemitter_emit_nested(js, dest, "pipe", &source, 1);
 
   stream_call_prop(js, source, "resume", NULL, 0);
 
@@ -5399,7 +5399,7 @@ ant_value_t stream_readable_push(ant_t *js, ant_value_t stream_obj, ant_value_t 
   if (!priv->readable.in_read) priv->readable.sync = false;
   if (__builtin_expect(js->async_resources, 0)) return stream_readable_push_resource(js, priv, stream_obj, chunk, encoding);
   ant_value_t result = stream_rs_add(js, priv, chunk, encoding, false);
-  Ant_AsyncContext_AfterDispatch(js);
+  js->async_context = Ant_Value_Undefined;
   return result;
 }
 
@@ -5410,7 +5410,7 @@ ant_value_t stream_readable_end(ant_t *js, ant_value_t stream_obj) {
   if (!priv->readable.in_read) priv->readable.sync = false;
   if (__builtin_expect(js->async_resources, 0)) return stream_readable_finish_resource(js, priv, stream_obj);
   ant_value_t result = stream_readable_finish(js, priv, stream_obj);
-  Ant_AsyncContext_AfterDispatch(js);
+  js->async_context = Ant_Value_Undefined;
   return result;
 }
 

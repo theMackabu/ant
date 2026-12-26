@@ -28,6 +28,7 @@ ant_value_t Ant_AsyncContext_Recorded(ant_value_t resource, ant_value_t fallback
 ant_value_t Ant_AsyncContext_Capture(ant_t *js, ant_value_t fn);
 ant_value_t Ant_AsyncContext_Lookup(ant_t *js, ant_value_t key, ant_value_t fallback);
 ant_value_t Ant_AsyncContext_Extend(ant_t *js, ant_value_t context, ant_value_t key, ant_value_t value);
+void Ant_AsyncContext_Disable(ant_t *js, ant_value_t context, ant_value_t key);
 ant_value_t Ant_AsyncContext_Without(ant_t *js, ant_value_t context, ant_value_t key);
 ant_value_t Ant_AsyncContext_Run(ant_t *js, ant_value_t context, ant_value_t fn, ant_value_t this_val, ant_args_t);
 ant_value_t Ant_AsyncContext_CallHost(ant_t *js, ant_value_t context, ant_value_t fn, ant_value_t this_val, ant_args_t);
@@ -55,10 +56,6 @@ static inline void Ant_AsyncContext_Attach(ant_t *js, ant_value_t resource) {
 static inline void Ant_AsyncContext_Inherit(ant_t *js, ant_value_t resource, ant_value_t parent) {
   if (__builtin_expect(!js->async_resources, 1)) return;
   js_set_slot_wb(js, resource, SLOT_ASYNC_CONTEXT, js_get_slot(parent, SLOT_ASYNC_CONTEXT));
-}
-
-static inline void Ant_AsyncContext_AfterDispatch(ant_t *js) {
-  if (__builtin_expect(js->async_context_dirty, 0)) Ant_AsyncContext_Settle(js);
 }
 
 static inline void Ant_AsyncContext_Rebind(ant_t *js, ant_value_t resource) {

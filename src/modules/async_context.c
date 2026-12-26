@@ -88,6 +88,23 @@ ant_value_t Ant_AsyncContext_Extend(ant_t *js, ant_value_t context, ant_value_t 
   return next;
 }
 
+void Ant_AsyncContext_Disable(ant_t *js, ant_value_t context, ant_value_t key) {
+  ant_offset_t len;
+  const ant_value_t *entries = Mapping_Entries(context, &len);
+  for (ant_offset_t i = 0; i + 1 < len; i += 2) {
+    if (entries[i] != key) continue;
+    ant_offset_t last = len - 2;
+    if (i != last) {
+      ant_value_t last_key = entries[last];
+      ant_value_t last_value = entries[last + 1];
+      js_arr_set_index(js, context, i, last_key);
+      js_arr_set_index(js, context, i + 1, last_value);
+    }
+    js_arr_set_dense_length(js, context, last);
+    return;
+  }
+}
+
 ant_value_t Ant_AsyncContext_Without(ant_t *js, ant_value_t context, ant_value_t key) {
   ant_offset_t len;
   const ant_value_t *entries = Mapping_Entries(context, &len);
@@ -358,6 +375,7 @@ static ant_value_t Variable_Run(ant_params_t) {
 
   ant_value_t context = Ant_AsyncContext_Extend(js, js->async_context, call_this, value);
   if (is_err(context)) return context;
+  js->async_resources = true;
   GC_ROOT_PIN(js, context);
 
   return Ant_AsyncContext_Run(

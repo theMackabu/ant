@@ -229,7 +229,7 @@ function onSocketData(chunk) {
   if (state.closed) return;
   state.active = true;
   state.pending.push(bufferFrom(chunk));
-  httpParser.drainRequestParser(state.parser, state.socket, drainNext, state);
+  httpParser.drainRequestParser(state.parser, drainNext, state);
 }
 
 function onSocketError(error) {
@@ -324,7 +324,7 @@ function armKeepAlive(state) {
   const timeout = state.server.keepAliveTimeout;
   if (!(timeout > 0)) return;
   state.active = false;
-  state.keepAliveTimer = httpParser.runInSocketContext(state.socket, setTimeout, checkKeepAlive, timeout, state);
+  state.keepAliveTimer = httpParser.runInParserContext(state.parser, setTimeout, checkKeepAlive, timeout, state);
   state.keepAliveTimer.unref?.();
 }
 
@@ -341,7 +341,7 @@ function resumeStateSocket(state) {
 function resumeSocket(state) {
   if (!state.paused) return;
   state.paused = false;
-  httpParser.runInSocketContext(state.socket, resumeStateSocket, state);
+  httpParser.runInParserContext(state.parser, resumeStateSocket, state);
 }
 
 function connResetError(message) {
@@ -1088,7 +1088,7 @@ function finishResponse(res, req, state, keepAlive, callback) {
 
   if (keepAlive && !state.closed) {
     if (!state.incoming) resumeSocket(state);
-    if (state.pending.length > 0) httpParser.drainRequestParser(state.parser, state.socket, drainNext, state);
+    if (state.pending.length > 0) httpParser.drainRequestParser(state.parser, drainNext, state);
     if (state.keepAliveTimer === null) armKeepAlive(state);
   }
 }

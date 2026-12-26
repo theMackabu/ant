@@ -127,8 +127,30 @@ async function caughtHostExceptionReleasesStore() {
   assert.strictEqual(ref.deref(), undefined);
 }
 
+async function closedDuplexReleasesStore() {
+  const { Duplex } = require('node:stream');
+  const server = require('node:http').createServer();
+  const socket = new Duplex({ read() {}, write(c, e, done) { done(); } });
+  let ref;
+  await new Promise(resolve => {
+    const store = { payload: new Array(1000).fill(0) };
+    ref = new WeakRef(store);
+    storage.run(store, () => server.emit('connection', socket));
+    socket.once('close', resolve);
+    socket.destroy();
+  });
+
+  for (let round = 0; round < 8 && ref.deref(); round++) {
+    for (let i = 0; i < 400; i++) churn(i);
+    await new Promise(resolve => setTimeout(resolve, 2));
+  }
+  assert.strictEqual(socket.destroyed, true);
+  assert.strictEqual(ref.deref(), undefined);
+}
+
 async function main() {
   await caughtHostExceptionReleasesStore();
+  await closedDuplexReleasesStore();
   agedGeneratorKeepsResumerStore();
   assert.strictEqual(await refreshedTimerKeepsItsStore(), 'refresh');
   assert.strictEqual(await selfRefreshedTimerKeepsItsStore(), 'initial');

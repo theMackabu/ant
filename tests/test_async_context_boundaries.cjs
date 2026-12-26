@@ -72,6 +72,114 @@ function pipeline(retry) {
   }
 }
 
+function firstThrow() {
+  let storage;
+  process.once('uncaughtException', error => {
+    assert.strictEqual(error.message, 'first');
+    finish(storage.getStore(), 'throwing');
+  });
+  const server = net.createServer(() => {
+    storage = new AsyncLocalStorage();
+    storage.enterWith('throwing');
+    throw new Error('first');
+  });
+  server.listen(0, host, () => net.connect(server.address().port, host));
+}
+
+function firstPause() {
+  const { Readable } = require('node:stream');
+  const stream = new Readable({ read() {} });
+  let storage;
+  stream.on('pause', () => {
+    storage = new AsyncLocalStorage();
+    storage.enterWith('paused');
+  });
+  stream.pause();
+  finish(storage.getStore(), 'paused');
+}
+
+function firstStreamEvent(readable) {
+  const { Readable, Writable } = require('node:stream');
+  const stream = readable ? Readable.from(['x']) : new Writable({ write(c, e, done) { done(); } });
+  let storage;
+  stream.on(readable ? 'end' : 'finish', () => {
+    storage = new AsyncLocalStorage();
+    storage.enterWith('first');
+  });
+  stream.on('close', () => finish(storage.getStore(), 'first'));
+  if (readable) stream.resume();
+  else stream.end('x');
+}
+
+function disableRoot() {
+  const { MessageChannel } = require('node:worker_threads');
+  const storage = new AsyncLocalStorage();
+  const other = new AsyncLocalStorage();
+  storage.enterWith('root');
+  other.enterWith('other');
+  const { port1, port2 } = new MessageChannel();
+  const seen = [];
+  port1.on('message', () => {
+    seen.push(storage.getStore());
+    assert.strictEqual(other.getStore(), seen.length === 3 ? undefined : 'other');
+    storage.disable();
+    if (seen.length === 2) other.disable();
+    if (seen.length === 3) finish(seen, ['root', undefined, undefined]);
+    else port2.postMessage(1);
+  });
+  port2.postMessage(1);
+}
+
+function firstGzip() {
+  const zlib = require('node:zlib');
+  let storage;
+  const seen = [];
+  let ended = 0;
+  for (let i = 0; i < 4; i++) {
+    const stream = zlib.createGzip();
+    stream.on('data', () => {
+      storage ??= new AsyncLocalStorage();
+      seen.push(storage.getStore());
+      storage.enterWith(seen.length);
+    });
+    stream.on('end', () => {
+      if (++ended !== 4) return;
+      assert.ok(seen.length >= 4);
+      finish(seen, Array(seen.length).fill(undefined));
+    });
+    stream.end('x');
+  }
+}
+
+function handoff(duplex) {
+  const { Duplex } = require('node:stream');
+  const storage = new AsyncLocalStorage();
+  const seen = [];
+  const server = storage.run('created', () => http.createServer((req, res) => {
+    seen.push(storage.getStore());
+    storage.enterWith(req.url);
+    res.end('ok');
+    if (seen.length === 3) finish(seen, ['manual', 'manual', 'manual']);
+  }));
+  const attach = socket => storage.run('manual', () => server.emit('connection', socket));
+  const send = write => {
+    const get = 'GET / HTTP/1.1\r\nHost: localhost\r\n\r\n';
+    storage.run('first', () => write(Buffer.from(get + get)));
+    setImmediate(() => storage.run('later', () => write(Buffer.from(get))));
+  };
+  if (duplex) {
+    const socket = new Duplex({ read() {}, write(chunk, encoding, done) { done(); } });
+    attach(socket);
+    send(chunk => socket.push(chunk));
+  } else {
+    const listener = net.createServer(attach);
+    listener.listen(0, host, () => {
+      const client = net.connect(listener.address().port, host, () => send(chunk => client.write(chunk)));
+      client.resume();
+    });
+  }
+}
+
 function finish(seen, expected) {
   assert.deepStrictEqual(seen, expected);
   console.log('ok');
@@ -80,6 +188,14 @@ function finish(seen, expected) {
 
 const cases = {
   firstUse,
+  firstThrow,
+  firstPause,
+  firstEnd: () => firstStreamEvent(true),
+  firstFinish: () => firstStreamEvent(false),
+  disableRoot,
+  firstGzip,
+  duplexHandoff: () => handoff(true),
+  socketHandoff: () => handoff(false),
   openReady: () => pairedEvents(() => fs.createReadStream(__filename), 'open', 'ready'),
   exitClose: () => pairedEvents(() => spawn(process.execPath, ['--version'], { stdio: 'ignore' }), 'exit', 'close'),
   rejectedListen: () => pipeline(true),

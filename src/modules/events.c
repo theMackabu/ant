@@ -117,8 +117,7 @@ struct ant_event_list {
   struct {
     EventType *evt;
     uint32_t gen;
-    uint8_t len;
-    char key[23];
+    char key[24];
   } cstr_cache[4];
   uint32_t cstr_next;
   uint32_t types_gen;
@@ -422,13 +421,10 @@ static EventType *evt_list_find_cstr(ant_event_list_t *list, const char *name, s
 
 static EventType *evt_list_find_cstr_cached(ant_event_list_t *list, const char *name) {
   for (unsigned int i = 0; i < 4; i++) {
-    uint8_t len = list->cstr_cache[i].len;
-    if (!len || list->cstr_cache[i].gen != list->types_gen) continue;
-
     const char *key = list->cstr_cache[i].key;
-    unsigned int j = 0;
-    while (j < len && key[j] == name[j]) j++;
-    if (j == len && name[len] == '\0') return list->cstr_cache[i].evt;
+    if (!key[0] || list->cstr_cache[i].gen != list->types_gen) continue;
+    for (unsigned int j = 0; key[j] == name[j]; j++)
+      if (!key[j]) return list->cstr_cache[i].evt;
   }
 
   size_t len = strlen(name);
@@ -437,8 +433,7 @@ static EventType *evt_list_find_cstr_cached(ant_event_list_t *list, const char *
     unsigned int slot = list->cstr_next++ & 3;
     list->cstr_cache[slot].evt = evt;
     list->cstr_cache[slot].gen = list->types_gen;
-    list->cstr_cache[slot].len = (uint8_t)len;
-    memcpy(list->cstr_cache[slot].key, name, len);
+    memcpy(list->cstr_cache[slot].key, name, len + 1);
   }
   return evt;
 }
@@ -1561,17 +1556,22 @@ static bool eventemitter_dispatch_resource(ant_t *js, ant_value_t target, EventT
 }
 
 static inline __attribute__((always_inline))
-bool eventemitter_dispatch_native(ant_t *js, ant_value_t target, EventType *evt, ant_args_t) {
+bool eventemitter_dispatch_native(ant_t *js, ant_value_t target, EventType *evt, ant_args_t, bool host) {
   if (!evt) return false;
   if (__builtin_expect(js->async_resources, 0)) return eventemitter_dispatch_resource(js, target, evt, args, nargs);
   bool invoked = eventemitter_dispatch(js, target, evt, args, nargs);
-  Ant_AsyncContext_AfterDispatch(js);
+  if (host) js->async_context = Ant_Value_Undefined;
   return invoked;
 }
 
 bool eventemitter_emit_args(ant_t *js, ant_value_t target, const char *event_type, ant_args_t) {
   if (!is_object_type(target) || !event_type) return false;
-  return eventemitter_dispatch_native(js, target, find_emitter_event_type_cstr_cached(target, event_type), args, nargs);
+  return eventemitter_dispatch_native(js, target, find_emitter_event_type_cstr_cached(target, event_type), args, nargs, true);
+}
+
+bool eventemitter_emit_nested(ant_t *js, ant_value_t target, const char *event_type, ant_args_t) {
+  if (!is_object_type(target) || !event_type) return false;
+  return eventemitter_dispatch_native(js, target, find_emitter_event_type_cstr_cached(target, event_type), args, nargs, false);
 }
 
 bool eventemitter_emit_in_context(ant_t *js, ant_value_t target, const char *event_type, ant_args_t) {
@@ -1627,7 +1627,7 @@ bool eventemitter_emit_ref_counted(
 ) {
   EventType *evt = evt_ref_resolve(target, ref);
   *before = (ant_offset_t)evt_live_count(evt);
-  bool invoked = evt ? eventemitter_dispatch_native(js, target, evt, args, nargs) : false;
+  bool invoked = evt ? eventemitter_dispatch_native(js, target, evt, args, nargs, false) : false;
   *after = (ant_offset_t)evt_live_count(evt_ref_resolve(target, ref));
   return invoked;
 }
