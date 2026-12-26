@@ -4,6 +4,28 @@ using System.Runtime.InteropServices;
 namespace Ant;
 
 [StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeStackFrame
+{
+    public byte* FunctionName;
+    public nuint FunctionNameLength;
+    public byte* FileName;
+    public nuint FileNameLength;
+    public uint Line;
+    public uint Column;
+    public byte IsConstructor;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeDiagnostics
+{
+    public byte* Message;
+    public nuint MessageLength;
+    public NativeStackFrame* Frames;
+    public nuint FrameCount;
+    public byte Truncated;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeOptions
 {
     public uint Flags;
@@ -30,6 +52,7 @@ internal static unsafe partial class Native
     internal const uint Bare = 1u << 0;
     internal const uint Interruptible = 1u << 1;
     internal const uint Web = 1u << 2;
+    internal const uint ExceptionRecords = 1u << 3;
 
     static Native() => AntLibrary.Register();
 
@@ -53,6 +76,9 @@ internal static unsafe partial class Native
 
     [LibraryImport(Library), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial byte Ant_Embed_IsInterrupt(ulong value);
+
+    [LibraryImport(Library), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial byte Ant_Embed_IsHeapLimit(nint js, ulong value);
 
     [LibraryImport(Library), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial ulong Ant_Embed_Undefined();
@@ -111,6 +137,15 @@ internal static unsafe partial class Native
 
     [LibraryImport(Library), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial byte Ant_Embed_StrictEquals(nint js, ulong left, ulong right);
+
+    [LibraryImport(Library), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial ulong Ant_Embed_ExceptionValue(nint js, ulong exception);
+
+    [LibraryImport(Library), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial NativeDiagnostics* Ant_Embed_CaptureDiagnostics(nint js, ulong exception);
+
+    [LibraryImport(Library), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void Ant_Embed_FreeDiagnostics(NativeDiagnostics* diagnostics);
 
     [LibraryImport(Library), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial byte Ant_Embed_ToBoolean(nint js, ulong value);
@@ -214,6 +249,9 @@ internal static unsafe partial class Native
 
     [LibraryImport(Library), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial int Ant_Embed_PromiseState(nint js, ulong promise, ulong* result);
+
+    [LibraryImport(Library), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial ulong Ant_Embed_PromiseException(nint js, ulong promise);
 
     [LibraryImport(Library), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial byte Ant_Embed_Await(nint js, ulong value, ulong* result);

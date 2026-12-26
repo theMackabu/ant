@@ -72,5 +72,28 @@ C++, Go, Swift) next to the C one when its toolchain is installed.
   `URL`, `DOMException`, `EventTarget`, `AbortController` and the stream
   classes. Each realm of a web isolate gets its own copy of them.
 
+## Structured diagnostics in C
+
+`ANT_EMBED_EXCEPTION_RECORDS` opts an isolate into returning exception records
+from failed operations. Keep them with `Ant_Embed_Retain` as for other values,
+and use `Ant_Embed_ExceptionValue` to recover the original thrown value.
+Default isolates still return the thrown value directly. A rejected promise's
+`Ant_Embed_PromiseState` result is always its ordinary reason;
+`Ant_Embed_PromiseException` returns its saved record when available.
+
+`Ant_Embed_CaptureDiagnostics` accepts a record or ordinary value and returns
+an owned snapshot with a message and saved frames. It executes no JavaScript,
+does not read `.stack`, and does not walk a live stack after unwinding. The
+snapshot survives isolate destruction. Free it with
+`Ant_Embed_FreeDiagnostics`; never free individual strings or frames.
+Allocation failure returns `NULL` without replacing the original exception.
+
+Snapshots contain at most 128 frames and 64 KiB of text, with a `truncated`
+flag. Lines and UTF-16 columns are one-based, or zero when unavailable. The
+API respects saved `Error.stackTraceLimit` values and does not synthesize
+async ancestry or promise-forwarding frames. `Ant_Embed_IsInterrupt` and
+`Ant_Embed_IsHeapLimit` accept either records or ordinary values without
+invoking getters.
+
 When the ABI gains a function, add it to every package and to
 `tests/test_embed.c` in the same change.

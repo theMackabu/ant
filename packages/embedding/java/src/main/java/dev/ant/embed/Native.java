@@ -23,6 +23,18 @@ final class Native {
   private static final ValueLayout Z = ValueLayout.JAVA_BOOLEAN;
   private static final ValueLayout D = ValueLayout.JAVA_DOUBLE;
 
+  static final int EXCEPTION_RECORDS = 1 << 3;
+  // This binding, like its other size_t declarations, targets 64-bit platforms.
+  static final MemoryLayout STACK_FRAME = MemoryLayout.structLayout(
+    P.withName("function_name"), J.withName("function_name_len"),
+    P.withName("file_name"), J.withName("file_name_len"),
+    I.withName("line"), I.withName("column"), Z.withName("is_constructor"), MemoryLayout.paddingLayout(7)
+  );
+  static final MemoryLayout DIAGNOSTICS = MemoryLayout.structLayout(
+    P.withName("message"), J.withName("message_len"), P.withName("frames"),
+    J.withName("frame_count"), Z.withName("truncated"), MemoryLayout.paddingLayout(7)
+  );
+
   static final Linker LINKER = Linker.nativeLinker();
   private static final SymbolLookup LIBRARY = open();
 
@@ -33,6 +45,7 @@ final class Native {
   private static final MethodHandle INTERRUPT = link("Interrupt", null, P);
   private static final MethodHandle CLEAR_INTERRUPT = link("ClearInterrupt", null, P);
   private static final MethodHandle IS_INTERRUPT = link("IsInterrupt", Z, J);
+  private static final MethodHandle IS_HEAP_LIMIT = link("IsHeapLimit", Z, P, J);
   private static final MethodHandle UNDEFINED = link("Undefined", J);
   private static final MethodHandle NULL = link("Null", J);
   private static final MethodHandle FROM_BOOLEAN = link("FromBoolean", J, Z);
@@ -51,6 +64,9 @@ final class Native {
   private static final MethodHandle IS_ERROR = link("IsError", Z, J);
   private static final MethodHandle IS_PROXY = link("IsProxy", Z, J);
   private static final MethodHandle STRICT_EQUALS = link("StrictEquals", Z, P, J, J);
+  private static final MethodHandle EXCEPTION_VALUE = link("ExceptionValue", J, P, J);
+  private static final MethodHandle CAPTURE_DIAGNOSTICS = link("CaptureDiagnostics", P, P, J);
+  private static final MethodHandle FREE_DIAGNOSTICS = link("FreeDiagnostics", null, P);
   private static final MethodHandle TO_BOOLEAN = link("ToBoolean", Z, P, J);
   private static final MethodHandle AS_NUMBER = link("AsNumber", D, J);
   private static final MethodHandle EXTERNAL_DATA = link("ExternalData", P, J, P);
@@ -82,6 +98,7 @@ final class Native {
   private static final MethodHandle RESOLVE_PROMISE = link("ResolvePromise", null, P, J, J);
   private static final MethodHandle REJECT_PROMISE = link("RejectPromise", null, P, J, J);
   private static final MethodHandle PROMISE_STATE = link("PromiseState", I, P, J, P);
+  private static final MethodHandle PROMISE_EXCEPTION = link("PromiseException", J, P, J);
   private static final MethodHandle AWAIT = link("Await", Z, P, J, P);
   private static final MethodHandle RUN_MICROTASKS = link("RunMicrotasks", null, P);
   private static final MethodHandle RUN_LOOP = link("RunLoop", null, P);
@@ -200,6 +217,14 @@ final class Native {
   static boolean isInterrupt(long value) {
     try {
       return (boolean) IS_INTERRUPT.invokeExact(value);
+    } catch (Throwable error) {
+      throw failure(error);
+    }
+  }
+
+  static boolean isHeapLimit(MemorySegment js, long value) {
+    try {
+      return (boolean) IS_HEAP_LIMIT.invokeExact(js, value);
     } catch (Throwable error) {
       throw failure(error);
     }
@@ -347,6 +372,38 @@ final class Native {
   static boolean strictEquals(MemorySegment js, long left, long right) {
     try {
       return (boolean) STRICT_EQUALS.invokeExact(js, left, right);
+    } catch (Throwable error) {
+      throw failure(error);
+    }
+  }
+
+  static long exceptionValue(MemorySegment js, long exception) {
+    try {
+      return (long) EXCEPTION_VALUE.invokeExact(js, exception);
+    } catch (Throwable error) {
+      throw failure(error);
+    }
+  }
+
+  static MemorySegment captureDiagnostics(MemorySegment js, long exception) {
+    try {
+      return (MemorySegment) CAPTURE_DIAGNOSTICS.invokeExact(js, exception);
+    } catch (Throwable error) {
+      throw failure(error);
+    }
+  }
+
+  static void freeDiagnostics(MemorySegment diagnostics) {
+    try {
+      FREE_DIAGNOSTICS.invokeExact(diagnostics);
+    } catch (Throwable error) {
+      throw failure(error);
+    }
+  }
+
+  static long promiseException(MemorySegment js, long promise) {
+    try {
+      return (long) PROMISE_EXCEPTION.invokeExact(js, promise);
     } catch (Throwable error) {
       throw failure(error);
     }

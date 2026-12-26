@@ -265,13 +265,7 @@ static const char *error_frame_name_of(ant_t *js, ant_value_t callee, sv_func_t 
   return "<anonymous>";
 }
 
-typedef struct {
-  const char *name;
-  const char *file;
-  int line;
-  int col;
-  bool construct;
-} error_frame_view_t;
+typedef js_error_frame_t error_frame_view_t;
 
 typedef struct {
   sv_func_t *func;
@@ -493,13 +487,13 @@ bool js_is_error_record(ant_value_t value) {
   return error_record_of(value) != NULL;
 }
 
-static int error_record_resolve(ant_t *js, const error_record_t *rec, error_frame_t *local, error_frame_t **frames);
+static int error_record_resolve(ant_t *js, const error_record_t *rec, int limit, error_frame_t *local, error_frame_t **frames, bool *complete);
 
 static_assert(sizeof(error_record_t) == 64, "error records carry no settle state");
 
 static error_record_t *error_record_settle(ant_t *js, ant_value_t value, error_record_t *rec) {
   error_frame_t local[ERROR_FRAMES_INLINE], *frames;
-  int n = error_record_resolve(js, rec, local, &frames);
+  int n = error_record_resolve(js, rec, rec->limit, local, &frames, NULL);
   
   error_record_t *grown = n > rec->n_frames ? realloc(rec, sizeof(*rec) + (size_t)n * sizeof(rec->frames[0])) : rec;
   if (grown) {
@@ -625,16 +619,18 @@ typedef struct {
   js_error_render_site_t site;
 } error_render_t;
 
-static int error_record_resolve(ant_t *js, const error_record_t *rec, error_frame_t *local, error_frame_t **frames) {
+static int error_record_resolve(ant_t *js, const error_record_t *rec, int limit, error_frame_t *local, error_frame_t **frames, bool *complete) {
   int cap = ERROR_FRAMES_INLINE, n = 0;
   *frames = local;
+  if (complete) *complete = true;
+  if (limit > rec->limit) limit = rec->limit;
 
   sv_jit_frame_t resolved[2][SV_JIT_INLINE_FRAMES_MAX + 1];
   sv_jit_frame_t *at = resolved[0], *ahead = resolved[1];
   uintptr_t ahead_pc = 0;
   int n_ahead = 0;
 
-  for (int k = 0; k < rec->n_frames && n < rec->limit; k++) {
+  for (int k = 0; k < rec->n_frames && n < limit; k++) {
     const error_frame_t *f = &rec->frames[k];
     int m = 0;
     
@@ -653,9 +649,12 @@ static int error_record_resolve(ant_t *js, const error_record_t *rec, error_fram
       outer = sv_called_as_construct(f->func, ahead, n_ahead);
     }
     
-    for (int i = 0; i < m && n < rec->limit; i++) {
+    for (int i = 0; i < m && n < limit; i++) {
       if (at[i].func && at[i].func->is_synthetic) continue;
-      if (!error_frames_reserve(frames, local, &cap, n + 1)) return n;
+      if (!error_frames_reserve(frames, local, &cap, n + 1)) {
+        if (complete) *complete = false;
+        return n;
+      }
       (*frames)[n++] = (error_frame_t){
         .func = at[i].func,
         .callee = i == m - 1 ? f->callee : Ant_Value_Undefined,
@@ -670,7 +669,7 @@ static int error_record_resolve(ant_t *js, const error_record_t *rec, error_fram
 
 static void error_render_begin(ant_t *js, const error_record_t *rec, error_render_t *r) {
   r->rec = rec;
-  r->n = error_record_resolve(js, rec, r->local, &r->frames);
+  r->n = error_record_resolve(js, rec, rec->limit, r->local, &r->frames, NULL);
   r->site_frame = r->n == 0 && rec->limit > 0 && !rec->no_site_frame;
 
   sv_func_t *file_func = rec->site_func ? rec->site_func : r->n > 0 ? r->frames[0].func : NULL;
@@ -696,6 +695,28 @@ static void error_render_begin(ant_t *js, const error_record_t *rec, error_rende
 
 static void error_render_end(error_render_t *r) {
   if (r->frames != r->local) free(r->frames);
+}
+
+bool js_error_record_visit(ant_t *js, ant_value_t record, int limit, js_error_frame_fn visit, void *data) {
+  const error_record_t *rec = error_record_of(record);
+  if (!rec || limit <= 0) return true;
+
+  error_frame_t local[ERROR_FRAMES_INLINE], *frames;
+  bool complete;
+  int n = error_record_resolve(js, rec, limit, local, &frames, &complete);
+  sv_func_t *file_func = rec->site_func ? rec->site_func : n > 0 ? frames[0].func : NULL;
+  const char *file = vtype(rec->file) == kTypeString ? js_getstr(js, rec->file, NULL)
+    : file_func && file_func->filename ? file_func->filename : "<eval>";
+  for (int i = 0; i < n; i++) {
+    js_error_frame_t frame = error_frame_view(js, &frames[i], file);
+    if (!visit(&frame, data)) break;
+  }
+  if (n == 0 && rec->limit > 0 && !rec->no_site_frame) {
+    js_error_frame_t frame = { .file = file, .line = rec->line, .col = rec->col };
+    visit(&frame, data);
+  }
+  if (frames != local) free(frames);
+  return complete;
 }
 
 static void error_render_prefix(ant_t *js, error_render_t *r, errbuf_t *eb, size_t *n) {

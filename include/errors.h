@@ -39,6 +39,18 @@ typedef struct {
 const char *js_err_type_name(js_err_type_t err_type);
 char *js_error_render_pretty(ant_t *js, ant_value_t err, ant_value_t stack, size_t *out_len, size_t *header_at);
 
+typedef struct {
+  const char *name;
+  const char *file;
+  int line, col;
+  bool construct;
+} js_error_frame_t;
+
+typedef bool (*js_error_frame_fn)(const js_error_frame_t *frame, void *data);
+// Visits saved frames only. Returns false on allocation failure.
+// Does not inspect the live stack or execute JavaScript.
+bool js_error_record_visit(ant_t *js, ant_value_t record, int limit, js_error_frame_fn visit, void *data);
+
 ant_value_t js_mkerr_code(ant_t *js, js_err_type_t type, const char *code, const char *message);
 void js_describe_received(ant_t *js, ant_value_t value, char *out, size_t out_len);
 
@@ -117,6 +129,7 @@ void Ant_Exception_Set(ant_t *js, ant_value_t completion);
 void Ant_Exception_Clear(ant_t *js);
 
 ant_value_t Ant_Exception_Value(ant_t *js, ant_value_t completion);
+ant_value_t Ant_Exception_DiagnosticRecord(ant_t *js, ant_value_t completion);
 ant_value_t Ant_Exception_Stack(ant_t *js, ant_value_t completion);
 ant_value_t Ant_Exception_Raise(ant_t *js, ant_value_t value, ant_value_t stack);
 ant_value_t Ant_Exception_CreateRecord(ant_t *js, ant_value_t value, ant_value_t stack);

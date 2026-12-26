@@ -429,6 +429,7 @@ ant_value_t builtin_array_includes(ant_params_t);
 ant_value_t js_builtin_eval(ant_t *js);
 
 void free_embed_module(ant_t *js);
+bool js_embed_exception_records(ant_t *js);
 void js_module_eval_ctx_push(ant_t *js, ant_module_t *ctx);
 void js_module_eval_ctx_pop(ant_t *js, ant_module_t *ctx);
 

@@ -283,8 +283,7 @@ static void resume_coroutine_if_suspended(
     if (generator_resume_pending_request(js, coro, result)) return;
 
     if (is_err(result)) {
-      ant_value_t reject_value = js_take_thrown(js, result);
-      js_reject_promise(js, coro->async_promise, reject_value);
+      js_reject_promise(js, coro->async_promise, result);
     } else js_resolve_promise(js, coro->async_promise, result);
     
     js_maybe_drain_microtasks_after_async_settle(js);
