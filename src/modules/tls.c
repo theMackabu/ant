@@ -73,6 +73,7 @@ typedef struct tls_write_req_s {
   ant_tls_socket_t *socket;
   struct tls_write_req_s *next;
   ant_value_t callback;
+  ant_value_t context;
   char *data;
   size_t len;
 } tls_write_req_t;
@@ -321,17 +322,19 @@ static void tls_socket_close_cb(uv_handle_t *handle) {
 
 static void tls_socket_fail_pending_writes(ant_tls_socket_t *socket, ant_value_t err) {
   ant_t *js = socket->js;
-  tls_write_req_t *write = socket->pending_writes;
-  socket->pending_writes = NULL;
-  socket->pending_writes_tail = NULL;
-
-  while (write) {
-    tls_write_req_t *next = write->next;
-    if (is_callable(write->callback)) queue_next_tick_with_args(js, write->callback, &err, 1);
+  while (socket->pending_writes) {
+    tls_write_req_t *write = socket->pending_writes;
+    if (is_callable(write->callback)) {
+      ant_async_scope_t scope;
+      Ant_AsyncContext_Enter(js, &scope, write->context);
+      queue_next_tick_with_args(js, write->callback, &err, 1);
+      Ant_AsyncContext_Leave(js, &scope);
+    }
+    socket->pending_writes = write->next;
     free(write->data);
     free(write);
-    write = next;
   }
+  socket->pending_writes_tail = NULL;
 }
 
 static void tls_socket_close(ant_tls_socket_t *socket) {
@@ -454,7 +457,9 @@ static void tls_socket_write_cb(uv_write_t *req, int status) {
 
   GC_ROOT_SCOPE(root_mark, js);
   ant_value_t callback = write->callback;
+  ant_value_t context = write->context;
   GC_ROOT_PIN(js, callback);
+  GC_ROOT_PIN(js, context);
   tls_write_remove(socket, write);
   if (status < 0) {
     ant_value_t err = tls_stream_error(socket, status, "write");
@@ -464,7 +469,7 @@ static void tls_socket_write_cb(uv_write_t *req, int status) {
   } else {
     socket->bytes_written += write->len;
     tls_socket_sync_state(socket);
-    if (is_callable(callback)) sv_call_value(js, callback, Ant_Value_Undefined, NULL, 0);
+    if (is_callable(callback)) Ant_AsyncContext_CallHost(js, context, callback, Ant_Value_Undefined, NULL, 0);
   }
 
   free(write->data);
@@ -618,7 +623,8 @@ static ant_value_t js_tls_socket_write(ant_params_t) {
   
   memcpy(write->data, parsed.bytes, parsed.len);
   write->socket = socket;
-  write->callback = Ant_AsyncContext_Capture(js, parsed.callback);
+  write->callback = parsed.callback;
+  write->context = js->async_context;
   write->len = parsed.len;
 
   if (socket->connecting || socket->pending_writes) {
@@ -2307,6 +2313,11 @@ ant_value_t tls_library(ant_t *js) {
   return lib;
 }
 
+static void tls_write_mark(ant_t *js, tls_write_req_t *write, gc_mark_fn mark) {
+  if (vtype(write->callback) != kTypeUndefined) mark(js, write->callback);
+  if (vtype(write->context) != kTypeUndefined) mark(js, write->context);
+}
+
 void gc_mark_tls(ant_t *js, gc_mark_fn mark) {
   for (ant_tls_server_t *server = js->tls_servers; server; server = server->next) {
     mark(js, server->obj);
@@ -2320,9 +2331,7 @@ void gc_mark_tls(ant_t *js, gc_mark_fn mark) {
     mark(js, socket->obj);
     if (vtype(socket->secure_context) != kTypeUndefined) mark(js, socket->secure_context);
     if (vtype(socket->hook_error) != kTypeUndefined) mark(js, socket->hook_error);
-    for (tls_write_req_t *write = socket->writes; write; write = write->next) 
-      if (vtype(write->callback) != kTypeUndefined) mark(js, write->callback);
-    for (tls_write_req_t *write = socket->pending_writes; write; write = write->next) 
-      if (vtype(write->callback) != kTypeUndefined) mark(js, write->callback);
+    for (tls_write_req_t *write = socket->writes; write; write = write->next) tls_write_mark(js, write, mark);
+    for (tls_write_req_t *write = socket->pending_writes; write; write = write->next) tls_write_mark(js, write, mark);
   }
 }
