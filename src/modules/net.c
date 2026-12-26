@@ -68,7 +68,6 @@ struct net_socket_s {
   const char *synced_ready_state;
   double synced_bytes_read;
   double synced_bytes_written;
-  double synced_timeout;
 };
 
 struct net_server_s {
@@ -102,6 +101,7 @@ struct net_connect_args_s {
   const char *host;
   const char *path;
   int port;
+  ant_value_t timeout;
   uint64_t timeout_ms;
   bool allow_half_open;
   bool no_delay;
@@ -336,6 +336,7 @@ static bool net_parse_connect_args(ant_native_params_t, net_connect_args_t *out)
   memset(out, 0, sizeof(*out));
   
   out->host = "localhost";
+  out->timeout = Ant_Value_FromNumber(0);
   out->callback = Ant_Value_Undefined;
   out->lookup = Ant_Value_Undefined;
   out->error = Ant_Value_Undefined;
@@ -381,7 +382,15 @@ static bool net_parse_connect_args(ant_native_params_t, net_connect_args_t *out)
     if (vtype(value) != kTypeUndefined) out->allow_half_open = js_truthy(js, value);
 
     value = js_get(js, args[0], "timeout");
-    if (vtype(value) == kTypeNumber && Ant_Value_AsNumberUnchecked(value) > 0) out->timeout_ms = (uint64_t)Ant_Value_AsNumberUnchecked(value);
+    if (Ant_Exception_Pending(js)) {
+      out->error = Ant_Exception_Current(js);
+      return false;
+    }
+    if (js_truthy(js, value)) {
+      out->error = net_parse_timeout(js, value, Ant_Value_Undefined, &out->timeout_ms);
+      if (is_err(out->error)) return false;
+      out->timeout = value;
+    }
 
     value = js_get(js, args[0], "noDelay");
     if (vtype(value) != kTypeUndefined) out->no_delay = js_truthy(js, value);
@@ -454,7 +463,6 @@ static void net_socket_sync_state(net_socket_t *socket) {
   bool pending = socket->connecting || (socket->conn == NULL && !socket->destroyed);
   
   double bytes_read = (double)(socket->conn ? ant_conn_bytes_read(socket->conn) : 0);
-  double timeout = (double)(socket->conn ? ant_conn_timeout_ms(socket->conn) : 0);
 
   if (first_sync || pending != socket->synced_pending) {
     socket->synced_pending = pending;
@@ -477,11 +485,6 @@ static void net_socket_sync_state(net_socket_t *socket) {
   }
 
   net_socket_sync_written(socket, first_sync);
-
-  if (first_sync || timeout != socket->synced_timeout) {
-    socket->synced_timeout = timeout;
-    js_set(js, obj, "timeout", Ant_Value_FromNumber(timeout));
-  }
 }
 
 static void net_server_sync_state(net_server_t *server) {
@@ -660,6 +663,7 @@ static net_socket_t *net_socket_create(ant_t *js, bool allow_half_open, ant_valu
   stream_set_end_hook(obj, net_socket_on_read_end);
   
   js_set(js, obj, "allowHalfOpen", Ant_Value_FromBool(allow_half_open));
+  js_set(js, obj, "timeout", Ant_Value_FromNumber(0));
   js_set(js, obj, "remoteAddress", Ant_Value_Undefined);
   js_set(js, obj, "remotePort", Ant_Value_Undefined);
   js_set(js, obj, "remoteFamily", Ant_Value_Undefined);
@@ -1107,41 +1111,44 @@ static void net_record_timeout_context(ant_t *js, ant_value_t socket_obj, bool a
   js->async_resources = true;
 }
 
-bool net_parse_timeout(ant_t *js, ant_value_t value, uint64_t *out, ant_value_t *error) {
-  if (vtype(value) != kTypeNumber) {
-    *error = js_mkerr_code(js, JS_ERR_TYPE, "ERR_INVALID_ARG_TYPE", "The \"msecs\" argument must be of type number");
-    return false;
-  }
+ant_value_t net_parse_timeout(ant_t *js, ant_value_t value, ant_value_t callback, uint64_t *out) {
+  if (vtype(value) != kTypeNumber)
+    return Ant_Error_CreateInvalidArgType(js, "msecs", "of type number", value);
 
   double timeout = Ant_Value_AsNumberUnchecked(value);
-  if (!(timeout >= 0) || isinf(timeout)) {
-    *error = js_mkerr_code(js, JS_ERR_RANGE, "ERR_OUT_OF_RANGE", "The value of \"msecs\" is out of range. It must be a non-negative finite number");
-    return false;
-  }
+  if (!(timeout >= 0) || isinf(timeout))
+    return Ant_Error_CreateOutOfRange(js, "msecs", "a non-negative finite number", value);
+
+  if (!is_undefined(callback) && !is_callable(callback))
+    return Ant_Error_CreateInvalidArgType(js, "callback", "of type function", callback);
 
   if (timeout > INT32_MAX) timeout = INT32_MAX;
   *out = timeout > 0 && timeout < 1 ? 1 : (uint64_t)timeout;
-  return true;
+  return Ant_Value_Undefined;
 }
 
-void net_update_timeout_listener(ant_t *js, ant_value_t socket_obj, uint64_t timeout, ant_value_t callback) {
-  net_record_timeout_context(js, socket_obj, timeout != 0);
-  if (!is_callable(callback)) return;
-  if (timeout == 0) eventemitter_remove_listener(js, socket_obj, "timeout", callback);
-  else eventemitter_add_listener(js, socket_obj, "timeout", callback, true);
+void net_update_timeout(ant_t *js, ant_value_t socket_obj, ant_value_t timeout, ant_value_t callback) {
+  bool armed = Ant_Value_AsNumberUnchecked(timeout) != 0;
+  js_set(js, socket_obj, "timeout", timeout);
+  net_record_timeout_context(js, socket_obj, armed);
+
+  if (is_undefined(callback)) return;
+  if (armed) eventemitter_add_listener(js, socket_obj, "timeout", callback, true);
+  else eventemitter_remove_listener(js, socket_obj, "timeout", callback);
 }
 
 static ant_value_t js_net_socket_setTimeout(ant_params_t) {
   net_socket_t *socket = net_require_socket(js, call_this);
-  uint64_t timeout = 0;
-  ant_value_t error = Ant_Value_Undefined;
-
   if (!socket) return Ant_Exception_Current(js);
-  if (!net_parse_timeout(js, nargs > 0 ? args[0] : Ant_Value_Undefined, &timeout, &error)) return error;
-  if (socket->conn) ant_conn_set_timeout_ms(socket->conn, timeout);
-  net_socket_sync_state(socket);
-  net_update_timeout_listener(js, socket->obj, timeout, nargs > 1 ? args[1] : Ant_Value_Undefined);
 
+  ant_value_t timeout = nargs > 0 ? args[0] : Ant_Value_Undefined;
+  ant_value_t callback = nargs > 1 ? args[1] : Ant_Value_Undefined;
+  uint64_t ms;
+  ant_value_t error = net_parse_timeout(js, timeout, callback, &ms);
+  if (is_err(error)) return error;
+
+  if (socket->conn) ant_conn_set_timeout_ms(socket->conn, ms);
+  net_update_timeout(js, socket->obj, timeout, callback);
   return call_this;
 }
 
@@ -1385,6 +1392,7 @@ static ant_value_t net_socket_connect_parsed(ant_t *js, net_socket_t *socket, co
   Ant_AsyncContext_Rebind(js, socket->obj);
   ant_conn_set_user_data(conn, socket);
   net_add_active_socket(socket);
+  js_set(js, socket->obj, "timeout", parsed->timeout);
   net_socket_sync_state(socket);
 
   if (is_callable(parsed->callback))

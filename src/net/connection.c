@@ -145,9 +145,8 @@ static void ant_conn_timeout_cb(uv_timer_t *handle) {
     return;
   }
 
-  // a queued write that is still draining is activity
   size_t queued = conn->timeout_reads_only ? 0 : ant_conn_write_queue_size(conn);
-  if (queued > 0 && queued != conn->timeout_queued) {
+  if (queued > 0 && queued < conn->timeout_queued) {
     ant_conn_restart_timer(conn);
     return;
   }
@@ -255,7 +254,11 @@ static void ant_conn_finish_writes(ant_conn_write_req_t *wr, int status) {
 
 static void ant_conn_write_cb_impl(uv_write_t *req, int status) {
   GC_UV_CALLBACK();
-  ant_conn_finish_writes((ant_conn_write_req_t *)req, status);
+  ant_conn_write_req_t *wr = (ant_conn_write_req_t *)req;
+  ant_conn_t *conn = wr->conn;
+
+  if (status == 0 && conn->timeout_ms && !conn->timeout_reads_only) ant_conn_restart_timer(conn);
+  ant_conn_finish_writes(wr, status);
 }
 
 static void ant_conn_finish_shutdown(ant_conn_t *conn, int status) {
@@ -941,23 +944,20 @@ int ant_conn_write(ant_conn_t *conn, char *data, size_t len, ant_conn_write_cb c
   wr->cb = cb;
   wr->user_data = user_data;
 
-  if (!conn->timeout_reads_only) ant_conn_restart_timer(conn);
   if (conn->connect || conn->resolving) {
     if (conn->early_writes_tail) conn->early_writes_tail->next = wr;
     else conn->early_writes = wr;
     conn->early_writes_tail = wr;
     conn->early_bytes += len;
-    return 0;
-  }
+  } else rc = uv_write(&wr->req, ant_conn_stream(conn), &wr->buf, 1, ant_conn_write_cb_impl);
 
-  rc = uv_write(&wr->req, ant_conn_stream(conn), &wr->buf, 1, ant_conn_write_cb_impl);
   if (rc != 0) {
     free(wr->buf.base);
     free(wr);
     return rc;
   }
 
-  if (conn->timeout_ms) conn->timeout_queued = ant_conn_write_queue_size(conn);
+  if (conn->timeout_ms && !conn->timeout_reads_only) ant_conn_restart_timer(conn);
   return 0;
 }
 

@@ -50,6 +50,26 @@ const readAll = socket => new Promise((resolve, reject) => {
   await once(server, 'close');
 }
 
+{
+  const serverContext = tls.createSecureContext(serverOptions);
+  const server = tls.createServer({ secureContext: serverContext }, socket => socket.end('ok'));
+  serverContext.close();
+
+  const port = await listen(server);
+  const secureContext = tls.createSecureContext({ ca });
+  const options = { host: '127.0.0.1', servername: 'localhost', port, secureContext };
+  const clients = [tls.connect(options), tls.connect(options)];
+  const responses = clients.map(readAll);
+
+  secureContext.close();
+  secureContext.close();
+  assert.strictEqual(tls.isSecureContext(secureContext), false);
+  assert.deepStrictEqual(await Promise.all(responses), ['ok', 'ok']);
+
+  server.close();
+  await once(server, 'close');
+}
+
 for (const empty of [undefined, null, [], '', Buffer.alloc(0)]) {
   assert.throws(() => tls.createServer({ ...serverOptions, ca: empty, requestCert: true }), /requires a ca/);
 

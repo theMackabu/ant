@@ -19,6 +19,7 @@ struct net_write_callback_s {
   ant_value_t callback;
   ant_value_t context;
   uint64_t after;
+  bool empty;
 };
 
 static constexpr uint64_t NET_WAIT_FOR_SHUTDOWN = UINT64_MAX;
@@ -114,6 +115,7 @@ bool net_defer_write(ant_t *js, net_write_queue_t *queue, const net_write_args_t
   entry->callback = write->callback;
   entry->context = js->async_context;
   entry->after = write->ending ? NET_WAIT_FOR_SHUTDOWN : queue->submitted;
+  entry->empty = write->len == 0;
   entry->next = NULL;
 
   if (queue->tail) queue->tail->next = entry;
@@ -123,18 +125,19 @@ bool net_defer_write(ant_t *js, net_write_queue_t *queue, const net_write_args_t
   return true;
 }
 
-static void net_flush_through(ant_t *js, net_write_queue_t *queue, uint64_t through, ant_value_t error) {
-  int argc = is_undefined(error) ? 0 : 1;
-
-  while (queue->head && queue->head->after <= through) {
-    net_write_callback_t *entry = queue->head;
-    queue->head = entry->next;
-
-    queue_next_tick_in_context(js, entry->context, entry->callback, &error, argc);
-    free(entry);
-  }
-
+static void net_flush_one(ant_t *js, net_write_queue_t *queue, ant_value_t error) {
+  net_write_callback_t *entry = queue->head;
+  queue->head = entry->next;
   if (!queue->head) queue->tail = NULL;
+
+  int argc = is_undefined(error) ? 0 : 1;
+  queue_next_tick_in_context(js, entry->context, entry->callback, &error, argc);
+  free(entry);
+}
+
+static void net_flush_through(ant_t *js, net_write_queue_t *queue, uint64_t through, ant_value_t error) {
+  while (queue->head && queue->head->after <= through)
+    net_flush_one(js, queue, error);
 }
 
 void net_flush_writes(ant_t *js, net_write_queue_t *queue) {
@@ -168,17 +171,21 @@ static ant_value_t net_write_closed_error(ant_t *js, bool connecting) {
 }
 
 void net_cancel_writes(ant_t *js, net_write_queue_t *queue, bool connecting, ant_value_t cause) {
-  if (!queue->head) return;
+  net_write_callback_t *head = queue->head;
+  if (!head) return;
 
-  if (queue->head->after != NET_WAIT_FOR_SHUTDOWN) {
-    ant_value_t error = connecting
-      ? net_write_closed_error(js, true)
+  bool active = !head->empty && head->after == queue->completed + 1;
+  if (connecting && head->after == 0) active = true;
+
+  if (active || is_nullish(cause)) {
+    ant_value_t error = connecting || queue->submitted == queue->completed
+      ? net_write_closed_error(js, connecting)
       : net_syscall_error(js, UV_ECANCELED, "write", NULL, 0);
-    net_flush_through(js, queue, queue->submitted, error);
+
+    if (is_nullish(cause)) cause = error;
+    else net_flush_one(js, queue, error);
   }
 
-  if (!queue->head) return;
-  if (is_nullish(cause)) cause = net_write_closed_error(js, connecting);
   net_finish_writes(js, queue, cause);
 }
 

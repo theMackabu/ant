@@ -14,7 +14,7 @@ diff --git a/include/tlsuv/tls_engine.h b/include/tlsuv/tls_engine.h
 +    /** X509_V_* result of verifying the peer certificate, X509_V_OK (0) when it is trusted. */
 +    long (*get_verify_result)(tlsuv_engine_t self);
  };
- 
+
  typedef struct tls_context_s tls_context;
 diff --git a/include/tlsuv/tlsuv.h b/include/tlsuv/tlsuv.h
 --- a/include/tlsuv/tlsuv.h
@@ -25,10 +25,10 @@ diff --git a/include/tlsuv/tlsuv.h b/include/tlsuv/tlsuv.h
      int no_client_auth;
 +    int verify_optional;
  };
- 
+
  int tlsuv_stream_resolve_server_name(tlsuv_stream_t *clt, tls_context *tls, int status);
  const char *tlsuv_stream_get_server_name(tlsuv_stream_t *clt);
- 
+
 +/**
 + * Client streams, before connecting: do not fail the handshake when the server certificate
 + * does not verify. Backends without support keep enforcing verification.
@@ -46,7 +46,7 @@ diff --git a/src/tlsuv.c b/src/tlsuv.c
 @@ -123,6 +123,17 @@
      return clt->tls_engine->get_server_name(clt->tls_engine);
  }
- 
+
 +void tlsuv_stream_set_verify_optional(tlsuv_stream_t *clt, int enabled) {
 +    clt->verify_optional = enabled;
 +}
@@ -77,7 +77,7 @@ diff --git a/src/boringssl/engine.c b/src/boringssl/engine.c
 @@ -107,6 +107,11 @@
      // kc_key_method. Holds a reference, it keeps the keychain handle alive.
      EVP_PKEY* kc_pkey;
- 
+
 +    // set_verify_optional(): the last verification error, kept here because the
 +    // verify callback continues past errors
 +    int verify_optional;
@@ -85,15 +85,15 @@ diff --git a/src/boringssl/engine.c b/src/boringssl/engine.c
 +
      unsigned long error;
  };
- 
+
 @@ -186,6 +191,8 @@
  }
- 
+
  static const char* get_server_name(tlsuv_engine_t self);
 +static void set_verify_optional(tlsuv_engine_t self);
 +static long get_verify_result(tlsuv_engine_t self);
  static void set_client_auth(tlsuv_engine_t self, int enabled);
- 
+
  static BIO_METHOD* BIO_s_engine(void);
 @@ -232,6 +239,8 @@
      .set_alpn_select_cb = set_alpn_select_cb,
@@ -102,12 +102,12 @@ diff --git a/src/boringssl/engine.c b/src/boringssl/engine.c
 +    .set_verify_optional = set_verify_optional,
 +    .get_verify_result = get_verify_result,
  };
- 
+
  int configure_boringssl() {
 @@ -677,14 +686,63 @@
      return false;
  }
- 
+
 +static struct openssl_engine* verify_engine(X509_STORE_CTX* st) {
 +    SSL* ssl = X509_STORE_CTX_get_ex_data(st, SSL_get_ex_data_X509_STORE_CTX_idx());
 +    struct openssl_engine* e = ssl ? SSL_get_app_data(ssl) : NULL;
@@ -160,7 +160,7 @@ diff --git a/src/boringssl/engine.c b/src/boringssl/engine.c
 +        }
 +        return 0;
 +    }
- 
+
      STACK_OF(X509)* chain = X509_STORE_CTX_get0_chain(st);
      for (size_t i = 0; i < sk_X509_num(chain); i++) {
          if (!spki_blocked(sk_X509_value(chain, i))) continue;
@@ -175,7 +175,7 @@ diff --git a/src/openssl/engine.c b/src/openssl/engine.c
 @@ -101,6 +101,11 @@
      io_read read_f;
      io_write write_f;
- 
+
 +    // set_verify_optional(): the last verification error, kept here because the
 +    // verify callback continues past errors
 +    int verify_optional;
@@ -183,10 +183,10 @@ diff --git a/src/openssl/engine.c b/src/openssl/engine.c
 +
      unsigned long error;
  };
- 
+
 @@ -133,6 +138,8 @@
  }
- 
+
  static const char* get_server_name(tlsuv_engine_t self);
 +static void set_verify_optional(tlsuv_engine_t self);
 +static long get_verify_result(tlsuv_engine_t self);
@@ -201,11 +201,11 @@ diff --git a/src/openssl/engine.c b/src/openssl/engine.c
 +        .get_verify_result = get_verify_result,
          .get_peer_cert = tls_get_peer_cert,
  };
- 
+
 @@ -726,14 +735,59 @@
      return false;
  }
- 
+
 +static struct openssl_engine* verify_engine(X509_STORE_CTX* st) {
 +    SSL* ssl = X509_STORE_CTX_get_ex_data(st, SSL_get_ex_data_X509_STORE_CTX_idx());
 +    struct openssl_engine* e = ssl ? SSL_get_app_data(ssl) : NULL;
@@ -254,7 +254,7 @@ diff --git a/src/openssl/engine.c b/src/openssl/engine.c
 +        }
 +        return 0;
 +    }
- 
+
      STACK_OF(X509) *chain = X509_STORE_CTX_get0_chain(st);
      for (int i = 0; i < sk_X509_num(chain); i++) {
          if (!spki_blocked(sk_X509_value(chain, i))) continue;
