@@ -232,6 +232,7 @@ struct fs_watcher_s {
   
   ant_value_t obj;
   ant_value_t callback;
+  ant_value_t context;
   fs_watcher_handle_t handle;
   uv_stat_t last_stat;  
   char *path;
@@ -1559,7 +1560,7 @@ static void fs_watcher_on_event(
   fs_watcher_t *watcher = (fs_watcher_t *)handle->data;
 
   if (!watcher) return;
-  ANT_HOST_CALLBACK(fs_watcher_isolate(watcher), watcher->obj);
+  ANT_HOST_CONTEXT(fs_watcher_isolate(watcher), watcher->context);
   if (status < 0) {
     fs_watcher_emit_error(watcher, status);
     return;
@@ -1579,7 +1580,7 @@ static void fs_watcher_on_poll(
   uv_stat_t missing = {0};
 
   if (!watcher) return;
-  ANT_HOST_CALLBACK(fs_watcher_isolate(watcher), watcher->obj);
+  ANT_HOST_CONTEXT(fs_watcher_isolate(watcher), watcher->context);
   if (status < 0 && status != UV_ENOENT) return;
   if (status == UV_ENOENT) {
     if (watcher->last_stat_valid) fs_watcher_invoke_watchfile_stats(watcher, &missing, &watcher->last_stat);
@@ -1728,6 +1729,7 @@ static fs_watcher_t *fs_watcher_new(ant_t *js, fs_watch_mode_t mode) {
   if (!watcher) return NULL;
   watcher->obj = Ant_Value_Undefined;
   watcher->callback = Ant_Value_Undefined;
+  watcher->context = js->async_context;
   watcher->persistent = true;
   watcher->mode = mode;
   
@@ -1787,7 +1789,6 @@ static ant_value_t fs_watcher_make_object(ant_t *js, fs_watcher_t *watcher) {
   js_set_proto_init(obj, js->builtins.fswatcher_proto);
   js_set_native(obj, watcher, FS_WATCHER_NATIVE_TAG);
   js_set_finalizer(obj, fs_watcher_finalize);
-  Ant_AsyncContext_Attach(js, obj);
   watcher->obj = obj;
   
   return obj;
@@ -7453,5 +7454,6 @@ void gc_mark_fs(ant_t *js, gc_mark_fn mark) {
   for (fs_watcher_t *watcher = js->fs_watchers; watcher; watcher = watcher->next) {
     if (vtype(watcher->obj) == kTypeObject) mark(js, watcher->obj);
     if (vtype(watcher->callback) != kTypeUndefined) mark(js, watcher->callback);
+    if (!is_undefined(watcher->context)) mark(js, watcher->context);
   }
 }

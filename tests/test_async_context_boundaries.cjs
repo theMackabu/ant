@@ -307,6 +307,30 @@ function lateStore(schedule) {
   storage.enterWith('late');
 }
 
+function readLine(done) {
+  require('node:readline').createInterface({ input: process.stdin }).once('line', done);
+}
+
+function watchFile(done) {
+  const file = require('node:path').join(require('node:os').tmpdir(), 'ant-watch-context-' + process.pid);
+  fs.writeFileSync(file, 'a');
+  fs.watchFile(file, { interval: 20 }, () => {
+    fs.unwatchFile(file);
+    fs.unlinkSync(file);
+    done();
+  });
+  setTimeout(() => fs.writeFileSync(file, 'abcd'), 100);
+}
+
+function registerSource(mode, register) {
+  const storage = new AsyncLocalStorage();
+  const start = () => register(() => finish(storage.getStore(), 'S'));
+  if (mode === 'timer') return setTimeout(() => storage.run('S', start), 5);
+  if (mode === 'run') return storage.run('S', start);
+  storage.enterWith('S');
+  start();
+}
+
 function firstGzip() {
   const zlib = require('node:zlib');
   let storage;
@@ -404,6 +428,8 @@ const cases = {
   }),
   lateRandomBytes: () => lateStore(done => require('node:crypto').randomBytes(16, done)),
   lateLookup: () => lateStore(done => require('node:dns').lookup('localhost', done)),
+  lateStdin: () => lateStore(readLine),
+  lateWatch: () => lateStore(watchFile),
   firstGzip,
   duplexHandoff: () => handoff(true),
   socketHandoff: () => handoff(false),
@@ -413,12 +439,18 @@ const cases = {
   lateStartup: () => pipeline(false),
 };
 
+for (const mode of ['root', 'run', 'timer']) {
+  cases[mode + 'Stdin'] = () => registerSource(mode, readLine);
+  cases[mode + 'Watch'] = () => registerSource(mode, watchFile);
+}
+
 if (process.argv[2]) {
   setTimeout(() => assert.fail('callback did not fire'), 5000);
   cases[process.argv[2]]();
 } else {
   for (const name of Object.keys(cases)) {
-    const child = spawnSync(process.execPath, [__filename, name], { encoding: 'utf8' });
+    const input = name.endsWith('Stdin') ? 'hi\n' : undefined;
+    const child = spawnSync(process.execPath, [__filename, name], { encoding: 'utf8', input });
     assert.strictEqual(child.status, 0, name + ' ' + child.stderr);
     assert.strictEqual(child.stdout.trim(), 'ok', name);
   }

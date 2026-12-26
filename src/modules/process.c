@@ -881,6 +881,7 @@ static bool stdin_open(ant_t *js, ant_process_state_t *ps) {
     st->h.handle.data = js;
     if (!st->refed) uv_unref(&st->h.handle);
   }
+  Ant_AsyncContext_Rebind(js, ps->stdin_obj);
   return true;
 }
 
@@ -918,6 +919,7 @@ static void stdin_finish(ant_t *js, ant_value_t error) {
 
   ps->stdin_state.eof = true;
   ps->stdin_state.read_requested = false;
+  if (js->async_resources) js_set_slot(ps->stdin_obj, SLOT_ASYNC_CONTEXT, Ant_Value_Undefined);
   stdin_update_reading(js);
   if (ps->stdin_byte_eof) ps->stdin_byte_eof(js);
 
@@ -1175,7 +1177,6 @@ static ant_value_t js_stdin_set_raw_mode(ant_params_t) {
 static ant_value_t js_stdin__read(ant_params_t) {
   ant_process_state_t *ps = process_state(js);
   if (!ps) return Ant_Error_CreateOutOfMemory(js);
-  if (!ps->stdin_state.started) Ant_AsyncContext_Rebind(js, ps->stdin_obj);
   ps->stdin_state.started = true;
   ps->stdin_state.read_requested = true;
   ps->stdin_state.paused = false;
@@ -1191,6 +1192,7 @@ static ant_value_t js_stdin__destroy(ant_params_t) {
   if (ps) {
     ps->stdin_state.eof = true;
     ps->stdin_state.read_requested = false;
+    if (js->async_resources) js_set_slot(ps->stdin_obj, SLOT_ASYNC_CONTEXT, Ant_Value_Undefined);
     stdin_update_reading(js);
     stdin_close(ps);
   }
