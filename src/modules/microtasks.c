@@ -537,13 +537,13 @@ void ant_realm_run_microtasks(ant_t *js, ant_realm_t *realm) {
   realm->microtasks_draining = true;
 
   ant_async_scope_t async_scope;
-  Ant_AsyncContext_Enter(js, &async_scope, js->async_context);
+  Ant_AsyncContext_EnterHost(js, &async_scope, js->async_context);
 
   microtask_queue_t *q = &realm->microtasks;
   while (q->head != q->tail) process_job(js, microtask_queue_shift(q));
 
   microtask_queue_settle(q);
-  Ant_AsyncContext_Leave(js, &async_scope);
+  Ant_AsyncContext_LeaveHost(js, &async_scope);
   realm->microtasks_draining = false;
 }
 

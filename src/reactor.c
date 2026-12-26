@@ -10,6 +10,7 @@
 #include "modules/readline.h"
 #include "modules/process.h"
 #include "modules/performance.h"
+#include "modules/async_context.h"
 
 static inline work_flags_t get_pending_work(ant_t *js) {
   work_flags_t flags = 0;
@@ -66,8 +67,7 @@ static bool reactor_idle_gc(ant_t *js) {
   return false;
 }
 
-void js_run_event_loop(ant_t *js) {
-  Ant_Performance_MarkLoopStart(js);
+static void reactor_run(ant_t *js) {
 drain:
   while (!js->terminating && !js->loop_yield && event_loop_alive(js)) {
     process_report_uncaught_exception_if_pending(js);
@@ -93,10 +93,19 @@ drain:
   if (!js->terminating && event_loop_alive(js)) goto drain;
 }
 
+void js_run_event_loop(ant_t *js) {
+  Ant_Performance_MarkLoopStart(js);
+  Ant_AsyncContext_EnterLoop(js);
+  reactor_run(js);
+  Ant_AsyncContext_LeaveLoop(js);
+}
+
 void js_reactor_pump_repl_nowait(ant_t *js) {
+  Ant_AsyncContext_EnterLoop(js);
   js_poll_events(js);
   ant_uv_run(js->loop, UV_RUN_NOWAIT);
   js_poll_events(js);
+  Ant_AsyncContext_LeaveLoop(js);
 }
 
 static void reactor_blocking_await_fallback_wake_cb(uv_timer_t *timer) {
@@ -158,6 +167,7 @@ js_reactor_await_status_t js_reactor_blocking_await_promise(
     uv_timer_start(&wake_timer, reactor_blocking_await_fallback_wake_cb, 16, 16) == 0;
 
   js_reactor_await_status_t status = JS_REACTOR_AWAIT_INVALID;
+  Ant_AsyncContext_EnterLoop(js);
   
   for (;;) {
     js_poll_events(js);
@@ -181,6 +191,7 @@ js_reactor_await_status_t js_reactor_blocking_await_promise(
 
     ant_uv_run(loop, UV_RUN_ONCE);
   }
+  Ant_AsyncContext_LeaveLoop(js);
 
   if (wake_timer_initialized) {
     if (wake_timer_started) uv_timer_stop(&wake_timer);

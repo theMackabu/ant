@@ -1,4 +1,5 @@
 #include "napi_internal.h"
+#include "modules/async_context.h"
 
 struct napi_async_work__ {
   napi_env env;
@@ -25,7 +26,11 @@ static void AsyncWork_Complete(uv_work_t *req, int status) {
   work->queued = false;
   work->completing = true;
 
+  ant_t *js = work->env->js;
+  ant_async_scope_t scope;
+  Ant_AsyncContext_EnterHost(js, &scope, js->async_context);
   if (work->complete) work->complete(work->env, status == UV_ECANCELED ? napi_cancelled : napi_ok, work->data);
+  Ant_AsyncContext_LeaveHost(js, &scope);
 
   work->completing = false;
   AsyncWork_Release(work);
@@ -115,6 +120,7 @@ napi_open_callback_scope(
   if (!scope) return Napi_OutOfMemory(env);
 
   scope->env = env;
+  env->js->async_scopes++;
   *result = scope;
   return Napi_Ok(env);
 }
@@ -122,6 +128,8 @@ napi_open_callback_scope(
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_close_callback_scope(napi_env env, napi_callback_scope scope) {
   if (!scope) return Napi_InvalidArg(env);
+  scope->env->js->async_scopes--;
+  Ant_AsyncContext_Settle(scope->env->js);
   free(scope);
   return Napi_Ok(env);
 }

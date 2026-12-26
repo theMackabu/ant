@@ -372,13 +372,7 @@ static bool process_report_uncaught_exception_current(ant_t *js);
 
 bool process_report_uncaught_exception(ant_t *js) {
   if (!js || !Ant_Exception_Pending(js)) return false;
-  if (__builtin_expect(js->uncaught_error != js->exception, 1)) {
-    js->uncaught_context = Ant_Value_Undefined;
-    js->uncaught_error = Ant_Value_Undefined;
-    return process_report_uncaught_exception_current(js);
-  }
-
-  ant_value_t context = js->uncaught_context;
+  ant_value_t context = js->uncaught_error == js->exception ? js->uncaught_context : js->async_context;
   js->uncaught_context = Ant_Value_Undefined;
   js->uncaught_error = Ant_Value_Undefined;
 

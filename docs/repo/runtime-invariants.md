@@ -185,26 +185,41 @@ Both are no-ops while no mapping is active: `Attach` and `Capture` test the
 slot, and the dispatch entries test `js->async_resources`. That flag is set by
 the first `AsyncLocalStorage` constructed or the first mapping attached.
 
-Between host callbacks `js->async_context` is `undefined`. Only
-`AsyncLocalStorage.prototype.enterWith` and `disable` replace the slot without
-restoring it, so nothing has to be undone until an `AsyncLocalStorage` exists,
-and all of the cleanup sits behind branches that programs without one already
-take:
+While the event loop runs, `js->async_context` is `js->async_root` between host
+callbacks. `Ant_AsyncContext_EnterLoop` sets the root to whatever the program
+left in the slot when the loop started, so a store entered at startup reaches
+resources that never record a mapping of their own. Outside the loop (startup,
+the REPL prompt, an embedder between polls) nothing is cleared, but each
+`Ant_Embed_Call` is a scope of its own.
+
+Only `AsyncLocalStorage.prototype.enterWith` and `disable` replace the slot
+without restoring it, so nothing has to be undone until an `AsyncLocalStorage`
+exists, and all of the cleanup sits behind branches that programs without one
+already take:
 
 - `eventemitter_dispatch_native` and `stream_readable_push` restore the slot
   when they return, so listeners of one event share a mapping but the next
   event does not see it.
 - The microtask checkpoint ends every other host callback.
   `js->checkpoint_gate` overlays `microtasks_draining` and `async_resources`,
-  so one load tests both, and `Ant_AsyncContext_Settle` clears the slot when no
-  JS is running and no host scope is open.
+  so one load tests both, and `Ant_AsyncContext_Settle` puts the root back when
+  no JS is running and no scope is open.
 
-`Ant_AsyncContext_EnterHost` and `Ant_AsyncContext_LeaveHost` count open host
-scopes in `js->async_scopes`, which keeps a checkpoint inside a scope from
-clearing its mapping. Host code that calls JS more than once under a mapping
-must use them rather than `Enter` and `Leave`. A new host callback needs no
-code of its own as long as it calls JS through `sv_vm_call` or drains
-microtasks when it ends.
+`js->async_scopes` counts the open scopes. A checkpoint inside a scope leaves
+the mapping alone, and a native emit inside one shares it instead of opening
+its own. The count starts at one and `EnterLoop` releases that one, which is
+what makes startup a scope. Use `Ant_AsyncContext_EnterHost` with:
+
+- `LeaveHost` when the host is the caller. It also records the mapping an
+  exception was thrown under, for `uncaughtException`.
+- `LeaveScope` when user code asked for the mapping, as in `run` and `bind`. An
+  exception that leaves it belongs to the caller's mapping.
+
+A host callback that calls JS once needs no code of its own as long as it uses
+`sv_vm_call` or drains microtasks when it ends. One that calls JS more than
+once, or emits more than one event, must open a scope around all of it.
+Listeners must be called through `eventemitter_call_listener`, which has no
+checkpoint, so that listeners of one event share a mapping.
 
 ## JIT Fallback Must Preserve Effects
 
