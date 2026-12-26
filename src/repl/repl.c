@@ -17,6 +17,7 @@
 #include "silver/engine.h"
 #include "silver/eval_env.h"
 #include "modules/io.h"
+#include "modules/async_context.h"
 #include "highlight.h"
 #include "highlight/regex.h"
 #include "inspector.h"
@@ -284,12 +285,14 @@ static ant_readline_result_t repl_readline_async(
     return ant_readline(history, prompt, prefix_state, out_line);
   }
 
+  Ant_AsyncContext_EnterLoop(js);
   while (!repl_read_job_is_done(&job)) {
     repl_read_job_handle_preview(js, &job);
     js_reactor_pump_repl_nowait(js);
     ant_uv_run(js->loop, UV_RUN_ONCE);
     repl_read_job_handle_preview(js, &job);
   }
+  Ant_AsyncContext_LeaveLoop(js);
   repl_read_job_handle_preview(js, &job);
 
   pthread_join(thread, NULL);

@@ -1192,7 +1192,7 @@ static ant_value_t eventtarget_data_listener(ant_params_t) {
   ant_value_t event = nargs > 0 ? args[0] : Ant_Value_Undefined;
   event_data_t *data = get_event_data(event);
   ant_value_t arg = data && data->kind == ANT_EVENT_MESSAGE ? data->fields[ANT_EVENT_FIELD_MESSAGE_data] : event;
-  return sv_vm_call(js->vm, js, listener, call_this, &arg, 1, NULL, Ant_Value_Undefined);
+  return eventemitter_call_listener(js, listener, call_this, &arg, 1);
 }
 
 static ant_value_t dispatch_event_to(ant_t *js, ant_value_t event_obj, EventType *evt, ant_value_t target) {

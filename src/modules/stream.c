@@ -5377,7 +5377,7 @@ static ant_value_t stream_readable_push_resource(
   GC_ROOT_PIN(js, result);
 
   ant_async_scope_t scope;
-  Ant_AsyncContext_EnterHost(js, &scope, Ant_AsyncContext_Recorded(stream_obj, Ant_Value_Undefined));
+  Ant_AsyncContext_EnterHost(js, &scope, Ant_AsyncContext_Recorded(stream_obj, js->async_root));
   result = stream_rs_add(js, priv, chunk, encoding, false);
   Ant_AsyncContext_LeaveHost(js, &scope);
 
@@ -5396,7 +5396,7 @@ static ant_value_t stream_readable_finish(ant_t *js, stream_private_state_t *pri
 __attribute__((noinline))
 static ant_value_t stream_readable_finish_resource(ant_t *js, stream_private_state_t *priv, ant_value_t stream_obj) {
   ant_async_scope_t scope;
-  Ant_AsyncContext_EnterHost(js, &scope, Ant_AsyncContext_Recorded(stream_obj, Ant_Value_Undefined));
+  Ant_AsyncContext_EnterHost(js, &scope, Ant_AsyncContext_Recorded(stream_obj, js->async_root));
   ant_value_t result = stream_readable_finish(js, priv, stream_obj);
   Ant_AsyncContext_LeaveHost(js, &scope);
 
@@ -5408,7 +5408,7 @@ static ant_value_t stream_call_raw_reader(
 ) {
   ant_async_scope_t scope;
   bool scoped = js->async_resources;
-  if (scoped) Ant_AsyncContext_EnterHost(js, &scope, Ant_AsyncContext_Recorded(stream_obj, Ant_Value_Undefined));
+  if (scoped) Ant_AsyncContext_EnterHost(js, &scope, Ant_AsyncContext_Recorded(stream_obj, js->async_root));
   ant_value_t res = sv_call_value(js, priv->raw_reader, stream_obj, &chunk, 1);
   if (is_err(res)) {
     process_report_uncaught_exception_if_pending(js);
