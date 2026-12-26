@@ -21,21 +21,21 @@
 #include "gc/modules.h"
 #include "gc/roots.h"
 
-#include "modules/async_context.h"
 #include "modules/blob.h"
 #include "modules/abort.h"
 #include "modules/assert.h"
 #include "modules/buffer.h"
 #include "modules/events.h"
-#include "modules/process.h"
 #include "modules/stream.h"
 #include "modules/iterator.h"
 #include "modules/domexception.h"
 #include "modules/string_decoder.h"
+#include "modules/async_context.h"
+
 #include "streams/readable.h"
 #include "streams/writable.h"
+#include "stream/stream_internal.h"
 
-static constexpr uint32_t STREAM_OP_TAG = Ant_NativeTag("STRO");
 static constexpr uint32_t STREAM_NATIVE_TAG = Ant_NativeTag("STRM");
 static constexpr uint32_t STREAM_READABLE_STATE_TAG = Ant_NativeTag("STRR");
 static constexpr uint32_t STREAM_WRITABLE_STATE_TAG = Ant_NativeTag("STRW");
@@ -47,48 +47,6 @@ typedef struct {
   double size;
 } stream_write_entry_t;
 
-#define STREAM_OP(name, ...) typedef struct { ant_value_t __VA_ARGS__; } stream_##name##_op_t;
-#include "stream/ops.h"
-
-typedef union {
-#define STREAM_OP(name, ...) stream_##name##_op_t name;
-#include "stream/ops.h"
-} stream_op_fields_t;
-
-static constexpr int STREAM_OP_VALUES = sizeof(stream_op_fields_t) / sizeof(ant_value_t);
-
-typedef enum : uint8_t {
-#define STREAM_OP(name, ...) STREAM_OP_KIND_##name,
-#include "stream/ops.h"
-  STREAM_OP_KIND_COUNT,
-} stream_op_kind_t;
-
-typedef enum {
-  STREAM_FROM_VALUE,
-  STREAM_FROM_ASYNC,
-  STREAM_FROM_SYNC,
-  STREAM_FROM_ARRAY,
-  STREAM_FROM_READER,
-} stream_from_mode_t;
-
-typedef struct {
-  ant_get_cache_t write_cache;
-  ant_get_cache_t pause_cache;
-  ant_get_cache_t resume_cache;
-} stream_pipe_extra_t;
-
-typedef struct {
-  js_iter_advance_fn advance;
-  stream_from_mode_t mode;
-  uint32_t index;
-} stream_from_extra_t;
-
-typedef struct {
-  ant_get_cache_t read_cache;
-  void *priv;
-  ant_offset_t head;
-} stream_iter_extra_t;
-
 static const uint8_t stream_op_value_counts[STREAM_OP_KIND_COUNT] = {
 #define STREAM_OP(name, ...) sizeof(stream_##name##_op_t) / sizeof(ant_value_t),
 #include "stream/ops.h"
@@ -98,43 +56,8 @@ static const uint8_t stream_op_extra_sizes[STREAM_OP_KIND_COUNT] = {
   [STREAM_OP_KIND_pipe] = sizeof(stream_pipe_extra_t),
   [STREAM_OP_KIND_from] = sizeof(stream_from_extra_t),
   [STREAM_OP_KIND_iter] = sizeof(stream_iter_extra_t),
+  [STREAM_OP_KIND_consume] = sizeof(stream_consume_extra_t),
 };
-
-typedef struct {
-  ant_object_t *holder;
-  stream_op_kind_t kind;
-
-  bool called: 1;
-  bool pipe_end_dest: 1;
-  bool pipe_cleaned: 1;
-  bool web_closed: 1;
-  bool from_reading: 1;
-  bool iter_has_error: 1;
-  bool iter_finished: 1;
-  bool iter_draining: 1;
-  bool iter_detached: 1;
-  bool iter_ended: 1;
-  bool iter_keep_open: 1;
-  bool writer_closed: 1;
-  bool settle_fixed: 1;
-  bool duplex_reading: 1;
-  bool duplex_closed: 1;
-  bool gen_buffered: 1;
-  bool gen_final: 1;
-  bool gen_ended: 1;
-  bool gen_aborted: 1;
-  bool finished_readable: 1;
-  bool finished_writable: 1;
-
-  union {
-    ant_value_t values[STREAM_OP_VALUES];
-#define STREAM_OP(name, ...) stream_##name##_op_t name;
-#include "stream/ops.h"
-  };
-} stream_op_t;
-
-#define stream_op_new(js, name, holder_out) stream_op_alloc(js, STREAM_OP_KIND_##name, holder_out)
-#define stream_op_extra(op, name) ((stream_##name##_extra_t *)(&(op)->name + 1))
 
 typedef enum {
   STREAM_WRITE_THROWN = -1,
@@ -237,7 +160,6 @@ typedef struct {
   ant_value_t transform_callback;
   ant_value_t from_read;
   ant_value_t from_state;
-  ant_value_t raw_reader;
   void *iter_waiter;
   void *attached_state;
   stream_finalize_fn attached_state_finalize;
@@ -259,7 +181,6 @@ typedef struct {
   bool destroy_pending;
   bool transform_pending;
   bool transform_parked;
-  bool raw_paused;
 } stream_private_state_t;
 
 typedef enum {
@@ -382,7 +303,7 @@ bool stream_is_destroyed(ant_t *js, ant_value_t stream_obj) {
   return priv ? priv->destroyed : js_truthy(js, js_get(js, stream_obj, "destroyed"));
 }
 
-static stream_op_t *stream_op_alloc(ant_t *js, stream_op_kind_t kind, ant_value_t *holder_out) {
+stream_op_t *stream_op_alloc(ant_t *js, stream_op_kind_t kind, ant_value_t *holder_out) {
   uint8_t count = stream_op_value_counts[kind];
   stream_op_t *op = calloc(1, offsetof(stream_op_t, values) + count * sizeof(ant_value_t) + stream_op_extra_sizes[kind]);
   if (!op) return NULL;
@@ -403,26 +324,8 @@ static stream_op_t *stream_op_alloc(ant_t *js, stream_op_kind_t kind, ant_value_
   return op;
 }
 
-static inline stream_op_t *stream_op(ant_value_t holder) {
-  ant_object_t *obj = js_obj_ptr(holder);
-  return obj && obj->native_tag == STREAM_OP_TAG ? obj->native_ptr : NULL;
-}
-
-static inline stream_op_t *stream_op_current(ant_t *js, ant_value_t call_func) {
-  return stream_op(js_func_data(call_func));
-}
-
-static inline ant_value_t stream_op_value(stream_op_t *op) {
-  return js_obj_from_ptr(op->holder);
-}
-
-static void stream_op_barrier(ant_t *js, stream_op_t *op) {
+void stream_op_barrier(ant_t *js, stream_op_t *op) {
   for (int i = 0; i < stream_op_value_counts[op->kind]; i++) gc_write_barrier(js, op->holder, op->values[i]);
-}
-
-static inline void stream_op_store(ant_t *js, stream_op_t *op, ant_value_t *field, ant_value_t value) {
-  *field = value;
-  gc_write_barrier(js, op->holder, value);
 }
 
 static void stream_next_tick(ant_t *js, ant_cfunc_t fn, int count, ...) {
@@ -472,7 +375,6 @@ static stream_private_state_t *stream_attach(ant_t *js, ant_value_t obj) {
   priv->transform_callback = Ant_Value_Undefined;
   priv->from_read = Ant_Value_Undefined;
   priv->from_state = Ant_Value_Undefined;
-  priv->raw_reader = Ant_Value_Undefined;
   priv->data_event = (eventemitter_ref_t){ .name = "data" };
   priv->readable_event = (eventemitter_ref_t){ .name = "readable" };
   priv->readable.decoder = Ant_Value_Undefined;
@@ -511,7 +413,6 @@ void gc_mark_stream_object(ant_t *js, ant_value_t value, gc_mark_fn mark) {
   mark(js, priv->transform_callback);
   mark(js, priv->from_read);
   mark(js, priv->from_state);
-  mark(js, priv->raw_reader);
   stream_readable_state_t *rs = &priv->readable;
   for (uint32_t i = 0; i < rs->chunk_count; i++)
     mark(js, rs->chunks[(rs->chunk_head + i) & (rs->chunk_cap - 1)].value);
@@ -788,7 +689,7 @@ static ant_value_t stream_event_key(ant_t *js, ant_value_t value) {
   return js_mkerr(js, "event must be a string or Symbol");
 }
 
-static ant_value_t stream_call(ant_t *js, ant_value_t fn, ant_value_t this_val, ant_args_t) {
+ant_value_t stream_call(ant_t *js, ant_value_t fn, ant_value_t this_val, ant_args_t) {
   if (!is_callable(fn)) return Ant_Value_Undefined;
   if (sv_check_c_stack_overflow(js)) return Ant_Error_CreateStackOverflow(js);
 
@@ -1960,8 +1861,6 @@ static ant_value_t stream_rs_read(ant_t *js, stream_private_state_t *priv, doubl
     }
 
     if (!rs->reading) n = stream_rs_how_much(js, rs, n_orig, head_chunk);
-    // a raw reader takes the data instead, so this read stays unanswered and must not block the next
-    if (is_callable(priv->raw_reader)) rs->reading = false;
   }
 
   ant_value_t ret = n > 0 ? stream_rs_from_list(js, priv, n) : Ant_Value_Null;
@@ -5368,111 +5267,20 @@ void stream_init_duplex_object(ant_t *js, ant_value_t obj, ant_value_t options) 
   stream_init_object(js, obj, options, stream_init_duplex);
 }
 
-__attribute__((noinline))
-static ant_value_t stream_readable_push_resource(
-  ant_t *js, stream_private_state_t *priv, ant_value_t stream_obj, ant_value_t chunk, ant_value_t encoding
-) {
-  GC_ROOT_SCOPE(root_mark, js);
-  ant_value_t result = Ant_Value_Undefined;
-  GC_ROOT_PIN(js, result);
-
-  ant_async_scope_t scope;
-  Ant_AsyncContext_EnterHost(js, &scope, Ant_AsyncContext_Recorded(stream_obj, js->async_root));
-  result = stream_rs_add(js, priv, chunk, encoding, false);
-  Ant_AsyncContext_LeaveHost(js, &scope);
-
-  return result;
-}
-
-static ant_value_t stream_readable_finish(ant_t *js, stream_private_state_t *priv, ant_value_t stream_obj) {
-  ant_value_t result = stream_rs_add(js, priv, Ant_Value_Null, Ant_Value_Undefined, false);
-  if (is_err(result)) return result;
-
-  priv = stream_readable_of(stream_obj);
-  ant_value_t read = priv ? stream_rs_read(js, priv, 0, false) : Ant_Value_Null;
-  return is_err(read) ? read : result;
-}
-
-__attribute__((noinline))
-static ant_value_t stream_readable_finish_resource(ant_t *js, stream_private_state_t *priv, ant_value_t stream_obj) {
-  ant_async_scope_t scope;
-  Ant_AsyncContext_EnterHost(js, &scope, Ant_AsyncContext_Recorded(stream_obj, js->async_root));
-  ant_value_t result = stream_readable_finish(js, priv, stream_obj);
-  Ant_AsyncContext_LeaveHost(js, &scope);
-
-  return result;
-}
-
-static ant_value_t stream_call_raw_reader(
-  ant_t *js, stream_private_state_t *priv, ant_value_t stream_obj, ant_value_t chunk
-) {
-  ant_async_scope_t scope;
-  bool scoped = js->async_resources;
-  if (scoped) Ant_AsyncContext_EnterHost(js, &scope, Ant_AsyncContext_Recorded(stream_obj, js->async_root));
-  ant_value_t res = sv_call_value(js, priv->raw_reader, stream_obj, &chunk, 1);
-  if (is_err(res)) {
-    process_report_uncaught_exception_if_pending(js);
-    res = priv->raw_paused ? Ant_Value_False : Ant_Value_True;
-  } else {
-    res = (res == Ant_Value_False || priv->raw_paused) ? Ant_Value_False : Ant_Value_True;
-  }
-  if (scoped) Ant_AsyncContext_LeaveHost(js, &scope);
-  return res;
-}
-
 ant_value_t stream_readable_push(ant_t *js, ant_value_t stream_obj, ant_value_t chunk, ant_value_t encoding) {
-  stream_init_constructors(js);
   stream_private_state_t *priv = stream_readable_of(stream_obj);
   if (!priv) return Ant_Value_False;
-
-  if (!is_null(chunk) && is_callable(priv->raw_reader))
-    return stream_call_raw_reader(js, priv, stream_obj, chunk);
-
   if (!priv->readable.in_read) priv->readable.sync = false;
-  if (__builtin_expect(js->async_resources, 0)) return stream_readable_push_resource(js, priv, stream_obj, chunk, encoding);
   return stream_rs_add(js, priv, chunk, encoding, false);
 }
 
-bool stream_set_raw_reader(ant_t *js, ant_value_t stream_obj, ant_value_t reader) {
-  stream_private_state_t *priv = stream_readable_of(stream_obj);
-  if (!priv) return false;
-  stream_store(js, priv, &priv->raw_reader, reader);
-  priv->raw_paused = false;
-  priv->readable.reading = false;
-  return true;
-}
-
-bool stream_set_raw_paused(ant_value_t stream_obj, bool paused) {
-  stream_private_state_t *priv = stream_readable_of(stream_obj);
-  if (!priv) return false;
-  priv->raw_paused = paused;
-  return true;
-}
-
-bool stream_is_raw_paused(ant_value_t stream_obj) {
-  stream_private_state_t *priv = stream_readable_of(stream_obj);
-  return priv && priv->raw_paused;
-}
-
-ant_value_t stream_detach_raw_reader(ant_t *js, ant_value_t stream_obj, ant_value_t extra) {
-  stream_private_state_t *priv = stream_readable_of(stream_obj);
-  if (!priv) return Ant_Value_Undefined;
-  stream_store(js, priv, &priv->raw_reader, Ant_Value_Undefined);
-  priv->raw_paused = false;
-  if (!is_undefined(extra) && !is_null(extra)) {
-    return stream_readable_push(js, stream_obj, extra, Ant_Value_Undefined);
-  }
-  return Ant_Value_True;
-}
-
 ant_value_t stream_readable_end(ant_t *js, ant_value_t stream_obj) {
-  stream_init_constructors(js);
-  stream_private_state_t *priv = stream_readable_of(stream_obj);
-  if (!priv) return Ant_Value_False;
+  ant_value_t result = stream_readable_push(js, stream_obj, Ant_Value_Null, Ant_Value_Undefined);
+  if (is_err(result)) return result;
 
-  if (!priv->readable.in_read) priv->readable.sync = false;
-  if (__builtin_expect(js->async_resources, 0)) return stream_readable_finish_resource(js, priv, stream_obj);
-  return stream_readable_finish(js, priv, stream_obj);
+  stream_private_state_t *priv = stream_readable_of(stream_obj);
+  ant_value_t read = priv ? stream_rs_read(js, priv, 0, false) : Ant_Value_Null;
+  return is_err(read) ? read : result;
 }
 
 static ant_value_t stream_construct_done(ant_params_t) {

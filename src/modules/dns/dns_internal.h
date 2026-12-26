@@ -61,6 +61,7 @@ struct dns_request_s {
   ant_t *js;
   ant_value_t promise;
   ant_value_t callback;
+  ant_value_t context;
   ant_value_t hostname;
   ant_value_t owner;
   dns_channel_t *channel;

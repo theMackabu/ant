@@ -152,12 +152,12 @@ static bool job_set_args(microtask_queue_t *q, microtask_job_t *job, ant_args_t)
   return true;
 }
 
-static inline microtask_job_t *queue_callback(ant_t *js, microtask_queue_t *q, ant_value_t callback) {
+static inline microtask_job_t *queue_callback(microtask_queue_t *q, ant_value_t context, ant_value_t callback) {
   microtask_job_t *job = microtask_queue_push(q);
   if (!job) return NULL;
 
   job->callback = callback;
-  job->async_context = js->async_context;
+  job->async_context = context;
   job->u.promise = Ant_Value_Undefined;
   job->kind = MT_CALLBACK;
   job->argc = 0;
@@ -165,13 +165,13 @@ static inline microtask_job_t *queue_callback(ant_t *js, microtask_queue_t *q, a
   return job;
 }
 
-static void queue_callback_with_args(ant_t *js, microtask_queue_t *q, ant_value_t callback, ant_args_t) {
-  microtask_job_t *job = queue_callback(js, q, callback);
+static void queue_callback_with_args(microtask_queue_t *q, ant_value_t context, ant_value_t callback, ant_args_t) {
+  microtask_job_t *job = queue_callback(q, context, callback);
   if (job && nargs > 0) job_set_args(q, job, args, nargs);
 }
 
 void queue_microtask(ant_t *js, ant_value_t callback) {
-  queue_callback(js, job_queue(js), callback);
+  queue_callback(job_queue(js), js->async_context, callback);
 }
 
 ant_value_t js_queue_microtask(ant_params_t) {
@@ -191,15 +191,19 @@ ant_value_t js_queue_next_tick(ant_params_t) {
 }
 
 void queue_microtask_with_args(ant_t *js, ant_value_t callback, ant_args_t) {
-  queue_callback_with_args(js, job_queue(js), callback, args, nargs);
+  queue_callback_with_args(job_queue(js), js->async_context, callback, args, nargs);
 }
 
 void queue_next_tick(ant_t *js, ant_value_t callback) {
-  queue_callback(js, &js->timers.next_ticks, callback);
+  queue_callback(&js->timers.next_ticks, js->async_context, callback);
 }
 
 void queue_next_tick_with_args(ant_t *js, ant_value_t callback, ant_args_t) {
-  queue_callback_with_args(js, &js->timers.next_ticks, callback, args, nargs);
+  queue_callback_with_args(&js->timers.next_ticks, js->async_context, callback, args, nargs);
+}
+
+void queue_next_tick_in_context(ant_t *js, ant_value_t context, ant_value_t callback, ant_args_t) {
+  queue_callback_with_args(&js->timers.next_ticks, context, callback, args, nargs);
 }
 
 static inline microtask_job_t *queue_job(ant_t *js, uint8_t kind) {
@@ -509,21 +513,24 @@ static bool drain_pending(ant_t *js, ant_timer_state_t *t) {
   return completed;
 }
 
+static inline bool checkpoint_ready(ant_t *js) {
+  if (__builtin_expect(js->checkpoint_gate == 0, 1)) return true;
+  if (js->microtasks_draining) return false;
+  Ant_AsyncContext_Settle(js);
+  return true;
+}
+
 __attribute__((noinline))
 static void process_microtasks_internal(ant_t *js, bool check_unhandled_rejections) {
-  if (!js) return;
-  if (__builtin_expect(js->checkpoint_gate != 0, 0)) {
-    if (js->microtasks_draining) return;
-    Ant_AsyncContext_Settle(js);
-  }
-  if (js->destroying) return;
+  if (!js || !checkpoint_ready(js) || js->destroying) return;
 
   bool at_job_boundary = js->vm_exec_depth == 0;
   bool completed = true;
   js->microtasks_draining = true;
 
   if (has_pending_microtasks(js)) completed = drain_pending(js, &js->timers);
-  if (check_unhandled_rejections && completed) js_check_unhandled_rejections(js);
+  if (check_unhandled_rejections && completed && js->pending_rejections.len)
+    js_check_unhandled_rejections(js);
 
   js->microtasks_draining = false;
   if (!at_job_boundary) return;
@@ -551,26 +558,10 @@ void process_microtasks(ant_t *js) {
   process_microtasks_internal(js, true);
 }
 
-__attribute__((noinline))
-static bool drain_microtasks_settled(ant_t *js) {
-  if (js->microtasks_draining) return false;
-  if (js->vm_exec_depth != 0 || js->jit_active_depth != 0) return false;
-
-  Ant_AsyncContext_Settle(js);
-  if (!has_pending_microtasks(js)) return false;
-  process_microtasks_internal(js, false);
-
-  return true;
-}
-
 bool js_maybe_drain_microtasks(ant_t *js) {
-  if (!js) return false;
-  if (__builtin_expect(js->checkpoint_gate != 0, 0)) return drain_microtasks_settled(js);
-  if (js->vm_exec_depth != 0 || js->jit_active_depth != 0) return false;
-  
-  if (!has_pending_microtasks(js)) return false;
+  if (!js || js->vm_exec_depth != 0 || js->jit_active_depth != 0) return false;
+  if (!checkpoint_ready(js) || !has_pending_microtasks(js)) return false;
   process_microtasks_internal(js, false);
-  
   return true;
 }
 

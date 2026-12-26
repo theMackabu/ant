@@ -141,10 +141,9 @@ size_t buffer_encode_capacity(ant_t *js, ant_value_t str_value, size_t len, Buff
   return encoding == ENC_UCS2 ? units * 2 : units;
 }
 
-ant_value_t buffer_encode_string(ant_t *js, ant_value_t value, BufferEncoding encoding, const uint8_t **out, size_t *out_len, uint8_t **owned) {
-  ant_value_t str_value = js_tostring_val(js, value);
-  if (is_err(str_value)) return str_value;
-
+ant_value_t buffer_encode_string(
+  ant_t *js, ant_value_t str_value, BufferEncoding encoding, const uint8_t **out, size_t *out_len, uint8_t **owned
+) {
   size_t len = 0;
   const char *str = js_getstr(js, str_value, &len);
   *owned = NULL;
@@ -166,6 +165,19 @@ ant_value_t buffer_encode_string(ant_t *js, ant_value_t value, BufferEncoding en
   if (!*owned) return js_mkerr(js, "Failed to allocate buffer");
   *out = *owned;
   return buffer_encode_into(js, str, len, encoding, *owned, cap, out_len);
+}
+
+ant_value_t Ant_Buffer_EncodeString(
+  ant_t *js, ant_value_t value, ant_value_t encoding, const uint8_t **out, size_t *len, uint8_t **owned
+) {
+  BufferEncoding parsed = ENC_UTF8;
+
+  if (!is_undefined(encoding)) {
+    ant_value_t result = buffer_require_encoding(js, encoding, &parsed);
+    if (is_err(result)) return result;
+  }
+
+  return buffer_encode_string(js, value, parsed, out, len, owned);
 }
 
 size_t buffer_encoded_length(ant_t *js, ant_value_t str_value, const char *str, size_t len, BufferEncoding encoding) {

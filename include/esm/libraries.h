@@ -52,6 +52,7 @@ ANT_LIBRARY(NODE, "dns/promises", dns_promises_library)
 ANT_LIBRARY(NODE, "fs/promises", fs_promises_library)
 ANT_LIBRARY(NODE, "timers/promises", timers_promises_library)
 ANT_LIBRARY(NODE, "readline/promises", readline_promises_library)
+ANT_LIBRARY(NODE, "stream/consumers", stream_consumers_library)
 ANT_LIBRARY(NODE, "stream/promises", stream_promises_library)
 ANT_LIBRARY(NODE, "stream/web", stream_web_library)
 #undef ANT_LIBRARY

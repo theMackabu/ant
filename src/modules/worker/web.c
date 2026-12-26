@@ -7,6 +7,7 @@
 #include "errors.h"
 #include "internal.h"
 #include "worker_internal.h"
+#include "modules/async_context.h"
 #include "modules/events.h"
 #include "modules/worker_threads.h"
 
@@ -14,7 +15,10 @@ static ant_value_t web_worker_dispatch(ant_t *js, ant_worker_t *w, ant_value_t e
   if (!is_object_type(w->obj) || !is_object_type(event)) return event;
   GC_ROOT_SAVE(mark, js);
   GC_ROOT_PIN(js, event);
-  Ant_EventTarget_Dispatch(js, w->obj, event);
+  {
+    ANT_HOST_CONTEXT(js, js->async_root);
+    Ant_EventTarget_Dispatch(js, w->obj, event);
+  }
   GC_ROOT_RESTORE(js, mark);
   process_microtasks(js);
   return event;

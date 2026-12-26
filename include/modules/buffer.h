@@ -76,6 +76,7 @@ typedef enum {
 } buffer_ta_access_t;
 
 static constexpr size_t BUFFER_INSPECT_MAX_BYTES = 50;
+static constexpr uint64_t BUFFER_MAX_LENGTH = 4294967296ULL;
 
 static constexpr uint32_t BUFFER_ARRAYBUFFER_NATIVE_TAG = Ant_NativeTag("ABUF");
 static constexpr uint32_t BUFFER_TYPEDARRAY_NATIVE_TAG  = Ant_NativeTag("TYAR");
@@ -104,6 +105,7 @@ ant_value_t create_shared_arraybuffer_obj(ant_t *js, ArrayBufferData *buffer);
 ant_value_t create_shared_arraybuffer_copy(ant_t *js, const void *bytes, size_t length);
 ant_value_t buffer_byte_subarray(ant_t *js, ant_value_t value, size_t begin, size_t end);
 ant_value_t Ant_Buffer_FromString(ant_t *js, ant_value_t value, ant_value_t encoding);
+ant_value_t Ant_Buffer_EncodeString(ant_t *js, ant_value_t value, ant_value_t encoding, const uint8_t **out, size_t *len, uint8_t **owned);
 ant_value_t Ant_Buffer_FromView(ant_t *js, ant_value_t value);
 ant_value_t Ant_Buffer_UnknownEncodingError(ant_t *js, ant_value_t encoding);
 

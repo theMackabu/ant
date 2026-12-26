@@ -158,7 +158,7 @@ static void inspector_upgrade(inspector_client_t *client, const ant_http1_parsed
     accept
   );
   
-  ant_conn_write_copy(client->conn, response, (size_t)len, NULL, NULL);
+  ant_conn_write_copy(client->conn, response, (size_t)len, NULL, NULL, NULL);
   free(accept);
   
   client->websocket = true;

@@ -37,8 +37,7 @@ struct ant_conn_s {
   
   uint64_t timeout_ms;
   uint64_t timeout_deadline;
-  uint64_t timer_fires_at;  size_t timeout_queued;
-
+  uint64_t timer_fires_at;
   uint64_t bytes_read;
   uint64_t bytes_written;
   
@@ -49,6 +48,7 @@ struct ant_conn_s {
   uint8_t close_handles;
   
   bool connect_waiting: 1;
+  bool resolving: 1;
   bool no_delay: 1;
   bool keep_alive: 1;
   bool unrefd: 1;
@@ -70,6 +70,7 @@ struct ant_conn_s {
 };
 
 void ant_conn_start(ant_conn_t *conn);
+int ant_conn_try_write(ant_conn_t *conn, const char *data, size_t len);
 typedef void (*ant_conn_connect_cb)(ant_conn_t *conn, int status, void *user_data);
 
 ant_conn_t *ant_conn_create_tcp(ant_listener_t *listener, uint64_t timeout_ms);

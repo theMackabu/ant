@@ -92,18 +92,26 @@ typedef struct {
 } byte_buf_t;
 
 static bool byte_buf_grow(byte_buf_t *b, size_t extra) {
+  if (extra > SIZE_MAX - b->size) return false;
   size_t needed = b->size + extra;
+  
   if (needed <= b->cap) return true;
-  size_t new_cap = b->cap ? b->cap * 2 : 64;
-  while (new_cap < needed) new_cap *= 2;
+  size_t new_cap = b->cap ? b->cap : 64;
+  
+  while (new_cap < needed) 
+    new_cap = new_cap > SIZE_MAX / 2 ? needed : new_cap * 2;
+  
   uint8_t *p = realloc(b->buf, new_cap);
   if (!p) return false;
+  
   b->buf = p;
   b->cap = new_cap;
+  
   return true;
 }
 
 static bool byte_buf_append(byte_buf_t *b, const uint8_t *data, size_t len) {
+  if (!len) return true;
   if (!byte_buf_grow(b, len)) return false;
   memcpy(b->buf + b->size, data, len);
   b->size += len;
@@ -154,6 +162,19 @@ static ant_value_t process_blob_part(ant_t *js, byte_buf_t *buf, ant_value_t par
       return Ant_Error_CreateOutOfMemory(js);
   }
   return Ant_Value_Undefined;
+}
+
+ant_value_t blob_collect_parts(ant_t *js, ant_value_t parts, bool as_blob) {
+  byte_buf_t buf = {0};
+  _Defer free(buf.buf);
+
+  ant_offset_t count = js_arr_len(js, parts);
+  for (ant_offset_t i = 0; i < count; i++) {
+    ant_value_t result = process_blob_part(js, &buf, js_arr_get(js, parts, i));
+    if (is_err(result)) return result;
+  }
+
+  return as_blob ? blob_create(js, buf.buf, buf.size, "") : create_arraybuffer_copy(js, buf.buf, buf.size);
 }
 
 static ant_value_t process_blob_parts(ant_t *js, byte_buf_t *buf, ant_value_t parts) {

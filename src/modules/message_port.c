@@ -14,6 +14,7 @@
 #include "silver/vm.h"
 #include "gc/modules.h"
 
+#include "modules/async_context.h"
 #include "modules/events.h"
 #include "modules/wire.h"
 #include "modules/domexception.h"
@@ -302,8 +303,14 @@ static void port_dispatch(ant_t *js, ant_value_t target, const char *type, ant_v
   
 }
 
+static ant_value_t port_context(ant_t *js, ant_value_t target) {
+  if (target == js->mutable_roots.worker_parent_port) return js->async_root;
+  return Ant_AsyncContext_Recorded(target, Ant_Value_Undefined);
+}
+
 static void binding_dispatch(ant_port_binding_t *binding, const char *type, ant_value_t data, ant_value_t ports) {
   ant_t *js = binding->js;
+  ANT_HOST_CONTEXT(js, port_context(js, binding->target));
   port_dispatch(js, binding->target, type, data, ports);
   if (!binding->mirror_global || Ant_Exception_Pending(js)) return;
 
@@ -318,6 +325,8 @@ static void binding_dispatch(ant_port_binding_t *binding, const char *type, ant_
 }
 
 static void port_dispatch_close(ant_t *js, ant_value_t target) {
+  ANT_HOST_CONTEXT(js, port_context(js, target));
+  if (js->async_resources) js_set_slot(target, SLOT_ASYNC_CONTEXT, Ant_Value_Undefined);
   ant_value_t event = Ant_EventTarget_CreateEvent(js, target, js->builtins.event_proto, ANT_EVENT_BASE, "close");
   if (is_err(event)) return;
   GC_ROOT_SCOPE(mark, js);
@@ -332,7 +341,7 @@ static void binding_deliver(ant_port_binding_t *binding, ant_port_message_t *msg
 
   GC_ROOT_SAVE(mark, js);
   GC_ROOT_PIN(js, target);
-  ant_value_t value = ant_wire_deserialize(js, msg->wire, &ports);
+  ant_value_t value = ant_wire_deserialize_message(js, msg->wire, &ports);
   message_free(msg);
   GC_ROOT_PIN(js, ports);
 
@@ -471,6 +480,7 @@ static ant_value_t message_port_create(ant_t *js, ant_port_end_t *end) {
   if (!binding) return Ant_Error_CreateOutOfMemory(js);
 
   js_set_native(obj, binding, MESSAGE_PORT_NATIVE_TAG);
+  Ant_AsyncContext_Attach(js, obj);
   js_set_finalizer(obj, message_port_finalize);
   eventemitter_set_listener_change_hook(js, obj, message_port_listener_change, NULL);
   return obj;
@@ -496,6 +506,7 @@ ant_port_end_t *ant_message_port_take(ant_t *js, ant_value_t port) {
   ant_port_end_t *end = binding->end;
   
   binding_detach(binding, false);
+  if (js->async_resources) js_set_slot(port, SLOT_ASYNC_CONTEXT, Ant_Value_Undefined);
   binding->closed = true;
   binding_update_ref(binding);
   
@@ -778,8 +789,11 @@ static void broadcast_async_cb(uv_async_t *handle) {
     GC_ROOT_PIN(js, obj);
     ant_value_t value = ant_wire_deserialize(js, msg->wire, NULL);
     message_free(msg);
-    if (is_err(value)) port_dispatch(js, obj, "messageerror", js_take_thrown(js, value), Ant_Value_Undefined);
-    else port_dispatch(js, obj, "message", value, Ant_Value_Undefined);
+    {
+      ANT_HOST_CALLBACK(js, obj);
+      if (is_err(value)) port_dispatch(js, obj, "messageerror", js_take_thrown(js, value), Ant_Value_Undefined);
+      else port_dispatch(js, obj, "message", value, Ant_Value_Undefined);
+    }
     GC_ROOT_RESTORE(js, mark);
     process_microtasks(js);
   }
@@ -815,6 +829,7 @@ static ant_value_t js_broadcast_channel_ctor(ant_params_t) {
   }
   m->js = js;
   m->obj = call_this;
+  Ant_AsyncContext_Attach(js, call_this);
   m->async.data = m;
   m->async_open = true;
   m->obj_alive = true;
@@ -871,7 +886,10 @@ static ant_value_t js_broadcast_channel_post_message(ant_params_t) {
 static ant_value_t js_broadcast_channel_close(ant_params_t) {
   broadcast_member_t *m = broadcast_member(call_this);
   if (!m) return js_mkerr_typed(js, JS_ERR_TYPE, "Illegal invocation");
-  if (!m->closed) broadcast_close(m);
+  if (!m->closed) {
+    if (js->async_resources) js_set_slot(call_this, SLOT_ASYNC_CONTEXT, Ant_Value_Undefined);
+    broadcast_close(m);
+  }
   return Ant_Value_Undefined;
 }
 

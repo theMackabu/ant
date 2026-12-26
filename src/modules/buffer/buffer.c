@@ -1088,7 +1088,7 @@ static ant_value_t js_buffer_compare(ant_params_t) {
 
 static ant_value_t buffer_make_constants(ant_t *js) {
   ant_value_t constants = Ant_Object_Create(js);
-  js_set(js, constants, "MAX_LENGTH", Ant_Value_FromNumber(4294967296.0));
+  js_set(js, constants, "MAX_LENGTH", Ant_Value_FromNumber(BUFFER_MAX_LENGTH));
   js_set(js, constants, "MAX_STRING_LENGTH", Ant_Value_FromNumber(ANT_STRING_MAX_LENGTH));
   return constants;
 }
@@ -1104,7 +1104,7 @@ ant_value_t buffer_library(ant_t *js) {
   js_set(js, lib, "File", js_get(js, js->builtins.file_proto, "constructor"));
   
   js_set(js, lib, "constants", buffer_make_constants(js));
-  js_set(js, lib, "kMaxLength", Ant_Value_FromNumber(4294967296.0));
+  js_set(js, lib, "kMaxLength", Ant_Value_FromNumber(BUFFER_MAX_LENGTH));
   js_set(js, lib, "kStringMaxLength", Ant_Value_FromNumber(ANT_STRING_MAX_LENGTH));
   js_set(js, lib, "INSPECT_MAX_BYTES", Ant_Value_FromNumber(BUFFER_INSPECT_MAX_BYTES));
 

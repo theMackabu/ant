@@ -127,8 +127,57 @@ async function caughtHostExceptionReleasesStore() {
   assert.strictEqual(ref.deref(), undefined);
 }
 
+async function closedDuplexReleasesStore() {
+  const { Duplex } = require('node:stream');
+  const server = require('node:http').createServer();
+  const socket = new Duplex({ read() {}, write(c, e, done) { done(); } });
+  let ref;
+  await new Promise(resolve => {
+    const store = { payload: new Array(1000).fill(0) };
+    ref = new WeakRef(store);
+    storage.run(store, () => server.emit('connection', socket));
+    socket.once('close', resolve);
+    socket.destroy();
+  });
+
+  for (let round = 0; round < 8 && ref.deref(); round++) {
+    for (let i = 0; i < 400; i++) churn(i);
+    await new Promise(resolve => setTimeout(resolve, 2));
+  }
+  assert.strictEqual(socket.destroyed, true);
+  assert.strictEqual(ref.deref(), undefined);
+}
+
+async function closedChannelsReleaseStores() {
+  const { BroadcastChannel, MessageChannel, receiveMessageOnPort } = require('node:worker_threads');
+  const refs = [];
+  function create(factory) {
+    const store = { payload: new Array(1000).fill(0) };
+    refs.push(new WeakRef(store));
+    return storage.run(store, factory);
+  }
+  const broadcast = create(() => new BroadcastChannel('async-context-gc'));
+  broadcast.close();
+  const sent = create(() => new MessageChannel());
+  const receiver = new MessageChannel();
+  receiver.port2.postMessage(sent.port1, [sent.port1]);
+  receiveMessageOnPort(receiver.port1).message.close();
+  receiver.port1.close();
+  sent.port2.close();
+
+  for (let round = 0; round < 8 && refs.some(ref => ref.deref()); round++) {
+    for (let i = 0; i < 400; i++) churn(i);
+    await new Promise(resolve => setTimeout(resolve, 2));
+  }
+  assert.strictEqual(broadcast.name, 'async-context-gc');
+  assert.ok(sent.port1);
+  for (const ref of refs) assert.strictEqual(ref.deref(), undefined);
+}
+
 async function main() {
+  await closedChannelsReleaseStores();
   await caughtHostExceptionReleasesStore();
+  await closedDuplexReleasesStore();
   agedGeneratorKeepsResumerStore();
   assert.strictEqual(await refreshedTimerKeepsItsStore(), 'refresh');
   assert.strictEqual(await selfRefreshedTimerKeepsItsStore(), 'initial');

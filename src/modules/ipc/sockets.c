@@ -20,6 +20,7 @@
 
 typedef struct {
   ant_value_t callback;
+  ant_value_t context;
   double total;
   uint32_t left;
   bool failed;
@@ -100,7 +101,7 @@ static ant_value_t Query_ClosedError(ant_t *js) {
 static void Query_Fail(ant_t *js, ipc_count_query_t *query, ant_value_t error) {
   if (query->failed) return;
   query->failed = true;
-  queue_next_tick_with_args(js, query->callback, &error, 1);
+  queue_next_tick_in_context(js, query->context, query->callback, &error, 1);
 }
 
 static void Query_Settle(ant_t *js, ipc_count_query_t *query, double count) {
@@ -109,7 +110,7 @@ static void Query_Settle(ant_t *js, ipc_count_query_t *query, double count) {
 
   if (!query->failed) {
     ant_value_t args[2] = { Ant_Value_Null, Ant_Value_FromNumber(query->total) };
-    queue_next_tick_with_args(js, query->callback, args, 2);
+    queue_next_tick_in_context(js, query->context, query->callback, args, 2);
   }
   free(query);
 }
@@ -195,6 +196,7 @@ void Ant_IPC_Server_QueryConnections(ant_t *js, const char *key, int local, ant_
   }
 
   query->callback = callback;
+  query->context = js->async_context;
   query->total = local;
   query->left = 1;
   if (Orphan_Holds(js, key)) Query_Fail(js, query, Query_ClosedError(js));
@@ -345,6 +347,9 @@ void IPC_Sockets_Mark(ant_ipc_channel_t *ch, gc_mark_fn mark) {
   if (!ch->sent) return;
   for (ipc_server_entry_t *entry = ch->sent->servers; entry; entry = entry->hh.next) {
     mark(ch->js, entry->server);
-    for (ipc_count_wait_t *wait = entry->waits; wait; wait = wait->next) mark(ch->js, wait->query->callback);
+    for (ipc_count_wait_t *wait = entry->waits; wait; wait = wait->next) {
+      mark(ch->js, wait->query->callback);
+      if (!is_undefined(wait->query->context)) mark(ch->js, wait->query->context);
+    }
   }
 }

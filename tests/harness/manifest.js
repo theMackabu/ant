@@ -4,8 +4,6 @@ import { existsSync, readdirSync } from 'node:fs';
 const SPEC_SKIP = new Set(['run.js', 'helpers.js']);
 const SPEC_MANUAL = new Set([]);
 
-// These check what the JIT compiled, so they cannot pass without one. The other
-// test_jit_* and test_opt_* files check results, which must be the same.
 const NEEDS_JIT = new Set([
   'test_jit_builtin_direct_call.cjs',
   'test_jit_call_spread.cjs',
@@ -78,7 +76,6 @@ export function targets() {
     list.push({ group: 'spec', type: 'spec', name: `spec/${f}`, entry: `examples/spec/${f}` });
   }
 
-  // keep sorted
   const REGRESSION_TESTS = [
     'tagged_templates.cjs',
     'test_accessor_ic.cjs',
@@ -140,6 +137,7 @@ export function targets() {
     'test_async_iterator_completed_result.cjs',
     'test_async_iterator_promise_errors.cjs',
     'test_async_iterator_helper_close.cjs',
+    'test_async_context_boundaries.cjs',
     'test_async_context_errors.cjs',
     'test_async_context_gc.cjs',
     'test_async_context_host.cjs',
@@ -573,6 +571,7 @@ export function targets() {
     'test_net_port_validation.cjs',
     'test_math_f16round.cjs',
     'test_net_socket_readable.mjs',
+    'test_net_tls_write_encodings.cjs',
     'test_new_prototype_cache.cjs',
     'test_math_own_key_order.cjs',
     'test_node_events_once_prototype_spoof.cjs',
@@ -932,6 +931,7 @@ export function targets() {
     'test_worker_stdin.cjs',
     'test_worker_threads.mjs',
     'test_zlib_callback_throws.cjs',
+    'test_zlib_oneshot_callbacks.cjs',
     'test_zlib_stream_instanceof.mjs',
     'test_zlib_stream_lifecycle.cjs',
   ];
@@ -1133,8 +1133,6 @@ export function targets() {
     }
   );
 
-  // React SSR through a request loop without I/O; needs `ant install` in
-  // tests/bench_ssr, since the harness doesn't install dependencies
   list.push(existsSync('tests/bench_ssr/node_modules/react-dom')
     ? {
         group: 'perf',

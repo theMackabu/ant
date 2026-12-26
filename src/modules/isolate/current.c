@@ -225,9 +225,7 @@ ant_value_t guest_current_submit(ant_t *js, ant_guest_t *g, guest_call_t *call) 
   guest_child_execute(g, call);
   
   if (sync) current_keepalive(current_state(g), false);
-  while (sync && !call->done && !g->disposed && g->child && uv_loop_alive(g->child->loop)) {
-    current_run_loop(g, UV_RUN_ONCE);
-  }
+  while (sync && !call->done && !g->disposed && g->child && uv_loop_alive(g->child->loop)) current_run_loop(g, UV_RUN_ONCE);
   
   if (sync && g->transport) current_keepalive(current_state(g), current_state(g)->busy);
   current_exit(g, &saved);

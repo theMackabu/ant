@@ -12,6 +12,7 @@ void stream_init_constructors(ant_t *js);
 void stream_begin_construct(ant_t *js, ant_value_t stream_obj);
 
 __attribute__((cold, minsize)) ant_value_t stream_library(ant_t *js);
+__attribute__((cold, minsize)) ant_value_t stream_consumers_library(ant_t *js);
 __attribute__((cold, minsize)) ant_value_t stream_promises_library(ant_t *js);
 __attribute__((cold, minsize)) ant_value_t stream_web_library(ant_t *js);
 
@@ -51,8 +52,3 @@ bool stream_get_auto_destroy(ant_value_t stream_obj);
 void stream_set_readable(ant_t *js, ant_value_t stream_obj, bool readable);
 void stream_set_attached_state(ant_value_t stream_obj, void *state, stream_finalize_fn finalize);
 bool stream_object_holds_attached_state(ant_value_t stream_obj);
-
-bool stream_set_raw_reader(ant_t *js, ant_value_t stream_obj, ant_value_t reader);
-bool stream_set_raw_paused(ant_value_t stream_obj, bool paused);
-bool stream_is_raw_paused(ant_value_t stream_obj);
-ant_value_t stream_detach_raw_reader(ant_t *js, ant_value_t stream_obj, ant_value_t extra);

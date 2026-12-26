@@ -34,6 +34,7 @@
 #include "tty_ctrl.h"
 
 #include "gc/modules.h"
+#include "modules/async_context.h"
 #include "modules/events.h"
 #include "modules/readline.h"
 #include "modules/process.h"
@@ -583,6 +584,7 @@ static void rl_handle_stdin_eof(ant_t *js) {
 static void on_sigint(uv_signal_t *handle, int signum) {
   rl_interface_t *iface = (rl_interface_t *)handle->data;
   ant_t *js = iface->js;
+  ANT_HOST_CONTEXT(js, js->async_root);
 
   if (rl_has_event_listener(js, iface, "SIGINT")) {
     emit_event(js, iface, "SIGINT", NULL, 0);
