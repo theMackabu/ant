@@ -202,17 +202,6 @@ ant_value_t Ant_AsyncContext_Recorded(ant_value_t resource, ant_value_t fallback
   return vtype(context) == kTypeArray ? context : fallback;
 }
 
-bool Ant_AsyncContext_EnterResource(ant_t *js, ant_async_scope_t *scope, ant_value_t resource) {
-  ant_value_t context = Ant_AsyncContext_Recorded(resource, T_EMPTY);
-  if (is_empty_slot(context)) {
-    if (!Host_AtBoundary(js)) return false;
-    context = js->async_context;
-  }
-
-  Ant_AsyncContext_EnterHost(js, scope, context);
-  return true;
-}
-
 ant_value_t Ant_AsyncContext_CallHost(ant_t *js, ant_value_t context, ant_value_t fn, ant_value_t this_val, ant_args_t) {
   ant_async_scope_t scope;
   Ant_AsyncContext_EnterHost(js, &scope, context);

@@ -316,6 +316,7 @@ static void uv_signal_handler(uv_signal_t *handle, int signum) {
   ant_t *js = handle->data;
   const char *name = process_signal_name(signum);
   if (name) {
+    ANT_HOST_CONTEXT(js, js->async_root);
     ant_value_t sig_arg = js_mkstr(js, name, strlen(name));
     emit_process_event(js, name, &sig_arg, 1);
   }
@@ -968,6 +969,9 @@ static void stdin_deliver(ant_t *js, const char *base, size_t len) {
 }
 
 static void stdin_handle_read(ant_t *js, const char *base, ssize_t nread) {
+  ant_process_state_t *ps = js->process_state;
+  if (!ps) return;
+  ANT_HOST_CALLBACK(js, ps->stdin_obj);
   if (nread > 0) {
     stdin_deliver(js, base, (size_t)nread);
     stdin_update_reading(js);
@@ -1076,6 +1080,7 @@ static void on_sigwinch(uv_signal_t *handle, int signum) {
 
   ant_process_state_t *ps = process_state(js);
   if (!ps) return;
+  ANT_HOST_CALLBACK(js, ps->stdout_obj);
   ant_value_t process_obj = js_get(js, js_glob(js), "process");
   if (!is_special_object(process_obj)) return;
 

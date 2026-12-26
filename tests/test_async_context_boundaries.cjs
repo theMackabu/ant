@@ -98,6 +98,64 @@ function firstPause() {
   finish(storage.getStore(), 'paused');
 }
 
+function firstReadlineEvent(event) {
+  const { PassThrough } = require('node:stream');
+  const rl = require('node:readline').createInterface({ input: new PassThrough() });
+  let storage;
+  rl.on(event, () => {
+    storage = new AsyncLocalStorage();
+    storage.enterWith('x');
+  });
+  if (event === 'line') rl.write('first\n');
+  else rl.close();
+  const current = storage.getStore();
+  setTimeout(() => finish([current, storage.getStore()], ['x', 'x']), 2);
+}
+
+function nestedReadlineInConnection() {
+  const { PassThrough } = require('node:stream');
+  const { createInterface } = require('node:readline');
+  let storage;
+  const seen = [];
+  const server = net.createServer(socket => {
+    seen.push(storage?.getStore());
+    const rl = createInterface({ input: new PassThrough() });
+    rl.on('close', () => {
+      storage ??= new AsyncLocalStorage();
+      storage.enterWith('inner');
+    });
+    rl.close();
+    seen.push(storage.getStore());
+    socket.end();
+  });
+  server.on('connection', () => {
+    seen.push(storage.getStore());
+    if (seen.length === 6)
+      finish(seen, [undefined, 'inner', 'inner', undefined, 'inner', 'inner']);
+  });
+  server.listen(0, host, () => {
+    for (let i = 0; i < 2; i++) net.connect(server.address().port, host).resume();
+  });
+}
+
+function synchronousSocketEvent() {
+  const storage = new AsyncLocalStorage();
+  const server = net.createServer(socket => {
+    const seen = [];
+    socket.on('pause', () => {
+      seen.push(storage.getStore());
+      storage.enterWith('listener');
+    });
+    storage.run('caller', () => {
+      socket.pause();
+      seen.push(storage.getStore());
+    });
+    seen.push(storage.getStore());
+    finish(seen, ['caller', 'listener', 'listen']);
+  });
+  storage.run('listen', () => server.listen(0, host, () => net.connect(server.address().port, host)));
+}
+
 function firstStreamEvent(readable) {
   const { Readable, Writable } = require('node:stream');
   const stream = readable ? Readable.from(['x']) : new Writable({ write(c, e, done) { done(); } });
@@ -190,6 +248,11 @@ const cases = {
   firstUse,
   firstThrow,
   firstPause,
+  nestedFirstEmit: () => setTimeout(() => firstReadlineEvent('close'), 2),
+  startupFirstEmit: () => firstReadlineEvent('close'),
+  firstReadlineWrite: () => firstReadlineEvent('line'),
+  nestedReadlineInConnection,
+  synchronousSocketEvent,
   firstEnd: () => firstStreamEvent(true),
   firstFinish: () => firstStreamEvent(false),
   disableRoot,

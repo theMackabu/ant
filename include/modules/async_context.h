@@ -22,7 +22,6 @@ void Ant_AsyncContext_LeaveLoop(ant_t *js);
 void Ant_AsyncContext_Settle(ant_t *js);
 
 bool Ant_AsyncContext_Find(ant_value_t context, ant_value_t key, ant_value_t *value);
-bool Ant_AsyncContext_EnterResource(ant_t *js, ant_async_scope_t *scope, ant_value_t resource);
 
 ant_value_t Ant_AsyncContext_Recorded(ant_value_t resource, ant_value_t fallback);
 ant_value_t Ant_AsyncContext_Capture(ant_t *js, ant_value_t fn);
@@ -34,6 +33,21 @@ ant_value_t Ant_AsyncContext_Run(ant_t *js, ant_value_t context, ant_value_t fn,
 ant_value_t Ant_AsyncContext_CallHost(ant_t *js, ant_value_t context, ant_value_t fn, ant_value_t this_val, ant_args_t);
 ant_value_t Ant_AsyncContext_CreateInstance(ant_t *js, ant_value_t fallback_proto, ant_value_t new_target, int brand);
 ant_value_t Ant_AsyncContext_Bind(ant_t *js, ant_value_t context, ant_value_t fn, ant_value_t this_val);
+
+#define ANT_HOST_CONTEXT(isolate, mapping)                                  \
+  ant_t *const host_js_ = (isolate);                                        \
+  ant_async_scope_t host_scope_;                                            \
+  const bool host_active_ = host_js_->async_resources;                       \
+  if (__builtin_expect(host_active_, 0))                                    \
+    Ant_AsyncContext_EnterHost(host_js_, &host_scope_, (mapping));            \
+  _Defer {                                                                  \
+    if (__builtin_expect(host_active_, 0))                                  \
+      Ant_AsyncContext_LeaveHost(host_js_, &host_scope_);                    \
+    else host_js_->async_context = Ant_Value_Undefined;                      \
+  }
+
+#define ANT_HOST_CALLBACK(isolate, resource) \
+  ANT_HOST_CONTEXT(isolate, Ant_AsyncContext_Recorded((resource), host_js_->async_root))
 
 static inline void Ant_AsyncContext_Enter(ant_t *js, ant_async_scope_t *scope, ant_value_t context) {
   scope->outer = js->async_context;

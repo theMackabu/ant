@@ -9,6 +9,7 @@
 #include "internal.h"
 #include "silver/call.h"
 
+#include "modules/async_context.h"
 #include "modules/events.h"
 #include "modules/performance.h"
 #include "modules/process.h"
@@ -17,7 +18,10 @@
 
 static void node_worker_emit(ant_t *js, ant_worker_t *w, const char *event, ant_args_t) {
   if (!is_object_type(w->obj)) return;
-  eventemitter_emit_args(js, w->obj, event, args, nargs);
+  {
+    ANT_HOST_CONTEXT(js, js->async_root);
+    eventemitter_emit_args(js, w->obj, event, args, nargs);
+  }
   process_microtasks(js);
 }
 

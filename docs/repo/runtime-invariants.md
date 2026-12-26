@@ -168,61 +168,52 @@ empty.
 Every site that stores a mapping must mark it for GC, and a store into an old
 object needs a write barrier. Skip both when the mapping is `undefined`: a
 barrier or mark call per empty word cost up to 2.6% on promise workloads.
-Host resources capture in one of two ways:
+Host resources capture in one of two ways.
 
-- An object that emits from libuv callbacks (net and tls sockets and servers,
-  child processes and their stdio, fs streams and watchers, zlib streams)
-  records the mapping on itself with `Ant_AsyncContext_Attach` when it is
-  created. `eventemitter_emit_args` and `stream_readable_push` are the native
-  dispatch entries; they enter the recorded mapping. Stream `data` events do
-  not enter it again: a push has already entered it, and data that flows after
-  `resume()` belongs to the mapping of that call. An accepted socket inherits its server's mapping, and a
-  server rebinds to the mapping current at `listen()`. Streams constructed
-  from JS are not attached, so their events follow the scheduling that
-  triggered them.
-- A one-shot request callback (`dns.lookup`, `crypto.randomBytes`,
-  `child_process.exec`, `server.close`) is wrapped with
-  `Ant_AsyncContext_Capture` at the call.
+- A long-lived resource records the mapping at creation with
+  `Ant_AsyncContext_Attach`. Servers record the mapping at `listen()` and
+  accepted sockets inherit it. In a resource slot, `null` denotes an
+  explicitly empty mapping and a missing slot falls back to the loop root.
+- A one-shot callback such as `dns.lookup`, `crypto.randomBytes` or
+  `child_process.exec` captures the mapping with `Ant_AsyncContext_Capture`.
+  A timer, queued job or write request can also hold the mapping directly.
 
-Constructing an `AsyncLocalStorage`, entering a variable mapping or attaching
-a mapping enables resource lookup through `js->async_resources`. An accepted
-socket inherits the successful listen mapping, including an empty mapping.
-In its resource slot, `null` means explicitly empty and a missing slot means
-the host can use the loop root.
+The outermost `Ant_AsyncContext_EnterLoop` saves the startup mapping as
+`js->async_root`. This lets signals, workers and other sources without
+their own mapping see stores entered at startup. `js->async_scopes` starts
+at one for startup. Entering the outer loop releases that scope. The REPL
+prompt and embedders between polls keep their mappings.
 
-Between host callbacks, `js->async_context` is `js->async_root`. The outermost
-`Ant_AsyncContext_EnterLoop` saves the startup mapping there. This lets
-signals, workers and other sources without their own mapping see stores
-entered at startup. `js->async_scopes` counts open scopes, starting at one
-for startup. Entering the outer loop releases that scope. The REPL prompt
-and embedders between polls keep their mappings. Each `Ant_Embed_Call` opens
-its own scope.
+### Callback ownership
 
-Apply these rules when calling JS from the host.
+A host delivery owns its context. Put `ANT_HOST_CALLBACK(js, resource)`
+in the callback that receives the work, before it can invoke user code.
+Use `ANT_HOST_CONTEXT(js, mapping)` when a specific mapping applies, for
+example a socket timeout's arming context. Both declarations restore the
+caller at the end of the enclosing block, including early returns. They
+evaluate the mapping only when tracking is active. Otherwise the incoming
+slot is known to be empty. Restoring that value directly handles a listener
+that creates the first storage during the callback.
 
-- One callback can use `sv_vm_call` or a final microtask checkpoint.
-  `enterWith` sets `async_context_dirty`. The checkpoint tests
-  this flag together with `microtasks_draining` in `checkpoint_gate`.
-  `Ant_AsyncContext_Settle` restores the root only outside JS and open scopes.
-- Native host events and readable pushes restore their mapping at dispatch
-  return. While `async_resources` is false the incoming slot is known to be
-  empty. Restore that value directly, even when a listener creates the first
-  storage. This also covers synchronous native pushes during startup.
-  Use `eventemitter_call_listener` to avoid a checkpoint between listeners.
-  Use `eventemitter_emit_nested` for stream events within an existing job
-  that can have a recorded resource mapping of their own.
-- For related events from one callback, enter the resource once and use
-  `eventemitter_emit_in_context` throughout. Re-entering the captured resource
-  for each event would undo an earlier listener's `enterWith`.
-- Each HTTP parser captures the mapping active when the HTTP server attaches
-  to the connection. This also covers a manually forwarded socket or Duplex.
-  Each parser step starts in that mapping, even when one read contains
-  multiple requests or a response resumes the parser.
-  The outer drain owns the queue and restores its caller's mapping on exit.
-  Freeing the parser releases its mapping even if the socket remains reachable.
-- Pair `Ant_AsyncContext_EnterHost` with `LeaveHost` to preserve the mapping
-  for `uncaughtException`. User-requested scopes such as `run` and `bind`
-  use `LeaveScope` so an escaping error belongs to their caller.
+Ordinary native calls and synchronous events share the caller's context.
+Emitters and readable pushes do not install or restore mappings. This lets
+`enterWith` in a synchronous `readline.close()` listener affect its caller.
+Listeners of a single event and related events such as `open` and `ready`
+also share the mapping. When a helper serves both queued and inline
+completion, open the scope only in the queued entry point.
+
+One native callback can deliver several independent operations. Give each
+worker message, IPC inbox item or compression output its own scope.
+The HTTP parser captures the connection handoff mapping. Each parser step
+starts there, including pipelined requests and work resumed by a response.
+Freeing the parser releases that mapping even if the socket remains live.
+Promise reactions and timers retain their own scheduling boundaries.
+
+A checkpoint can settle an unscoped call after `enterWith` changes the
+mapping. `Ant_AsyncContext_Settle` restores the root only outside JS and
+open scopes. Explicit host scopes use `LeaveHost` to preserve the mapping
+for `uncaughtException`. User-requested scopes such as `run` and `bind`
+use `LeaveScope` so an escaping error belongs to their caller.
 
 ## JIT Fallback Must Preserve Effects
 
