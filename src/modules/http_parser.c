@@ -187,7 +187,7 @@ static ant_value_t js_http_parser_feed_request_parser(ant_params_t) {
     if (head.method) ant_http1_free_parsed_request(&head);
     return out;
   }
-  
+
   http_parser_add_field(js, out, "consumed", Ant_Value_FromNumber((double)consumed));
   http_parser_add_field(js, out, "complete", Ant_Value_FromBool(result == ANT_HTTP1_PARSE_OK));
 

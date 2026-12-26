@@ -85,13 +85,14 @@ ant_value_t Ant_AsyncContext_Extend(ant_t *js, ant_value_t context, ant_value_t 
 
   js_arr_push(js, next, key);
   js_arr_push(js, next, value);
+  js->async_resources = true;
   return next;
 }
 
 void Ant_AsyncContext_Disable(ant_t *js, ant_value_t context, ant_value_t key) {
   ant_offset_t len;
   const ant_value_t *entries = Mapping_Entries(context, &len);
-  
+
   for (ant_offset_t i = 0; i + 1 < len; i += 2) {
     if (entries[i] != key) continue;
     ant_offset_t last = len - 2;
@@ -101,7 +102,7 @@ void Ant_AsyncContext_Disable(ant_t *js, ant_value_t context, ant_value_t key) {
       js_arr_set_index(js, context, i, last_key);
       js_arr_set_index(js, context, i + 1, last_value);
     }
-    
+
     js_arr_set_dense_length(js, context, last);
     return;
   }
@@ -210,30 +211,6 @@ ant_value_t Ant_AsyncContext_CallHost(ant_t *js, ant_value_t context, ant_value_
   Ant_AsyncContext_LeaveHost(js, &scope);
 
   return result;
-}
-
-static ant_value_t Captured_Call(ant_params_t) {
-  ant_value_t bound = js_func_data(call_func);
-  ant_value_t fn = js_arr_get(js, bound, BOUND_FUNCTION);
-  ant_value_t context = js_arr_get(js, bound, BOUND_CONTEXT);
-
-  return Ant_AsyncContext_CallHost(js, context, fn, call_this, args, nargs);
-}
-
-ant_value_t Ant_AsyncContext_Capture(ant_t *js, ant_value_t fn) {
-  if (__builtin_expect(js->async_context == Ant_Value_Undefined && !js->async_resources, 1)) return fn;
-  if (!is_callable(fn)) return fn;
-
-  GC_ROOT_SCOPE(root_mark, js);
-  GC_ROOT_PIN(js, fn);
-
-  ant_value_t bound = Ant_Array_Create(js);
-  if (is_err(bound)) return bound;
-  GC_ROOT_PIN(js, bound);
-
-  js_arr_push(js, bound, fn);
-  js_arr_push(js, bound, js->async_context);
-  return js_heavy_mkfun(js, Captured_Call, bound);
 }
 
 static ant_value_t Bound_Length(ant_t *js, ant_value_t fn, double *out) {
@@ -365,8 +342,6 @@ static ant_value_t Variable_Run(ant_params_t) {
 
   ant_value_t context = Ant_AsyncContext_Extend(js, js->async_context, call_this, value);
   if (is_err(context)) return context;
-  
-  js->async_resources = true;
   GC_ROOT_PIN(js, context);
 
   return Ant_AsyncContext_Run(

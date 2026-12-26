@@ -93,12 +93,12 @@ ant_value_t Ant_Exception_Stack(ant_t *js, ant_value_t completion) {
 ant_value_t Ant_Exception_Raise(ant_t *js, ant_value_t value, ant_value_t stack) {
   ant_value_t completion = Ant_Exception_CreateRecord(js, value, stack);
   Ant_Exception_Set(js, completion);
-  
+
   if (js->async_context_dirty && js->async_scopes == 0) {
     js->uncaught_context = js->async_context;
     js->uncaught_error = completion;
   }
-  
+
   return completion;
 }
 

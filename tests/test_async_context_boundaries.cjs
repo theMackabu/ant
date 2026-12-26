@@ -72,7 +72,7 @@ function pipeline(retry) {
   }
 }
 
-function firstThrow() {
+function firstThrow(nested = false) {
   let storage;
   process.once('uncaughtException', error => {
     assert.strictEqual(error.message, 'first');
@@ -81,7 +81,9 @@ function firstThrow() {
   const server = net.createServer(() => {
     storage = new AsyncLocalStorage();
     storage.enterWith('throwing');
-    throw new Error('first');
+    const fail = () => { throw new Error('first'); };
+    if (nested) storage.run('inner', fail);
+    else fail();
   });
   server.listen(0, host, () => net.connect(server.address().port, host));
 }
@@ -169,6 +171,15 @@ function closeListeners(storage, start, expected) {
   resource.on('close', () => finish([...seen, storage.getStore()], [expected, 'first', 'callback']));
 }
 
+function firstExecFile() {
+  let storage;
+  const child = execFile(process.execPath, ['--version'], () => {
+    storage = new AsyncLocalStorage();
+    storage.enterWith('callback');
+  });
+  child.on('close', () => finish(storage.getStore(), 'callback'));
+}
+
 function lateExec() {
   const seen = [];
   const child = execFile(process.execPath, ['--version'], () => {
@@ -246,6 +257,56 @@ function disableRoot() {
   port2.postMessage(1);
 }
 
+function nestedDisable() {
+  const { MessageChannel } = require('node:worker_threads');
+  const a = new AsyncLocalStorage();
+  const b = new AsyncLocalStorage();
+  a.enterWith('root');
+  const { port1, port2 } = new MessageChannel();
+  port1.on('message', n => {
+    if (n === 2) finish(a.getStore(), 'root');
+    b.run('inner', () => a.disable());
+    assert.strictEqual(a.getStore(), undefined);
+    port2.postMessage(2);
+  });
+  port2.postMessage(1);
+}
+
+function portClose() {
+  const { MessageChannel } = require('node:worker_threads');
+  const storage = new AsyncLocalStorage();
+  storage.enterWith('root');
+  const a = new MessageChannel();
+  const b = new MessageChannel();
+  a.port1.on('close', () => {
+    storage.enterWith('closed');
+    b.port2.postMessage(1);
+  });
+  b.port1.on('message', () => finish(storage.getStore(), 'root'));
+  a.port1.close();
+}
+
+function portCreation() {
+  const { MessageChannel } = require('node:worker_threads');
+  const storage = new AsyncLocalStorage();
+  const { port1, port2 } = storage.run('created', () => new MessageChannel());
+  port1.on('message', () => {
+    assert.strictEqual(storage.getStore(), 'created');
+    storage.enterWith('message');
+    port1.close();
+  });
+  port1.on('close', () => finish(storage.getStore(), 'created'));
+  storage.enterWith('late');
+  port2.postMessage(1);
+}
+
+function lateStore(schedule) {
+  let storage;
+  schedule(() => finish(storage.getStore(), undefined));
+  storage = new AsyncLocalStorage();
+  storage.enterWith('late');
+}
+
 function firstGzip() {
   const zlib = require('node:zlib');
   let storage;
@@ -305,6 +366,8 @@ function finish(seen, expected) {
 const cases = {
   firstUse,
   firstThrow,
+  firstRunThrow: () => firstThrow(true),
+  firstExecFile,
   firstPause,
   nestedFirstEmit: () => setTimeout(() => firstReadlineEvent('close'), 2),
   startupFirstEmit: () => firstReadlineEvent('close'),
@@ -325,6 +388,22 @@ const cases = {
   firstEnd: () => firstStreamEvent(true),
   firstFinish: () => firstStreamEvent(false),
   disableRoot,
+  nestedDisable,
+  portClose,
+  portCreation,
+  lateGzip: () => lateStore(done => {
+    const gzip = require('node:zlib').createGzip();
+    gzip.resume();
+    setImmediate(() => gzip.end('x', done));
+  }),
+  lateFs: () => lateStore(done => fs.createReadStream(__filename).on('open', done).resume()),
+  lateConnect: () => lateStore(done => {
+    const server = net.createServer(socket => socket.end());
+    server.listen(0);
+    net.connect(server.address().port, host, done);
+  }),
+  lateRandomBytes: () => lateStore(done => require('node:crypto').randomBytes(16, done)),
+  lateLookup: () => lateStore(done => require('node:dns').lookup('localhost', done)),
   firstGzip,
   duplexHandoff: () => handoff(true),
   socketHandoff: () => handoff(false),

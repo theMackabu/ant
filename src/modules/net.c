@@ -855,7 +855,7 @@ static void net_socket_on_error(ant_conn_t *conn, int status, void *user_data) {
 
 static ant_value_t net_timeout_context(ant_t *js, ant_value_t socket_obj) {
   ant_value_t armed = js_get_slot(socket_obj, SLOT_TIMEOUT_CONTEXT);
-  if (is_undefined(armed)) return Ant_AsyncContext_Recorded(socket_obj, js->async_root);
+  if (is_undefined(armed)) return Ant_AsyncContext_Recorded(socket_obj, Ant_Value_Undefined);
   return is_null(armed) ? Ant_Value_Undefined : armed;
 }
 
@@ -1702,7 +1702,7 @@ static ant_value_t js_net_server_getConnections(ant_params_t) {
 
   char key[NET_SERVER_KEY_MAX];
   net_server_key(server, key);
-  Ant_IPC_Server_QueryConnections(js, key, server->open_connections, Ant_AsyncContext_Capture(js, args[0]));
+  Ant_IPC_Server_QueryConnections(js, key, server->open_connections, args[0]);
   return call_this;
 }
 

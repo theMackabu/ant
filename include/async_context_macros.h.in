@@ -3,16 +3,19 @@
 #def ANT_HOST_CONTEXT(isolate, mapping)
 ant_t *const host_js_ = (isolate);
 ant_async_scope_t host_scope_;
-const bool host_active_ = host_js_->async_resources;
-if (__builtin_expect(host_active_, 0))
+if (__builtin_expect(host_js_->async_resources, 0))
   Ant_AsyncContext_EnterHost(host_js_, &host_scope_, (mapping));
+else {
+  host_scope_.outer = Ant_Value_Undefined;
+  host_js_->async_scopes++;
+}
 _Defer {
-  if (__builtin_expect(host_active_, 0))
+  if (__builtin_expect(host_js_->async_resources, 0))
     Ant_AsyncContext_LeaveHost(host_js_, &host_scope_);
-  else host_js_->async_context = Ant_Value_Undefined;
+  else host_js_->async_scopes--;
 }
 #enddef
 
 #def ANT_HOST_CALLBACK(isolate, resource)
-ANT_HOST_CONTEXT(isolate, Ant_AsyncContext_Recorded((resource), host_js_->async_root))
+ANT_HOST_CONTEXT(isolate, Ant_AsyncContext_Recorded((resource), Ant_Value_Undefined))
 #enddef

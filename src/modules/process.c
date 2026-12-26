@@ -1080,7 +1080,8 @@ static void on_sigwinch(uv_signal_t *handle, int signum) {
 
   ant_process_state_t *ps = process_state(js);
   if (!ps) return;
-  ANT_HOST_CALLBACK(js, ps->stdout_obj);
+
+  ANT_HOST_CONTEXT(js, js->async_root);
   ant_value_t process_obj = js_get(js, js_glob(js), "process");
   if (!is_special_object(process_obj)) return;
 

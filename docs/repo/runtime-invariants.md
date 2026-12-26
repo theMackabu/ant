@@ -170,13 +170,14 @@ object needs a write barrier. Skip both when the mapping is `undefined`: a
 barrier or mark call per empty word cost up to 2.6% on promise workloads.
 Host resources capture in one of two ways.
 
-- A long-lived resource records the mapping at creation with
+- A long-lived resource attaches a nonempty mapping at creation with
   `Ant_AsyncContext_Attach`. Servers record the mapping at `listen()` and
-  accepted sockets inherit it. In a resource slot, `null` denotes an
-  explicitly empty mapping and a missing slot falls back to the loop root.
-- A one-shot callback such as `dns.lookup` or `crypto.randomBytes`
-  captures the mapping with `Ant_AsyncContext_Capture`.
-  A timer, queued job or write request can also hold the mapping directly.
+  accepted sockets inherit it. A missing slot means empty for ordinary
+  resources. A recorded `null` stays empty even if the caller supplies
+  a fallback.
+- Pending DNS, crypto and IPC requests keep the mapping directly, including
+  an empty mapping. If delivery moves to a next tick, use
+  `queue_next_tick_in_context` to pass the request's mapping to the job.
 
 The outermost `Ant_AsyncContext_EnterLoop` saves the startup mapping as
 `js->async_root`. This lets signals, workers and other sources without
@@ -190,10 +191,11 @@ A host delivery owns its context. Put `ANT_HOST_CALLBACK(js, resource)`
 in the callback that receives the work, before it can invoke user code.
 Use `ANT_HOST_CONTEXT(js, mapping)` when a specific mapping applies, for
 example a socket timeout's arming context. Both declarations restore the
-caller at the end of the enclosing block, including early returns. They
-evaluate the mapping only when tracking is active. Otherwise the incoming
-slot is known to be empty. Restoring that value directly handles a listener
-that creates the first storage during the callback.
+caller at the end of the enclosing block, including early returns. Tracking
+starts when the first mapping is built. Before then, a callback skips the
+resource lookup but still opens a scope so a checkpoint between listeners
+cannot reset the mapping. Cleanup checks tracking again in case user code
+created the first mapping or threw after entering a store.
 
 Ordinary native calls and synchronous events share the caller's context.
 Emitters and readable pushes do not install or restore mappings. This lets
@@ -210,7 +212,9 @@ Release the server's mapping before invoking listeners so a new `listen()`
 inside a listener can install its own mapping.
 
 One native callback can deliver several independent operations. Give each
-worker message, IPC inbox item or compression output its own scope.
+worker message, port message, port close, IPC inbox item or compression
+output its own scope. Local message ports use their creation mapping.
+The worker's parent port uses the startup mapping.
 The HTTP parser captures the connection handoff mapping. Each parser step
 starts there, including pipelined requests and work resumed by a response.
 Freeing the parser releases that mapping even if the socket remains live.

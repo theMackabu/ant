@@ -464,7 +464,7 @@ static void Channel_Allocate(uv_handle_t *handle, size_t suggested_size, uv_buf_
 static void Channel_OnRead(uv_stream_t *stream, ssize_t nread, const uv_buf_t *buf) {
   GC_UV_CALLBACK();
   ant_ipc_channel_t *ch = (ant_ipc_channel_t *)stream->data;
-  ANT_HOST_CALLBACK(ch->js, ch->target);
+  ANT_HOST_CONTEXT(ch->js, Ant_AsyncContext_Recorded(ch->target, ch->js->async_root));
   if (nread > 0 && ch->open) IPC_Codec_Consume(ch, buf->base, (size_t)nread);
   free(buf->base);
   if (nread < 0) Channel_Teardown(ch, false);

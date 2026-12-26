@@ -52,8 +52,6 @@ static ant_value_t AsyncLocalStorage_Construct(ant_params_t) {
 
   js_set_slot_wb(js, storage, SLOT_AUX, name);
   js_set_slot_wb(js, storage, SLOT_DATA, default_value);
-  js->async_resources = true;
-  
   return storage;
 }
 
@@ -96,6 +94,7 @@ static ant_value_t AsyncLocalStorage_RunWith(
   if (is_err(restored)) return restored;
 
   js->async_context = restored;
+  js->async_context_dirty = true;
   return result;
 }
 
