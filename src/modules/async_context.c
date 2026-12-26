@@ -131,6 +131,11 @@ void Ant_AsyncContext_RebindSlow(ant_t *js, ant_value_t resource) {
   if (js->async_context != Ant_Value_Undefined) js->async_resources = true;
 }
 
+ant_value_t Ant_AsyncContext_Recorded(ant_value_t resource, ant_value_t fallback) {
+  ant_value_t context = js_get_slot(resource, SLOT_ASYNC_CONTEXT);
+  return vtype(context) == kTypeArray ? context : fallback;
+}
+
 bool Ant_AsyncContext_EnterResourceSlow(ant_t *js, ant_async_scope_t *scope, ant_value_t resource) {
   ant_value_t context = js_get_slot(resource, SLOT_ASYNC_CONTEXT);
   if (vtype(context) != kTypeArray) return false;
@@ -139,17 +144,21 @@ bool Ant_AsyncContext_EnterResourceSlow(ant_t *js, ant_async_scope_t *scope, ant
   return true;
 }
 
+ant_value_t Ant_AsyncContext_CallHost(ant_t *js, ant_value_t context, ant_value_t fn, ant_value_t this_val, ant_args_t) {
+  ant_async_scope_t scope;
+  Ant_AsyncContext_Enter(js, &scope, context);
+  ant_value_t result = sv_vm_call(js->vm, js, fn, this_val, args, nargs, NULL, Ant_Value_Undefined);
+  Ant_AsyncContext_LeaveHost(js, &scope);
+
+  return result;
+}
+
 static ant_value_t Captured_Call(ant_params_t) {
   ant_value_t bound = js_func_data(call_func);
   ant_value_t fn = js_arr_get(js, bound, BOUND_FUNCTION);
   ant_value_t context = js_arr_get(js, bound, BOUND_CONTEXT);
 
-  ant_async_scope_t scope;
-  Ant_AsyncContext_Enter(js, &scope, context);
-  ant_value_t result = sv_call_value(js, fn, call_this, args, nargs);
-  Ant_AsyncContext_LeaveHost(js, &scope);
-
-  return result;
+  return Ant_AsyncContext_CallHost(js, context, fn, call_this, args, nargs);
 }
 
 ant_value_t Ant_AsyncContext_Capture(ant_t *js, ant_value_t fn) {

@@ -156,11 +156,13 @@ static void on_child_write_done(uv_write_t *req, int status) {
       callback_args[0] = Ant_Error_Create(
         write->cp->js, JS_ERR_TYPE, uv_strerror(status)
       );
-      child_stream_call_callback(
-        write->cp->js, write->callback, callback_args, 1
+      Ant_AsyncContext_CallHost(
+        write->cp->js, write->context, write->callback,
+        Ant_Value_Undefined, callback_args, 1
       );
-    } else child_stream_call_callback(
-      write->cp->js, write->callback, NULL, 0
+    } else Ant_AsyncContext_CallHost(
+      write->cp->js, write->context, write->callback,
+      Ant_Value_Undefined, NULL, 0
     );
   } else if (status < 0 && write->cp && !write->cp->suppress_stdin_errors &&
              vtype(write->cp->stdin_obj) == kTypeObject) {
@@ -219,6 +221,7 @@ ant_value_t child_write_impl(
   if (data_len) memcpy(buf_data, data, data_len);
   write->cp = cp;
   write->callback = callback;
+  write->context = js->async_context;
   write->data = buf_data;
   write->req.data = write;
 

@@ -1175,6 +1175,7 @@ static ant_value_t js_stdin_set_raw_mode(ant_params_t) {
 static ant_value_t js_stdin__read(ant_params_t) {
   ant_process_state_t *ps = process_state(js);
   if (!ps) return Ant_Error_CreateOutOfMemory(js);
+  if (!ps->stdin_state.started) Ant_AsyncContext_Rebind(js, ps->stdin_obj);
   ps->stdin_state.started = true;
   ps->stdin_state.read_requested = true;
   ps->stdin_state.paused = false;

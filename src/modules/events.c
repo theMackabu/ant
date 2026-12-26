@@ -1571,20 +1571,32 @@ bool eventemitter_emit_args(ant_t *js, ant_value_t target, const char *event_typ
   return eventemitter_dispatch_native(js, target, find_emitter_event_type_cstr_cached(target, event_type), args, nargs);
 }
 
+bool eventemitter_emit_in_context(ant_t *js, ant_value_t target, const char *event_type, ant_args_t) {
+  if (!is_object_type(target) || !event_type) return false;
+  return eventemitter_dispatch(js, target, find_emitter_event_type_cstr_cached(target, event_type), args, nargs);
+}
+
 ant_value_t eventemitter_emit_error(ant_t *js, ant_value_t target, ant_value_t error) {
   if (!eventemitter_emit_args(js, target, "error", &error, 1)) return eventemitter_throw_unhandled_error(js, error);
   return Ant_Exception_Pending(js) ? Ant_Exception_Current(js) : Ant_Value_True;
 }
 
 void eventemitter_report_unhandled_error(ant_t *js, ant_value_t target, ant_value_t error) {
-  if (eventemitter_emit_args(js, target, "error", &error, 1)) return;
-  eventemitter_throw_unhandled_error(js, error);
-  process_report_uncaught_exception_if_pending(js);
+  ant_async_scope_t scope;
+  bool entered = Ant_AsyncContext_EnterResource(js, &scope, target);
+  if (!eventemitter_emit_args(js, target, "error", &error, 1)) {
+    eventemitter_throw_unhandled_error(js, error);
+    process_report_uncaught_exception_if_pending(js);
+  }
+  if (entered) Ant_AsyncContext_LeaveHost(js, &scope);
 }
 
 void eventemitter_report_error(ant_t *js, ant_value_t target, ant_value_t error) {
+  ant_async_scope_t scope;
+  bool entered = Ant_AsyncContext_EnterResource(js, &scope, target);
   eventemitter_emit_error(js, target, error);
   process_report_uncaught_exception_if_pending(js);
+  if (entered) Ant_AsyncContext_LeaveHost(js, &scope);
 }
 
 static EventType *evt_ref_resolve(ant_value_t target, eventemitter_ref_t *ref) {
