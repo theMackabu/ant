@@ -205,8 +205,10 @@ static ant_value_t builtin_error_stack_set(ant_params_t) {
 }
 
 void js_error_define_stack(ant_t *js, ant_value_t obj, ant_value_t record, ant_value_t text) {
-  js_reserve_slots(obj, 3);
+  bool diagnostics = js_embed_exception_records(js);
+  js_reserve_slots(obj, diagnostics ? 4 : 3);
   js_set_slot_wb(js, obj, SLOT_ERROR_STACK, record);
+  if (diagnostics && js_is_error_record(record)) js_set_slot_wb(js, obj, SLOT_ERROR_DIAGNOSTICS, record);
   
   if (
     vtype(text) != kTypeUndefined || 

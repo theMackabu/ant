@@ -54,6 +54,15 @@ ant_value_t Ant_Exception_Value(ant_t *js, ant_value_t completion) {
   return record ? record->u.exception.value : is_err(completion) ? Ant_Value_Undefined : completion;
 }
 
+ant_value_t Ant_Exception_DiagnosticRecord(ant_t *js, ant_value_t completion) {
+  ant_object_t *record = exception_record(js, completion);
+  if (record && js_is_error_record(record->u.exception.stack)) return record->u.exception.stack;
+  ant_value_t value = Ant_Exception_Value(js, completion);
+  if (!is_object_type(value)) return Ant_Value_Undefined;
+  ant_value_t saved = js_get_slot(value, SLOT_ERROR_DIAGNOSTICS);
+  return js_is_error_record(saved) ? saved : js_get_slot(value, SLOT_ERROR_STACK);
+}
+
 ant_value_t Ant_Exception_Stack(ant_t *js, ant_value_t completion) {
   ant_object_t *record = exception_record(js, completion);
   if (!record) return Ant_Value_Undefined;

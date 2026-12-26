@@ -80,7 +80,7 @@ impl Isolate {
     }
 
     pub fn with_options(options: Options) -> Result<Isolate> {
-        let mut flags = 0;
+        let mut flags = sys::ANT_EMBED_EXCEPTION_RECORDS;
         if options.bare {
             flags |= sys::ANT_EMBED_BARE;
         }

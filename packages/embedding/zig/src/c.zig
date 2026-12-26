@@ -5,6 +5,25 @@ pub const Handle = u32;
 pub const flag_bare: u32 = 1 << 0;
 pub const flag_interruptible: u32 = 1 << 1;
 pub const flag_web: u32 = 1 << 2;
+pub const flag_exception_records: u32 = 1 << 3;
+
+pub const StackFrame = extern struct {
+    function_name: ?[*]const u8,
+    function_name_len: usize,
+    file_name: ?[*]const u8,
+    file_name_len: usize,
+    line: u32,
+    column: u32,
+    is_constructor: bool,
+};
+
+pub const Diagnostics = extern struct {
+    message: ?[*]const u8,
+    message_len: usize,
+    frames: ?[*]StackFrame,
+    frame_count: usize,
+    truncated: bool,
+};
 
 pub const Options = extern struct {
     flags: u32 = 0,
@@ -68,6 +87,7 @@ pub extern fn Ant_Embed_CollectGarbage(js: *Isolate) void;
 pub extern fn Ant_Embed_Interrupt(js: *Isolate) void;
 pub extern fn Ant_Embed_ClearInterrupt(js: *Isolate) void;
 pub extern fn Ant_Embed_IsInterrupt(value: Value) bool;
+pub extern fn Ant_Embed_IsHeapLimit(js: *Isolate, value: Value) bool;
 pub extern fn Ant_Embed_SetUncaughtHandler(js: *Isolate, handler: ?UncaughtFn, data: ?*anyopaque) void;
 
 pub extern fn Ant_Embed_Undefined() Value;
@@ -99,6 +119,9 @@ pub extern fn Ant_Embed_IsPromise(value: Value) bool;
 pub extern fn Ant_Embed_IsError(value: Value) bool;
 pub extern fn Ant_Embed_IsProxy(value: Value) bool;
 pub extern fn Ant_Embed_StrictEquals(js: *Isolate, left: Value, right: Value) bool;
+pub extern fn Ant_Embed_ExceptionValue(js: *Isolate, exception: Value) Value;
+pub extern fn Ant_Embed_CaptureDiagnostics(js: *Isolate, exception: Value) ?*Diagnostics;
+pub extern fn Ant_Embed_FreeDiagnostics(diagnostics: ?*Diagnostics) void;
 
 pub extern fn Ant_Embed_ToBoolean(js: *Isolate, value: Value) bool;
 pub extern fn Ant_Embed_AsNumber(value: Value) f64;
@@ -145,6 +168,7 @@ pub extern fn Ant_Embed_SetModuleLoader(js: *Isolate, resolve: ?ResolveFn, load:
 pub extern fn Ant_Embed_ResolvePromise(js: *Isolate, promise: Value, value: Value) void;
 pub extern fn Ant_Embed_RejectPromise(js: *Isolate, promise: Value, value: Value) void;
 pub extern fn Ant_Embed_PromiseState(js: *Isolate, promise: Value, out: ?*Value) PromiseState;
+pub extern fn Ant_Embed_PromiseException(js: *Isolate, promise: Value) Value;
 pub extern fn Ant_Embed_Await(js: *Isolate, value: Value, out: ?*Value) bool;
 
 pub extern fn Ant_Embed_RunMicrotasks(js: *Isolate) void;

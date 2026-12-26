@@ -127,6 +127,16 @@ fn errors_carry_the_thrown_value() -> Result<()> {
     assert_eq!(primitive.message(), "42");
     assert_eq!(primitive.value(&js).unwrap().as_number(), Some(42.0));
 
+    for (source, message) in [
+        ("throw 0.1", "0.1"),
+        ("throw NaN", "NaN"),
+        ("throw Infinity", "Infinity"),
+        ("throw -Infinity", "-Infinity"),
+        ("throw -0", "0"),
+    ] {
+        assert_eq!(js.eval(source).unwrap_err().message(), message, "{source}");
+    }
+
     let getter = js.eval("({ get boom() { throw new RangeError('getter failed') } })")?;
     let error = getter.get("boom").unwrap_err();
     assert_eq!(error.to_string(), "RangeError: getter failed");
@@ -719,6 +729,12 @@ fn heap_limit_stops_a_script_that_outgrows_it() -> Result<()> {
 
     assert!(!js.eval("throw new Error('plain')").unwrap_err().is_heap_limit());
     assert!(!Error::new("host").is_heap_limit());
+    js.global().set("terminated", &thrown)?;
+    js.eval("globalThis.reads = 0; Object.defineProperty(terminated, 'code', { get() { reads++; throw 0 } })")?;
+    let saved = Error::throw(&thrown);
+    assert!(saved.is_interrupt());
+    assert!(!saved.is_heap_limit());
+    assert_eq!(js.eval("reads")?.as_number(), Some(0.0));
     Ok(())
 }
 
@@ -753,5 +769,131 @@ fn interrupt_handle_is_inert_after_the_isolate_is_gone() -> Result<()> {
     let next = Isolate::interruptible()?;
     assert!(!handle.interrupt());
     assert_eq!(next.eval("let n = 0; for (let i = 0; i < 10; i++) n += i; n")?.as_number(), Some(45.0));
+    Ok(())
+}
+
+#[test]
+fn exception_diagnostics_do_not_execute_user_code() -> Result<()> {
+    let js = Isolate::bare()?;
+    js.eval(
+        "globalThis.reads = 0; globalThis.poison = {\n\
+         toString() { reads++; throw new Error('coercion'); },\n\
+         get stack() { reads++; throw new Error('stack getter'); },\n\
+         get message() { reads++; throw new Error('message getter'); },\n\
+         get name() { reads++; throw new Error('name getter'); }\n\
+         };",
+    )?;
+    let error = js.eval("throw poison").unwrap_err();
+    assert!(error.value(&js).unwrap().strict_equals(&js.global().get("poison")?));
+    assert_eq!(js.eval("reads")?.as_number(), Some(0.0));
+    assert_eq!(js.eval("6 * 7")?.as_number(), Some(42.0));
+
+    let proxy = js.eval("throw new Proxy({}, { get() { reads++; throw 0 }, getPrototypeOf() { reads++; throw 0 } })").unwrap_err();
+    assert_eq!(proxy.message(), "uncaught exception");
+    assert_eq!(js.eval("reads")?.as_number(), Some(0.0));
+    Ok(())
+}
+
+#[test]
+fn structured_frames_survive_stack_overrides_gc_and_isolate_destruction() -> Result<()> {
+    let error = {
+        let js = Isolate::bare()?;
+        let module = js.eval_module(
+            "embed/a:b(c)-λ.mjs",
+            "export function inner() {\n  const error = new RangeError('broken');\n  error.stack = 'forged';\n  throw error;\n}\nexport function outer() { const value = inner(); return value + 1; }",
+        )?;
+        let error = module.call_method("outer", &[]).unwrap_err();
+        assert_eq!(error.message(), "RangeError: broken");
+        assert_eq!(error.frames()[0].function_name, "inner");
+        assert_eq!(error.frames()[0].file_name, "embed/a:b(c)-λ.mjs");
+        assert_eq!(error.frames()[0].line, 2);
+        assert_eq!(error.frames()[1].function_name, "outer");
+        let original_frames = error.frames().to_vec();
+        let other = js.eval("(function different() { throw 17 })()").unwrap_err();
+        js.collect_garbage();
+        assert_eq!(error.frames(), original_frames);
+        assert_eq!(error.value(&js).unwrap().get("stack")?.as_string().as_deref(), Some("forged"));
+        assert_eq!(other.value(&js).unwrap().as_number(), Some(17.0));
+        assert!(!error.diagnostics_truncated());
+        error
+    };
+    assert_eq!(error.frames()[0].function_name, "inner");
+    assert_eq!(error.message(), "RangeError: broken");
+    Ok(())
+}
+
+#[test]
+fn primitive_and_syntax_frames_use_saved_utf16_coordinates() -> Result<()> {
+    let js = Isolate::bare()?;
+    let module = js.eval_module("embed/unicode.mjs", "export function fail() {\n  '😀'; missingName();\n}")?;
+    let error = module.call_method("fail", &[]).unwrap_err();
+    let frame = &error.frames()[0];
+    assert_eq!((&*frame.function_name, &*frame.file_name, frame.line, frame.column), ("fail", "embed/unicode.mjs", 2, 9));
+
+    let primitive = js.eval("(function primitiveThrow() { throw undefined })()").unwrap_err();
+    assert!(primitive.value(&js).unwrap().is_undefined());
+    assert_eq!(primitive.frames()[0].function_name, "primitiveThrow");
+    let hot = js.eval_module(
+        "embed/hot.mjs",
+        "export function heated(fail) { if (fail) throw 'heated'; return 1; }\nfor (let i = 0; i < 10000; i++) heated(false);",
+    )?;
+    let heated = hot.call_method("heated", &[&js.boolean(true)]).unwrap_err();
+    assert_eq!(heated.message(), "heated");
+    assert_eq!(heated.frames()[0].function_name, "heated");
+    assert_eq!(heated.frames()[0].file_name, "embed/hot.mjs");
+    let constructor = js.eval("(function BrokenConstructor() { throw new Error('constructor') })")?;
+    let constructed = constructor.construct(&[]).unwrap_err();
+    assert_eq!(constructed.frames()[0].function_name, "BrokenConstructor");
+    assert!(constructed.frames()[0].is_constructor);
+    let syntax = js.eval_module("embed/syntax.mjs", "export const x = ;").unwrap_err();
+    assert_eq!(syntax.frames()[0].file_name, "embed/syntax.mjs");
+    assert_eq!(syntax.frames()[0].line, 1);
+    assert!(syntax.frames()[0].column > 1);
+    Ok(())
+}
+
+#[test]
+fn rethrows_and_promise_rejections_preserve_diagnostics() -> Result<()> {
+    let js = Isolate::bare()?;
+    let callback = js.function("forward", 0, |call| call.isolate().eval("(function original() { throw 'host' })()"));
+    js.global().set("forward", callback)?;
+    let error = js.eval("forward()").unwrap_err();
+    assert_eq!(error.frames()[0].function_name, "original");
+    assert_eq!(error.value(&js).unwrap().as_string().as_deref(), Some("host"));
+
+    for (source, function, reason) in [
+        ("new Promise(function executor() { throw 'executor' })", "executor", "executor"),
+        ("Promise.resolve().then(function reaction() { throw 'reaction' })", "reaction", "reaction"),
+        ("Promise.resolve({ then: function thenable() { throw 'thenable' } })", "thenable", "thenable"),
+        ("(async function immediate() { throw 'immediate' })()", "immediate", "immediate"),
+        ("(async function resumed() { await null; throw 'resumed' })()", "resumed", "resumed"),
+    ] {
+        let promise = js.eval(source)?;
+        let error = js.wait(&promise).unwrap_err();
+        assert_eq!(error.message(), reason, "{source}");
+        assert_eq!(error.frames().first().map(|frame| frame.function_name.as_str()), Some(function), "{source}");
+        assert!(matches!(promise.promise_state(), Some(PromiseState::Rejected(value)) if value.as_string().as_deref() == Some(reason)));
+        js.collect_garbage();
+        assert_eq!(promise.rejection_error().unwrap().frames(), error.frames());
+    }
+    let ordinary = js.eval("Promise.reject(undefined)")?;
+    assert!(js.wait(&ordinary).unwrap_err().frames().is_empty());
+    assert!(ordinary.rejection_error().unwrap().value(&js).unwrap().is_undefined());
+    assert!(js.promise().rejection_error().is_none());
+    assert!(js.number(1.0).rejection_error().is_none());
+    assert_eq!(js.wait(&js.eval("new Promise(resolve => { resolve(23); throw 91 })")?)?.as_number(), Some(23.0));
+    Ok(())
+}
+
+#[test]
+fn diagnostics_are_bounded() -> Result<()> {
+    let js = Isolate::bare()?;
+    let deep = js.eval("Error.stackTraceLimit = 200; (function recurse(n) { if (n) { recurse(n - 1); } else throw new Error('deep'); })(150)").unwrap_err();
+    assert_eq!(deep.frames().len(), 128);
+    assert!(deep.diagnostics_truncated());
+    let huge = js.eval("throw new Error('x'.repeat(100000))").unwrap_err();
+    assert!(huge.message().len() <= 65536);
+    assert!(huge.diagnostics_truncated());
+    assert_eq!(huge.value(&js).unwrap().get("message")?.as_string().unwrap().len(), 100000);
     Ok(())
 }

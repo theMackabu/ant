@@ -9,6 +9,26 @@ if not pcall(ffi.typeof, "ant_embed_call_t") then
     typedef uint64_t ant_value_t;
     typedef uint32_t ant_embed_handle_t;
 
+    enum { ANT_EMBED_EXCEPTION_RECORDS = 1u << 3 };
+
+    typedef struct ant_embed_stack_frame {
+      const char *function_name;
+      size_t function_name_len;
+      const char *file_name;
+      size_t file_name_len;
+      uint32_t line;
+      uint32_t column;
+      bool is_constructor;
+    } ant_embed_stack_frame_t;
+
+    typedef struct ant_embed_diagnostics {
+      const char *message;
+      size_t message_len;
+      ant_embed_stack_frame_t *frames;
+      size_t frame_count;
+      bool truncated;
+    } ant_embed_diagnostics_t;
+
     typedef struct ant_embed_options {
       uint32_t flags;
       int argc;
@@ -71,6 +91,7 @@ if not pcall(ffi.typeof, "ant_embed_call_t") then
     void Ant_Embed_Interrupt(ant_t *js);
     void Ant_Embed_ClearInterrupt(ant_t *js);
     bool Ant_Embed_IsInterrupt(ant_value_t value);
+    bool Ant_Embed_IsHeapLimit(ant_t *js, ant_value_t value);
 
     ant_value_t Ant_Embed_Undefined(void);
     ant_value_t Ant_Embed_Null(void);
@@ -96,6 +117,10 @@ if not pcall(ffi.typeof, "ant_embed_call_t") then
     bool Ant_Embed_IsError(ant_value_t value);
     bool Ant_Embed_IsProxy(ant_value_t value);
     bool Ant_Embed_StrictEquals(ant_t *js, ant_value_t left, ant_value_t right);
+
+    ant_value_t Ant_Embed_ExceptionValue(ant_t *js, ant_value_t exception);
+    ant_embed_diagnostics_t *Ant_Embed_CaptureDiagnostics(ant_t *js, ant_value_t exception);
+    void Ant_Embed_FreeDiagnostics(ant_embed_diagnostics_t *diagnostics);
 
     bool Ant_Embed_ToBoolean(ant_t *js, ant_value_t value);
     double Ant_Embed_AsNumber(ant_value_t value);
@@ -139,6 +164,7 @@ if not pcall(ffi.typeof, "ant_embed_call_t") then
     void Ant_Embed_ResolvePromise(ant_t *js, ant_value_t promise, ant_value_t value);
     void Ant_Embed_RejectPromise(ant_t *js, ant_value_t promise, ant_value_t value);
     ant_embed_promise_state_t Ant_Embed_PromiseState(ant_t *js, ant_value_t promise, ant_value_t *out);
+    ant_value_t Ant_Embed_PromiseException(ant_t *js, ant_value_t promise);
     bool Ant_Embed_Await(ant_t *js, ant_value_t value, ant_value_t *out);
 
     void Ant_Embed_RunMicrotasks(ant_t *js);

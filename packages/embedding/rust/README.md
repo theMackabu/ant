@@ -205,6 +205,35 @@ assert_eq!(js.eval("1 + 1")?.as_number(), Some(2.0));
   (`Value::is_heap_limit` does the same for a value). The thrown error's `code`
   is `ERR_HEAP_LIMIT_EXCEEDED`; after that the isolate is usable again.
 
+## Exception diagnostics
+
+Errors from evaluation, calls and `wait` include owned `StackFrame` values in
+`error.frames()`, newest first. Each frame has a function name, file name,
+one-based line and UTF-16 column, and a constructor flag. Zero coordinates
+mean unavailable. Subtract one from nonzero coordinates for source-map lookup;
+Ant does not apply source maps itself.
+
+Rust enables the C ABI's exception-record mode. Host rethrows preserve the
+original thrown value and its saved record. `error.value(&js)` still returns
+the ordinary JavaScript value. Frame strings remain usable after GC or isolate
+destruction, and do not depend on JavaScript's writable `.stack` property.
+
+Diagnostic extraction never calls `toString`, accessors or proxy traps.
+Messages use text for strings, numbers, booleans, null and undefined, or
+string-valued data properties for objects. Other values report
+`uncaught exception`. Custom coercions are no longer used for `Display`.
+Snapshots stop at 128 frames and 64 KiB of text; check
+`error.diagnostics_truncated()`. If native allocation fails, the thrown value
+is retained with an empty frame list and the truncation flag set.
+
+For a rejected promise, `value.rejection_error()` returns the same diagnostic
+view without changing `value.promise_state()`. The record is preserved when
+Ant receives an exception completion from an executor, reaction, thenable or
+async function. Ordinary rejection values have no invented throw site, and
+frames follow `Error.stackTraceLimit`. Promise forwarding and async ancestry
+are not reconstructed. Other language packages keep their existing error
+behavior; their native bindings expose the additive C API.
+
 ## Uncaught errors
 
 An isolate never exits the process on an uncaught error. By default the error
@@ -245,9 +274,9 @@ js.clear_uncaught_handler();
 - **One thread per isolate.** `Isolate` and everything borrowed from it are
   `!Send`. Different isolates can run on different threads at the same time.
   `InterruptHandle` is the one exception.
-- **Errors carry the thrown value.** A failed call returns `rusty_ant::Error`; its
-  `Display` is the JavaScript `ToString` of what was thrown and
-  `error.value(&js)` gives the value back. Returning `Err` from a host function
+- **Errors carry the thrown value.** A failed call returns `rusty_ant::Error`;
+  `Display` uses its safe diagnostic message, and `error.value(&js)` gives the
+  value back. Returning `Err` from a host function
   throws: an error that came from JavaScript is rethrown as the same value, and
   `Error::new`, `Error::type_error` and `Error::range_error` create new ones.
 - **Panics do not cross the engine.** A panic in a host function or module

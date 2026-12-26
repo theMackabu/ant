@@ -87,6 +87,8 @@
   X(SLOT_EVAL_ENV)                \
   X(SLOT_ERROR_STACK)             \
   X(SLOT_ERROR_STACK_TEXT)        \
+  X(SLOT_ERROR_DIAGNOSTICS)       \
+  X(SLOT_PROMISE_EXCEPTION)       \
   X(SLOT_VM_SANDBOX)              \
   X(SLOT_VM_CONTEXT)              \
   X(SLOT_VM_IMPORT)               \

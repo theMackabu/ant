@@ -148,8 +148,7 @@ static inline ant_value_t sv_start_tla(
     }
     
     if (is_err(result)) {
-      ant_value_t reject_value = js_take_thrown(js, result);
-      js_reject_promise(js, promise, reject_value);
+      js_reject_promise(js, promise, result);
     } else js_resolve_promise(js, promise, result);
 
     coroutine_release(coro);

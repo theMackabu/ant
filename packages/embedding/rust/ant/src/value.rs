@@ -127,13 +127,7 @@ impl<'js> Value<'js> {
     }
 
     pub fn is_heap_limit(&self) -> bool {
-        if !self.is_interrupt() {
-            return false;
-        }
-        let key = "code";
-        let mut out = 0;
-        let ok = unsafe { sys::Ant_Embed_Get(self.js.raw(), self.raw, key.as_ptr().cast(), key.len(), &mut out) };
-        ok && Value::from_raw(self.js, out).as_string().as_deref() == Some("ERR_HEAP_LIMIT_EXCEEDED")
+        unsafe { sys::Ant_Embed_IsHeapLimit(self.js.raw(), self.raw) }
     }
 
     pub fn truthy(&self) -> bool {
@@ -316,6 +310,16 @@ impl<'js> Value<'js> {
             sys::ANT_EMBED_PROMISE_REJECTED => Some(PromiseState::Rejected(Value::from_raw(self.js, out))),
             _ => None,
         }
+    }
+
+    /// Rejection diagnostics, preserving a saved exception record when available.
+    /// No stack is invented for ordinary values passed to `Promise.reject`.
+    pub fn rejection_error(&self) -> Option<Error> {
+        let state = unsafe { sys::Ant_Embed_PromiseState(self.js.raw(), self.raw, std::ptr::null_mut()) };
+        if state != sys::ANT_EMBED_PROMISE_REJECTED {
+            return None;
+        }
+        Some(Error::from_thrown(self.js, unsafe { sys::Ant_Embed_PromiseException(self.js.raw(), self.raw) }))
     }
 }
 

@@ -605,15 +605,17 @@ void js_fulfill_promise(ant_t *js, ant_value_t p, ant_value_t val) {
 }
 
 void js_reject_promise(ant_t *js, ant_value_t p, ant_value_t val) {
-  if (is_err(val)) {
-    GC_ROOT_SCOPE(root_mark, js);
-    GC_ROOT_PIN(js, p);
-    val = Ant_Error_ConsumeMarker(js, val);
-  }
+  GC_ROOT_SCOPE(root_mark, js);
+  GC_ROOT_PIN(js, p);
+  ant_value_t exception = is_err(val) && js_embed_exception_records(js) ? val : Ant_Value_Undefined;
+  GC_ROOT_PIN(js, exception);
+  val = Ant_Error_ConsumeMarker(js, val);
+  GC_ROOT_PIN(js, val);
 
   ant_promise_state_t *pd = js_promise_data(js, p, false);
   if (!pd || pd->state != 0) return;
 
+  if (is_err(exception)) js_set_slot_wb(js, p, SLOT_PROMISE_EXCEPTION, exception);
   pd->state = 2;
   pd->value = val;
   gc_write_barrier(js, js_obj_ptr(js_as_obj(p)), val);
@@ -643,6 +645,16 @@ static ant_value_t builtin_reject_internal(ant_params_t) {
   js_reject_promise(js, p, nargs > 0 ? args[0] : Ant_Value_Undefined);
   
   return Ant_Value_Undefined;
+}
+
+static void promise_reject_completion(ant_t *js, ant_value_t resolve_fn, ant_value_t result) {
+  ant_value_t exception = is_err(result) ? result : Ant_Exception_Current(js);
+  if (js_get_slot(resolve_fn, SLOT_SETTLED) == Ant_Value_True) {
+    Ant_Error_ConsumeMarker(js, exception);
+    return;
+  }
+  js_set_slot(resolve_fn, SLOT_SETTLED, Ant_Value_True);
+  js_reject_promise(js, js_get_slot(resolve_fn, SLOT_DATA), exception);
 }
 
 static ant_value_t make_promise_resolving_functions(
@@ -738,13 +750,7 @@ void js_process_promise_thenable_job(
   );
   
   if (is_err(result) || Ant_Exception_Pending(js)) {
-    ant_value_t reject_val = js_take_thrown(js, result);
-    GC_ROOT_PIN(js, reject_val);
-    ant_value_t reject_args[] = { reject_val };
-    sv_vm_call(
-      js->vm, js, reject_fn, Ant_Value_Undefined, 
-      reject_args, 1, NULL, Ant_Value_Undefined
-    );
+    promise_reject_completion(js, resolve_fn, result);
   }
 
 }
@@ -792,9 +798,7 @@ static ant_value_t builtin_Promise(ant_params_t) {
   if (js_terminating_error(js, exec_result)) return exec_result;
   
   if (is_err(exec_result) || Ant_Exception_Pending(js)) {
-    ant_value_t reject_val = js_take_thrown(js, exec_result);
-    ant_value_t reject_args[] = { reject_val };
-    sv_vm_call(js->vm, js, rej_fn, Ant_Value_Undefined, reject_args, 1, NULL, Ant_Value_Undefined);
+    promise_reject_completion(js, res_fn, exec_result);
   }
 
   return p;

@@ -28,6 +28,7 @@ pub type ant_embed_promise_state_t = c_int;
 pub const ANT_EMBED_BARE: u32 = 1 << 0;
 pub const ANT_EMBED_INTERRUPTIBLE: u32 = 1 << 1;
 pub const ANT_EMBED_WEB: u32 = 1 << 2;
+pub const ANT_EMBED_EXCEPTION_RECORDS: u32 = 1 << 3;
 
 pub const ANT_EMBED_TYPE_UNDEFINED: ant_embed_type_t = 0;
 pub const ANT_EMBED_TYPE_NULL: ant_embed_type_t = 1;
@@ -59,6 +60,28 @@ pub struct ant_embed_options_t {
     pub stack_base: *mut c_void,
     pub stack_limit: usize,
     pub heap_limit: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ant_embed_stack_frame_t {
+    pub function_name: *const c_char,
+    pub function_name_len: usize,
+    pub file_name: *const c_char,
+    pub file_name_len: usize,
+    pub line: u32,
+    pub column: u32,
+    pub is_constructor: bool,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ant_embed_diagnostics_t {
+    pub message: *const c_char,
+    pub message_len: usize,
+    pub frames: *mut ant_embed_stack_frame_t,
+    pub frame_count: usize,
+    pub truncated: bool,
 }
 
 #[repr(C)]
@@ -103,6 +126,7 @@ extern "C" {
     pub fn Ant_Embed_Interrupt(js: *mut ant_t);
     pub fn Ant_Embed_ClearInterrupt(js: *mut ant_t);
     pub fn Ant_Embed_IsInterrupt(value: ant_value_t) -> bool;
+    pub fn Ant_Embed_IsHeapLimit(js: *mut ant_t, value: ant_value_t) -> bool;
     pub fn Ant_Embed_SetUncaughtHandler(js: *mut ant_t, handler: Option<ant_embed_uncaught_fn>, data: *mut c_void);
 
     pub fn Ant_Embed_Undefined() -> ant_value_t;
@@ -143,6 +167,10 @@ extern "C" {
     pub fn Ant_Embed_IsError(value: ant_value_t) -> bool;
     pub fn Ant_Embed_IsProxy(value: ant_value_t) -> bool;
     pub fn Ant_Embed_StrictEquals(js: *mut ant_t, left: ant_value_t, right: ant_value_t) -> bool;
+
+    pub fn Ant_Embed_ExceptionValue(js: *mut ant_t, exception: ant_value_t) -> ant_value_t;
+    pub fn Ant_Embed_CaptureDiagnostics(js: *mut ant_t, exception: ant_value_t) -> *mut ant_embed_diagnostics_t;
+    pub fn Ant_Embed_FreeDiagnostics(diagnostics: *mut ant_embed_diagnostics_t);
 
     pub fn Ant_Embed_ToBoolean(js: *mut ant_t, value: ant_value_t) -> bool;
     pub fn Ant_Embed_AsNumber(value: ant_value_t) -> f64;
@@ -254,6 +282,7 @@ extern "C" {
         promise: ant_value_t,
         out: *mut ant_value_t,
     ) -> ant_embed_promise_state_t;
+    pub fn Ant_Embed_PromiseException(js: *mut ant_t, promise: ant_value_t) -> ant_value_t;
     pub fn Ant_Embed_Await(js: *mut ant_t, value: ant_value_t, out: *mut ant_value_t) -> bool;
 
     pub fn Ant_Embed_RunMicrotasks(js: *mut ant_t);

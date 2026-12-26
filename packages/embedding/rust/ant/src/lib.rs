@@ -7,7 +7,7 @@ mod value;
 
 pub use rusty_ant_sys as sys;
 
-pub use error::{Error, ErrorKind, Result};
+pub use error::{Error, ErrorKind, Result, StackFrame};
 pub use function::Call;
 pub use interrupt::InterruptHandle;
 pub use isolate::{Isolate, Options};

@@ -1695,9 +1695,9 @@ static __attribute__((noinline)) ant_value_t sv_async_osr_enter(
 static __attribute__((noinline)) ant_value_t sv_async_inline_reject(
   sv_vm_t *vm, ant_t *js, ant_value_t err, int boundary_fp
 ) {
-  ant_value_t reason = is_err(err) ? js_take_thrown(js, err) : err;
   GC_ROOT_SCOPE(root_mark, js);
-  GC_ROOT_PIN(js, reason);
+  GC_ROOT_PIN(js, err);
+  if (is_err(err)) js_take_thrown(js, err);
 
   for (int f = vm->fp; f >= boundary_fp; f--) {
     ant_value_t *drop_bp = vm->frames[f].bp;
@@ -1709,7 +1709,7 @@ static __attribute__((noinline)) ant_value_t sv_async_inline_reject(
   vm->handler_depth = vm->frames[boundary_fp].handler_base;
   vm->fp = boundary_fp - 1;
 
-  ant_value_t promise = sv_async_inline_settle(vm, js, reason, true, false);
+  ant_value_t promise = sv_async_inline_settle(vm, js, err, true, false);
   
   return promise;
 }
@@ -1751,12 +1751,11 @@ int sv_async_entry_begin(sv_vm_t *vm, uint8_t next_op) {
 
 static ant_value_t sv_async_rejected(ant_t *js, ant_value_t err) {
   GC_ROOT_SCOPE(root_mark, js);
-  ant_value_t reason = js_take_thrown(js, err);
-  
-  GC_ROOT_PIN(js, reason);
+  GC_ROOT_PIN(js, err);
+  js_take_thrown(js, err);
   ant_value_t promise = js_mkpromise(js);
   
-  if (!is_err(promise)) js_reject_promise(js, promise, reason);
+  if (!is_err(promise)) js_reject_promise(js, promise, err);
   
   return promise;
 }
@@ -2105,6 +2104,10 @@ ant_value_t sv_execute_frame(sv_vm_t *vm, sv_func_t *func, ant_value_t this, ant
   }
 
   sv_throw: {
+    if (!is_err(sv_err) && js_embed_exception_records(js)) {
+      frame->ip = ip;
+      sv_err = js_throw(js, sv_err);
+    }
     int throw_floor = entry_fp;
     
     bool async_floor =

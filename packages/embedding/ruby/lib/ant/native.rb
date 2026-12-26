@@ -1,10 +1,13 @@
 # frozen_string_literal: true
 
 require "fiddle"
+require "fiddle/import"
 require "json"
 
 module Ant
   module Native
+    extend Fiddle::Importer
+
     VALUE = Fiddle::TYPE_UINT64_T
     POINTER = Fiddle::TYPE_VOIDP
     ADDRESS = Fiddle::TYPE_UINTPTR_T
@@ -18,6 +21,15 @@ module Ant
     BARE = 1
     INTERRUPTIBLE = 2
     WEB = 4
+    EXCEPTION_RECORDS = 8
+
+    StackFrame = struct [
+      "void *function_name", "size_t function_name_len", "void *file_name", "size_t file_name_len",
+      "uint32_t line", "uint32_t column", "char is_constructor"
+    ]
+    Diagnostics = struct [
+      "void *message", "size_t message_len", "void *frames", "size_t frame_count", "char truncated"
+    ]
 
     TYPES = %i[undefined null boolean number bigint string symbol object function].freeze
     ERROR_KINDS = { error: 0, type: 1, syntax: 2, reference: 3, range: 4 }.freeze
@@ -43,6 +55,7 @@ module Ant
       Interrupt: [[POINTER], VOID],
       ClearInterrupt: [[POINTER], VOID],
       IsInterrupt: [[VALUE], BOOL],
+      IsHeapLimit: [[POINTER, VALUE], BOOL],
       Undefined: [[], VALUE],
       Null: [[], VALUE],
       FromBoolean: [[BOOL], VALUE],
@@ -61,6 +74,9 @@ module Ant
       IsError: [[VALUE], BOOL],
       IsProxy: [[VALUE], BOOL],
       StrictEquals: [[POINTER, VALUE, VALUE], BOOL],
+      ExceptionValue: [[POINTER, VALUE], VALUE],
+      CaptureDiagnostics: [[POINTER, VALUE], POINTER],
+      FreeDiagnostics: [[POINTER], VOID],
       ToBoolean: [[POINTER, VALUE], BOOL],
       AsNumber: [[VALUE], DOUBLE],
       ExternalData: [[VALUE, ADDRESS], ADDRESS],
@@ -92,6 +108,7 @@ module Ant
       ResolvePromise: [[POINTER, VALUE, VALUE], VOID],
       RejectPromise: [[POINTER, VALUE, VALUE], VOID],
       PromiseState: [[POINTER, VALUE, POINTER], INT],
+      PromiseException: [[POINTER, VALUE], VALUE],
       Await: [[POINTER, VALUE, POINTER], BOOL],
       RunMicrotasks: [[POINTER], VOID],
       RunLoop: [[POINTER], VOID],

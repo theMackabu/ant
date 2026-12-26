@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ctypes
 import gc
 import json
 import math
@@ -53,6 +54,37 @@ class IsolateCase(unittest.TestCase):
 
 
 class LibraryTests(unittest.TestCase):
+    def test_diagnostics_abi(self) -> None:
+        lib = _lib.library()
+        options = _lib.Options(flags=_lib.BARE | _lib.EXCEPTION_RECORDS)
+        js = lib.Ant_Embed_Create(ctypes.byref(options))
+        self.assertTrue(js)
+        snapshot = None
+        try:
+            source = b"(function saved() { throw 'first' })()"
+            exception = ctypes.c_uint64()
+            self.assertFalse(lib.Ant_Embed_Eval(js, source, len(source), ctypes.byref(exception)))
+            value = lib.Ant_Embed_ExceptionValue(js, exception.value)
+            length = ctypes.c_size_t()
+            text = lib.Ant_Embed_StringData(js, value, ctypes.byref(length))
+            self.assertEqual(ctypes.string_at(text, length.value), b"first")
+            snapshot = lib.Ant_Embed_CaptureDiagnostics(js, exception.value)
+            self.assertTrue(snapshot)
+            self.assertGreater(snapshot.contents.frame_count, 0)
+            self.assertFalse(snapshot.contents.truncated)
+            frame = snapshot.contents.frames[0]
+            self.assertEqual(ctypes.string_at(frame.function_name, frame.function_name_len), b"saved")
+            promise = lib.Ant_Embed_CreatePromise(js)
+            self.assertEqual(lib.Ant_Embed_PromiseException(js, promise), lib.Ant_Embed_Undefined())
+            lib.Ant_Embed_Destroy(js)
+            js = None
+            self.assertEqual(ctypes.string_at(snapshot.contents.message, snapshot.contents.message_len), b"first")
+        finally:
+            if js:
+                lib.Ant_Embed_Destroy(js)
+            if snapshot:
+                lib.Ant_Embed_FreeDiagnostics(snapshot)
+
     def test_version_matches_the_package_description(self) -> None:
         directory = os.environ["ANT_EMBED_DIR"]
         with open(os.path.join(directory, "lib", "libant.json"), encoding="utf-8") as handle:
