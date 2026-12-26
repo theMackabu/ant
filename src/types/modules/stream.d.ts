@@ -42,7 +42,8 @@ declare module 'stream' {
     static toWeb(source: Writable): WritableStream;
   }
 
-  class Duplex extends Readable {
+  interface Duplex extends Readable {}
+  class Duplex {
     constructor(options?: Record<string, unknown>);
     write(chunk: Uint8Array | string, encoding?: string, callback?: (error?: Error | null) => void): boolean;
     end(chunk?: Uint8Array | string, encoding?: string, callback?: (error?: Error | null) => void): this;
@@ -95,4 +96,32 @@ declare module 'ant:stream' {
 declare module 'node:stream' {
   export * from 'stream';
   export { default } from 'stream';
+}
+
+declare module 'stream/consumers' {
+  type Source = import('stream').Readable | ReadableStream | AsyncIterable<unknown> | Iterable<unknown>;
+
+  function arrayBuffer(stream: Source): Promise<ArrayBuffer>;
+  function blob(stream: Source): Promise<Blob>;
+  function buffer(stream: Source): Promise<Uint8Array & BufferMethods>;
+  function bytes(stream: Source): Promise<Uint8Array>;
+  function json(stream: Source): Promise<unknown>;
+  function text(stream: Source): Promise<string>;
+
+  const consumers: {
+    arrayBuffer: typeof arrayBuffer;
+    blob: typeof blob;
+    buffer: typeof buffer;
+    bytes: typeof bytes;
+    json: typeof json;
+    text: typeof text;
+  };
+
+  export { arrayBuffer, blob, buffer, bytes, json, text };
+  export default consumers;
+}
+
+declare module 'node:stream/consumers' {
+  export * from 'stream/consumers';
+  export { default } from 'stream/consumers';
 }

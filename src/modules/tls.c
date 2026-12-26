@@ -1,4 +1,4 @@
-#include <compat.h> // IWYU pragma: keep
+#include <compat.h>
 
 #include <stdbool.h>
 #include <stddefer.h>
@@ -58,6 +58,8 @@
 #include "modules/stream.h"
 #include "silver/call.h"
 
+#include "net_write.h"
+
 typedef struct ant_tls_context_wrap_s {
   ant_value_t obj;
   tls_context *ctx;
@@ -72,8 +74,6 @@ typedef struct tls_write_req_s {
   uv_write_t req;
   ant_tls_socket_t *socket;
   struct tls_write_req_s *next;
-  ant_value_t callback;
-  ant_value_t context;
   char *data;
   size_t len;
 } tls_write_req_t;
@@ -93,7 +93,7 @@ struct ant_tls_socket_s {
   int port;
   char **alpn_protocols;
   int alpn_count;
-  tls_write_req_t *writes;
+  net_write_queue_t writes;
   tls_write_req_t *pending_writes;
   tls_write_req_t *pending_writes_tail;
   ant_tls_server_t *server;
@@ -136,6 +136,7 @@ struct ant_tls_server_s {
   char **alpn_protocols;
   int alpn_count;
   int connections;
+  int open_connections;
   ant_tls_server_t *next;
   ant_tls_server_t **pprev;
   bool listening;
@@ -206,6 +207,10 @@ static ant_value_t tls_make_buffer_chunk(ant_t *js, const char *data, size_t len
   return create_typed_array(js, TYPED_ARRAY_UINT8, ab, 0, len, js->builtins.buffer_proto);
 }
 
+static void tls_socket_sync_written(ant_tls_socket_t *socket) {
+  js_set(socket->js, socket->obj, "bytesWritten", Ant_Value_FromNumber((double)socket->bytes_written));
+}
+
 static void tls_socket_sync_state(ant_tls_socket_t *socket) {
   ant_t *js = NULL;
   const char *ready_state = "open";
@@ -232,7 +237,7 @@ static void tls_socket_sync_state(ant_tls_socket_t *socket) {
   js_set(js, socket->obj, "readyState", js_mkstr(js, ready_state, strlen(ready_state)));
   js_set(js, socket->obj, "timeout", Ant_Value_FromNumber((double)socket->timeout_ms));
   js_set(js, socket->obj, "bytesRead", Ant_Value_FromNumber((double)socket->bytes_read));
-  js_set(js, socket->obj, "bytesWritten", Ant_Value_FromNumber((double)socket->bytes_written));
+  tls_socket_sync_written(socket);
   js_set(js, socket->obj, "remoteAddress", socket->host ? js_mkstr(js, socket->host, strlen(socket->host)) : Ant_Value_Undefined);
   js_set(js, socket->obj, "remotePort", socket->port > 0 ? Ant_Value_FromNumber((double)socket->port) : Ant_Value_Undefined);
   js_set(js, socket->obj, "remoteFamily", js_mkstr(js, socket->family, strlen(socket->family)));
@@ -263,11 +268,7 @@ static void tls_server_maybe_release(ant_tls_server_t *server) {
   server->closing = false;
   
   Ant_List_Remove(server);
-  if (!emit_close) return;
-
-  GC_ROOT_SCOPE(root_mark, js);
-  GC_ROOT_PIN(js, server->obj);
-  eventemitter_emit_args(js, server->obj, "close", NULL, 0);
+  if (emit_close) net_server_emit_close(js, server->obj);
 }
 
 static void tls_server_socket_closed(ant_tls_server_t *server) {
@@ -380,7 +381,9 @@ static void tls_socket_close_cb(uv_handle_t *handle) {
   ant_t *js = socket ? socket->js : NULL;
   ant_value_t had_error = 0;
   if (!socket || !js) return;
+  ANT_HOST_CALLBACK(js, socket->obj);
 
+  if (socket->server && !socket->destroyed) socket->server->open_connections--;
   socket->destroyed = true;
   socket->connecting = false;
   socket->closing = false;
@@ -393,16 +396,9 @@ static void tls_socket_close_cb(uv_handle_t *handle) {
   tls_socket_maybe_release(socket);
 }
 
-static void tls_socket_fail_pending_writes(ant_tls_socket_t *socket, ant_value_t err) {
-  ant_t *js = socket->js;
+static void tls_socket_free_pending_writes(ant_tls_socket_t *socket) {
   while (socket->pending_writes) {
     tls_write_req_t *write = socket->pending_writes;
-    if (is_callable(write->callback)) {
-      ant_async_scope_t scope;
-      Ant_AsyncContext_Enter(js, &scope, write->context);
-      queue_next_tick_with_args(js, write->callback, &err, 1);
-      Ant_AsyncContext_Leave(js, &scope);
-    }
     socket->pending_writes = write->next;
     free(write->data);
     free(write);
@@ -410,17 +406,16 @@ static void tls_socket_fail_pending_writes(ant_tls_socket_t *socket, ant_value_t
   socket->pending_writes_tail = NULL;
 }
 
-static void tls_socket_close(ant_tls_socket_t *socket) {
+static void tls_socket_fail_pending_writes(ant_tls_socket_t *socket, ant_value_t error) {
+  net_finish_writes(socket->js, &socket->writes, error);
+  tls_socket_free_pending_writes(socket);
+}
+
+static void tls_socket_close_with_error(ant_tls_socket_t *socket, ant_value_t cause) {
   if (!socket || socket->closing || socket->destroyed) return;
-  
-  if (socket->pending_writes) {
-    const char *code = "ERR_SOCKET_CLOSED_BEFORE_CONNECTION";
-    ant_value_t err = Ant_Error_Create(socket->js, JS_ERR_GENERIC, "Socket closed before the connection was established");
-    js_set(socket->js, err, "code", js_mkstr(socket->js, code, strlen(code)));
-    tls_socket_fail_pending_writes(socket, err);
-  }
-  
   socket->closing = true;
+  net_cancel_writes(socket->js, &socket->writes, socket->connecting, cause);
+  tls_socket_free_pending_writes(socket);
   socket->timeout_deadline = 0;
   if (socket->timer_init && !socket->timer_closing) {
     socket->timer_closing = true;
@@ -428,6 +423,10 @@ static void tls_socket_close(ant_tls_socket_t *socket) {
     uv_close((uv_handle_t *)&socket->timeout_timer, tls_socket_timer_close_cb);
   }
   tlsuv_stream_close(&socket->stream, tls_socket_close_cb);
+}
+
+static void tls_socket_close(ant_tls_socket_t *socket) {
+  tls_socket_close_with_error(socket, Ant_Value_Undefined);
 }
 
 static bool tls_value_bytes(
@@ -514,26 +513,23 @@ static void tls_init_context_proto(ant_t *js) {
   }
 }
 
-static void tls_write_remove(ant_tls_socket_t *socket, tls_write_req_t *write) {
-  tls_write_req_t **it = NULL;
-  if (!socket || !write) return;
-  for (it = &socket->writes; *it; it = &(*it)->next) {
-  if (*it == write) {
-    *it = write->next;
-    write->next = NULL;
-    return;
-  }}
+static void tls_socket_finish_writes(ant_tls_socket_t *socket) {
+  if (!socket->write_ended || socket->shutting_down) return;
+  if (socket->connecting || socket->closing || socket->destroyed) return;
+  if (socket->writes.submitted != socket->writes.completed) return;
+
+  socket->shutting_down = true;
+  int rc = tlsuv_stream_shutdown(&socket->stream);
+  ant_value_t error = rc < 0 ? tls_stream_error(socket, rc, "shutdown") : Ant_Value_Undefined;
+
+  net_finish_writes(socket->js, &socket->writes, error);
+  if (rc < 0 || socket->read_done) tls_socket_close(socket);
 }
 
-static void tls_socket_finish_writes(ant_tls_socket_t *socket) {
-  if (!socket || !socket->write_ended || socket->writes || socket->pending_writes || socket->connecting) return;
-  
-  if (!socket->shutting_down) {
-    socket->shutting_down = true;
-    if (tlsuv_stream_shutdown(&socket->stream) != 0) { tls_socket_close(socket); return; }
-  }
-  
-  if (socket->read_done) tls_socket_close(socket);
+static ant_value_t tls_socket_finish_tick(ant_params_t) {
+  ant_tls_socket_t *socket = tls_socket_data(args[0]);
+  if (socket) tls_socket_finish_writes(socket);
+  return Ant_Value_Undefined;
 }
 
 static void tls_socket_on_read_end(ant_t *js, ant_value_t stream_obj) {
@@ -544,44 +540,42 @@ static void tls_socket_on_read_end(ant_t *js, ant_value_t stream_obj) {
   if (socket->shutting_down) tls_socket_close(socket);
 }
 
+static void tls_socket_abort_write(ant_tls_socket_t *socket) {
+  socket->had_error = true;
+  tls_socket_close(socket);
+}
+
+static void tls_socket_write_error(ant_tls_socket_t *socket, int status) {
+  ant_t *js = socket->js;
+  ant_value_t error = tls_stream_error(socket, status, "write");
+
+  socket->had_error = true;
+  tls_socket_fail_pending_writes(socket, error);
+  eventemitter_report_error(js, socket->obj, error);
+  tls_socket_close(socket);
+}
+
 static void tls_socket_write_cb(uv_write_t *req, int status) {
   tls_write_req_t *write = (tls_write_req_t *)req;
-  ant_tls_socket_t *socket = write ? write->socket : NULL;
-  
-  ant_t *js = socket ? socket->js : NULL;
-  if (!socket || !js) return;
-
-  // the request is the callback's only root once it is off the list
-  GC_ROOT_SCOPE(root_mark, js);
-  ant_value_t callback = write->callback;
-  ant_value_t context = write->context;
-  GC_ROOT_PIN(js, callback);
-  GC_ROOT_PIN(js, context);
-  tls_write_remove(socket, write);
-  if (status < 0) {
-    // closing the socket cancels its queued writes, which only their callbacks hear about
-    bool canceled = socket->closing || socket->destroyed;
-    ant_value_t err = canceled
-      ? net_syscall_error(js, UV_ECANCELED, "write", NULL, 0)
-      : tls_stream_error(socket, status, "write");
-    GC_ROOT_PIN(js, err);
-
-    if (is_callable(callback)) Ant_AsyncContext_CallHost(js, context, callback, Ant_Value_Undefined, &err, 1);
-    if (socket->closing || socket->destroyed) canceled = true;
-    if (!canceled) {
-      socket->had_error = true;
-      eventemitter_report_error(js, socket->obj, err);
-    }
-    if (!canceled) tls_socket_close(socket);
-  } else {
-    socket->bytes_written += write->len;
-    tls_socket_restart_timer(socket);
-    tls_socket_sync_state(socket);
-    if (is_callable(callback)) Ant_AsyncContext_CallHost(js, context, callback, Ant_Value_Undefined, NULL, 0);
-  }
+  ant_tls_socket_t *socket = write->socket;
+  size_t len = write->len;
 
   free(write->data);
   free(write);
+
+  socket->writes.completed++;
+  if (socket->closing || socket->destroyed) return;
+
+  if (status < 0) {
+    ANT_HOST_CALLBACK(socket->js, socket->obj);
+    tls_socket_write_error(socket, status);
+    return;
+  }
+
+  socket->bytes_written += len;
+  tls_socket_restart_timer(socket);
+  if (socket->writes.head) net_flush_writes(socket->js, &socket->writes);
+  tls_socket_sync_written(socket);
   tls_socket_finish_writes(socket);
 }
 
@@ -603,6 +597,7 @@ static void tls_socket_on_read(uv_stream_t *stream, ssize_t nread, const uv_buf_
   defer free(buf ? buf->base : NULL);
   ant_t *js = socket ? socket->js : NULL;
   if (!socket || !js) return;
+  ANT_HOST_CALLBACK(js, socket->obj);
 
   if (nread > 0) {
     socket->bytes_read += (uint64_t)nread;
@@ -636,14 +631,13 @@ static void tls_socket_resume_read(ant_tls_socket_t *socket) {
   tlsuv_stream_read_start(&socket->stream, tls_alloc_cb, tls_socket_on_read);
 }
 
-static int tls_socket_start_write(ant_tls_socket_t *socket, tls_write_req_t *write) {
-  uv_buf_t buf = uv_buf_init(write->data, (unsigned int)write->len);
-  write->next = socket->writes;
-  socket->writes = write;
-
+static int tls_socket_start_write(ant_tls_socket_t *socket, tls_write_req_t *write, size_t offset) {
+  uv_buf_t buf = uv_buf_init(write->data + offset, (unsigned int)(write->len - offset));
   int rc = tlsuv_stream_write(&write->req, &socket->stream, &buf, tls_socket_write_cb);
+  if (socket->timeout_ms) socket->timeout_queued = tlsuv_stream_get_write_queue_size(&socket->stream);
+
   if (rc != 0) {
-    tls_write_remove(socket, write);
+    socket->writes.submitted--;
     free(write->data);
     free(write);
   }
@@ -658,12 +652,9 @@ static void tls_socket_flush_pending_writes(ant_tls_socket_t *socket) {
     if (!socket->pending_writes) socket->pending_writes_tail = NULL;
     write->next = NULL;
 
-    int rc = tls_socket_start_write(socket, write);
+    int rc = tls_socket_start_write(socket, write, 0);
     if (rc != 0) {
-      ant_value_t err = tls_stream_error(socket, rc, "write");
-      socket->had_error = true;
-      eventemitter_report_error(socket->js, socket->obj, err);
-      tls_socket_close(socket);
+      tls_socket_write_error(socket, rc);
       return;
     }
   }
@@ -701,6 +692,7 @@ static void tls_socket_on_connect(uv_connect_t *req, int status) {
   const char *protocol = NULL;
 
   if (!socket || !js) return;
+  ANT_HOST_CALLBACK(js, socket->obj);
   socket->connecting = false;
 
   if (status < 0) {
@@ -727,82 +719,118 @@ static void tls_socket_on_connect(uv_connect_t *req, int status) {
   tls_socket_restart_timer(socket);
   tls_socket_sync_state(socket);
 
-  ant_async_scope_t scope;
-  bool entered = Ant_AsyncContext_EnterResource(js, &scope, socket->obj);
+  net_flush_writes(js, &socket->writes);
   eventemitter_emit_args(js, socket->obj, "secureConnect", NULL, 0);
   eventemitter_emit_args(js, socket->obj, "connect", NULL, 0);
-  if (entered) Ant_AsyncContext_LeaveHost(js, &scope);
 
   tls_socket_flush_pending_writes(socket);
 }
 
+static int tls_socket_try_write(ant_tls_socket_t *socket, char *data, size_t len) {
+  if (socket->connecting || socket->pending_writes) return 0;
+
+  uv_buf_t buf = uv_buf_init(data, (unsigned int)len);
+  int n = tlsuv_stream_try_write(&socket->stream, &buf);
+  return n == UV_EAGAIN ? 0 : n;
+}
+
+static int tls_socket_submit(ant_tls_socket_t *socket, net_write_args_t *parsed) {
+  size_t len = parsed->len;
+  char *data = net_take_write_bytes(parsed, 0);
+  if (!data) return UV_ENOMEM;
+
+  tls_socket_restart_timer(socket);
+  int n = tls_socket_try_write(socket, data, len);
+  if (n < 0) {
+    free(data);
+    return n;
+  }
+
+  if ((size_t)n == len) {
+    free(data);
+    socket->bytes_written += len;
+    tls_socket_sync_written(socket);
+    return 0;
+  }
+
+  tls_write_req_t *write = calloc(1, sizeof(*write));
+  if (!write) {
+    free(data);
+    return UV_ENOMEM;
+  }
+
+  write->socket = socket;
+  write->data = data;
+  write->len = len;
+  socket->writes.submitted++;
+
+  if (!socket->connecting && !socket->pending_writes) return tls_socket_start_write(socket, write, n);
+
+  if (socket->pending_writes_tail) socket->pending_writes_tail->next = write;
+  else socket->pending_writes = write;
+  socket->pending_writes_tail = write;
+
+  return 0;
+}
+
+static void tls_socket_end_writes(ant_tls_socket_t *socket) {
+  socket->write_ended = true;
+  if (socket->connecting || socket->writes.submitted != socket->writes.completed) return;
+
+  ant_value_t finish = Ant_Function_Create(tls_socket_finish_tick);
+  queue_next_tick_with_args(socket->js, finish, &socket->obj, 1);
+}
+
+static ant_value_t tls_socket_send(ant_native_params_t, ant_tls_socket_t *socket, bool ending) {
+  net_write_queue_t *queue = &socket->writes;
+  net_write_args_t write;
+
+  ant_value_t result = net_parse_write_args(js, args, nargs, ending, &write);
+  if (is_err(result)) return result;
+
+  defer {
+    if (write.owned) free(write.owned);
+  }
+
+  bool closed = socket->destroyed || socket->closing;
+  if (closed || socket->write_ended) {
+    result = net_reject_write(js, socket->obj, queue, &write, closed, socket->connecting);
+    if (!closed && write.has_chunk) tls_socket_abort_write(socket);
+    return result;
+  }
+
+  int rc = write.len ? tls_socket_submit(socket, &write) : 0;
+  if (rc == UV_ENOMEM) return Ant_Error_CreateOutOfMemory(js);
+
+  if (rc < 0) {
+    ant_value_t error = tls_stream_error(socket, rc, "write");
+    net_fail_write(js, socket->obj, queue, write.callback, error);
+    tls_socket_abort_write(socket);
+    return ending ? socket->obj : Ant_Value_False;
+  }
+
+  if (!net_defer_write(js, queue, &write, socket->connecting)) return Ant_Error_CreateOutOfMemory(js);
+  if (ending) tls_socket_end_writes(socket);
+
+  return ending ? socket->obj : Ant_Value_True;
+}
+
 static ant_value_t js_tls_socket_write(ant_params_t) {
   ant_tls_socket_t *socket = tls_require_socket(js, call_this);
-  net_write_args_t parsed;
-  tls_write_req_t *write = NULL;
-
   if (!socket) return Ant_Exception_Current(js);
-  if (socket->destroyed || socket->closing) return Ant_Value_False;
 
-  GC_ROOT_SCOPE(root_mark, js);
-  if (!net_parse_write_args(js, args, nargs, &parsed)) return parsed.error;
-  GC_ROOT_PIN(js, parsed.encoded_buf);
-  GC_ROOT_PIN(js, parsed.callback);
-  if (socket->destroyed || socket->closing) return Ant_Value_False;
-  
-  if (parsed.len == 0) {
-    if (is_callable(parsed.callback)) sv_call_value(js, parsed.callback, Ant_Value_Undefined, NULL, 0);
+  bool ready = !socket->connecting && !socket->destroyed && !socket->closing && !socket->write_ended;
+  if (nargs == 2 && ready && net_try_empty_write(js, &socket->writes, args[0], args[1]))
     return Ant_Value_True;
-  }
 
-  write = calloc(1, sizeof(*write));
-  if (!write) return Ant_Error_CreateOutOfMemory(js);
-  write->data = malloc(parsed.len);
-  
-  if (!write->data) {
-    free(write);
-    return Ant_Error_CreateOutOfMemory(js);
-  }
-  
-  memcpy(write->data, parsed.bytes, parsed.len);
-  write->socket = socket;
-  write->callback = parsed.callback;
-  write->context = js->async_context;
-  write->len = parsed.len;
-  tls_socket_restart_timer(socket);
-
-  if (socket->connecting || socket->pending_writes) {
-    if (socket->pending_writes_tail) socket->pending_writes_tail->next = write;
-    else socket->pending_writes = write;
-    socket->pending_writes_tail = write;
-    return Ant_Value_True;
-  }
-
-  bool ok = tls_socket_start_write(socket, write) == 0;
-  socket->timeout_queued = tlsuv_stream_get_write_queue_size(&socket->stream);
-  return Ant_Value_FromBool(ok);
+  return tls_socket_send(js, args, nargs, socket, false);
 }
 
 static ant_value_t js_tls_socket_end(ant_params_t) {
   ant_tls_socket_t *socket = tls_require_socket(js, call_this);
-  ant_value_t result = call_this;
-
   if (!socket) return Ant_Exception_Current(js);
-  if (nargs > 0 && is_callable(args[0])) {
-    socket->write_ended = true;
-    tls_socket_finish_writes(socket);
-    sv_call_value(js, args[0], Ant_Value_Undefined, NULL, 0);
-    return call_this;
-  }
-  if (nargs > 0) {
-    result = js_tls_socket_write(js, args, nargs, Ant_Value_Undefined, call_this, call_func);
-    if (is_err(result)) return result;
-  }
-  
-  socket->write_ended = true;
-  tls_socket_finish_writes(socket);
-  
-  return call_this;
+
+  return tls_socket_send(js, args, nargs, socket, true);
 }
 
 static ant_value_t js_tls_socket_destroy(ant_params_t) {
@@ -811,16 +839,21 @@ static ant_value_t js_tls_socket_destroy(ant_params_t) {
   if (!socket) return Ant_Exception_Current(js);
   if (socket->destroyed || socket->closing) return call_this;
 
-  if (nargs > 0 && vtype(args[0]) != kTypeUndefined && vtype(args[0]) != kTypeNull) {
-    socket->had_error = true;
-    eventemitter_report_unhandled_error(js, socket->obj, args[0]);
-  }
+  ant_value_t cause = nargs ? args[0] : Ant_Value_Undefined;
+  if (!is_nullish(cause)) socket->had_error = true;
 
-  tls_socket_close(socket);
+  tls_socket_close_with_error(socket, cause);
+
+  ant_tls_server_t *server = socket->server;
+  if (server && !socket->destroyed && --server->open_connections == 0 && server->closing)
+    Ant_AsyncContext_Rebind(js, server->obj);
+
   socket->destroyed = true;
   socket->connecting = false;
   tls_socket_sync_state(socket);
-  
+
+  if (!is_nullish(cause)) eventemitter_report_unhandled_error(js, socket->obj, cause);
+
   return call_this;
 }
 
@@ -1122,7 +1155,6 @@ static ant_value_t tls_create_context(ant_t *js, ant_value_t options, tls_contex
   }
 
   if (!key_data) goto done;
-
 
   if (!wrap->ctx->load_key) {
     error = js_mkerr_typed(js, JS_ERR_TYPE, "TLS engine does not support loading private keys");
@@ -1494,6 +1526,7 @@ static void tls_server_finalize(ant_t *js, ant_object_t *obj) {
 static tlsuv_stream_t *tls_server_on_accept(tlsuv_listener_t *l, const struct sockaddr *peer, int status) {
   ant_tls_server_t *server = tlsuv_listener_get_data(l);
   ant_t *js = server->js;
+  ANT_HOST_CALLBACK(js, server->obj);
   
   ant_tls_socket_t *socket = NULL;
   char host[INET6_ADDRSTRLEN] = {0};
@@ -1535,6 +1568,7 @@ static tlsuv_stream_t *tls_server_on_accept(tlsuv_listener_t *l, const struct so
   }
 
   tls_socket_attach_object(js, socket);
+  server->open_connections++;
   Ant_AsyncContext_Inherit(js, socket->obj, server->obj);
   socket->stream.data = socket;
   return &socket->stream;
@@ -1604,10 +1638,8 @@ static void tls_server_on_server_name(tlsuv_stream_t *clt, const char *server_na
 
   socket->sni_pending = true;
   ant_value_t call_args[2] = { name, done };
-  ant_async_scope_t scope;
-  bool entered = Ant_AsyncContext_EnterResource(js, &scope, server->obj);
+  ANT_HOST_CALLBACK(js, server->obj);
   ant_value_t result = sv_vm_call(js->vm, js, server->sni_callback, server->obj, call_args, 2, NULL, Ant_Value_Undefined);
-  if (entered) Ant_AsyncContext_LeaveHost(js, &scope);
   if (!is_err(result) && !Ant_Exception_Pending(js)) return;
 
   ant_value_t error = js_take_thrown(js, result);
@@ -1643,10 +1675,8 @@ static int tls_server_on_alpn(
   if (server_name) js_set(js, request, "servername", js_mkstr(js, server_name, strlen(server_name)));
   js_set(js, request, "protocols", protocols);
 
-  ant_async_scope_t scope;
-  bool entered = Ant_AsyncContext_EnterResource(js, &scope, server->obj);
+  ANT_HOST_CALLBACK(js, server->obj);
   ant_value_t result = sv_vm_call(js->vm, js, server->alpn_callback, server->obj, &request, 1, NULL, Ant_Value_Undefined);
-  if (entered) Ant_AsyncContext_LeaveHost(js, &scope);
   if (is_err(result) || Ant_Exception_Pending(js)) {
     tls_server_fail_hook(socket, js_take_thrown(js, result));
     return -1;
@@ -1693,6 +1723,7 @@ static void tls_server_on_handshake(tlsuv_stream_t *clt, int status) {
   ant_tls_server_t *server = socket->server;
   
   ant_t *js = socket->js;
+  ANT_HOST_CALLBACK(js, socket->obj);
   const char *protocol = NULL;
 
   socket->connecting = false;
@@ -1725,11 +1756,9 @@ static void tls_server_on_handshake(tlsuv_stream_t *clt, int status) {
   tlsuv_stream_read_start(&socket->stream, tls_alloc_cb, tls_socket_on_read);
   tls_socket_sync_state(socket);
 
-  ant_async_scope_t scope;
-  bool entered = Ant_AsyncContext_EnterResource(js, &scope, socket->obj);
+  net_flush_writes(js, &socket->writes);
   eventemitter_emit_args(js, socket->obj, "secure", NULL, 0);
   if (server) eventemitter_emit_args(js, server->obj, "secureConnection", &socket->obj, 1);
-  if (entered) Ant_AsyncContext_LeaveHost(js, &scope);
 
   tls_socket_flush_pending_writes(socket);
 }
@@ -1892,7 +1921,7 @@ static ant_value_t js_tls_server_listen(ant_params_t) {
   if (!net_parse_listen_args(js, args, nargs, &parsed)) return parsed.error;
   if (parsed.path) return js_mkerr_typed(js, JS_ERR_TYPE, "tls.Server cannot listen on a path");
   if (parsed.fd >= 0) return js_mkerr_typed(js, JS_ERR_TYPE, "tls.Server cannot listen on an fd");
-  Ant_AsyncContext_Rebind(js, server->obj);
+  Ant_AsyncContext_Record(js, server->obj);
 
   ant_value_t callback = parsed.callback;
   const char *host = parsed.host;
@@ -1955,20 +1984,16 @@ static ant_value_t js_tls_server_listen(ant_params_t) {
 
 static ant_value_t js_tls_server_close(ant_params_t) {
   ant_tls_server_t *server = tls_require_server(js, call_this);
-  ant_value_t callback = nargs > 0 && is_callable(args[0]) ? args[0] : Ant_Value_Undefined;
+  ant_value_t callback = nargs > 0 ? args[0] : Ant_Value_Undefined;
 
   if (!server) return Ant_Exception_Current(js);
   if (!server->listening) {
-    if (is_callable(callback)) {
-      ant_value_t err = Ant_Error_Create(js, JS_ERR_TYPE, "Server is not running.");
-      js_set(js, err, "code", js_mkstr(js, "ERR_SERVER_NOT_RUNNING", 22));
-      sv_call_value(js, callback, Ant_Value_Undefined, &err, 1);
-    }
+    net_server_close_inactive(js, server->obj, callback, server->closing);
     return call_this;
   }
 
-  if (is_callable(callback))
-    eventemitter_add_listener(js, server->obj, "close", Ant_AsyncContext_Capture(js, callback), true);
+  if (is_callable(callback)) eventemitter_add_listener(js, server->obj, "close", callback, true);
+  if (server->open_connections == 0) Ant_AsyncContext_Rebind(js, server->obj);
   server->listening = false;
   server->closing = true;
   
@@ -2525,11 +2550,6 @@ ant_value_t tls_library(ant_t *js) {
   return lib;
 }
 
-static void tls_write_mark(ant_t *js, tls_write_req_t *write, gc_mark_fn mark) {
-  if (vtype(write->callback) != kTypeUndefined) mark(js, write->callback);
-  if (vtype(write->context) != kTypeUndefined) mark(js, write->context);
-}
-
 void gc_mark_tls(ant_t *js, gc_mark_fn mark) {
   for (ant_tls_server_t *server = js->tls_servers; server; server = server->next) {
     mark(js, server->obj);
@@ -2543,7 +2563,6 @@ void gc_mark_tls(ant_t *js, gc_mark_fn mark) {
     mark(js, socket->obj);
     if (vtype(socket->secure_context) != kTypeUndefined) mark(js, socket->secure_context);
     if (vtype(socket->hook_error) != kTypeUndefined) mark(js, socket->hook_error);
-    for (tls_write_req_t *write = socket->writes; write; write = write->next) tls_write_mark(js, write, mark);
-    for (tls_write_req_t *write = socket->pending_writes; write; write = write->next) tls_write_mark(js, write, mark);
+    net_mark_writes(js, &socket->writes, mark);
   }
 }

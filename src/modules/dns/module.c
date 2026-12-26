@@ -266,6 +266,7 @@ void gc_mark_dns(ant_t *js, gc_mark_fn mark) {
   for (dns_request_t *req = js->dns_requests; req; req = req->next) {
     mark(js, req->promise);
     mark(js, req->callback);
+    if (!is_undefined(req->context)) mark(js, req->context);
     mark(js, req->hostname);
     mark(js, req->owner);
   }

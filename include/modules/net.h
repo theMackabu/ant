@@ -22,6 +22,8 @@ ant_value_t net_socket_share_server(ant_value_t value, char out[NET_SERVER_KEY_M
 
 void net_socket_handoff(ant_value_t value, bool keep_open);
 void net_server_remote_closed(ant_value_t value);
+void net_server_close_inactive(ant_t *js, ant_value_t server, ant_value_t callback, bool closing);
+void net_server_emit_close(ant_t *js, ant_value_t server);
 
 ant_value_t net_socket_from_fd(ant_t *js, int fd);
 ant_value_t net_server_from_fd(ant_t *js, int fd);
@@ -42,18 +44,10 @@ typedef struct net_listen_args_s {
   ant_value_t error;
 } net_listen_args_t;
 
-typedef struct net_write_args_s {
-  const uint8_t *bytes;
-  size_t len;
-  ant_value_t encoded_buf;
-  ant_value_t callback;
-  ant_value_t error;
-} net_write_args_t;
-
-bool net_parse_write_args(ant_native_params_t, net_write_args_t *out);
 bool net_parse_timeout(ant_t *js, ant_value_t value, uint64_t *out, ant_value_t *error);
 void net_update_timeout_listener(ant_t *js, ant_value_t socket_obj, uint64_t timeout, ant_value_t callback);
 void net_emit_timeout(ant_t *js, ant_value_t socket_obj);
+
 bool net_value_is_port(ant_t *js, ant_value_t value);
 bool net_parse_listen_args(ant_native_params_t, net_listen_args_t *out);
 bool net_parse_port(ant_t *js, ant_value_t value, const char *range_name, int *out_port, ant_value_t *out_error);

@@ -1,6 +1,7 @@
-#include <compat.h> // IWYU pragma: keep
+#include <compat.h>
 
 #include <stdatomic.h>
+#include <stddefer.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -41,12 +42,15 @@
 #include "modules/net.h"
 #include "modules/stream.h"
 
+#include "net_write.h"
+
 typedef struct net_connect_args_s net_connect_args_t;
 
 struct net_socket_s {
   ant_t *js;
   ant_value_t obj;
   ant_conn_t *conn;
+  net_write_queue_t writes;
   ant_listener_t client_listener;
   net_server_t *server;
   net_socket_t *next;
@@ -58,7 +62,6 @@ struct net_socket_s {
   bool connecting;
   bool had_error;
   bool need_drain;
-  bool lookup_pending;
   uint64_t connect_attempt_timeout_ms;
   bool synced_pending;
   bool synced_connecting;
@@ -82,6 +85,7 @@ struct net_server_s {
   int listen_error;
   int backlog;
   int max_connections;
+  int open_connections;
   int remote_pending;
   uint32_t generation;
   uint32_t share_id;
@@ -111,6 +115,7 @@ struct net_connect_args_s {
 
 static constexpr uint32_t NET_SERVER_NATIVE_TAG = Ant_NativeTag("NETS");
 static constexpr uint32_t NET_SOCKET_NATIVE_TAG = Ant_NativeTag("NETK");
+
 static constexpr size_t NET_SOCKET_HIGH_WATER_MARK = 64 * 1024;
 
 static net_server_t *net_server_data(ant_value_t value) {
@@ -170,72 +175,6 @@ static net_socket_t *net_require_socket(ant_t *js, ant_value_t this_val) {
     return NULL;
   }
   return socket;
-}
-
-// As in Node, a falsy encoding is the default and any other non-string is an error.
-// It is never stringified: that would run user code while the write is being set up.
-static bool net_write_encoding(ant_t *js, ant_value_t value, ant_value_t *encoding, ant_value_t *error) {
-  *encoding = Ant_Value_Undefined;
-  if (!js_truthy(js, value)) return true;
-  if (vtype(value) == kTypeString) {
-    *encoding = value;
-    return true;
-  }
-  *error = Ant_Buffer_UnknownEncodingError(js, value);
-  return false;
-}
-
-bool net_parse_write_args(ant_native_params_t, net_write_args_t *out) {
-  if (!out) return false;
-  memset(out, 0, sizeof(*out));
-  out->encoded_buf = Ant_Value_Undefined;
-  out->callback = Ant_Value_Undefined;
-  out->error = Ant_Value_Undefined;
-
-  if (nargs < 1) return true;
-  ant_value_t value = args[0];
-  ant_value_t encoding = Ant_Value_Undefined;
-  bool empty = vtype(value) == kTypeUndefined || vtype(value) == kTypeNull;
-
-  if (nargs > 1 && is_callable(args[1])) out->callback = args[1];
-  else {
-    if (nargs > 1 && !empty && !net_write_encoding(js, args[1], &encoding, &out->error)) return false;
-    if (nargs > 2 && is_callable(args[2])) out->callback = args[2];
-  }
-  if (empty) return true;
-
-  if (buffer_source_get_bytes(js, value, &out->bytes, &out->len)) {
-    if (encoding == Ant_Value_Undefined || Ant_Buffer_IsEncoding(js, encoding)) return true;
-    size_t enc_len = 0;
-    const char *enc = js_getstr(js, encoding, &enc_len);
-    if (enc_len == 6 && memcmp(enc, "buffer", 6) == 0) return true;
-    out->error = Ant_Buffer_UnknownEncodingError(js, encoding);
-    return false;
-  }
-
-  GC_ROOT_SCOPE(root_mark, js);
-  ant_value_t str_val = js_tostring_val(js, value);
-  if (is_err(str_val)) {
-    out->error = str_val;
-    return false;
-  }
-
-  if (encoding != Ant_Value_Undefined) {
-    GC_ROOT_PIN(js, str_val);
-    ant_value_t encoded = Ant_Buffer_FromString(js, str_val, encoding);
-    if (is_err(encoded)) {
-      out->error = encoded;
-      return false;
-    }
-    out->encoded_buf = encoded;
-    if (buffer_source_get_bytes(js, encoded, &out->bytes, &out->len)) return true;
-  } else {
-    out->bytes = (const uint8_t *)js_getstr(js, str_val, &out->len);
-    if (out->bytes) return true;
-  }
-
-  out->error = js_mkerr_typed(js, JS_ERR_TYPE, "Invalid socket write data");
-  return false;
 }
 
 static bool net_string_is_blank(ant_t *js, ant_value_t value) {
@@ -492,6 +431,13 @@ static ant_value_t net_make_buffer_chunk(ant_t *js, const char *data, size_t len
   return create_typed_array(js, TYPED_ARRAY_UINT8, ab, 0, len, js->builtins.buffer_proto);
 }
 
+static void net_socket_sync_written(net_socket_t *socket, bool first_sync) {
+  double written = (double)ant_conn_bytes_written(socket->conn);
+  if (!first_sync && written == socket->synced_bytes_written) return;
+  socket->synced_bytes_written = written;
+  js_set(socket->js, socket->obj, "bytesWritten", Ant_Value_FromNumber(written));
+}
+
 static void net_socket_sync_state(net_socket_t *socket) {
   if (!socket) return;
 
@@ -508,7 +454,6 @@ static void net_socket_sync_state(net_socket_t *socket) {
   bool pending = socket->connecting || (socket->conn == NULL && !socket->destroyed);
   
   double bytes_read = (double)(socket->conn ? ant_conn_bytes_read(socket->conn) : 0);
-  double bytes_written = (double)(socket->conn ? ant_conn_bytes_written(socket->conn) : 0);
   double timeout = (double)(socket->conn ? ant_conn_timeout_ms(socket->conn) : 0);
 
   if (first_sync || pending != socket->synced_pending) {
@@ -531,10 +476,7 @@ static void net_socket_sync_state(net_socket_t *socket) {
     js_set(js, obj, "bytesRead", Ant_Value_FromNumber(bytes_read));
   }
 
-  if (first_sync || bytes_written != socket->synced_bytes_written) {
-    socket->synced_bytes_written = bytes_written;
-    js_set(js, obj, "bytesWritten", Ant_Value_FromNumber(bytes_written));
-  }
+  net_socket_sync_written(socket, first_sync);
 
   if (first_sync || timeout != socket->synced_timeout) {
     socket->synced_timeout = timeout;
@@ -549,13 +491,17 @@ static void net_server_sync_state(net_server_t *server) {
   js_set(server->js, server->obj, "dropMaxConnection", Ant_Value_False);
 }
 
-static int net_server_socket_count(net_server_t *server) {
-  int count = 0;
-  net_socket_t *socket = NULL;
+static ant_value_t net_server_take_close_context(ant_value_t server) {
+  ant_value_t context = Ant_AsyncContext_Recorded(server, Ant_Value_Undefined);
+  js_set_slot(server, SLOT_ASYNC_CONTEXT, Ant_Value_Undefined);
+  return context;
+}
 
-  for (socket = server ? server->sockets : NULL; socket; socket = socket->next_in_server)
-    count++;
-  return count;
+void net_server_emit_close(ant_t *js, ant_value_t server) {
+  GC_ROOT_SCOPE(mark, js);
+  GC_ROOT_PIN(js, server);
+  ANT_HOST_CONTEXT(js, net_server_take_close_context(server));
+  eventemitter_emit_args(js, server, "close", NULL, 0);
 }
 
 static void net_server_maybe_finish_close(net_server_t *server) {
@@ -567,13 +513,14 @@ static void net_server_maybe_finish_close(net_server_t *server) {
   server->listening = false;
   
   net_server_sync_state(server);
-  eventemitter_emit_args(server->js, server->obj, "close", NULL, 0);
   Ant_List_Remove(server);
+  net_server_emit_close(server->js, server->obj);
 }
 
 static net_server_t *net_socket_detach_server(net_socket_t *socket) {
   net_server_t *server = socket->server;
   if (!server) return NULL;
+  if (!socket->destroyed) server->open_connections--;
 
   for (net_socket_t **it = &server->sockets; *it; it = &(*it)->next_in_server) if (*it == socket) {
     *it = socket->next_in_server;
@@ -663,22 +610,23 @@ static ant_value_t net_socket_emit_connect_error(ant_params_t) {
   net_socket_t *socket = net_socket_data(socket_obj);
   int status = vtype(status_val) == kTypeNumber ? (int)Ant_Value_AsNumberUnchecked(status_val) : UV_EIO;
   
-  if (!socket) return Ant_Value_Undefined;
+  if (!socket || !socket->conn || socket->destroyed) return Ant_Value_Undefined;
 
+  ant_conn_close(socket->conn);
   socket->connecting = false;
-  socket->had_error = true;
   net_socket_sync_state(socket);
   
   ant_value_t error = js_get(js, state, "error");
   if (vtype(error) == kTypeUndefined) error = net_socket_connect_error_value(socket, status);
 
+  net_finish_writes(js, &socket->writes, error);
   eventemitter_report_error(js, socket->obj, error);
-  if (socket->conn) ant_conn_close(socket->conn);
 
   return Ant_Value_Undefined;
 }
 
 static void net_socket_schedule_error(ant_t *js, net_socket_t *socket, int status, ant_value_t error) {
+  socket->had_error = true;
   ant_value_t state = Ant_Object_CreateBare(js);
   js_set(js, state, "socket", socket->obj);
   js_set(js, state, "status", Ant_Value_FromNumber((double)status));
@@ -828,6 +776,7 @@ static void net_socket_on_read(ant_conn_t *conn, ssize_t nread, void *user_data)
 
   total = ant_conn_buffer_len(conn);
   if ((size_t)nread > total) return;
+  ANT_HOST_CALLBACK(socket->js, socket->obj);
   offset = total - (size_t)nread;
   buffer = ant_conn_buffer(conn) + offset;
 
@@ -852,30 +801,31 @@ static void net_socket_on_read(ant_conn_t *conn, ssize_t nread, void *user_data)
 
 static void net_socket_on_end(ant_conn_t *conn, void *user_data) {
   net_socket_t *socket = (net_socket_t *)ant_conn_get_user_data(conn);
-  if (socket) stream_readable_end(socket->js, socket->obj);
+  if (!socket) return;
+  ANT_HOST_CALLBACK(socket->js, socket->obj);
+  stream_readable_end(socket->js, socket->obj);
 }
 
 static void net_socket_on_error(ant_conn_t *conn, int status, void *user_data) {
   net_socket_t *socket = (net_socket_t *)ant_conn_get_user_data(conn);
 
   if (!socket) return;
+  ANT_HOST_CALLBACK(socket->js, socket->obj);
   socket->had_error = true;
 
   const char *syscall = status == UV_EPIPE ? "write" : "read";
   eventemitter_report_error(socket->js, socket->obj, net_syscall_error(socket->js, status, syscall, NULL, 0));
 }
 
-void net_emit_timeout(ant_t *js, ant_value_t socket_obj) {
-  ant_value_t armed = js->async_resources ? js_get_slot(socket_obj, SLOT_TIMEOUT_CONTEXT) : Ant_Value_Undefined;
-  if (vtype(armed) == kTypeUndefined) {
-    eventemitter_emit_args(js, socket_obj, "timeout", NULL, 0);
-    return;
-  }
+static ant_value_t net_timeout_context(ant_t *js, ant_value_t socket_obj) {
+  ant_value_t armed = js_get_slot(socket_obj, SLOT_TIMEOUT_CONTEXT);
+  if (is_undefined(armed)) return Ant_AsyncContext_Recorded(socket_obj, Ant_Value_Undefined);
+  return is_null(armed) ? Ant_Value_Undefined : armed;
+}
 
-  ant_async_scope_t scope;
-  Ant_AsyncContext_EnterHost(js, &scope, vtype(armed) == kTypeArray ? armed : Ant_Value_Undefined);
-  eventemitter_emit_in_context(js, socket_obj, "timeout", NULL, 0);
-  Ant_AsyncContext_LeaveHost(js, &scope);
+void net_emit_timeout(ant_t *js, ant_value_t socket_obj) {
+  ANT_HOST_CONTEXT(js, net_timeout_context(js, socket_obj));
+  eventemitter_emit_args(js, socket_obj, "timeout", NULL, 0);
 }
 
 static void net_socket_on_timeout(ant_conn_t *conn, void *user_data) {
@@ -888,8 +838,14 @@ static void net_server_on_conn_close(ant_conn_t *conn, void *user_data) {
   ant_value_t arg = 0;
 
   if (!socket) return;
+  ANT_HOST_CALLBACK(socket->js, socket->obj);
+
+  if (conn->write_done && !socket->destroyed) js_maybe_drain_microtasks(socket->js);
+  net_cancel_writes(socket->js, &socket->writes, socket->connecting, Ant_Value_Undefined);
+
   arg = Ant_Value_FromBool(socket->had_error);
   socket->conn = NULL;
+  if (socket->server && !socket->destroyed) socket->server->open_connections--;
   socket->destroyed = true;
   
   net_socket_sync_state(socket);
@@ -902,18 +858,23 @@ static void net_socket_on_connect(ant_conn_t *conn, int status, void *user_data)
   net_socket_t *socket = (net_socket_t *)user_data;
 
   if (!socket) return;
+  ANT_HOST_CALLBACK(socket->js, socket->obj);
   socket->connecting = false;
 
   if (status != 0) {
     socket->had_error = true;
     net_socket_sync_state(socket);
-    eventemitter_report_error(socket->js, socket->obj, net_socket_connect_error_value(socket, status));
+
+    ant_value_t error = net_socket_connect_error_value(socket, status);
+    net_finish_writes(socket->js, &socket->writes, error);
+    eventemitter_report_error(socket->js, socket->obj, error);
     if (conn) ant_conn_close(conn);
     return;
   }
 
   net_socket_attach_conn(socket, conn);
   ant_conn_start(conn);
+  net_flush_writes(socket->js, &socket->writes);
   eventemitter_emit_args(socket->js, socket->obj, "connect", NULL, 0);
 }
 
@@ -930,10 +891,10 @@ static bool net_lookup_address(ant_t *js, ant_value_t entry, int port, struct so
 
 static ant_value_t net_socket_lookup_done(ant_params_t) {
   net_socket_t *socket = net_socket_data(js_func_data(call_func));
-  if (!socket || !socket->lookup_pending || !socket->conn) return Ant_Value_Undefined;
-  socket->lookup_pending = false;
+  ant_conn_t *conn = socket ? socket->conn : NULL;
+  if (!conn || !conn->resolving || conn->closing) return Ant_Value_Undefined;
 
-  ant_conn_t *conn = socket->conn;
+  conn->resolving = false;
   ant_value_t error = nargs > 0 ? args[0] : Ant_Value_Undefined;
   ant_value_t found = nargs > 1 ? args[1] : Ant_Value_Undefined;
 
@@ -959,28 +920,34 @@ static ant_value_t net_socket_lookup_done(ant_params_t) {
   return Ant_Value_Undefined;
 }
 
-static int net_socket_connect_lookup(ant_t *js, net_socket_t *socket, ant_value_t lookup, const char *host) {
+static void net_socket_connect_lookup(ant_t *js, net_socket_t *socket, ant_value_t lookup, const char *host) {
   ant_value_t options = Ant_Object_Create(js);
   js_set(js, options, "all", Ant_Value_True);
   js_set(js, options, "family", Ant_Value_FromNumber(0));
 
-  ant_value_t argv[3] = { js_mkstr(js, host, strlen(host)), options, js_heavy_mkfun(js, net_socket_lookup_done, socket->obj) };
-  socket->lookup_pending = true;
+  ant_value_t done = js_heavy_mkfun(js, net_socket_lookup_done, socket->obj);
+  ant_value_t argv[3] = { js_mkstr(js, host, strlen(host)), options, done };
 
+  socket->conn->resolving = true;
   ant_value_t result = sv_vm_call(js->vm, js, lookup, Ant_Value_Undefined, argv, 3, NULL, Ant_Value_Undefined);
-  if (!is_err(result)) return 0;
+  if (!is_err(result)) return;
 
-  js_take_thrown(js, result);
-  socket->lookup_pending = false;
-  return UV_EAI_FAIL;
+  ant_value_t error = js_take_thrown(js, result);
+  if (!socket->conn || !socket->conn->resolving) return;
+
+  socket->conn->resolving = false;
+  net_socket_schedule_error(js, socket, UV_EAI_FAIL, error);
 }
 
 static void net_server_schedule_listen_error(net_server_t *server);
 
 static void net_server_on_listener_close(ant_listener_t *listener, void *user_data) {
   net_server_t *server = (net_server_t *)user_data;
-  if (server && server->listen_error != 0) net_server_schedule_listen_error(server);
-  else net_server_maybe_finish_close(server);
+  if (!server) return;
+  if (server->listen_error != 0) {
+    ANT_HOST_CALLBACK(server->js, server->obj);
+    net_server_schedule_listen_error(server);
+  } else net_server_maybe_finish_close(server);
 }
 
 static void net_server_on_accept(ant_listener_t *listener, ant_conn_t *conn, void *user_data) {
@@ -989,8 +956,9 @@ static void net_server_on_accept(ant_listener_t *listener, ant_conn_t *conn, voi
   ant_value_t arg = 0;
 
   if (!server || !conn) return;
+  ANT_HOST_CALLBACK(server->js, server->obj);
 
-  if (server->max_connections > 0 && net_server_socket_count(server) >= server->max_connections) {
+  if (server->max_connections > 0 && server->open_connections >= server->max_connections) {
     ant_conn_close(conn);
     return;
   }
@@ -1005,6 +973,7 @@ static void net_server_on_accept(ant_listener_t *listener, ant_conn_t *conn, voi
   socket->server = server;
   socket->next_in_server = server->sockets;
   server->sockets = socket;
+  server->open_connections++;
   net_add_active_socket(socket);
   net_socket_attach_conn(socket, conn);
 
@@ -1026,12 +995,23 @@ static bool net_server_parse_host(const char *input, const char **out) {
   return true;
 }
 
+static void net_socket_on_shutdown(ant_conn_t *conn, int status, void *user_data) {
+  net_socket_t *socket = ant_conn_get_user_data(conn);
+  if (!socket) return;
+
+  ant_value_t error = Ant_Value_Undefined;
+  if (status < 0) error = net_syscall_error(socket->js, status, "shutdown", NULL, 0);
+
+  net_finish_writes(socket->js, &socket->writes, error);
+}
+
 static void net_socket_init_client_listener(net_socket_t *socket, uint64_t timeout_ms) {
   memset(&socket->client_listener, 0, sizeof(socket->client_listener));
   socket->client_listener.loop = socket->js->loop;
   socket->client_listener.user_data = socket;
   socket->client_listener.callbacks.on_read = net_socket_on_read;
   socket->client_listener.callbacks.on_end = net_socket_on_end;
+  socket->client_listener.callbacks.on_shutdown = net_socket_on_shutdown;
   socket->client_listener.callbacks.on_error = net_socket_on_error;
   socket->client_listener.callbacks.on_timeout = net_socket_on_timeout;
   socket->client_listener.callbacks.on_conn_close = net_server_on_conn_close;
@@ -1196,80 +1176,131 @@ static ant_value_t js_net_socket_unref(ant_params_t) {
   return call_this;
 }
 
-static void net_socket_on_write(ant_conn_t *conn, int status, void *user_data) {
-  net_socket_t *socket = (net_socket_t *)ant_conn_get_user_data(conn);
-
-  if (!socket || !socket->need_drain) return;
-  if (status < 0 || ant_conn_write_queue_size(conn) > 0) return;
-  
+static void net_socket_drain(net_socket_t *socket) {
   socket->need_drain = false;
   eventemitter_emit_args(socket->js, socket->obj, "drain", NULL, 0);
 }
 
-static ant_value_t js_net_socket_write(ant_params_t) {
-  net_socket_t *socket = net_require_socket(js, call_this);
-  net_write_args_t parsed;
+static void net_socket_abort_write(net_socket_t *socket) {
+  socket->had_error = true;
+  ant_conn_close(socket->conn);
+}
 
-  if (!socket) return Ant_Exception_Current(js);
-  if (!socket->conn) return Ant_Value_False;
+static void net_socket_write_error(net_socket_t *socket, int status, ant_value_t callback) {
+  ant_t *js = socket->js;
+  ant_value_t error = net_syscall_error(js, status, "write", NULL, 0);
 
-  GC_ROOT_SCOPE(root_mark, js);
-  if (!net_parse_write_args(js, args, nargs, &parsed)) return parsed.error;
-  GC_ROOT_PIN(js, parsed.encoded_buf);
-  GC_ROOT_PIN(js, parsed.callback);
-  if (!socket->conn) return Ant_Value_False;
+  net_fail_write(js, socket->obj, &socket->writes, callback, error);
+  net_socket_abort_write(socket);
+}
 
-  if (parsed.len == 0) {
-    if (is_callable(parsed.callback)) sv_call_value(js, parsed.callback, Ant_Value_Undefined, NULL, 0);
-    return Ant_Value_True;
+static void net_socket_on_write(ant_conn_t *conn, int status, void *user_data) {
+  net_socket_t *socket = ant_conn_get_user_data(conn);
+  if (!socket) return;
+
+  socket->writes.completed++;
+  if (status < 0 && conn->closing) return;
+
+  if (status < 0) {
+    net_socket_write_error(socket, status, Ant_Value_Undefined);
+    return;
   }
 
-  int rc = ant_conn_write_copy(socket->conn, (const char *)parsed.bytes, parsed.len, net_socket_on_write, NULL);
+  if (socket->writes.head) {
+    net_flush_writes(socket->js, &socket->writes);
+    net_socket_sync_written(socket, false);
+  }
+
+  if (!socket->need_drain || ant_conn_write_queue_size(conn) > 0) return;
+  ANT_HOST_CALLBACK(socket->js, socket->obj);
+  net_socket_drain(socket);
+}
+
+static int net_socket_submit(net_socket_t *socket, net_write_args_t *write) {
+  ant_conn_t *conn = socket->conn;
+  int n = ant_conn_try_write(conn, (const char *)write->bytes, write->len);
+  if (n < 0) return n;
+  if ((size_t)n == write->len) return 0;
+
+  char *rest = net_take_write_bytes(write, n);
+  if (!rest) return UV_ENOMEM;
+
+  int rc = ant_conn_write(conn, rest, write->len - n, net_socket_on_write, NULL);
+  if (rc == 0) socket->writes.submitted++;
+  return rc;
+}
+
+static ant_value_t net_socket_send(ant_native_params_t, net_socket_t *socket, bool ending) {
+  ant_conn_t *conn = socket->conn;
+  net_write_queue_t *queue = &socket->writes;
+  net_write_args_t write;
+
+  ant_value_t result = net_parse_write_args(js, args, nargs, ending, &write);
+  if (is_err(result)) return result;
+
+  defer {
+    if (write.owned) free(write.owned);
+  }
+
+  if (socket->connecting && socket->had_error) {
+    if (!net_defer_write(js, queue, &write, true)) return Ant_Error_CreateOutOfMemory(js);
+    return ending ? socket->obj : Ant_Value_True;
+  }
+
+  bool closed = !conn || conn->closing;
+  if (closed || conn->shutting_down) {
+    result = net_reject_write(js, socket->obj, queue, &write, closed, socket->connecting);
+    if (!closed && write.has_chunk) net_socket_abort_write(socket);
+    return result;
+  }
+
+  int rc = write.len ? net_socket_submit(socket, &write) : 0;
   if (rc == UV_ENOMEM) return Ant_Error_CreateOutOfMemory(js);
-  if (rc != 0) return Ant_Value_False;
 
-  bool ok = ant_conn_write_queue_size(socket->conn) < NET_SOCKET_HIGH_WATER_MARK;
-  if (!ok) socket->need_drain = true;
+  if (rc < 0) {
+    net_socket_write_error(socket, rc, write.callback);
+    return ending ? socket->obj : Ant_Value_False;
+  }
 
-  net_socket_sync_state(socket);
-  
-  if (is_callable(parsed.callback)) sv_call_value(js, parsed.callback, Ant_Value_Undefined, NULL, 0);
-  
-  return Ant_Value_FromBool(ok);
+  if (!net_defer_write(js, queue, &write, socket->connecting)) return Ant_Error_CreateOutOfMemory(js);
+
+  size_t queued = write.len ? ant_conn_write_queue_size(conn) : 0;
+  bool accepted = queued < NET_SOCKET_HIGH_WATER_MARK;
+
+  if (ending) ant_conn_shutdown_write(conn);
+  else if (!accepted) socket->need_drain = true;
+
+  if (write.len && socket->need_drain && !queued) net_socket_drain(socket);
+  if (write.len) net_socket_sync_written(socket, false);
+
+  return ending ? socket->obj : Ant_Value_FromBool(accepted);
+}
+
+static ant_value_t js_net_socket_write(ant_params_t) {
+  net_socket_t *socket = net_require_socket(js, call_this);
+  if (!socket) return Ant_Exception_Current(js);
+
+  ant_conn_t *conn = socket->conn;
+  bool ready = conn && !socket->connecting && !conn->closing && !conn->shutting_down;
+  if (nargs == 2 && ready && net_try_empty_write(js, &socket->writes, args[0], args[1]))
+    return Ant_Value_True;
+
+  return net_socket_send(js, args, nargs, socket, false);
 }
 
 static ant_value_t js_net_socket_end(ant_params_t) {
   net_socket_t *socket = net_require_socket(js, call_this);
-  net_write_args_t parsed;
-
   if (!socket) return Ant_Exception_Current(js);
-  if (!socket->conn) return call_this;
 
-  GC_ROOT_SCOPE(root_mark, js);
-  if (nargs > 0 && is_callable(args[0])) {
-    ant_conn_shutdown_write(socket->conn);
-    sv_call_value(js, args[0], Ant_Value_Undefined, NULL, 0);
-    return call_this;
-  }
-
-  if (!net_parse_write_args(js, args, nargs, &parsed)) return parsed.error;
-  GC_ROOT_PIN(js, parsed.encoded_buf);
-  GC_ROOT_PIN(js, parsed.callback);
-  if (!socket->conn) return call_this;
-
-  if (parsed.len > 0) {
-    int rc = ant_conn_write_copy(socket->conn, (const char *)parsed.bytes, parsed.len, net_socket_on_write, NULL);
-    if (rc == UV_ENOMEM) return Ant_Error_CreateOutOfMemory(js);
-    net_socket_sync_state(socket);
-  }
-  
-  ant_conn_shutdown_write(socket->conn);
-  if (is_callable(parsed.callback)) sv_call_value(js, parsed.callback, Ant_Value_Undefined, NULL, 0);
-  
-  return call_this;
+  return net_socket_send(js, args, nargs, socket, true);
 }
 
-static void net_socket_close_now(net_socket_t *socket) {
+static void net_socket_close_now(net_socket_t *socket, ant_value_t cause) {
+  net_server_t *server = socket->server;
+  if (server && !socket->destroyed && --server->open_connections == 0 && server->closing)
+    Ant_AsyncContext_Rebind(socket->js, server->obj);
+
+  net_cancel_writes(socket->js, &socket->writes, socket->connecting, cause);
   socket->destroyed = true;
   socket->connecting = false;
 
@@ -1282,12 +1313,12 @@ static ant_value_t js_net_socket_destroy(ant_params_t) {
   if (!socket) return Ant_Exception_Current(js);
   if (socket->destroyed) return call_this;
 
-  if (nargs > 0 && vtype(args[0]) != kTypeUndefined && vtype(args[0]) != kTypeNull) {
-    socket->had_error = true;
-    eventemitter_report_unhandled_error(js, socket->obj, args[0]);
-  }
+  ant_value_t cause = nargs ? args[0] : Ant_Value_Undefined;
+  if (!is_nullish(cause)) socket->had_error = true;
 
-  net_socket_close_now(socket);
+  net_socket_close_now(socket, cause);
+  if (!is_nullish(cause)) eventemitter_report_unhandled_error(js, socket->obj, cause);
+
   return call_this;
 }
 
@@ -1309,7 +1340,7 @@ void net_socket_handoff(ant_value_t value, bool keep_open) {
   if (keep_open || socket->destroyed) return;
 
   net_server_t *server = net_socket_detach_server(socket);
-  net_socket_close_now(socket);
+  net_socket_close_now(socket, Ant_Value_Undefined);
   net_server_maybe_finish_close(server);
 }
 
@@ -1348,6 +1379,8 @@ static ant_value_t net_socket_connect_parsed(ant_t *js, net_socket_t *socket, co
   socket->connecting = true;
   socket->destroyed = false;
   socket->had_error = false;
+  socket->writes = (net_write_queue_t){0};
+  socket->need_drain = false;
 
   Ant_AsyncContext_Rebind(js, socket->obj);
   ant_conn_set_user_data(conn, socket);
@@ -1367,16 +1400,11 @@ static ant_value_t net_socket_connect_parsed(ant_t *js, net_socket_t *socket, co
   if (parsed->path)
     rc = ant_conn_connect_pipe(conn, target, net_socket_on_connect, socket);
   else if (is_callable(parsed->lookup) && !net_lookup_address(js, js_mkstr(js, target, strlen(target)), 0, &literal))
-    rc = net_socket_connect_lookup(js, socket, parsed->lookup, target);
+    net_socket_connect_lookup(js, socket, parsed->lookup, target);
   else
     rc = ant_conn_connect_tcp(conn, target, parsed->port, parsed->attempt_timeout_ms, net_socket_on_connect, socket);
 
-  if (rc != 0) {
-    socket->connecting = false;
-    socket->had_error = true;
-    net_socket_sync_state(socket);
-    net_socket_schedule_connect_error(js, socket, rc);
-  }
+  if (rc != 0) net_socket_schedule_connect_error(js, socket, rc);
 
   return socket->obj;
 }
@@ -1537,6 +1565,7 @@ static void net_server_fill_callbacks(ant_listener_callbacks_t *callbacks) {
   callbacks->on_accept = net_server_on_accept;
   callbacks->on_read = net_socket_on_read;
   callbacks->on_end = net_socket_on_end;
+  callbacks->on_shutdown = net_socket_on_shutdown;
   callbacks->on_error = net_socket_on_error;
   callbacks->on_timeout = net_socket_on_timeout;
   callbacks->on_conn_close = net_server_on_conn_close;
@@ -1551,7 +1580,7 @@ static ant_value_t js_net_server_listen(ant_params_t) {
   if (!server) return Ant_Exception_Current(js);
   if (server->listening || server->listen_error != 0) return js_mkerr_typed(js, JS_ERR_TYPE, "Server is already listening");
   if (!net_parse_listen_args(js, args, nargs, &parsed)) return parsed.error;
-  Ant_AsyncContext_Rebind(js, server->obj);
+  Ant_AsyncContext_Record(js, server->obj);
   
   if (parsed.fd >= 0 && Ant_Net_ListenPolicy_Restricted(js)) return js_mkerr_typed(
     js, JS_ERR_TYPE | JS_ERR_NO_STACK,
@@ -1609,21 +1638,35 @@ static ant_value_t js_net_server_listen(ant_params_t) {
   return call_this;
 }
 
+static ant_value_t net_server_not_running(ant_params_t) {
+  ant_value_t error = Ant_Error_Create(js, JS_ERR_GENERIC, "Server is not running.");
+  js_set(js, error, "code", js_mkstr(js, "ERR_SERVER_NOT_RUNNING", 22));
+  return sv_call_value(js, js_func_data(call_func), call_this, &error, 1);
+}
+
+static ant_value_t net_server_close_tick(ant_params_t) {
+  eventemitter_emit_args(js, js_func_data(call_func), "close", NULL, 0);
+  return Ant_Value_Undefined;
+}
+
+void net_server_close_inactive(ant_t *js, ant_value_t server, ant_value_t callback, bool closing) {
+  if (is_callable(callback))
+    eventemitter_add_listener(js, server, "close", js_heavy_mkfun(js, net_server_not_running, callback), true);
+  if (!closing) queue_next_tick(js, js_heavy_mkfun(js, net_server_close_tick, server));
+}
+
 static ant_value_t js_net_server_close(ant_params_t) {
   net_server_t *server = net_require_server(js, call_this);
-
+  ant_value_t callback = nargs > 0 ? args[0] : Ant_Value_Undefined;
   if (!server) return Ant_Exception_Current(js);
-  if (nargs > 0 && is_callable(args[0]))
-    eventemitter_add_listener(js, server->obj, "close", Ant_AsyncContext_Capture(js, args[0]), true);
-
-  if (!server->listening && !server->closing) {
-    if (nargs > 0 && is_callable(args[0])) {
-      ant_value_t err = Ant_Error_Create(js, JS_ERR_TYPE, "Server is not running");
-      sv_call_value(js, args[0], Ant_Value_Undefined, &err, 1);
-    }
+  if (!server->listening || server->closing) {
+    net_server_close_inactive(js, server->obj, callback, server->closing);
     return call_this;
   }
 
+  if (is_callable(callback)) eventemitter_add_listener(js, server->obj, "close", callback, true);
+  if (server->open_connections == 0) Ant_AsyncContext_Rebind(js, server->obj);
+  else if (js->async_resources) js_set_slot(server->obj, SLOT_ASYNC_CONTEXT, Ant_Value_Null);
   server->closing = true;
   ant_listener_stop(&server->listener, false);
   net_server_await_remote(server);
@@ -1714,7 +1757,7 @@ static ant_value_t js_net_server_getConnections(ant_params_t) {
 
   char key[NET_SERVER_KEY_MAX];
   net_server_key(server, key);
-  Ant_IPC_Server_QueryConnections(js, key, net_server_socket_count(server), Ant_AsyncContext_Capture(js, args[0]));
+  Ant_IPC_Server_QueryConnections(js, key, server->open_connections, args[0]);
   return call_this;
 }
 
@@ -1887,5 +1930,9 @@ void gc_mark_net(ant_t *js, gc_mark_fn mark) {
   net_socket_t *socket = NULL;
 
   for (server = js->net_servers; server; server = server->next) mark(js, server->obj);
-  for (socket = js->net_sockets; socket; socket = socket->next) mark(js, socket->obj);
+
+  for (socket = js->net_sockets; socket; socket = socket->next) {
+    mark(js, socket->obj);
+    net_mark_writes(js, &socket->writes, mark);
+  }
 }

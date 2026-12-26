@@ -316,6 +316,7 @@ static void uv_signal_handler(uv_signal_t *handle, int signum) {
   ant_t *js = handle->data;
   const char *name = process_signal_name(signum);
   if (name) {
+    ANT_HOST_CONTEXT(js, js->async_root);
     ant_value_t sig_arg = js_mkstr(js, name, strlen(name));
     emit_process_event(js, name, &sig_arg, 1);
   }
@@ -880,6 +881,7 @@ static bool stdin_open(ant_t *js, ant_process_state_t *ps) {
     st->h.handle.data = js;
     if (!st->refed) uv_unref(&st->h.handle);
   }
+  Ant_AsyncContext_Rebind(js, ps->stdin_obj);
   return true;
 }
 
@@ -917,6 +919,7 @@ static void stdin_finish(ant_t *js, ant_value_t error) {
 
   ps->stdin_state.eof = true;
   ps->stdin_state.read_requested = false;
+  if (js->async_resources) js_set_slot(ps->stdin_obj, SLOT_ASYNC_CONTEXT, Ant_Value_Undefined);
   stdin_update_reading(js);
   if (ps->stdin_byte_eof) ps->stdin_byte_eof(js);
 
@@ -968,6 +971,9 @@ static void stdin_deliver(ant_t *js, const char *base, size_t len) {
 }
 
 static void stdin_handle_read(ant_t *js, const char *base, ssize_t nread) {
+  ant_process_state_t *ps = js->process_state;
+  if (!ps) return;
+  ANT_HOST_CALLBACK(js, ps->stdin_obj);
   if (nread > 0) {
     stdin_deliver(js, base, (size_t)nread);
     stdin_update_reading(js);
@@ -1076,6 +1082,8 @@ static void on_sigwinch(uv_signal_t *handle, int signum) {
 
   ant_process_state_t *ps = process_state(js);
   if (!ps) return;
+
+  ANT_HOST_CONTEXT(js, js->async_root);
   ant_value_t process_obj = js_get(js, js_glob(js), "process");
   if (!is_special_object(process_obj)) return;
 
@@ -1169,7 +1177,6 @@ static ant_value_t js_stdin_set_raw_mode(ant_params_t) {
 static ant_value_t js_stdin__read(ant_params_t) {
   ant_process_state_t *ps = process_state(js);
   if (!ps) return Ant_Error_CreateOutOfMemory(js);
-  if (!ps->stdin_state.started) Ant_AsyncContext_Rebind(js, ps->stdin_obj);
   ps->stdin_state.started = true;
   ps->stdin_state.read_requested = true;
   ps->stdin_state.paused = false;
@@ -1185,6 +1192,7 @@ static ant_value_t js_stdin__destroy(ant_params_t) {
   if (ps) {
     ps->stdin_state.eof = true;
     ps->stdin_state.read_requested = false;
+    if (js->async_resources) js_set_slot(ps->stdin_obj, SLOT_ASYNC_CONTEXT, Ant_Value_Undefined);
     stdin_update_reading(js);
     stdin_close(ps);
   }
