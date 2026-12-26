@@ -1571,6 +1571,11 @@ bool eventemitter_emit_args(ant_t *js, ant_value_t target, const char *event_typ
   return eventemitter_dispatch_native(js, target, find_emitter_event_type_cstr_cached(target, event_type), args, nargs);
 }
 
+bool eventemitter_emit_in_context(ant_t *js, ant_value_t target, const char *event_type, ant_args_t) {
+  if (!is_object_type(target) || !event_type) return false;
+  return eventemitter_dispatch(js, target, find_emitter_event_type_cstr_cached(target, event_type), args, nargs);
+}
+
 ant_value_t eventemitter_emit_error(ant_t *js, ant_value_t target, ant_value_t error) {
   if (!eventemitter_emit_args(js, target, "error", &error, 1)) return eventemitter_throw_unhandled_error(js, error);
   return Ant_Exception_Pending(js) ? Ant_Exception_Current(js) : Ant_Value_True;

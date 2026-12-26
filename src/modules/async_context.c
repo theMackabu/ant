@@ -125,6 +125,14 @@ void Ant_AsyncContext_AttachSlow(ant_t *js, ant_value_t resource, ant_value_t co
   js->async_resources = true;
 }
 
+void Ant_AsyncContext_InheritSlow(ant_t *js, ant_value_t resource, ant_value_t parent) {
+  if (!is_special_object(resource)) return;
+  ant_value_t context = is_special_object(parent) ? js_get_slot(parent, SLOT_ASYNC_CONTEXT) : Ant_Value_Undefined;
+  if (vtype(context) != kTypeArray) context = Ant_Value_Undefined;
+  js_set_slot_wb(js, resource, SLOT_ASYNC_CONTEXT, context);
+  if (context != Ant_Value_Undefined) js->async_resources = true;
+}
+
 void Ant_AsyncContext_RebindSlow(ant_t *js, ant_value_t resource) {
   if (!is_special_object(resource)) return;
   js_set_slot_wb(js, resource, SLOT_ASYNC_CONTEXT, js->async_context);

@@ -7,6 +7,7 @@ import httpWriter from 'ant:internal/http_writer';
 import { Buffer } from 'node:buffer';
 import { Readable } from 'node:stream';
 import { EventEmitter } from 'node:events';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { STATUS_CODES } from 'ant:internal/http_metadata';
 
 import {
@@ -153,7 +154,8 @@ function makeSocketState(server, socket) {
     awaitingHead: true,
     requestSeq: 0,
     watchSeq: -1,
-    watchSince: 0
+    watchSince: 0,
+    runInContext: AsyncLocalStorage.snapshot()
   };
 }
 
@@ -171,12 +173,17 @@ function releaseState(state) {
   httpParser.freeRequestParser(state.parser);
 }
 
+function drainState(state) {
+  state.server._drainSocket(state.socket, state);
+}
+
 function onSocketData(chunk) {
   const state = this._httpState;
   if (state.closed) return;
   state.active = true;
   state.pending.push(bufferFrom(chunk));
-  state.server._drainSocket(this, state);
+  // resuming the socket delivers buffered data in the context of whoever resumed it
+  state.runInContext(drainState, state);
 }
 
 function onSocketError(error) {
@@ -247,7 +254,7 @@ function startConnectionsCheck(server) {
   if (server._connectionsCheck) return;
   const interval = server.connectionsCheckingInterval;
   if (!(interval > 0)) return;
-  server._connectionsCheck = setInterval(checkConnections, interval, server);
+  server._connectionsCheck = server._runInContext(setInterval, checkConnections, interval, server);
   server._connectionsCheck.unref?.();
 }
 
@@ -271,7 +278,7 @@ function armKeepAlive(state) {
   const timeout = state.server.keepAliveTimeout;
   if (!(timeout > 0)) return;
   state.active = false;
-  state.keepAliveTimer = setTimeout(checkKeepAlive, timeout, state);
+  state.keepAliveTimer = state.runInContext(setTimeout, checkKeepAlive, timeout, state);
   state.keepAliveTimer.unref?.();
 }
 
@@ -1031,7 +1038,7 @@ function finishResponse(res, req, state, keepAlive, callback) {
 
   if (keepAlive && !state.closed) {
     if (!state.incoming) resumeSocket(state);
-    state.server._drainSocket(res.socket, state);
+    state.runInContext(() => state.server._drainSocket(res.socket, state));
     if (state.keepAliveTimer === null) armKeepAlive(state);
   }
 }
@@ -1324,6 +1331,7 @@ export class Server extends net.Server {
   }
 
   _initHttpServer(options) {
+    this._runInContext = AsyncLocalStorage.snapshot();
     this.timeout = 0;
     this.headersTimeout = options?.headersTimeout ?? DEFAULT_HEADERS_TIMEOUT;
     this.requestTimeout = options?.requestTimeout ?? DEFAULT_REQUEST_TIMEOUT;
