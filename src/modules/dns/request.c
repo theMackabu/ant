@@ -1,14 +1,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "list.h"
 #include "internal.h"
 #include "errors.h"
-#include "list.h"
 #include "gc/roots.h"
-#include "silver/call.h"
+#include "silver/vm.h"
+#include "dns_internal.h"
+
 #include "modules/process.h"
 #include "modules/async_context.h"
-#include "dns_internal.h"
 
 const dns_rr_info_t dns_rr_info[DNS_RR_COUNT] = {
 #define DNS_RECORD_TYPE(name, method, syscall, ares) [DNS_RR_##name] = { #name, #method, #syscall, ares },
@@ -61,6 +62,7 @@ static void dns_request_deliver(dns_request_t *req, ant_value_t error, ant_value
   GC_ROOT_PIN(js, value);
 
   if (vtype(promise) == kTypePromise) {
+    ANT_HOST_CONTEXT(js, context);
     if (vtype(error) != kTypeUndefined) js_reject_promise(js, promise, error);
     else js_resolve_promise(js, promise, value);
     return;

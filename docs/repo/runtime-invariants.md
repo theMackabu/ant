@@ -178,6 +178,8 @@ Host resources capture in one of two ways.
 - Pending DNS, crypto and IPC requests keep the mapping directly, including
   an empty mapping. If delivery moves to a next tick, use
   `queue_next_tick_in_context` to pass the request's mapping to the job.
+  Settle DNS promises in the request's mapping so an unhandled rejection
+  reports the store that issued the lookup.
 
 The outermost `Ant_AsyncContext_EnterLoop` saves the startup mapping as
 `js->async_root`. This lets signals, workers and other sources without
@@ -215,6 +217,9 @@ One native callback can deliver several independent operations. Give each
 worker message, port message, port close, IPC inbox item or compression
 output its own scope. Local message ports use their creation mapping.
 The worker's parent port uses the startup mapping.
+Queued transfers adopt ports with an empty mapping. Synchronous
+`receiveMessageOnPort()` adopts them in the caller's mapping. Release the
+old wrapper's mapping when ownership transfers or a channel closes.
 The HTTP parser captures the connection handoff mapping. Each parser step
 starts there, including pipelined requests and work resumed by a response.
 Freeing the parser releases that mapping even if the socket remains live.

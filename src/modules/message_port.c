@@ -341,7 +341,7 @@ static void binding_deliver(ant_port_binding_t *binding, ant_port_message_t *msg
 
   GC_ROOT_SAVE(mark, js);
   GC_ROOT_PIN(js, target);
-  ant_value_t value = ant_wire_deserialize(js, msg->wire, &ports);
+  ant_value_t value = ant_wire_deserialize_message(js, msg->wire, &ports);
   message_free(msg);
   GC_ROOT_PIN(js, ports);
 
@@ -506,6 +506,7 @@ ant_port_end_t *ant_message_port_take(ant_t *js, ant_value_t port) {
   ant_port_end_t *end = binding->end;
   
   binding_detach(binding, false);
+  if (js->async_resources) js_set_slot(port, SLOT_ASYNC_CONTEXT, Ant_Value_Undefined);
   binding->closed = true;
   binding_update_ref(binding);
   
@@ -885,7 +886,10 @@ static ant_value_t js_broadcast_channel_post_message(ant_params_t) {
 static ant_value_t js_broadcast_channel_close(ant_params_t) {
   broadcast_member_t *m = broadcast_member(call_this);
   if (!m) return js_mkerr_typed(js, JS_ERR_TYPE, "Illegal invocation");
-  if (!m->closed) broadcast_close(m);
+  if (!m->closed) {
+    if (js->async_resources) js_set_slot(call_this, SLOT_ASYNC_CONTEXT, Ant_Value_Undefined);
+    broadcast_close(m);
+  }
   return Ant_Value_Undefined;
 }
 

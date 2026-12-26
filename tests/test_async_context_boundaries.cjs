@@ -300,6 +300,50 @@ function portCreation() {
   port2.postMessage(1);
 }
 
+function transferredPort(sync) {
+  const { MessageChannel, receiveMessageOnPort } = require('node:worker_threads');
+  const storage = new AsyncLocalStorage();
+  const receiver = storage.run('receiver', () => new MessageChannel());
+  const sent = storage.run('sender', () => new MessageChannel());
+  function use(port) {
+    port.on('message', () => finish(storage.getStore(), sync ? 'poll' : undefined));
+    sent.port2.postMessage('go');
+  }
+  if (!sync) receiver.port1.on('message', port => {
+    assert.strictEqual(storage.getStore(), 'receiver');
+    use(port);
+  });
+  receiver.port2.postMessage(sent.port1, [sent.port1]);
+  storage.enterWith('late');
+  if (sync) storage.run('poll', () => use(receiveMessageOnPort(receiver.port1).message));
+}
+
+function workerMessagePort() {
+  const { Worker } = require('node:worker_threads');
+  const storage = new AsyncLocalStorage();
+  storage.enterWith('startup');
+  process.once('workerMessage', port => {
+    assert.strictEqual(storage.getStore(), 'startup');
+    port.on('message', () => finish(storage.getStore(), undefined));
+  });
+  new Worker(`
+    const { MessageChannel, postMessageToThread } = require('node:worker_threads');
+    const { port1, port2 } = new MessageChannel();
+    port2.postMessage('go');
+    postMessageToThread(0, port1, [port1]);
+  `, { eval: true });
+}
+
+function dnsPromise() {
+  const storage = new AsyncLocalStorage();
+  storage.enterWith('startup');
+  process.once('unhandledRejection', error => {
+    assert.strictEqual(error.code, 'ENOTFOUND');
+    finish(storage.getStore(), 'lookup');
+  });
+  storage.run('lookup', () => require('node:dns').promises.lookup('invalid host name'));
+}
+
 function lateStore(schedule) {
   let storage;
   schedule(() => finish(storage.getStore(), undefined));
@@ -415,6 +459,10 @@ const cases = {
   nestedDisable,
   portClose,
   portCreation,
+  transferredPort: () => transferredPort(false),
+  polledPort: () => transferredPort(true),
+  workerMessagePort,
+  dnsPromise,
   lateGzip: () => lateStore(done => {
     const gzip = require('node:zlib').createGzip();
     gzip.resume();
