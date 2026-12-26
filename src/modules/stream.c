@@ -21,7 +21,6 @@
 #include "gc/modules.h"
 #include "gc/roots.h"
 
-#include "modules/async_context.h"
 #include "modules/blob.h"
 #include "modules/abort.h"
 #include "modules/assert.h"
@@ -31,10 +30,12 @@
 #include "modules/iterator.h"
 #include "modules/domexception.h"
 #include "modules/string_decoder.h"
+#include "modules/async_context.h"
+
 #include "streams/readable.h"
 #include "streams/writable.h"
+#include "stream/stream_internal.h"
 
-static constexpr uint32_t STREAM_OP_TAG = Ant_NativeTag("STRO");
 static constexpr uint32_t STREAM_NATIVE_TAG = Ant_NativeTag("STRM");
 static constexpr uint32_t STREAM_READABLE_STATE_TAG = Ant_NativeTag("STRR");
 static constexpr uint32_t STREAM_WRITABLE_STATE_TAG = Ant_NativeTag("STRW");
@@ -46,48 +47,6 @@ typedef struct {
   double size;
 } stream_write_entry_t;
 
-#define STREAM_OP(name, ...) typedef struct { ant_value_t __VA_ARGS__; } stream_##name##_op_t;
-#include "stream/ops.h"
-
-typedef union {
-#define STREAM_OP(name, ...) stream_##name##_op_t name;
-#include "stream/ops.h"
-} stream_op_fields_t;
-
-static constexpr int STREAM_OP_VALUES = sizeof(stream_op_fields_t) / sizeof(ant_value_t);
-
-typedef enum : uint8_t {
-#define STREAM_OP(name, ...) STREAM_OP_KIND_##name,
-#include "stream/ops.h"
-  STREAM_OP_KIND_COUNT,
-} stream_op_kind_t;
-
-typedef enum {
-  STREAM_FROM_VALUE,
-  STREAM_FROM_ASYNC,
-  STREAM_FROM_SYNC,
-  STREAM_FROM_ARRAY,
-  STREAM_FROM_READER,
-} stream_from_mode_t;
-
-typedef struct {
-  ant_get_cache_t write_cache;
-  ant_get_cache_t pause_cache;
-  ant_get_cache_t resume_cache;
-} stream_pipe_extra_t;
-
-typedef struct {
-  js_iter_advance_fn advance;
-  stream_from_mode_t mode;
-  uint32_t index;
-} stream_from_extra_t;
-
-typedef struct {
-  ant_get_cache_t read_cache;
-  void *priv;
-  ant_offset_t head;
-} stream_iter_extra_t;
-
 static const uint8_t stream_op_value_counts[STREAM_OP_KIND_COUNT] = {
 #define STREAM_OP(name, ...) sizeof(stream_##name##_op_t) / sizeof(ant_value_t),
 #include "stream/ops.h"
@@ -97,43 +56,8 @@ static const uint8_t stream_op_extra_sizes[STREAM_OP_KIND_COUNT] = {
   [STREAM_OP_KIND_pipe] = sizeof(stream_pipe_extra_t),
   [STREAM_OP_KIND_from] = sizeof(stream_from_extra_t),
   [STREAM_OP_KIND_iter] = sizeof(stream_iter_extra_t),
+  [STREAM_OP_KIND_consume] = sizeof(stream_consume_extra_t),
 };
-
-typedef struct {
-  ant_object_t *holder;
-  stream_op_kind_t kind;
-
-  bool called: 1;
-  bool pipe_end_dest: 1;
-  bool pipe_cleaned: 1;
-  bool web_closed: 1;
-  bool from_reading: 1;
-  bool iter_has_error: 1;
-  bool iter_finished: 1;
-  bool iter_draining: 1;
-  bool iter_detached: 1;
-  bool iter_ended: 1;
-  bool iter_keep_open: 1;
-  bool writer_closed: 1;
-  bool settle_fixed: 1;
-  bool duplex_reading: 1;
-  bool duplex_closed: 1;
-  bool gen_buffered: 1;
-  bool gen_final: 1;
-  bool gen_ended: 1;
-  bool gen_aborted: 1;
-  bool finished_readable: 1;
-  bool finished_writable: 1;
-
-  union {
-    ant_value_t values[STREAM_OP_VALUES];
-#define STREAM_OP(name, ...) stream_##name##_op_t name;
-#include "stream/ops.h"
-  };
-} stream_op_t;
-
-#define stream_op_new(js, name, holder_out) stream_op_alloc(js, STREAM_OP_KIND_##name, holder_out)
-#define stream_op_extra(op, name) ((stream_##name##_extra_t *)(&(op)->name + 1))
 
 typedef enum {
   STREAM_WRITE_THROWN = -1,
@@ -379,7 +303,7 @@ bool stream_is_destroyed(ant_t *js, ant_value_t stream_obj) {
   return priv ? priv->destroyed : js_truthy(js, js_get(js, stream_obj, "destroyed"));
 }
 
-static stream_op_t *stream_op_alloc(ant_t *js, stream_op_kind_t kind, ant_value_t *holder_out) {
+stream_op_t *stream_op_alloc(ant_t *js, stream_op_kind_t kind, ant_value_t *holder_out) {
   uint8_t count = stream_op_value_counts[kind];
   stream_op_t *op = calloc(1, offsetof(stream_op_t, values) + count * sizeof(ant_value_t) + stream_op_extra_sizes[kind]);
   if (!op) return NULL;
@@ -400,26 +324,8 @@ static stream_op_t *stream_op_alloc(ant_t *js, stream_op_kind_t kind, ant_value_
   return op;
 }
 
-static inline stream_op_t *stream_op(ant_value_t holder) {
-  ant_object_t *obj = js_obj_ptr(holder);
-  return obj && obj->native_tag == STREAM_OP_TAG ? obj->native_ptr : NULL;
-}
-
-static inline stream_op_t *stream_op_current(ant_t *js, ant_value_t call_func) {
-  return stream_op(js_func_data(call_func));
-}
-
-static inline ant_value_t stream_op_value(stream_op_t *op) {
-  return js_obj_from_ptr(op->holder);
-}
-
-static void stream_op_barrier(ant_t *js, stream_op_t *op) {
+void stream_op_barrier(ant_t *js, stream_op_t *op) {
   for (int i = 0; i < stream_op_value_counts[op->kind]; i++) gc_write_barrier(js, op->holder, op->values[i]);
-}
-
-static inline void stream_op_store(ant_t *js, stream_op_t *op, ant_value_t *field, ant_value_t value) {
-  *field = value;
-  gc_write_barrier(js, op->holder, value);
 }
 
 static void stream_next_tick(ant_t *js, ant_cfunc_t fn, int count, ...) {
@@ -783,7 +689,7 @@ static ant_value_t stream_event_key(ant_t *js, ant_value_t value) {
   return js_mkerr(js, "event must be a string or Symbol");
 }
 
-static ant_value_t stream_call(ant_t *js, ant_value_t fn, ant_value_t this_val, ant_args_t) {
+ant_value_t stream_call(ant_t *js, ant_value_t fn, ant_value_t this_val, ant_args_t) {
   if (!is_callable(fn)) return Ant_Value_Undefined;
   if (sv_check_c_stack_overflow(js)) return Ant_Error_CreateStackOverflow(js);
 

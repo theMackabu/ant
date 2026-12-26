@@ -7,10 +7,12 @@
 #include "errors.h"
 #include "internal.h"
 #include "descriptors.h"
-
 #include "silver/vm.h"
+
 #include "modules/iterator.h"
 #include "modules/assert.h"
+#include "modules/microtasks.h"
+
 #include "streams/queue.h"
 #include "streams/readable.h"
 #include "streams/pipes.h"
@@ -195,6 +197,45 @@ void rs_default_reader_error_read_requests(ant_t *js, ant_value_t reader_obj, an
   stream->pending_reads = 0;
 }
 
+static inline ant_value_t rs_release_reader_lock(ant_t *js, ant_value_t reader_obj) {
+  ant_value_t stream_obj = rs_reader_stream(reader_obj);
+  if (!rs_is_stream(stream_obj)) return Ant_Value_Undefined;
+  rs_stream_t *stream = rs_get_stream(stream_obj);
+
+  if (rs_reader_has_reqs(js, reader_obj)) {
+    ant_value_t release_err = Ant_Error_Create(js, JS_ERR_TYPE, "Reader was released");
+    rs_default_reader_error_read_requests(js, reader_obj, release_err);
+  }
+
+  ant_value_t new_closed = js_mkpromise(js);
+  ant_value_t release_err = Ant_Error_Create(js, JS_ERR_TYPE, "Reader was released");
+
+  if (stream->state == RS_STATE_READABLE) {
+    ant_value_t old_closed = rs_reader_closed(reader_obj);
+    js_reject_promise(js, old_closed, release_err);
+    promise_mark_handled(old_closed);
+  }
+
+  js_reject_promise(js, new_closed, release_err);
+  promise_mark_handled(new_closed);
+  js_set_slot_wb(js, reader_obj, SLOT_RS_CLOSED, new_closed);
+
+  js_set_slot(stream_obj, SLOT_CTOR, Ant_Value_Undefined);
+  js_set_slot(reader_obj, SLOT_ENTRIES, Ant_Value_Undefined);
+
+  return Ant_Value_Undefined;
+}
+
+static ant_value_t rs_async_iter_release(ant_params_t) {
+  return rs_release_reader_lock(js, args[0]);
+}
+
+static void rs_finish_iter_read(ant_t *js, ant_value_t reader) {
+  if (js_get_slot(reader, SLOT_ITER_STATE) != Ant_Value_True) return;
+  js_set_slot(reader, SLOT_ITER_STATE, Ant_Value_False);
+  queue_microtask_with_args(js, Ant_Function_Create(rs_async_iter_release), &reader, 1);
+}
+
 void readable_stream_close(ant_t *js, ant_value_t stream_obj) {
   rs_stream_t *stream = rs_get_stream(stream_obj);
   if (!stream) return;
@@ -204,6 +245,7 @@ void readable_stream_close(ant_t *js, ant_value_t stream_obj) {
   if (rs_is_reader(reader_obj)) {
     ant_value_t arr = rs_reader_reqs(reader_obj);
     uint32_t len = Stream_Queue_Len(arr, stream->read_reqs_head);
+    if (len) rs_finish_iter_read(js, reader_obj);
     
     for (uint32_t i = 0; i < len; i++) {
       ant_value_t result = js_iter_result(js, false, Ant_Value_Undefined);
@@ -225,6 +267,7 @@ void readable_stream_error(ant_t *js, ant_value_t stream_obj, ant_value_t e) {
 
   ant_value_t reader_obj = rs_stream_reader(stream_obj);
   if (rs_is_reader(reader_obj)) {
+    if (stream->pending_reads) rs_finish_iter_read(js, reader_obj);
     js_reject_promise(js, rs_reader_closed(reader_obj), e);
     rs_default_reader_error_read_requests(js, reader_obj, e);
   }
@@ -342,16 +385,19 @@ void rs_default_controller_call_pull_if_needed(ant_t *js, ant_value_t controller
 
 ant_value_t rs_default_reader_read(ant_t *js, ant_value_t reader_obj) {
   ant_value_t stream_obj = rs_reader_stream(reader_obj);
+  
   rs_stream_t *stream = rs_get_stream(stream_obj);
   if (!stream) return js_mkerr_typed(js, JS_ERR_TYPE, "Reader has no stream");
 
   stream->disturbed = true;
-
+  if (stream->state != RS_STATE_READABLE) rs_finish_iter_read(js, reader_obj);
+  
   if (stream->state == RS_STATE_CLOSED) {
     ant_value_t p = js_mkpromise(js);
     js_resolve_promise(js, p, js_iter_result(js, false, Ant_Value_Undefined));
     return p;
   }
+  
   if (stream->state == RS_STATE_ERRORED) {
     ant_value_t p = js_mkpromise(js);
     js_reject_promise(js, p, rs_stream_error(stream_obj));
@@ -392,8 +438,10 @@ ant_value_t rs_default_reader_read(ant_t *js, ant_value_t reader_obj) {
 static ant_value_t js_rs_controller_get_desired_size(ant_params_t) {
   rs_controller_t *ctrl = rs_get_controller(call_this);
   if (!ctrl) return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid ReadableStreamDefaultController");
+  
   ant_value_t stream_obj = rs_ctrl_stream(call_this);
   rs_stream_t *stream = rs_get_stream(stream_obj);
+  
   if (!stream || stream->state == RS_STATE_ERRORED) return Ant_Value_Null;
   return Ant_Value_FromNumber(rs_default_controller_get_desired_size(ctrl, stream));
 }
@@ -401,15 +449,19 @@ static ant_value_t js_rs_controller_get_desired_size(ant_params_t) {
 static ant_value_t js_rs_controller_close(ant_params_t) {
   rs_controller_t *ctrl = rs_get_controller(call_this);
   if (!ctrl) return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid ReadableStreamDefaultController");
+  
   ant_value_t stream_obj = rs_ctrl_stream(call_this);
   rs_stream_t *stream = rs_get_stream(stream_obj);
+  
   if (!rs_default_controller_can_close_or_enqueue(ctrl, stream))
     return js_mkerr_typed(js, JS_ERR_TYPE, "The stream is not in a state that permits close");
+  
   ctrl->close_requested = true;
   if (ctrl->queue_count == 0 && !(ctrl->in_enqueue && ctrl->defer_close)) {
     rs_default_controller_clear_algorithms(call_this);
     readable_stream_close(js, stream_obj);
   }
+  
   return Ant_Value_Undefined;
 }
 
@@ -422,8 +474,10 @@ static ant_value_t rs_take_size_error(ant_t *js, ant_value_t stream_obj) {
 static ant_value_t js_rs_controller_enqueue(ant_params_t) {
   rs_controller_t *ctrl = rs_get_controller(call_this);
   if (!ctrl) return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid ReadableStreamDefaultController");
+  
   ant_value_t stream_obj = rs_ctrl_stream(call_this);
   rs_stream_t *stream = rs_get_stream(stream_obj);
+  
   if (!rs_default_controller_can_close_or_enqueue(ctrl, stream))
     return js_mkerr_typed(js, JS_ERR_TYPE, "The stream is not in a state that permits enqueue");
 
@@ -578,36 +632,7 @@ static ant_value_t js_rs_reader_read(ant_params_t) {
   return rs_default_reader_read(js, call_this);
 }
 
-static ant_value_t rs_release_reader_lock(ant_t *js, ant_value_t reader_obj) {
-  ant_value_t stream_obj = rs_reader_stream(reader_obj);
-  if (!rs_is_stream(stream_obj)) return Ant_Value_Undefined;
-  rs_stream_t *stream = rs_get_stream(stream_obj);
-
-  if (rs_reader_has_reqs(js, reader_obj)) {
-    ant_value_t release_err = Ant_Error_Create(js, JS_ERR_TYPE, "Reader was released");
-    rs_default_reader_error_read_requests(js, reader_obj, release_err);
-  }
-
-  ant_value_t new_closed = js_mkpromise(js);
-  ant_value_t release_err = Ant_Error_Create(js, JS_ERR_TYPE, "Reader was released");
-
-  if (stream->state == RS_STATE_READABLE) {
-    ant_value_t old_closed = rs_reader_closed(reader_obj);
-    js_reject_promise(js, old_closed, release_err);
-    promise_mark_handled(old_closed);
-  }
-
-  js_reject_promise(js, new_closed, release_err);
-  promise_mark_handled(new_closed);
-  js_set_slot_wb(js, reader_obj, SLOT_RS_CLOSED, new_closed);
-
-  js_set_slot(stream_obj, SLOT_CTOR, Ant_Value_Undefined);
-  js_set_slot(reader_obj, SLOT_ENTRIES, Ant_Value_Undefined);
-  
-  return Ant_Value_Undefined;
-}
-
-static ant_value_t js_rs_reader_release_lock(ant_params_t) {
+static inline ant_value_t js_rs_reader_release_lock(ant_params_t) {
   return rs_release_reader_lock(js, call_this);
 }
 
@@ -628,7 +653,7 @@ ant_value_t rs_reader_create(ant_t *js, ant_value_t stream_obj, ant_value_t new_
     
   rs_stream_t *stream = rs_get_stream(stream_obj);
   if (rs_is_reader(rs_stream_reader(stream_obj)))
-    return js_mkerr_typed(js, JS_ERR_TYPE, "ReadableStream is already locked to a reader");
+    return js_mkerr_code(js, JS_ERR_TYPE, "ERR_INVALID_STATE", "ReadableStream is already locked to a reader");
 
   ant_value_t closed = js_mkpromise(js);
   promise_mark_handled(closed);
@@ -701,33 +726,36 @@ static ant_value_t js_rs_get_reader(ant_params_t) {
   return rs_reader_create(js, call_this, Ant_Value_Undefined);
 }
 
+static ant_value_t rs_async_iter_done(ant_params_t) {
+  return js_iter_result(js, false, Ant_Value_Undefined);
+}
+
+static ant_value_t rs_async_iter_finished(ant_t *js) {
+  ant_value_t promise = js_mkpromise(js);
+  js_resolve_promise(js, promise, js_iter_result(js, false, Ant_Value_Undefined));
+  return promise;
+}
+
 static ant_value_t js_rs_async_iter_next(ant_params_t) {
   ant_value_t reader = js_get_slot(call_this, SLOT_DATA);
-  if (!rs_is_reader(reader)) return js_mkerr_typed(
-    js, JS_ERR_TYPE, "ReadableStream async iterator has no reader"
-  );
+  if (!rs_is_reader(reader)) return js_mkerr_typed(js, JS_ERR_TYPE, "ReadableStream async iterator has no reader");
+  if (!rs_is_stream(rs_reader_stream(reader))) return rs_async_iter_finished(js);
   return rs_default_reader_read(js, reader);
 }
 
 static ant_value_t js_rs_async_iter_return(ant_params_t) {
   ant_value_t reader = js_get_slot(call_this, SLOT_DATA);
-  
-  if (!rs_is_reader(reader)) {
-    ant_value_t p = js_mkpromise(js);
-    js_resolve_promise(js, p, js_iter_result(js, false, Ant_Value_Undefined));
-    return p;
-  }
+  if (!rs_is_reader(reader) || !rs_is_stream(rs_reader_stream(reader))) return rs_async_iter_finished(js);
 
   ant_value_t stream_obj = rs_reader_stream(reader);
   ant_value_t reason = (nargs > 0) ? args[0] : Ant_Value_Undefined;
   
-  readable_stream_cancel(js, stream_obj, reason);
-  rs_release_reader_lock(js, reader);
-
-  ant_value_t p = js_mkpromise(js);
-  js_resolve_promise(js, p, js_iter_result(js, false, Ant_Value_Undefined));
+  GC_ROOT_SCOPE(mark, js);
+  ant_value_t cancelled = readable_stream_cancel(js, stream_obj, reason);
+  GC_ROOT_PIN(js, cancelled);
   
-  return p;
+  rs_release_reader_lock(js, reader);
+  return js_promise_react(js, cancelled, Ant_Function_Create(rs_async_iter_done), Ant_Value_Undefined);
 }
 
 static ant_value_t js_rs_values(ant_params_t) {
@@ -737,6 +765,7 @@ static ant_value_t js_rs_values(ant_params_t) {
   ant_value_t iterator = Ant_Object_CreateBare(js);
   js_set_proto_init(iterator, js->builtins.rs_async_iter_proto);
   js_set_slot_wb(js, iterator, SLOT_DATA, reader);
+  js_set_slot(reader, SLOT_ITER_STATE, Ant_Value_True);
   
   return iterator;
 }

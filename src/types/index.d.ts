@@ -22,3 +22,5 @@
 /// <reference path="modules/util.d.ts" />
 /// <reference path="modules/worker_threads.d.ts" />
 /// <reference path="modules/zlib.d.ts" />
+
+import './modules/stream.d.ts';

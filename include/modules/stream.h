@@ -12,6 +12,7 @@ void stream_init_constructors(ant_t *js);
 void stream_begin_construct(ant_t *js, ant_value_t stream_obj);
 
 __attribute__((cold, minsize)) ant_value_t stream_library(ant_t *js);
+__attribute__((cold, minsize)) ant_value_t stream_consumers_library(ant_t *js);
 __attribute__((cold, minsize)) ant_value_t stream_promises_library(ant_t *js);
 __attribute__((cold, minsize)) ant_value_t stream_web_library(ant_t *js);
 
