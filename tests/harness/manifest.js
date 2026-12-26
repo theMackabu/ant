@@ -143,6 +143,7 @@ export function targets() {
     'test_async_context_errors.cjs',
     'test_async_context_gc.cjs',
     'test_async_context_host.cjs',
+    'test_async_context_isolation.cjs',
     'test_async_context_root_scope.cjs',
     'test_async_return_await_order.cjs',
     'test_await_then_cache.cjs',
@@ -579,6 +580,9 @@ export function targets() {
     'test_node_http_keepalive_after_unread_body.cjs',
     'test_node_http_require_host_header.cjs',
     'test_node_http_keepalive_timeout.cjs',
+    'test_node_http_server_upgrade.cjs',
+    'test_node_net_tls_encoding_timeout_connect.cjs',
+    'test_node_stream_consumers.cjs',
     'test_events_unhandled_error.cjs',
     'test_events_unlistened_emit_cache.cjs',
     'test_server_failed_start_cleanup.cjs',
@@ -1182,6 +1186,15 @@ export function targets() {
     { group: 'oha', type: 'oha', name: 'h3 rps', entry: 'examples/npm/h3', refRps: 45000, minRps: 36000 },
     { group: 'oha', type: 'oha', name: 'elysia rps', entry: 'examples/npm/elysia', refRps: 103000, minRps: 82000 }
   );
+
+  // needs Chrome, and `ant install` in tests/browser/vite-hmr
+  list.push({
+    group: 'browser',
+    defaultOff: true,
+    type: 'test',
+    name: 'vite_hmr',
+    entry: 'tests/browser/vite_hmr.mjs'
+  });
 
   list.push({
     group: 'network',
