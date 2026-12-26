@@ -14,6 +14,9 @@ void init_async_context_module(ant_t *js);
 
 void Ant_AsyncContext_RebindSlow(ant_t *js, ant_value_t resource);
 void Ant_AsyncContext_AttachSlow(ant_t *js, ant_value_t resource, ant_value_t context);
+void Ant_AsyncContext_EnterHost(ant_t *js, ant_async_scope_t *scope, ant_value_t context);
+void Ant_AsyncContext_LeaveHost(ant_t *js, ant_async_scope_t *scope);
+void Ant_AsyncContext_Settle(ant_t *js);
 
 bool Ant_AsyncContext_Find(ant_value_t context, ant_value_t key, ant_value_t *value);
 bool Ant_AsyncContext_EnterResourceSlow(ant_t *js, ant_async_scope_t *scope, ant_value_t resource);
@@ -59,12 +62,4 @@ static inline bool Ant_AsyncContext_EnterResource(ant_t *js, ant_async_scope_t *
 static inline void Ant_AsyncContext_Rebind(ant_t *js, ant_value_t resource) {
   if (__builtin_expect(js->async_context == Ant_Value_Undefined && !js->async_resources, 1)) return;
   Ant_AsyncContext_RebindSlow(js, resource);
-}
-
-static inline void Ant_AsyncContext_LeaveHost(ant_t *js, ant_async_scope_t *scope) {
-  if (__builtin_expect(js->exception != Ant_Value_Undefined && js->uncaught_error != js->exception, 0)) {
-    js->uncaught_context = js->async_context;
-    js->uncaught_error = js->exception;
-  }
-  Ant_AsyncContext_Leave(js, scope);
 }

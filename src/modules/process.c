@@ -383,9 +383,9 @@ bool process_report_uncaught_exception(ant_t *js) {
   js->uncaught_error = Ant_Value_Undefined;
 
   ant_async_scope_t scope;
-  Ant_AsyncContext_Enter(js, &scope, context);
+  Ant_AsyncContext_EnterHost(js, &scope, context);
   bool reported = process_report_uncaught_exception_current(js);
-  Ant_AsyncContext_Leave(js, &scope);
+  Ant_AsyncContext_LeaveHost(js, &scope);
 
   return reported;
 }

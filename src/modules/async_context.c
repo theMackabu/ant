@@ -131,22 +131,54 @@ void Ant_AsyncContext_RebindSlow(ant_t *js, ant_value_t resource) {
   if (js->async_context != Ant_Value_Undefined) js->async_resources = true;
 }
 
+static inline bool Host_AtBoundary(ant_t *js) {
+  return
+    js->vm_exec_depth == 0 && js->jit_active_depth == 0 &&
+    js->async_scopes == 0 && !js->microtasks_draining;
+}
+
+static inline void Host_RecordUncaught(ant_t *js) {
+  if (js->exception == Ant_Value_Undefined || js->uncaught_error == js->exception) return;
+  js->uncaught_context = js->async_context;
+  js->uncaught_error = js->exception;
+}
+
+void Ant_AsyncContext_EnterHost(ant_t *js, ant_async_scope_t *scope, ant_value_t context) {
+  Ant_AsyncContext_Enter(js, scope, context);
+  js->async_scopes++;
+}
+
+void Ant_AsyncContext_LeaveHost(ant_t *js, ant_async_scope_t *scope) {
+  Host_RecordUncaught(js);
+  js->async_scopes--;
+  Ant_AsyncContext_Leave(js, scope);
+}
+
+void Ant_AsyncContext_Settle(ant_t *js) {
+  if (js->async_context == Ant_Value_Undefined || !Host_AtBoundary(js)) return;
+  Host_RecordUncaught(js);
+  js->async_context = Ant_Value_Undefined;
+}
+
 ant_value_t Ant_AsyncContext_Recorded(ant_value_t resource, ant_value_t fallback) {
   ant_value_t context = js_get_slot(resource, SLOT_ASYNC_CONTEXT);
   return vtype(context) == kTypeArray ? context : fallback;
 }
 
 bool Ant_AsyncContext_EnterResourceSlow(ant_t *js, ant_async_scope_t *scope, ant_value_t resource) {
-  ant_value_t context = js_get_slot(resource, SLOT_ASYNC_CONTEXT);
-  if (vtype(context) != kTypeArray) return false;
+  ant_value_t context = Ant_AsyncContext_Recorded(resource, T_EMPTY);
+  if (is_empty_slot(context)) {
+    if (js->vm_exec_depth != 0 || js->jit_active_depth != 0) return false;
+    context = js->async_context;
+  }
 
-  Ant_AsyncContext_Enter(js, scope, context);
+  Ant_AsyncContext_EnterHost(js, scope, context);
   return true;
 }
 
 ant_value_t Ant_AsyncContext_CallHost(ant_t *js, ant_value_t context, ant_value_t fn, ant_value_t this_val, ant_args_t) {
   ant_async_scope_t scope;
-  Ant_AsyncContext_Enter(js, &scope, context);
+  Ant_AsyncContext_EnterHost(js, &scope, context);
   ant_value_t result = sv_vm_call(js->vm, js, fn, this_val, args, nargs, NULL, Ant_Value_Undefined);
   Ant_AsyncContext_LeaveHost(js, &scope);
 

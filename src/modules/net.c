@@ -851,7 +851,7 @@ void net_emit_timeout(ant_t *js, ant_value_t socket_obj) {
   }
 
   ant_async_scope_t scope;
-  Ant_AsyncContext_Enter(js, &scope, vtype(armed) == kTypeArray ? armed : Ant_Value_Undefined);
+  Ant_AsyncContext_EnterHost(js, &scope, vtype(armed) == kTypeArray ? armed : Ant_Value_Undefined);
   eventemitter_emit_in_context(js, socket_obj, "timeout", NULL, 0);
   Ant_AsyncContext_LeaveHost(js, &scope);
 }

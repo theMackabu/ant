@@ -182,9 +182,29 @@ Host resources capture in one of two ways:
   `Ant_AsyncContext_Capture` at the call.
 
 Both are no-ops while no mapping is active: `Attach` and `Capture` test the
-slot, and the dispatch entries test `js->async_resources`, which is set the
-first time a mapping is attached. A host callback that uses neither runs under
-whatever the event loop left in the slot, which is the top-level mapping.
+slot, and the dispatch entries test `js->async_resources`. That flag is set by
+the first `AsyncLocalStorage` constructed or the first mapping attached.
+
+Between host callbacks `js->async_context` is `undefined`. Only
+`AsyncLocalStorage.prototype.enterWith` and `disable` replace the slot without
+restoring it, so nothing has to be undone until an `AsyncLocalStorage` exists,
+and all of the cleanup sits behind branches that programs without one already
+take:
+
+- `eventemitter_dispatch_native` and `stream_readable_push` restore the slot
+  when they return, so listeners of one event share a mapping but the next
+  event does not see it.
+- The microtask checkpoint ends every other host callback.
+  `js->checkpoint_gate` overlays `microtasks_draining` and `async_resources`,
+  so one load tests both, and `Ant_AsyncContext_Settle` clears the slot when no
+  JS is running and no host scope is open.
+
+`Ant_AsyncContext_EnterHost` and `Ant_AsyncContext_LeaveHost` count open host
+scopes in `js->async_scopes`, which keeps a checkpoint inside a scope from
+clearing its mapping. Host code that calls JS more than once under a mapping
+must use them rather than `Enter` and `Leave`. A new host callback needs no
+code of its own as long as it calls JS through `sv_vm_call` or drains
+microtasks when it ends.
 
 ## JIT Fallback Must Preserve Effects
 

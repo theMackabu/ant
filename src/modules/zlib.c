@@ -573,7 +573,7 @@ static ant_value_t zlib_finish_callback(ant_t *js, ant_value_t stream_obj, ant_v
   if (__builtin_expect(!js->async_resources, 1)) return zlib_call_back(js, cb, result);
 
   ant_async_scope_t scope;
-  Ant_AsyncContext_Enter(js, &scope, Ant_AsyncContext_Recorded(stream_obj, Ant_Value_Undefined));
+  Ant_AsyncContext_EnterHost(js, &scope, Ant_AsyncContext_Recorded(stream_obj, Ant_Value_Undefined));
   ant_value_t returned = zlib_call_back(js, cb, result);
   Ant_AsyncContext_LeaveHost(js, &scope);
 

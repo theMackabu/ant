@@ -511,7 +511,12 @@ static bool drain_pending(ant_t *js, ant_timer_state_t *t) {
 
 __attribute__((noinline))
 static void process_microtasks_internal(ant_t *js, bool check_unhandled_rejections) {
-  if (!js || js->microtasks_draining || js->destroying) return;
+  if (!js) return;
+  if (__builtin_expect(js->checkpoint_gate != 0, 0)) {
+    if (js->microtasks_draining) return;
+    Ant_AsyncContext_Settle(js);
+  }
+  if (js->destroying) return;
 
   bool at_job_boundary = js->vm_exec_depth == 0;
   bool completed = true;
@@ -546,9 +551,21 @@ void process_microtasks(ant_t *js) {
   process_microtasks_internal(js, true);
 }
 
+__attribute__((noinline))
+static bool drain_microtasks_settled(ant_t *js) {
+  if (js->microtasks_draining) return false;
+  if (js->vm_exec_depth != 0 || js->jit_active_depth != 0) return false;
+
+  Ant_AsyncContext_Settle(js);
+  if (!has_pending_microtasks(js)) return false;
+  process_microtasks_internal(js, false);
+
+  return true;
+}
+
 bool js_maybe_drain_microtasks(ant_t *js) {
   if (!js) return false;
-  if (js->microtasks_draining) return false;
+  if (__builtin_expect(js->checkpoint_gate != 0, 0)) return drain_microtasks_settled(js);
   if (js->vm_exec_depth != 0 || js->jit_active_depth != 0) return false;
   
   if (!has_pending_microtasks(js)) return false;

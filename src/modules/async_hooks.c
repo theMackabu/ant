@@ -52,6 +52,7 @@ static ant_value_t AsyncLocalStorage_Construct(ant_params_t) {
 
   js_set_slot_wb(js, storage, SLOT_AUX, name);
   js_set_slot_wb(js, storage, SLOT_DATA, default_value);
+  js->async_resources = true;
   return storage;
 }
 

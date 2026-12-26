@@ -651,12 +651,18 @@ struct ant_isolate_t {
 #endif
 
   ant_timer_state_t timers;
-  bool microtasks_draining;
+  union {
+    struct {
+      bool microtasks_draining;
+      bool async_resources;
+    };
+    uint16_t checkpoint_gate;
+  };
+  uint16_t async_scopes;
   uint32_t microtask_siblings;
   ant_value_t async_context;
   ant_value_t uncaught_context;
   ant_value_t uncaught_error;
-  bool async_resources;
   
   bool destroying;
   bool process_exiting;
