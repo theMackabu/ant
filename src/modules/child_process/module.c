@@ -426,6 +426,9 @@ void gc_mark_child_process(ant_t *js, gc_mark_fn mark) {
     mark(js, cp->exec_command);
     mark(js, cp->exec_spawn_error);
     mark(js, cp->spawnargs);
-    for (child_write_req_t *w = cp->pending_writes; w; w = w->next) mark(js, w->callback);
+    for (child_write_req_t *w = cp->pending_writes; w; w = w->next) {
+      mark(js, w->callback);
+      mark(js, w->context);
+    }
   }
 }
