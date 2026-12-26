@@ -550,7 +550,7 @@ static ant_value_t zlib_park(ant_t *js, ant_value_t stream_obj, ant_value_t inpu
   return Ant_Value_Undefined;
 }
 
-static ant_value_t zlib_finish_callback(ant_t *js, ant_value_t cb, ant_value_t result) {
+static ant_value_t zlib_call_back(ant_t *js, ant_value_t cb, ant_value_t result) {
   if (is_err(result)) {
     GC_ROOT_SAVE(root_mark, js);
     ant_value_t error = js_take_thrown(js, result);
@@ -567,6 +567,17 @@ static ant_value_t zlib_finish_callback(ant_t *js, ant_value_t cb, ant_value_t r
 
   ant_value_t r = sv_vm_call(js->vm, js, cb, Ant_Value_Undefined, NULL, 0, NULL, Ant_Value_Undefined);
   return is_err(r) ? r : Ant_Value_Undefined;
+}
+
+static ant_value_t zlib_finish_callback(ant_t *js, ant_value_t stream_obj, ant_value_t cb, ant_value_t result) {
+  if (__builtin_expect(!js->async_resources, 1)) return zlib_call_back(js, cb, result);
+
+  ant_async_scope_t scope;
+  Ant_AsyncContext_Enter(js, &scope, Ant_AsyncContext_Recorded(stream_obj, Ant_Value_Undefined));
+  ant_value_t returned = zlib_call_back(js, cb, result);
+  Ant_AsyncContext_LeaveHost(js, &scope);
+
+  return returned;
 }
 
 static ant_value_t js_zlib__transform(ant_params_t) {
@@ -592,7 +603,7 @@ static ant_value_t js_zlib__transform(ant_params_t) {
   }
 
   if (paused) return zlib_park(js, call_this, args[0], cb, Z_NO_FLUSH);
-  return zlib_finish_callback(js, cb, r);
+  return zlib_finish_callback(js, st->obj, cb, r);
 }
 
 static ant_value_t js_zlib__flush(ant_params_t) {
@@ -605,7 +616,7 @@ static ant_value_t js_zlib__flush(ant_params_t) {
   if (paused) return zlib_park(js, call_this, Ant_Value_Undefined, cb, Z_FINISH);
 
   st->ended = true;
-  return zlib_finish_callback(js, cb, r);
+  return zlib_finish_callback(js, st->obj, cb, r);
 }
 
 static ant_value_t js_zlib__read(ant_params_t) {
@@ -623,7 +634,7 @@ static ant_value_t js_zlib__read(ant_params_t) {
     if (!paused) {
       js_set_slot(call_this, SLOT_AUX, Ant_Value_Undefined);
       if (flush == Z_FINISH) st->ended = true;
-      r = zlib_finish_callback(js, cb, r);
+      r = zlib_finish_callback(js, st->obj, cb, r);
     }
 
     GC_ROOT_RESTORE(js, root_mark);

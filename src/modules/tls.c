@@ -496,6 +496,9 @@ static void tls_socket_write_cb(uv_write_t *req, int status) {
   ant_t *js = socket ? socket->js : NULL;
   if (!socket || !js) return;
 
+  GC_ROOT_SCOPE(root_mark, js);
+  ant_value_t callback = write->callback;
+  GC_ROOT_PIN(js, callback);
   tls_write_remove(socket, write);
   if (status < 0) {
     ant_value_t err = tls_stream_error(socket, status, "write");
@@ -505,7 +508,7 @@ static void tls_socket_write_cb(uv_write_t *req, int status) {
   } else {
     socket->bytes_written += write->len;
     tls_socket_sync_state(socket);
-    if (is_callable(write->callback)) sv_call_value(js, write->callback, Ant_Value_Undefined, NULL, 0);
+    if (is_callable(callback)) sv_call_value(js, callback, Ant_Value_Undefined, NULL, 0);
   }
 
   free(write->data);
@@ -659,7 +662,7 @@ static ant_value_t js_tls_socket_write(ant_params_t) {
   
   memcpy(write->data, bytes, len);
   write->socket = socket;
-  write->callback = callback;
+  write->callback = Ant_AsyncContext_Capture(js, callback);
   write->len = len;
 
   if (socket->connecting || socket->pending_writes) {
@@ -1425,7 +1428,10 @@ static void tls_server_on_server_name(tlsuv_stream_t *clt, const char *server_na
 
   socket->sni_pending = true;
   ant_value_t call_args[2] = { name, done };
+  ant_async_scope_t scope;
+  bool entered = Ant_AsyncContext_EnterResource(js, &scope, server->obj);
   ant_value_t result = sv_vm_call(js->vm, js, server->sni_callback, server->obj, call_args, 2, NULL, Ant_Value_Undefined);
+  if (entered) Ant_AsyncContext_LeaveHost(js, &scope);
   if (!is_err(result) && !Ant_Exception_Pending(js)) return;
 
   ant_value_t error = js_take_thrown(js, result);
@@ -1461,7 +1467,10 @@ static int tls_server_on_alpn(
   if (server_name) js_set(js, request, "servername", js_mkstr(js, server_name, strlen(server_name)));
   js_set(js, request, "protocols", protocols);
 
+  ant_async_scope_t scope;
+  bool entered = Ant_AsyncContext_EnterResource(js, &scope, server->obj);
   ant_value_t result = sv_vm_call(js->vm, js, server->alpn_callback, server->obj, &request, 1, NULL, Ant_Value_Undefined);
+  if (entered) Ant_AsyncContext_LeaveHost(js, &scope);
   if (is_err(result) || Ant_Exception_Pending(js)) {
     tls_server_fail_hook(socket, js_take_thrown(js, result));
     return -1;

@@ -218,7 +218,7 @@ ant_value_t child_write_impl(
 
   if (data_len) memcpy(buf_data, data, data_len);
   write->cp = cp;
-  write->callback = callback;
+  write->callback = Ant_AsyncContext_Capture(js, callback);
   write->data = buf_data;
   write->req.data = write;
 

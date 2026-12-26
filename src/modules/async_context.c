@@ -131,6 +131,11 @@ void Ant_AsyncContext_RebindSlow(ant_t *js, ant_value_t resource) {
   if (js->async_context != Ant_Value_Undefined) js->async_resources = true;
 }
 
+ant_value_t Ant_AsyncContext_Recorded(ant_value_t resource, ant_value_t fallback) {
+  ant_value_t context = js_get_slot(resource, SLOT_ASYNC_CONTEXT);
+  return vtype(context) == kTypeArray ? context : fallback;
+}
+
 bool Ant_AsyncContext_EnterResourceSlow(ant_t *js, ant_async_scope_t *scope, ant_value_t resource) {
   ant_value_t context = js_get_slot(resource, SLOT_ASYNC_CONTEXT);
   if (vtype(context) != kTypeArray) return false;

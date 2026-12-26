@@ -18,6 +18,7 @@ void Ant_AsyncContext_AttachSlow(ant_t *js, ant_value_t resource, ant_value_t co
 bool Ant_AsyncContext_Find(ant_value_t context, ant_value_t key, ant_value_t *value);
 bool Ant_AsyncContext_EnterResourceSlow(ant_t *js, ant_async_scope_t *scope, ant_value_t resource);
 
+ant_value_t Ant_AsyncContext_Recorded(ant_value_t resource, ant_value_t fallback);
 ant_value_t Ant_AsyncContext_Capture(ant_t *js, ant_value_t fn);
 ant_value_t Ant_AsyncContext_Lookup(ant_t *js, ant_value_t key, ant_value_t fallback);
 ant_value_t Ant_AsyncContext_Extend(ant_t *js, ant_value_t context, ant_value_t key, ant_value_t value);
