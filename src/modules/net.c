@@ -1127,6 +1127,23 @@ static void net_record_timeout_context(ant_t *js, ant_value_t socket_obj, bool a
   js->async_resources = true;
 }
 
+bool net_parse_timeout(ant_t *js, ant_value_t value, uint64_t *out, ant_value_t *error) {
+  if (vtype(value) != kTypeNumber) {
+    *error = js_mkerr_code(js, JS_ERR_TYPE, "ERR_INVALID_ARG_TYPE", "The \"msecs\" argument must be of type number");
+    return false;
+  }
+
+  double timeout = Ant_Value_AsNumberUnchecked(value);
+  if (!(timeout >= 0) || isinf(timeout)) {
+    *error = js_mkerr_code(js, JS_ERR_RANGE, "ERR_OUT_OF_RANGE", "The value of \"msecs\" is out of range. It must be a non-negative finite number");
+    return false;
+  }
+
+  if (timeout > INT32_MAX) timeout = INT32_MAX;
+  *out = timeout > 0 && timeout < 1 ? 1 : (uint64_t)timeout;
+  return true;
+}
+
 void net_update_timeout_listener(ant_t *js, ant_value_t socket_obj, uint64_t timeout, ant_value_t callback) {
   net_record_timeout_context(js, socket_obj, timeout != 0);
   if (!is_callable(callback)) return;
@@ -1136,14 +1153,14 @@ void net_update_timeout_listener(ant_t *js, ant_value_t socket_obj, uint64_t tim
 
 static ant_value_t js_net_socket_setTimeout(ant_params_t) {
   net_socket_t *socket = net_require_socket(js, call_this);
-  double timeout = 0;
+  uint64_t timeout = 0;
+  ant_value_t error = Ant_Value_Undefined;
 
   if (!socket) return Ant_Exception_Current(js);
-  if (nargs > 0 && vtype(args[0]) == kTypeNumber) timeout = Ant_Value_AsNumberUnchecked(args[0]);
-  uint64_t timeout_ms = timeout > 0 ? (uint64_t)timeout : 0;
-  if (socket->conn) ant_conn_set_timeout_ms(socket->conn, timeout_ms);
+  if (!net_parse_timeout(js, nargs > 0 ? args[0] : Ant_Value_Undefined, &timeout, &error)) return error;
+  if (socket->conn) ant_conn_set_timeout_ms(socket->conn, timeout);
   net_socket_sync_state(socket);
-  net_update_timeout_listener(js, socket->obj, timeout_ms, nargs > 1 ? args[1] : Ant_Value_Undefined);
+  net_update_timeout_listener(js, socket->obj, timeout, nargs > 1 ? args[1] : Ant_Value_Undefined);
 
   return call_this;
 }

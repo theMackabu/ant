@@ -1,0 +1,74 @@
+diff --git a/include/tlsuv/tlsuv.h b/include/tlsuv/tlsuv.h
+--- a/include/tlsuv/tlsuv.h
++++ b/include/tlsuv/tlsuv.h
+@@ -216,6 +216,9 @@
+     int verify_optional;
+ };
+ 
++/** plaintext bytes accepted by tlsuv_stream_write() and not yet written, like uv_stream_get_write_queue_size() */
++size_t tlsuv_stream_get_write_queue_size(const tlsuv_stream_t *clt);
++
+ int tlsuv_stream_resolve_server_name(tlsuv_stream_t *clt, tls_context *tls, int status);
+ const char *tlsuv_stream_get_server_name(tlsuv_stream_t *clt);
+ 
+diff --git a/src/tlsuv.c b/src/tlsuv.c
+--- a/src/tlsuv.c
++++ b/src/tlsuv.c
+@@ -86,6 +86,15 @@
+     TAILQ_ENTRY(tlsuv_write_s) _next;
+ };
+ 
++size_t tlsuv_stream_get_write_queue_size(const tlsuv_stream_t *clt) {
++    size_t size = 0;
++    tlsuv_write_t *req;
++    TAILQ_FOREACH(req, &clt->queue, _next) {
++        size += req->buf.len;
++    }
++    return size;
++}
++
+ static void init_default_tls() {
+     DEFAULT_TLS = default_tls_context();
+     atexit(free_default_tls);
+diff --git a/src/boringssl/engine.c b/src/boringssl/engine.c
+--- a/src/boringssl/engine.c
++++ b/src/boringssl/engine.c
+@@ -978,6 +978,8 @@
+     }
+ 
+     SSL_set_connect_state(engine->ssl);
++    // report each record as it is sent, so that a long write shows progress
++    SSL_set_mode(engine->ssl, SSL_MODE_ENABLE_PARTIAL_WRITE);
+ 
+     SSL_set_app_data(engine->ssl, engine);
+ 
+@@ -1065,6 +1067,8 @@
+     }
+ 
+     SSL_set_accept_state(engine->ssl);
++    // report each record as it is sent, so that a long write shows progress
++    SSL_set_mode(engine->ssl, SSL_MODE_ENABLE_PARTIAL_WRITE);
+     SSL_set_app_data(engine->ssl, engine);
+ 
+     if (tls_set_cert_internal(engine->ssl, context->store, context->pkey) != 0) {
+diff --git a/src/openssl/engine.c b/src/openssl/engine.c
+--- a/src/openssl/engine.c
++++ b/src/openssl/engine.c
+@@ -1035,6 +1035,8 @@
+     }
+     SSL_set1_host(engine->ssl, host);
+     SSL_set_connect_state(engine->ssl);
++    // report each record as it is sent, so that a long write shows progress
++    SSL_set_mode(engine->ssl, SSL_MODE_ENABLE_PARTIAL_WRITE);
+ 
+     SSL_set_app_data(engine->ssl, engine);
+ 
+@@ -1123,6 +1125,8 @@
+     }
+ 
+     SSL_set_accept_state(engine->ssl);
++    // report each record as it is sent, so that a long write shows progress
++    SSL_set_mode(engine->ssl, SSL_MODE_ENABLE_PARTIAL_WRITE);
+     SSL_set_app_data(engine->ssl, engine);
+ 
+     if (tls_set_cert_internal(engine->ssl, context->store, context->pkey) != 0) {
