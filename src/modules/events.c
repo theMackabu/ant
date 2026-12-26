@@ -1582,14 +1582,21 @@ ant_value_t eventemitter_emit_error(ant_t *js, ant_value_t target, ant_value_t e
 }
 
 void eventemitter_report_unhandled_error(ant_t *js, ant_value_t target, ant_value_t error) {
-  if (eventemitter_emit_args(js, target, "error", &error, 1)) return;
-  eventemitter_throw_unhandled_error(js, error);
-  process_report_uncaught_exception_if_pending(js);
+  ant_async_scope_t scope;
+  bool entered = Ant_AsyncContext_EnterResource(js, &scope, target);
+  if (!eventemitter_emit_args(js, target, "error", &error, 1)) {
+    eventemitter_throw_unhandled_error(js, error);
+    process_report_uncaught_exception_if_pending(js);
+  }
+  if (entered) Ant_AsyncContext_LeaveHost(js, &scope);
 }
 
 void eventemitter_report_error(ant_t *js, ant_value_t target, ant_value_t error) {
+  ant_async_scope_t scope;
+  bool entered = Ant_AsyncContext_EnterResource(js, &scope, target);
   eventemitter_emit_error(js, target, error);
   process_report_uncaught_exception_if_pending(js);
+  if (entered) Ant_AsyncContext_LeaveHost(js, &scope);
 }
 
 static EventType *evt_ref_resolve(ant_value_t target, eventemitter_ref_t *ref) {

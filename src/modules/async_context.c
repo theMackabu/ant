@@ -125,25 +125,54 @@ void Ant_AsyncContext_AttachSlow(ant_t *js, ant_value_t resource, ant_value_t co
   js->async_resources = true;
 }
 
-void Ant_AsyncContext_InheritSlow(ant_t *js, ant_value_t resource, ant_value_t parent) {
-  if (!is_special_object(resource)) return;
-  ant_value_t context = is_special_object(parent) ? js_get_slot(parent, SLOT_ASYNC_CONTEXT) : Ant_Value_Undefined;
-  if (vtype(context) != kTypeArray) context = Ant_Value_Undefined;
-  js_set_slot_wb(js, resource, SLOT_ASYNC_CONTEXT, context);
-  if (context != Ant_Value_Undefined) js->async_resources = true;
-}
-
 void Ant_AsyncContext_RebindSlow(ant_t *js, ant_value_t resource) {
   if (!is_special_object(resource)) return;
   js_set_slot_wb(js, resource, SLOT_ASYNC_CONTEXT, js->async_context);
   if (js->async_context != Ant_Value_Undefined) js->async_resources = true;
 }
 
-bool Ant_AsyncContext_EnterResourceSlow(ant_t *js, ant_async_scope_t *scope, ant_value_t resource) {
-  ant_value_t context = js_get_slot(resource, SLOT_ASYNC_CONTEXT);
-  if (vtype(context) != kTypeArray) return false;
+static inline bool Host_AtBoundary(ant_t *js) {
+  return
+    js->vm_exec_depth == 0 && js->jit_active_depth == 0 &&
+    js->async_scopes == 0 && !js->microtasks_draining;
+}
 
+static inline void Host_RecordUncaught(ant_t *js) {
+  if (js->exception == Ant_Value_Undefined || js->uncaught_error == js->exception) return;
+  js->uncaught_context = js->async_context;
+  js->uncaught_error = js->exception;
+}
+
+void Ant_AsyncContext_EnterHost(ant_t *js, ant_async_scope_t *scope, ant_value_t context) {
   Ant_AsyncContext_Enter(js, scope, context);
+  js->async_scopes++;
+}
+
+void Ant_AsyncContext_LeaveHost(ant_t *js, ant_async_scope_t *scope) {
+  Host_RecordUncaught(js);
+  js->async_scopes--;
+  Ant_AsyncContext_Leave(js, scope);
+}
+
+void Ant_AsyncContext_Settle(ant_t *js) {
+  if (js->async_context == Ant_Value_Undefined || !Host_AtBoundary(js)) return;
+  Host_RecordUncaught(js);
+  js->async_context = Ant_Value_Undefined;
+}
+
+ant_value_t Ant_AsyncContext_Recorded(ant_value_t resource, ant_value_t fallback) {
+  ant_value_t context = js_get_slot(resource, SLOT_ASYNC_CONTEXT);
+  return vtype(context) == kTypeArray ? context : fallback;
+}
+
+bool Ant_AsyncContext_EnterResourceSlow(ant_t *js, ant_async_scope_t *scope, ant_value_t resource) {
+  ant_value_t context = Ant_AsyncContext_Recorded(resource, T_EMPTY);
+  if (is_empty_slot(context)) {
+    if (js->vm_exec_depth != 0 || js->jit_active_depth != 0) return false;
+    context = js->async_context;
+  }
+
+  Ant_AsyncContext_EnterHost(js, scope, context);
   return true;
 }
 
@@ -153,7 +182,7 @@ static ant_value_t Captured_Call(ant_params_t) {
   ant_value_t context = js_arr_get(js, bound, BOUND_CONTEXT);
 
   ant_async_scope_t scope;
-  Ant_AsyncContext_Enter(js, &scope, context);
+  Ant_AsyncContext_EnterHost(js, &scope, context);
   ant_value_t result = sv_call_value(js, fn, call_this, args, nargs);
   Ant_AsyncContext_LeaveHost(js, &scope);
 

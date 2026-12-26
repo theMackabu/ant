@@ -7,6 +7,7 @@
 #include "silver/vm.h"
 #include "silver/engine.h"
 #include "silver/feedback.h"
+#include "modules/async_context.h"
 #include "../../src/silver/ops/async.h"
 
 static constexpr int SV_CALL_INLINE_ARGS_CAP = 4;
@@ -73,7 +74,11 @@ static inline __attribute__((always_inline)) ant_value_t sv_invoke_builtin(
 }
 
 static inline void sv_vm_maybe_checkpoint_microtasks(ant_t *js) {
-  if (!js || js->microtasks_draining || js->vm_exec_depth != 0 || js->jit_active_depth != 0 || Ant_Exception_Pending(js)) return;
+  if (!js || js->microtasks_draining || js->vm_exec_depth != 0 || js->jit_active_depth != 0) return;
+  if (__builtin_expect(Ant_Exception_Pending(js), 0)) {
+    Ant_AsyncContext_Settle(js);
+    return;
+  }
   js_maybe_drain_microtasks(js);
 }
 

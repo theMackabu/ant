@@ -5361,32 +5361,59 @@ void stream_init_duplex_object(ant_t *js, ant_value_t obj, ant_value_t options) 
   stream_init_object(js, obj, options, stream_init_duplex);
 }
 
+__attribute__((noinline))
+static ant_value_t stream_readable_push_resource(
+  ant_t *js, stream_private_state_t *priv, ant_value_t stream_obj, ant_value_t chunk, ant_value_t encoding
+) {
+  GC_ROOT_SCOPE(root_mark, js);
+  ant_value_t result = Ant_Value_Undefined;
+  GC_ROOT_PIN(js, result);
+
+  ant_async_scope_t scope;
+  Ant_AsyncContext_EnterHost(js, &scope, Ant_AsyncContext_Recorded(stream_obj, Ant_Value_Undefined));
+  result = stream_rs_add(js, priv, chunk, encoding, false);
+  Ant_AsyncContext_LeaveHost(js, &scope);
+
+  return result;
+}
+
+static ant_value_t stream_readable_finish(ant_t *js, stream_private_state_t *priv, ant_value_t stream_obj) {
+  ant_value_t result = stream_rs_add(js, priv, Ant_Value_Null, Ant_Value_Undefined, false);
+  if (is_err(result)) return result;
+
+  priv = stream_readable_of(stream_obj);
+  ant_value_t read = priv ? stream_rs_read(js, priv, 0, false) : Ant_Value_Null;
+  return is_err(read) ? read : result;
+}
+
+__attribute__((noinline))
+static ant_value_t stream_readable_finish_resource(ant_t *js, stream_private_state_t *priv, ant_value_t stream_obj) {
+  ant_async_scope_t scope;
+  Ant_AsyncContext_EnterHost(js, &scope, Ant_AsyncContext_Recorded(stream_obj, Ant_Value_Undefined));
+  ant_value_t result = stream_readable_finish(js, priv, stream_obj);
+  Ant_AsyncContext_LeaveHost(js, &scope);
+
+  return result;
+}
+
 ant_value_t stream_readable_push(ant_t *js, ant_value_t stream_obj, ant_value_t chunk, ant_value_t encoding) {
   stream_init_constructors(js);
   stream_private_state_t *priv = stream_readable_of(stream_obj);
   if (!priv) return Ant_Value_False;
 
   if (!priv->readable.in_read) priv->readable.sync = false;
-  ant_host_async_scope_t host_scope;
-  Ant_AsyncContext_EnterHostResource(js, &host_scope, stream_obj);
-  ant_value_t result = stream_rs_add(js, priv, chunk, encoding, false);
-  Ant_AsyncContext_LeaveHostResource(js, &host_scope);
-  return result;
+  if (__builtin_expect(js->async_resources, 0)) return stream_readable_push_resource(js, priv, stream_obj, chunk, encoding);
+  return stream_rs_add(js, priv, chunk, encoding, false);
 }
 
 ant_value_t stream_readable_end(ant_t *js, ant_value_t stream_obj) {
-  ant_value_t result = stream_readable_push(js, stream_obj, Ant_Value_Null, Ant_Value_Undefined);
-  if (is_err(result)) return result;
-
+  stream_init_constructors(js);
   stream_private_state_t *priv = stream_readable_of(stream_obj);
-  if (!priv) return result;
+  if (!priv) return Ant_Value_False;
 
-  ant_host_async_scope_t host_scope;
-  Ant_AsyncContext_EnterHostResource(js, &host_scope, stream_obj);
-  ant_value_t read = stream_rs_read(js, priv, 0, false);
-  Ant_AsyncContext_LeaveHostResource(js, &host_scope);
-
-  return is_err(read) ? read : result;
+  if (!priv->readable.in_read) priv->readable.sync = false;
+  if (__builtin_expect(js->async_resources, 0)) return stream_readable_finish_resource(js, priv, stream_obj);
+  return stream_readable_finish(js, priv, stream_obj);
 }
 
 static ant_value_t stream_construct_done(ant_params_t) {

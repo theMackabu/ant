@@ -255,10 +255,7 @@ static void tls_server_maybe_release(ant_tls_server_t *server) {
 
   GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, server->obj);
-  ant_host_async_scope_t host_scope;
-  Ant_AsyncContext_EnterHostResource(js, &host_scope, server->obj);
   eventemitter_emit_args(js, server->obj, "close", NULL, 0);
-  Ant_AsyncContext_LeaveHostResource(js, &host_scope);
 }
 
 static void tls_server_socket_closed(ant_tls_server_t *server) {
@@ -318,10 +315,7 @@ static void tls_socket_close_cb(uv_handle_t *handle) {
   tls_socket_sync_state(socket);
   had_error = Ant_Value_FromBool(socket->had_error);
   
-  ant_host_async_scope_t host_scope;
-  Ant_AsyncContext_EnterHostResource(js, &host_scope, socket->obj);
   eventemitter_emit_args(js, socket->obj, "close", &had_error, 1);
-  Ant_AsyncContext_LeaveHostResource(js, &host_scope);
   tls_socket_release(socket);
 }
 
@@ -509,20 +503,12 @@ static void tls_socket_write_cb(uv_write_t *req, int status) {
   if (status < 0) {
     ant_value_t err = tls_stream_error(socket, status, "write");
     socket->had_error = true;
-    ant_host_async_scope_t host_scope;
-    Ant_AsyncContext_EnterHostResource(js, &host_scope, socket->obj);
     eventemitter_report_error(js, socket->obj, err);
-    Ant_AsyncContext_LeaveHostResource(js, &host_scope);
     tls_socket_close(socket);
   } else {
     socket->bytes_written += write->len;
     tls_socket_sync_state(socket);
-    if (is_callable(callback)) {
-      ant_host_async_scope_t host_scope;
-      Ant_AsyncContext_EnterHostResource(js, &host_scope, socket->obj);
-      sv_call_value(js, callback, Ant_Value_Undefined, NULL, 0);
-      Ant_AsyncContext_LeaveHostResource(js, &host_scope);
-    }
+    if (is_callable(callback)) sv_call_value(js, callback, Ant_Value_Undefined, NULL, 0);
   }
 
   free(write->data);
@@ -560,10 +546,7 @@ static void tls_socket_on_read(uv_stream_t *stream, ssize_t nread, const uv_buf_
     if (is_err(chunk)) {
       chunk = js_take_thrown(js, chunk);
       socket->had_error = true;
-      ant_host_async_scope_t host_scope;
-      Ant_AsyncContext_EnterHostResource(js, &host_scope, socket->obj);
       eventemitter_report_error(js, socket->obj, chunk);
-      Ant_AsyncContext_LeaveHostResource(js, &host_scope);
       tls_socket_close(socket);
     }
   } else if (nread == UV_EOF && !socket->read_eof) {
@@ -572,10 +555,7 @@ static void tls_socket_on_read(uv_stream_t *stream, ssize_t nread, const uv_buf_
   } else if (nread < 0 && nread != UV_EOF) {
     ant_value_t err = tls_stream_error(socket, (int)nread, "read");
     socket->had_error = true;
-    ant_host_async_scope_t host_scope;
-    Ant_AsyncContext_EnterHostResource(js, &host_scope, socket->obj);
     eventemitter_report_error(js, socket->obj, err);
-    Ant_AsyncContext_LeaveHostResource(js, &host_scope);
     tls_socket_close(socket);
   }
 }
@@ -635,10 +615,7 @@ static void tls_socket_on_connect(uv_connect_t *req, int status) {
     socket->had_error = true;
     tls_socket_sync_state(socket);
     tls_socket_fail_pending_writes(socket, err);
-    ant_host_async_scope_t host_scope;
-    Ant_AsyncContext_EnterHostResource(js, &host_scope, socket->obj);
     eventemitter_report_error(js, socket->obj, err);
-    Ant_AsyncContext_LeaveHostResource(js, &host_scope);
     tls_socket_close(socket);
     return;
   }
@@ -650,11 +627,8 @@ static void tls_socket_on_connect(uv_connect_t *req, int status) {
 
   tlsuv_stream_read_start(&socket->stream, tls_alloc_cb, tls_socket_on_read);
   tls_socket_sync_state(socket);
-  ant_host_async_scope_t host_scope;
-  Ant_AsyncContext_EnterHostResource(js, &host_scope, socket->obj);
   eventemitter_emit_args(js, socket->obj, "secureConnect", NULL, 0);
   eventemitter_emit_args(js, socket->obj, "connect", NULL, 0);
-  Ant_AsyncContext_LeaveHostResource(js, &host_scope);
   tls_socket_flush_pending_writes(socket);
 }
 
@@ -1454,10 +1428,10 @@ static void tls_server_on_server_name(tlsuv_stream_t *clt, const char *server_na
 
   socket->sni_pending = true;
   ant_value_t call_args[2] = { name, done };
-  ant_host_async_scope_t host_scope;
-  Ant_AsyncContext_EnterHostResource(js, &host_scope, server->obj);
+  ant_async_scope_t scope;
+  bool entered = Ant_AsyncContext_EnterResource(js, &scope, server->obj);
   ant_value_t result = sv_vm_call(js->vm, js, server->sni_callback, server->obj, call_args, 2, NULL, Ant_Value_Undefined);
-  Ant_AsyncContext_LeaveHostResource(js, &host_scope);
+  if (entered) Ant_AsyncContext_LeaveHost(js, &scope);
   if (!is_err(result) && !Ant_Exception_Pending(js)) return;
 
   ant_value_t error = js_take_thrown(js, result);
@@ -1493,10 +1467,10 @@ static int tls_server_on_alpn(
   if (server_name) js_set(js, request, "servername", js_mkstr(js, server_name, strlen(server_name)));
   js_set(js, request, "protocols", protocols);
 
-  ant_host_async_scope_t host_scope;
-  Ant_AsyncContext_EnterHostResource(js, &host_scope, server->obj);
+  ant_async_scope_t scope;
+  bool entered = Ant_AsyncContext_EnterResource(js, &scope, server->obj);
   ant_value_t result = sv_vm_call(js->vm, js, server->alpn_callback, server->obj, &request, 1, NULL, Ant_Value_Undefined);
-  Ant_AsyncContext_LeaveHostResource(js, &host_scope);
+  if (entered) Ant_AsyncContext_LeaveHost(js, &scope);
   if (is_err(result) || Ant_Exception_Pending(js)) {
     tls_server_fail_hook(socket, js_take_thrown(js, result));
     return -1;
@@ -1560,12 +1534,7 @@ static void tls_server_on_handshake(tlsuv_stream_t *clt, int status) {
     socket->had_error = true;
     tls_socket_sync_state(socket);
     tls_socket_fail_pending_writes(socket, argv[0]);
-    if (server) {
-      ant_host_async_scope_t host_scope;
-      Ant_AsyncContext_EnterHostResource(js, &host_scope, server->obj);
-      eventemitter_emit_args(js, server->obj, "tlsClientError", argv, 2);
-      Ant_AsyncContext_LeaveHostResource(js, &host_scope);
-    }
+    if (server) eventemitter_emit_args(js, server->obj, "tlsClientError", argv, 2);
     tls_socket_close(socket);
     return;
   }
@@ -1579,19 +1548,9 @@ static void tls_server_on_handshake(tlsuv_stream_t *clt, int status) {
 
   tlsuv_stream_read_start(&socket->stream, tls_alloc_cb, tls_socket_on_read);
   tls_socket_sync_state(socket);
-  {
-    ant_host_async_scope_t host_scope;
-    Ant_AsyncContext_EnterHostResource(js, &host_scope, socket->obj);
-    eventemitter_emit_args(js, socket->obj, "secure", NULL, 0);
-    Ant_AsyncContext_LeaveHostResource(js, &host_scope);
-  }
+  eventemitter_emit_args(js, socket->obj, "secure", NULL, 0);
 
-  if (server) {
-    ant_host_async_scope_t host_scope;
-    Ant_AsyncContext_EnterHostResource(js, &host_scope, server->obj);
-    eventemitter_emit_args(js, server->obj, "secureConnection", &socket->obj, 1);
-    Ant_AsyncContext_LeaveHostResource(js, &host_scope);
-  }
+  if (server) eventemitter_emit_args(js, server->obj, "secureConnection", &socket->obj, 1);
   tls_socket_flush_pending_writes(socket);
 }
 

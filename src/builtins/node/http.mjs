@@ -154,8 +154,7 @@ function makeSocketState(server, socket) {
     awaitingHead: true,
     requestSeq: 0,
     watchSeq: -1,
-    watchSince: 0,
-    runInContext: AsyncLocalStorage.snapshot()
+    watchSince: 0
   };
 }
 
@@ -173,6 +172,10 @@ function releaseState(state) {
   httpParser.freeRequestParser(state.parser);
 }
 
+function startNextRequest(state, head) {
+  state.server._startRequest(state.socket, state, head);
+}
+
 function drainState(state) {
   state.server._drainSocket(state.socket, state);
 }
@@ -182,8 +185,7 @@ function onSocketData(chunk) {
   if (state.closed) return;
   state.active = true;
   state.pending.push(bufferFrom(chunk));
-  // resuming the socket delivers buffered data in the context of whoever resumed it
-  state.runInContext(drainState, state);
+  state.server._drainSocket(this, state);
 }
 
 function onSocketError(error) {
@@ -254,7 +256,7 @@ function startConnectionsCheck(server) {
   if (server._connectionsCheck) return;
   const interval = server.connectionsCheckingInterval;
   if (!(interval > 0)) return;
-  server._connectionsCheck = server._runInContext(setInterval, checkConnections, interval, server);
+  server._connectionsCheck = setInterval(checkConnections, interval, server);
   server._connectionsCheck.unref?.();
 }
 
@@ -278,7 +280,7 @@ function armKeepAlive(state) {
   const timeout = state.server.keepAliveTimeout;
   if (!(timeout > 0)) return;
   state.active = false;
-  state.keepAliveTimer = state.runInContext(setTimeout, checkKeepAlive, timeout, state);
+  state.keepAliveTimer = state.server._runInContext(setTimeout, checkKeepAlive, timeout, state);
   state.keepAliveTimer.unref?.();
 }
 
@@ -288,10 +290,14 @@ function pauseSocket(state) {
   state.socket.pause();
 }
 
+function resumeStateSocket(state) {
+  state.socket.resume();
+}
+
 function resumeSocket(state) {
   if (!state.paused) return;
   state.paused = false;
-  state.socket.resume();
+  state.server._runInContext(resumeStateSocket, state);
 }
 
 function connResetError(message) {
@@ -1038,7 +1044,7 @@ function finishResponse(res, req, state, keepAlive, callback) {
 
   if (keepAlive && !state.closed) {
     if (!state.incoming) resumeSocket(state);
-    state.runInContext(() => state.server._drainSocket(res.socket, state));
+    if (state.pending.length > 0) state.server._runInContext(drainState, state);
     if (state.keepAliveTimer === null) armKeepAlive(state);
   }
 }
@@ -1359,6 +1365,7 @@ export class Server extends net.Server {
 
   listen(...args) {
     this._closing = false;
+    this._runInContext = AsyncLocalStorage.snapshot();
     return super.listen(...args);
   }
 
@@ -1391,6 +1398,7 @@ export class Server extends net.Server {
   _drainSocket(socket, state) {
     if (state.draining) return;
     state.draining = true;
+    let started = false;
 
     try {
       while (!state.closed && state.pending.length > 0) {
@@ -1414,7 +1422,11 @@ export class Server extends net.Server {
         if (result.consumed < chunk.length) state.pending[0] = chunk.subarray(result.consumed);
         else state.pending.shift();
 
-        if (result.head) this._startRequest(socket, state, result.head);
+        if (result.head) {
+          if (started) this._runInContext(startNextRequest, state, result.head);
+          else this._startRequest(socket, state, result.head);
+          started = true;
+        }
         else if (result.begun) state.awaitingHead = true;
 
         const req = state.incoming;

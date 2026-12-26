@@ -545,10 +545,7 @@ static void net_server_maybe_finish_close(net_server_t *server) {
   server->listening = false;
   
   net_server_sync_state(server);
-  ant_host_async_scope_t host_scope;
-  Ant_AsyncContext_EnterHostResource(server->js, &host_scope, server->obj);
   eventemitter_emit_args(server->js, server->obj, "close", NULL, 0);
-  Ant_AsyncContext_LeaveHostResource(server->js, &host_scope);
   Ant_List_Remove(server);
 }
 
@@ -843,26 +840,20 @@ static void net_socket_on_error(ant_conn_t *conn, int status, void *user_data) {
   socket->had_error = true;
 
   const char *syscall = status == UV_EPIPE ? "write" : "read";
-  ant_host_async_scope_t host_scope;
-  Ant_AsyncContext_EnterHostResource(socket->js, &host_scope, socket->obj);
   eventemitter_report_error(socket->js, socket->obj, net_syscall_error(socket->js, status, syscall, NULL, 0));
-  Ant_AsyncContext_LeaveHostResource(socket->js, &host_scope);
 }
 
-// A timeout belongs to whoever armed it, or to the socket if nobody did
 void net_emit_timeout(ant_t *js, ant_value_t socket_obj) {
-  ant_value_t context = js->async_resources ? js_get_slot(socket_obj, SLOT_TIMEOUT_CONTEXT) : Ant_Value_Undefined;
-  ant_host_async_scope_t host_scope;
-
-  if (vtype(context) == kTypeUndefined) Ant_AsyncContext_EnterHostResource(js, &host_scope, socket_obj);
-  else {
-    if (vtype(context) != kTypeArray) context = Ant_Value_Undefined;
-    host_scope.scoped = context != Ant_Value_Undefined || js->async_context != Ant_Value_Undefined;
-    if (host_scope.scoped) Ant_AsyncContext_Enter(js, &host_scope.scope, context);
+  ant_value_t armed = js->async_resources ? js_get_slot(socket_obj, SLOT_TIMEOUT_CONTEXT) : Ant_Value_Undefined;
+  if (vtype(armed) == kTypeUndefined) {
+    eventemitter_emit_args(js, socket_obj, "timeout", NULL, 0);
+    return;
   }
 
+  ant_async_scope_t scope;
+  Ant_AsyncContext_EnterHost(js, &scope, vtype(armed) == kTypeArray ? armed : Ant_Value_Undefined);
   eventemitter_emit_in_context(js, socket_obj, "timeout", NULL, 0);
-  Ant_AsyncContext_LeaveHostResource(js, &host_scope);
+  Ant_AsyncContext_LeaveHost(js, &scope);
 }
 
 static void net_socket_on_timeout(ant_conn_t *conn, void *user_data) {
@@ -880,10 +871,7 @@ static void net_server_on_conn_close(ant_conn_t *conn, void *user_data) {
   socket->destroyed = true;
   
   net_socket_sync_state(socket);
-  ant_host_async_scope_t host_scope;
-  Ant_AsyncContext_EnterHostResource(socket->js, &host_scope, socket->obj);
   eventemitter_emit_args(socket->js, socket->obj, "close", &arg, 1);
-  Ant_AsyncContext_LeaveHostResource(socket->js, &host_scope);
   ant_conn_set_user_data(conn, NULL);
   net_socket_unlink(socket);
 }
@@ -897,20 +885,14 @@ static void net_socket_on_connect(ant_conn_t *conn, int status, void *user_data)
   if (status != 0) {
     socket->had_error = true;
     net_socket_sync_state(socket);
-    ant_host_async_scope_t host_scope;
-    Ant_AsyncContext_EnterHostResource(socket->js, &host_scope, socket->obj);
     eventemitter_report_error(socket->js, socket->obj, net_socket_connect_error_value(socket, status));
-    Ant_AsyncContext_LeaveHostResource(socket->js, &host_scope);
     if (conn) ant_conn_close(conn);
     return;
   }
 
   net_socket_attach_conn(socket, conn);
   ant_conn_start(conn);
-  ant_host_async_scope_t host_scope;
-  Ant_AsyncContext_EnterHostResource(socket->js, &host_scope, socket->obj);
   eventemitter_emit_args(socket->js, socket->obj, "connect", NULL, 0);
-  Ant_AsyncContext_LeaveHostResource(socket->js, &host_scope);
 }
 
 static bool net_lookup_address(ant_t *js, ant_value_t entry, int port, struct sockaddr_storage *out) {
@@ -1010,10 +992,7 @@ static void net_server_on_accept(ant_listener_t *listener, ant_conn_t *conn, voi
   if (server->pause_on_connect) ant_conn_pause_read(conn);
 
   arg = socket->obj;
-  ant_host_async_scope_t host_scope;
-  Ant_AsyncContext_EnterHostResource(server->js, &host_scope, server->obj);
   eventemitter_emit_args(server->js, server->obj, "connection", &arg, 1);
-  Ant_AsyncContext_LeaveHostResource(server->js, &host_scope);
 }
 
 static bool net_server_parse_host(const char *input, const char **out) {
@@ -1117,12 +1096,17 @@ static ant_value_t js_net_socket__read(ant_params_t) {
   return Ant_Value_Undefined;
 }
 
+static void net_record_timeout_context(ant_t *js, ant_value_t socket_obj, bool armed) {
+  if (js->async_context == Ant_Value_Undefined && !js->async_resources) return;
+  if (!armed && vtype(js_get_slot(socket_obj, SLOT_TIMEOUT_CONTEXT)) == kTypeUndefined) return;
+
+  ant_value_t context = js->async_context == Ant_Value_Undefined ? Ant_Value_Null : js->async_context;
+  js_set_slot_wb(js, socket_obj, SLOT_TIMEOUT_CONTEXT, armed ? context : Ant_Value_Undefined);
+  js->async_resources = true;
+}
+
 void net_update_timeout_listener(ant_t *js, ant_value_t socket_obj, uint64_t timeout, ant_value_t callback) {
-  if (js->async_context != Ant_Value_Undefined || js->async_resources) {
-    bool stored = js->async_context != Ant_Value_Undefined;
-    js_set_slot_wb(js, socket_obj, SLOT_TIMEOUT_CONTEXT, stored ? js->async_context : Ant_Value_Null);
-    if (stored) js->async_resources = true;
-  }
+  net_record_timeout_context(js, socket_obj, timeout != 0);
   if (!is_callable(callback)) return;
   if (timeout == 0) eventemitter_remove_listener(js, socket_obj, "timeout", callback);
   else eventemitter_add_listener(js, socket_obj, "timeout", callback, true);
@@ -1180,10 +1164,7 @@ static void net_socket_on_write(ant_conn_t *conn, int status, void *user_data) {
   if (status < 0 || ant_conn_write_queue_size(conn) > 0) return;
   
   socket->need_drain = false;
-  ant_host_async_scope_t host_scope;
-  Ant_AsyncContext_EnterHostResource(socket->js, &host_scope, socket->obj);
   eventemitter_emit_args(socket->js, socket->obj, "drain", NULL, 0);
-  Ant_AsyncContext_LeaveHostResource(socket->js, &host_scope);
 }
 
 static ant_value_t js_net_socket_write(ant_params_t) {

@@ -36,7 +36,6 @@ void eventemitter_report_unhandled_error(ant_t *js, ant_value_t target, ant_valu
 void eventemitter_report_error(ant_t *js, ant_value_t target, ant_value_t error);
 
 bool eventemitter_emit_args(ant_t *js, ant_value_t target, const char *event_type, ant_args_t);
-// Like eventemitter_emit_args, but listeners see the current async context instead of the target's own
 bool eventemitter_emit_in_context(ant_t *js, ant_value_t target, const char *event_type, ant_args_t);
 bool eventemitter_emit_ref(ant_t *js, ant_value_t target, eventemitter_ref_t *ref, ant_args_t);
 bool eventemitter_emit_ref_counted(ant_t *js, ant_value_t target, eventemitter_ref_t *ref, ant_args_t, ant_offset_t *before, ant_offset_t *after);

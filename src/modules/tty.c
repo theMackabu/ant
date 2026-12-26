@@ -38,6 +38,7 @@
 #include "tty_ctrl.h"
 #include "silver/call.h"
 
+#include "modules/async_context.h"
 #include "modules/stream.h"
 #include "modules/buffer.h"
 #include "modules/events.h"
@@ -774,6 +775,7 @@ static ant_value_t tty_read_stream_constructor(ant_params_t) {
   state->stream_obj = obj;
   state->fd = fd;
 
+  Ant_AsyncContext_Attach(js, obj);
   ensure_stream_common_props(js, obj, fd);
   stream_set_attached_state(obj, state, tty_read_stream_finalize);
   

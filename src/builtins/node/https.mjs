@@ -1,5 +1,6 @@
 import * as http from 'node:http';
 import tls from 'node:tls';
+import { AsyncLocalStorage } from 'node:async_hooks';
 
 const TLS_SERVER_OPTION_KEYS = [
   'ALPNCallback',
@@ -139,6 +140,7 @@ export class Server extends tls.Server {
 
   listen(...args) {
     this._closing = false;
+    this._runInContext = AsyncLocalStorage.snapshot();
     return super.listen(...args);
   }
 

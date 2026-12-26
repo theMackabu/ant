@@ -383,9 +383,9 @@ bool process_report_uncaught_exception(ant_t *js) {
   js->uncaught_error = Ant_Value_Undefined;
 
   ant_async_scope_t scope;
-  Ant_AsyncContext_Enter(js, &scope, context);
+  Ant_AsyncContext_EnterHost(js, &scope, context);
   bool reported = process_report_uncaught_exception_current(js);
-  Ant_AsyncContext_Leave(js, &scope);
+  Ant_AsyncContext_LeaveHost(js, &scope);
 
   return reported;
 }
@@ -1175,6 +1175,7 @@ static ant_value_t js_stdin_set_raw_mode(ant_params_t) {
 static ant_value_t js_stdin__read(ant_params_t) {
   ant_process_state_t *ps = process_state(js);
   if (!ps) return Ant_Error_CreateOutOfMemory(js);
+  if (!ps->stdin_state.started) Ant_AsyncContext_Rebind(js, ps->stdin_obj);
   ps->stdin_state.started = true;
   ps->stdin_state.read_requested = true;
   ps->stdin_state.paused = false;

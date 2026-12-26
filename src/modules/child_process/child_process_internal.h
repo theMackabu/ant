@@ -206,10 +206,7 @@ static inline void child_stream_call_callback(ant_t *js, ant_value_t callback, a
 
 static inline void emit_event(child_process_t *cp, const char *name, ant_args_t) {
   if (vtype(cp->child_obj) != kTypeObject) return;
-  ant_host_async_scope_t host_scope;
-  Ant_AsyncContext_EnterHostResource(cp->js, &host_scope, cp->child_obj);
   eventemitter_emit_args(cp->js, cp->child_obj, name, args, nargs);
-  Ant_AsyncContext_LeaveHostResource(cp->js, &host_scope);
 }
 
 static inline ant_value_t child_stream_obj(child_process_t *cp, child_stream_kind_t kind) {
