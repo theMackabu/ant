@@ -822,15 +822,27 @@ static ant_value_t js_tls_socket_pause(ant_params_t) {
 static ant_value_t js_tls_socket_resume(ant_params_t) {
   ant_tls_socket_t *socket = tls_require_socket(js, call_this);
   if (!socket) return Ant_Exception_Current(js);
-  tls_socket_resume_read(socket);
+  if (!stream_is_raw_paused(socket->obj)) tls_socket_resume_read(socket);
   return stream_readable_resume(js, socket->obj);
 }
 
 static ant_value_t js_tls_socket__read(ant_params_t) {
   ant_tls_socket_t *socket = tls_require_socket(js, call_this);
   if (!socket) return Ant_Exception_Current(js);
-  tls_socket_resume_read(socket);
+  if (!stream_is_raw_paused(socket->obj)) tls_socket_resume_read(socket);
   return Ant_Value_Undefined;
+}
+
+bool tls_is_socket(ant_value_t value) {
+  return tls_socket_data(value) != NULL;
+}
+
+bool tls_socket_set_raw_paused(ant_value_t value, bool paused) {
+  ant_tls_socket_t *socket = tls_socket_data(value);
+  if (!socket) return false;
+  if (paused) tls_socket_pause_read(socket);
+  else tls_socket_resume_read(socket);
+  return true;
 }
 
 static ant_value_t js_tls_socket_setNoDelay(ant_params_t) {
