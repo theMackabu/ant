@@ -571,6 +571,7 @@ export function targets() {
     'test_net_port_validation.cjs',
     'test_math_f16round.cjs',
     'test_net_socket_readable.mjs',
+    'test_net_tls_write_encodings.cjs',
     'test_new_prototype_cache.cjs',
     'test_math_own_key_order.cjs',
     'test_node_events_once_prototype_spoof.cjs',
