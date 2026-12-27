@@ -20,6 +20,22 @@ function headers(length) {
     'Content-Length: ' + length + '\r\n\r\n';
 }
 
+async function connectUpgrade(server, secure, length) {
+  const upgrade = new Promise(resolve => {
+    server.on('upgrade', (req, socket, head) => resolve({ req, socket, head }));
+  });
+  await new Promise(resolve => server.listen(0, host, resolve));
+
+  const { port } = server.address();
+  const client = secure ? tls.connect({ host, port, servername: 'localhost', ca }) : net.connect(port, host);
+  client.write(headers(length));
+
+  const { req, socket, head } = await upgrade;
+  assert.strictEqual(req.complete, false);
+  assert.strictEqual(head.length, 0);
+  return { client, req, socket };
+}
+
 async function checkStreaming(secure) {
   let optionReads = 0;
   const options = {
@@ -40,22 +56,10 @@ async function checkStreaming(secure) {
     Object.defineProperty(socket, '_read', { value: read, configurable: false, writable: true });
   });
 
-  const upgrade = new Promise(resolve => {
-    server.once('upgrade', (req, socket, head) => resolve({ req, socket, head }));
-  });
-  await new Promise(resolve => server.listen(0, host, resolve));
-
-  const { port } = server.address();
-  const client = secure ? tls.connect({ host, port, servername: 'localhost', ca }) : net.connect(port, host);
   const payload = Buffer.alloc(2 * 1024 * 1024, 97);
-  let peer;
+  const { client, req, socket } = await connectUpgrade(server, secure, payload.length);
 
   try {
-    client.write(headers(payload.length));
-    const { req, socket, head } = await upgrade;
-    peer = socket;
-    assert.strictEqual(req.complete, false);
-    assert.strictEqual(head.length, 0);
     assert.strictEqual(socket._read, read);
     assert.strictEqual(socket.allowHalfOpen, true);
 
@@ -67,6 +71,7 @@ async function checkStreaming(secure) {
     client.write(payload);
     client.end('TAIL');
     await readable;
+    assert.strictEqual(socket.read(), null);
     await delay(30);
 
     assert.ok(req.readableLength > 0);
@@ -92,7 +97,51 @@ async function checkStreaming(secure) {
     assert.strictEqual((await reply).toString(), 'OK');
   } finally {
     client.destroy();
-    peer?.destroy();
+    socket.destroy();
+    await new Promise(resolve => server.close(resolve));
+  }
+}
+
+async function checkUnreadBody(secure, mode) {
+  const server = secure ? https.createServer({ key, cert }) : http.createServer();
+  const length = mode === 'read' ? 512 * 1024 : 5;
+  const { client, req, socket } = await connectUpgrade(server, secure, length);
+  const ended = once(req, 'end');
+  let tail = '';
+
+  function readTail() {
+    let chunk;
+    while ((chunk = socket.read()) !== null) tail += chunk;
+  }
+
+  try {
+    if (mode === 'data') socket.on('data', chunk => { tail += chunk; });
+    if (mode === 'readable') socket.on('readable', readTail);
+
+    client.write(Buffer.concat([Buffer.alloc(length, 97), Buffer.from('TAIL')]));
+
+    if (mode === 'read') {
+      while (!req.complete && req.readableLength < req.readableHighWaterMark) await delay(5);
+      assert.strictEqual(req.complete, false);
+      assert.strictEqual(socket.read(), null);
+    }
+
+    await ended;
+    assert.strictEqual(req.complete, true);
+    assert.strictEqual(req.readableLength, 0);
+
+    if (mode === 'read') {
+      while (socket.readableLength < 4) await delay(5);
+      readTail();
+    }
+
+    const fin = once(socket, 'end');
+    client.end();
+    await fin;
+    assert.strictEqual(tail, 'TAIL');
+  } finally {
+    client.destroy();
+    socket.destroy();
     await new Promise(resolve => server.close(resolve));
   }
 }
@@ -143,8 +192,13 @@ async function checkUpgradeTimeout() {
 const guard = setTimeout(() => assert.fail('upgrade handoff stalled'), 10000);
 
 (async () => {
-  await checkStreaming(false);
-  await checkStreaming(true);
+  for (const secure of [false, true]) {
+    await checkStreaming(secure);
+    await checkUnreadBody(secure, 'data');
+    await checkUnreadBody(secure, 'readable');
+    await checkUnreadBody(secure, 'read');
+  }
+
   await checkDeferredLimit();
   await checkUpgradeTimeout();
   clearTimeout(guard);

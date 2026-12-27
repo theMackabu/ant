@@ -204,18 +204,22 @@ function detachSocket(state, extra) {
   if (socket.listenerCount('data') === 0) socket.readableFlowing = null;
 }
 
-function discardUnreadBody(socket) {
-  const state = socket._httpState;
-  if (!state?.rawAttached || !state.paused) return;
-  if (socket.readableFlowing !== true && socket.listenerCount('readable') === 0) return;
+function discardUnreadBody(req) {
+  if (req.readableFlowing === null && req.listenerCount('readable') === 0) req.resume();
+}
 
-  const req = state.incoming;
-  if (req?.readableFlowing === null && req.listenerCount('readable') === 0) req.resume();
+function hasProtocolReader(socket) {
+  return socket.readableFlowing === true || socket.listenerCount('readable') > 0;
+}
+
+function onUpgradeRead(socket) {
+  const state = socket._httpState;
+  if (state?.rawAttached && !socket.destroyed) discardUnreadBody(state.incoming);
 }
 
 function attachRawReader(state) {
   const { socket } = state;
-  if (!socketReader.attachRawReader(socket, onSocketData, discardUnreadBody)) return;
+  if (!socketReader.attachRawReader(socket, onSocketData, onUpgradeRead)) return;
 
   state.rawAttached = true;
   releaseUpgradeGuards(state);
@@ -271,13 +275,11 @@ function drainUpgrade(state, body, result) {
 
   if (body && !req._pushBody(body) && !result.complete) pauseSocket(state);
   if (state.closed || socket.destroyed) return false;
+
+  if (result.head) state.server.emit(state.upgradeEvent, req, socket, EMPTY_BUFFER);
+  if ((state.paused || result.complete) && hasProtocolReader(socket)) discardUnreadBody(req);
+
   if (result.complete) return finishUpgrade(state, req);
-
-  if (result.head) {
-    state.server.emit(state.upgradeEvent, req, socket, EMPTY_BUFFER);
-    if (state.paused) process.nextTick(discardUnreadBody, socket);
-  } else if (state.paused) discardUnreadBody(socket);
-
   return !state.paused && !socket.destroyed && !state.closed && state.pending.length > 0;
 }
 

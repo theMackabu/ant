@@ -1818,14 +1818,15 @@ static ant_value_t stream_readable_emit_readable(ant_params_t) {
   return priv ? stream_rs_emit_readable_now(js, priv) : Ant_Value_Undefined;
 }
 
-static void stream_raw_read_requested(ant_t *js, stream_private_state_t *priv) {
+static void stream_raw_read_requested(ant_t *js, stream_private_state_t *priv, bool direct) {
   stream_readable_state_t *rs = &priv->readable;
   rs->reading = false;
 
-  if (!priv->raw_paused) return;
-  if (!stream_rs_flowing(rs) && !rs->readable_listening) return;
+  if (rs->length || is_undefined(priv->raw_on_read)) return;
+  if (!direct && !stream_rs_flowing(rs) && !rs->readable_listening) return;
 
   queue_next_tick_with_args(js, priv->raw_on_read, &priv->self, 1);
+  priv->raw_on_read = Ant_Value_Undefined;
 }
 
 static ant_value_t stream_rs_read(ant_t *js, stream_private_state_t *priv, double n, bool head_chunk) {
@@ -1883,7 +1884,7 @@ static ant_value_t stream_rs_read(ant_t *js, stream_private_state_t *priv, doubl
 
     if (!rs->reading) n = stream_rs_how_much(js, rs, n_orig, head_chunk);
 
-    if (!is_undefined(priv->raw_reader)) stream_raw_read_requested(js, priv);
+    if (!is_undefined(priv->raw_reader)) stream_raw_read_requested(js, priv, false);
   }
 
   ant_value_t ret = n > 0 ? stream_rs_from_list(js, priv, n) : Ant_Value_Null;
@@ -2210,7 +2211,9 @@ static ant_value_t js_readable_read(ant_params_t) {
     if (!isnan(n)) n = trunc(n);
   }
 
-  return stream_rs_read(js, priv, n, false);
+  ant_value_t result = stream_rs_read(js, priv, n, false);
+  if (is_null(result) && !is_undefined(priv->raw_on_read)) stream_raw_read_requested(js, priv, true);
+  return result;
 }
 
 static ant_value_t stream_readable_apply_encoding(ant_t *js, stream_private_state_t *priv, ant_value_t encoding) {
