@@ -1822,7 +1822,8 @@ static void stream_raw_read_requested(ant_t *js, stream_private_state_t *priv, b
   stream_readable_state_t *rs = &priv->readable;
   rs->reading = false;
 
-  if (rs->length || is_undefined(priv->raw_on_read)) return;
+  if (is_undefined(priv->raw_on_read)) return;
+  if (!direct && rs->length) return;
   if (!direct && !stream_rs_flowing(rs) && !rs->readable_listening) return;
 
   queue_next_tick_with_args(js, priv->raw_on_read, &priv->self, 1);

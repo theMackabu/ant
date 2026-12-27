@@ -102,6 +102,11 @@ async function checkStreaming(secure) {
   }
 }
 
+async function waitForBackpressure(req) {
+  while (!req.complete && req.readableLength < req.readableHighWaterMark) await delay(5);
+  assert.strictEqual(req.complete, false);
+}
+
 async function checkUnreadBody(secure, mode) {
   const server = secure ? https.createServer({ key, cert }) : http.createServer();
   const length = mode === 'read' ? 512 * 1024 : 5;
@@ -121,8 +126,7 @@ async function checkUnreadBody(secure, mode) {
     client.write(Buffer.concat([Buffer.alloc(length, 97), Buffer.from('TAIL')]));
 
     if (mode === 'read') {
-      while (!req.complete && req.readableLength < req.readableHighWaterMark) await delay(5);
-      assert.strictEqual(req.complete, false);
+      await waitForBackpressure(req);
       assert.strictEqual(socket.read(), null);
     }
 
@@ -140,6 +144,42 @@ async function checkUnreadBody(secure, mode) {
     await fin;
     assert.strictEqual(tail, 'TAIL');
   } finally {
+    client.destroy();
+    socket.destroy();
+    await new Promise(resolve => server.close(resolve));
+  }
+}
+
+async function checkPartialRead(secure, mode) {
+  const server = secure ? https.createServer({ key, cert }) : http.createServer();
+  const length = 512 * 1024;
+  const { client, req, socket } = await connectUpgrade(server, secure, length);
+  const ended = once(req, 'end');
+  const frame = Promise.withResolvers();
+  let poll;
+
+  function readFrame() {
+    const chunk = socket.read(5);
+    if (chunk !== null) frame.resolve(chunk);
+  }
+
+  try {
+    client.write(Buffer.concat([Buffer.alloc(length, 97), Buffer.from('TAIL')]));
+    await waitForBackpressure(req);
+
+    socket.unshift(Buffer.from('A'));
+    assert.strictEqual(socket.readableLength, 1);
+
+    if (mode === 'readable') socket.on('readable', readFrame);
+    else poll = setInterval(readFrame, 5);
+
+    const chunk = await frame.promise;
+    await ended;
+    assert.strictEqual(chunk.toString(), 'ATAIL');
+    assert.strictEqual(req.complete, true);
+    assert.strictEqual(req.readableLength, 0);
+  } finally {
+    clearInterval(poll);
     client.destroy();
     socket.destroy();
     await new Promise(resolve => server.close(resolve));
@@ -197,6 +237,8 @@ const guard = setTimeout(() => assert.fail('upgrade handoff stalled'), 10000);
     await checkUnreadBody(secure, 'data');
     await checkUnreadBody(secure, 'readable');
     await checkUnreadBody(secure, 'read');
+    await checkPartialRead(secure, 'read');
+    await checkPartialRead(secure, 'readable');
   }
 
   await checkDeferredLimit();
