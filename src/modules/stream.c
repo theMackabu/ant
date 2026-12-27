@@ -2536,7 +2536,7 @@ static ant_value_t stream_writable_drain(ant_t *js, stream_private_state_t *priv
   if (ws->draining) return Ant_Value_Undefined;
   ws->draining = true;
 
-  while (!priv->destroyed && stream_writable_has_buffered(ws)) {
+  while (!priv->destroyed && !ws->write_pending && stream_writable_has_buffered(ws)) {
     if (ws->corked > 0) {
       ws->writing = false;
       break;

@@ -160,6 +160,37 @@ async function writableQueue() {
   assert.strictEqual(w.writableFinished, true);
 }
 
+async function writesFromCallback(sync) {
+  const pending = [];
+  const completed = [];
+  const w = new Writable({
+    write(chunk, enc, cb) {
+      if (sync && String(chunk) === 'b') return cb();
+      pending.push(cb);
+    },
+  });
+
+  w.write('a');
+  w.write('b', () => {
+    w.write('cc', () => completed.push('cc'));
+    w.write('d', () => completed.push('d'));
+  });
+
+  pending.shift()();
+  if (!sync) pending.shift()();
+  await tick();
+  assert.strictEqual(pending.length, 1);
+  assert.strictEqual(w.writableLength, 3);
+
+  pending.shift()();
+  assert.deepStrictEqual(completed, ['cc']);
+  assert.strictEqual(w.writableLength, 1);
+
+  pending.shift()();
+  assert.deepStrictEqual(completed, ['cc', 'd']);
+  assert.strictEqual(w.writableLength, 0);
+}
+
 async function transformAndPipe() {
   const upper = new Transform({
     transform(chunk, enc, cb) {
@@ -223,6 +254,8 @@ async function manyStreamsUnderPressure() {
   await defaultDestroy();
   await flowingDataIsSynchronous();
   await writableQueue();
+  await writesFromCallback(false);
+  await writesFromCallback(true);
   await transformAndPipe();
   await asyncIteration();
   await manyStreamsUnderPressure();
