@@ -306,6 +306,89 @@ OSR compile must be `SV_JIT_TIER_HOT`, and that compile is exempt from the
 "no new feedback" refusal in `sv_jit_compile_tier`. See the
 [regression test](../../tests/test_jit_osr_large_function.cjs).
 
+## Stack Walks Across Foreign Code
+
+JS stack capture and compiled throws find JIT activations by following frame
+pointers. Linux builds carry no unwind tables for C, so there is no fallback.
+Ant's own C and all JIT code keep a frame record. Addons, libffi, libuv,
+SQLite and WebAssembly code can leave any value in the frame pointer.
+
+Register frames on the Ant side of each native integration before calling out.
+The walker follows a saved frame pointer only if it advances toward the nearest
+record without passing it. Otherwise it jumps to that record. Both the VM and
+the JIT can call a native function directly, so its entry point owns this rule.
+
+- Use `ANT_FOREIGN_CALL` for one C expression or `ANT_FOREIGN_CALL_SCOPE` for a
+  group of calls. Both restore the previous frame automatically. The helpers
+  live in [foreign_call.h](../../include/foreign_call.h).
+- Invoke isolate-thread addon callbacks through `NAPI_CALL_ADDON`, including
+  posted finalizers and cleanup hooks. It restores the foreign frame and
+  releases temporary handles on return, including during nested calls.
+  Use `Napi_FinalizeBasic` for native resource release. Basic and
+  no-environment finalizers cannot enter JS. Clear weak references before
+  finalizing unreachable wrappers. Finalizers can delete their references.
+  Async work executors run on a worker thread and must leave the isolate's
+  frame list alone. The C++ entry template, host loader dispatch and FFI
+  invocation provide their own scopes.
+- Each N-API environment owns its posted finalizers. During normal dispatch,
+  a finalizer that posts more work schedules it for the next loop turn.
+  Once `Ant_Destroy` starts, reject new posts, work, cleanup hooks and
+  thread-safe functions with `napi_closing`. Run accepted posts before
+  addon cleanup hooks and VM teardown.
+- Cancel queued N-API work and let cleanup hooks signal running workers.
+  Keep the VM and environment alive through all completions, including
+  cancellations. An async cleanup hook finishes when the addon removes it.
+  Route completion through libuv so a worker can wake the owner even just
+  before polling. Only the owner unlinks and frees a started hook.
+  A borrowed loop can have unrelated requests that outlive the isolate.
+- Only workers may wait for space in a thread-safe function's queue.
+  The owner must remain free to drain it. Abort thread-safe functions before
+  waiting for workers. Wake blocked producers and return undelivered payloads
+  to the addon with a null environment and callback. After the loop handle
+  closes, producers can acknowledge shutdown without touching the
+  environment. See the
+  [N-API shutdown tests](../../tests/test_napi_shutdown.c).
+- Same-thread isolates share a native stack. Register the suspended isolate
+  at each handoff in [current.c](../../src/modules/isolate/current.c), including
+  calls from guest to host. Each walker sees only its own isolate's list.
+- In [sqlite_api.h](../../include/modules/sqlite_api.h), classify SQLite
+  operations that can call JS as `OP` or `OPTIONAL_OP`. Use `SQ_CALL` for one
+  operation or `SQ_BATCH` to cover a statement loop with a single record.
+- Use `ant_uv_run` to drive an isolate's loop. Each run saves the foreign frame
+  and the GC stack boundary on that isolate. `GC_UV_CALLBACK(handle)` lets the
+  collector skip libuv frames. The handle's loop must still belong to the
+  isolate. An embedder can drive its own loop directly, so a posted addon
+  callback must also register its own frame. See the
+  [host loop test](../../tests/test_isolate_host_loop.c).
+
+Debug builds check stack order and require a matching scope on reentry from
+SQLite and WebAssembly.
+
+The collector also follows frame pointers to find interpreter register saves.
+Compare each pointer with the last valid frame start before reading the record.
+Adding the record size to an arbitrary foreign pointer can overflow.
+See the [addon and FFI](../../tests/test_stack_foreign_frames.cjs),
+[host loader](../../tests/test_module_loader.c),
+[native module](../../tests/test_native_module.cc) and
+[SQLite](../../tests/test_sqlite_api.cjs) regression tests.
+
+An active `ANT_FOREIGN_EMBED` record keeps a nested call from clearing an
+interrupt before the host callback returns. Major GC must trace all Wasm
+references while **any** `ANT_FOREIGN_WASM` record is active, even under a
+native callback. Decide this once when marking module roots. Skip individual
+wrapper lookups when tracing the whole store. Minor GC always traces the
+whole store and can scan remembered objects before visiting module roots.
+The [embedding tests](../../tests/test_embed.c) exercise resolver
+reentry, interrupts, and collection while nested Wasm calls hold externrefs.
+
+The Linux crash reporter counts recursive calls with identical return addresses
+against its limit. On x64 it follows intact frame records through shared
+libraries. If the chain breaks before reaching Ant, a bounded scan can recover
+a saved frame pointer whose record returns into Ant. A code address alone
+does not establish a caller. On arm64 the link register can duplicate the
+first frame record, in which case that caller appears once. See the
+[crash frame test](../../tests/test_crash_frames.c).
+
 ## Inline-Cache Ownership And Invalidation
 
 Property ICs survive minor collections. Their cached shapes require retained

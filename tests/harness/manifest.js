@@ -59,6 +59,7 @@ const NEEDS_JIT = new Set([
   'test_opt_try.cjs',
   'test_opt_watched_prototype.cjs',
   'test_opt_widening.cjs',
+  'test_stack_foreign_frames.cjs',
 ]);
 
 function hasJit() {
@@ -805,6 +806,7 @@ export function targets() {
     'test_spec_operator_semantics.cjs',
     'test_spread_memory_pressure.cjs',
     'test_stack_column_backward_utf8.cjs',
+    'test_stack_foreign_frames.cjs',
     'test_stack_new_prefix.cjs',
     'test_stack_new_prefix_entries.cjs',
     'test_stack_depth_parity.cjs',

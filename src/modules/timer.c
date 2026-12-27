@@ -334,7 +334,7 @@ static ant_value_t timer_make_object(ant_t *js, timer_entry_t *entry, double del
 }
 
 static void timer_callback(uv_timer_t *handle) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(handle);
   timer_entry_t *entry = (timer_entry_t *)handle->data;
   if (!entry || entry->closed || !entry->active) return;
   

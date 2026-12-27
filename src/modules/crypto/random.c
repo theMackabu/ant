@@ -18,7 +18,6 @@
 #include "ant.h"
 #include "errors.h"
 #include "internal.h"
-#include "modules/async_context.h"
 #include "list.h"
 #include "sync.h"
 
@@ -26,12 +25,13 @@
 #include "gc/roots.h"
 #include "gc/uv.h"
 #include "silver/vm.h"
+#include "crypto_internal.h"
 
 #include "modules/buffer.h"
 #include "modules/crypto.h"
 #include "modules/microtasks.h"
 #include "modules/process.h"
-#include "crypto_internal.h"
+#include "modules/async_context.h"
 
 static constexpr double MAX_SAFE_INTEGER = 9007199254740991.0;
 static constexpr double RANDOM_FILL_MAX_LENGTH = 2147483647.0;
@@ -306,7 +306,7 @@ static void job_work(uv_work_t *work) {
 }
 
 static void job_done(uv_work_t *work, int status) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(work);
   crypto_random_job_t *job = work->data;
 
   ant_t *js = job->js;

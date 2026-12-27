@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "esm/library.h"
+#include "foreign_call.h"
 #include "internal.h"
 #include "loader_internal.h"
 #include "esm/builtin_bundle.h"
@@ -96,7 +97,10 @@ ant_value_t ant_library_load(ant_t *js, const ant_library_entry_t *lib) {
   ant_library_ns_t *cache = library_ns(js, lib);
   if (cache->loaded) return cache->ns;
 
-  ant_value_t ns = lib->init_fn(js);
+  ant_value_t ns = lib->host 
+    ? ANT_FOREIGN_CALL(js, ANT_FOREIGN_NATIVE, lib->init_fn(js)) 
+    : lib->init_fn(js);
+
   if (is_err(ns)) return ns;
   cache->ns = ns;
 

@@ -28,6 +28,7 @@
 #include "errors.h"
 #include "internal.h"
 #include "vfs_bundle.h"
+#include "foreign_call.h"
 #include "esm/loader.h"
 #include "silver/vm.h"
 
@@ -782,7 +783,7 @@ static ant_value_t ffi_function_invoke(ant_t *js, ffi_function_handle_t *functio
   }
 
   ffi_value_box_t result = {0};
-  ffi_call(cif, function->func_ptr, &result, frame->avalues);
+  ANT_FOREIGN_CALL(js, ANT_FOREIGN_NATIVE, ffi_call(cif, function->func_ptr, &result, frame->avalues));
 
   return signature->raw
     ? ffi_raw_from_c(js, &result, signature->returns)

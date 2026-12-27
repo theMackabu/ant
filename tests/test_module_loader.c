@@ -6,6 +6,10 @@
 #include "esm/loader.h"
 #include "esm/builtin_bundle.h"
 #include "modules/microtasks.h"
+#ifndef _WIN32
+#include "silver/call.h"
+#include "fixtures/foreign-frames/frame_pointer.h"
+#endif
 
 #include <assert.h>
 #include <stdio.h>
@@ -137,10 +141,28 @@ static int resolves;
 static int loads;
 static char last_referrer[256];
 
+#ifndef _WIN32
+static void CaptureStack(void *data) {
+  ant_t *js = data;
+  ant_value_t callback = js_get(js, js_glob(js), "captureStack");
+  ant_value_t result = sv_call_value(js, callback, Ant_Value_Undefined, NULL, 0);
+  assert(!is_err(result));
+}
+
+static ant_value_t CaptureModule(ant_t *js) {
+  call_with_frame_pointer(CaptureStack, js, 0);
+  return Ant_Object_Create(js);
+}
+#endif
+
 static ant_value_t Resolve(ant_t *js, const char *specifier, const char *referrer, void *data) {
   assert(data == &loads);
   resolves++;
   snprintf(last_referrer, sizeof(last_referrer), "%s", referrer ? referrer : "");
+
+#ifndef _WIN32
+  if (strcmp(specifier, "app:frames") == 0) call_with_frame_pointer(CaptureStack, js, 0);
+#endif
 
   if (strcmp(specifier, "missing") == 0) return Ant_Value_Undefined;
   if (strcmp(specifier, "broken") == 0) return js_mkerr(js, "resolve refused");
@@ -157,6 +179,10 @@ static ant_value_t Resolve(ant_t *js, const char *specifier, const char *referre
 static ant_value_t Load(ant_t *js, const char *key, void *data) {
   assert(data == &loads);
   loads++;
+
+#ifndef _WIN32
+  if (strcmp(key, "app:frames") == 0) return CaptureModule(js);
+#endif
 
   if (strcmp(key, "app:a") == 0) {
     static const char source[] = "import { b } from './b'; export const a = b + 1; export default 'a';";
@@ -263,6 +289,19 @@ static void HostLoader(ant_t *js) {
   Fails(js, "ant:internal/user", "export default 1;");
   Fails(js, "user/file.mjs", FixtureSource("import x from '%s';"));
   assert(!HostFileRan(js));
+
+#ifndef _WIN32
+  assert(Ant_Module_Register(js, "host:frames", CaptureModule));
+  Run(js, "user/frames.cjs",
+    "const stacks = [];"
+    "globalThis.captureStack = () => { stacks.push(new Error().stack); };"
+    "function inner(key) { require(key); return 1; }"
+    "function outer(key) { return inner(key) + 1; }"
+    "for (let i = 0; i < 6000; i++) outer('app:b');"
+    "outer('app:frames'); outer('host:frames');"
+    "globalThis.framesOK = stacks.length === 3 && stacks.every(s => s.includes('at inner (') && s.includes('at outer ('));");
+  assert(js_get(js, js_glob(js), "framesOK") == Ant_Value_True);
+#endif
 
   Ant_Module_SetLoader(js, NULL);
   Fails(js, "user/cleared.mjs", "import { a } from 'app:a';");

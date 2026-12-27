@@ -14,6 +14,7 @@
 #include "runtime.h"
 #include "internal.h"
 #include "interrupt.h"
+#include "foreign_call.h"
 #include "bootstrap.h"
 
 #include "gc/roots.h"
@@ -48,7 +49,6 @@ struct ant_embed_state {
   ant_embed_uncaught_fn uncaught;
   void *uncaught_data;
   void *data;
-  uint32_t host_depth;
 };
 
 static ant_embed_state_t *State_Get(ant_t *js) {
@@ -70,7 +70,7 @@ static char *Name_Copy(const char *name, size_t len) {
 }
 
 static void Interrupt_Settle(ant_t *js) {
-  if (!js->terminating || (js->embed && js->embed->host_depth)) return;
+  if (!js->terminating || Ant_ForeignCall_Active(js, ANT_FOREIGN_EMBED)) return;
   js->terminating = false;
   js->gc.heap_limit_hit = false;
   atomic_store_explicit(&js->interrupt_pending, 0, memory_order_relaxed);
@@ -151,12 +151,8 @@ static ant_value_t Function_Trampoline(ant_params_t) {
     .data = binding->data,
   };
 
-  ant_embed_state_t *state = State_Get(js);
   ant_value_t result = Ant_Value_Undefined;
-
-  state->host_depth++;
-  bool returned = binding->fn(js, &call, &result);
-  state->host_depth--;
+  bool returned = ANT_FOREIGN_CALL(js, ANT_FOREIGN_EMBED, binding->fn(js, &call, &result));
 
   if (js->terminating || js_interrupt_pending(js)) return js_interrupt_raise(js);
   if (!returned) return Rethrow(js, result);
@@ -170,10 +166,7 @@ static ant_value_t Loader_Resolve(ant_t *js, const char *specifier, const char *
   ant_value_t result = Ant_Value_Undefined;
 
   if (!state->resolve) return Ant_Value_Undefined;
-
-  state->host_depth++;
   bool resolved = state->resolve(js, specifier, referrer, state->loader_data, &result);
-  state->host_depth--;
 
   if (js->terminating || js_interrupt_pending(js)) return js_interrupt_raise(js);
   if (!resolved) return Rethrow(js, result);
@@ -186,10 +179,7 @@ static ant_value_t Loader_Load(ant_t *js, const char *key, void *data) {
   ant_value_t result = Ant_Value_Undefined;
 
   if (!state->load) return js_mkerr(js, "Cannot load '%s'", key);
-
-  state->host_depth++;
   bool loaded = state->load(js, key, state->loader_data, &result);
-  state->host_depth--;
 
   if (js->terminating || js_interrupt_pending(js)) return js_interrupt_raise(js);
   if (!loaded) return Rethrow(js, result);
@@ -200,11 +190,7 @@ static ant_value_t Loader_Load(ant_t *js, const char *key, void *data) {
 static bool Embed_ReportUncaught(ant_t *js, ant_value_t promise, ant_value_t reason) {
   ant_embed_state_t *state = js->embed;
   if (!state || !state->uncaught) return false;
-
-  state->host_depth++;
-  state->uncaught(js, promise, reason, state->uncaught_data);
-  state->host_depth--;
-
+  ANT_FOREIGN_CALL(js, ANT_FOREIGN_EMBED, state->uncaught(js, promise, reason, state->uncaught_data));
   return true;
 }
 

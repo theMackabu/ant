@@ -29,10 +29,11 @@ extern "C" {
 #pragma clang diagnostic ignored "-Wmissing-designated-field-initializers"
 
 // IWYU pragma: begin_exports
+#include "ptr.h"
 #include "internal.h"
 #include "cfunc.h"
 #include "errors.h"
-#include "ptr.h"
+#include "foreign_call.h"
 #include "gc/roots.h"
 #include "esm/library.h"
 #include "silver/vm.h"
@@ -197,8 +198,23 @@ struct Name {
   constexpr Name(const char (&literal)[Size]) { std::copy_n(literal, Size, text); }
 };
 
+class ForeignCall {
+public:
+  __attribute__((always_inline)) explicit ForeignCall(ant_t *js) : js_(js) {
+    Ant_ForeignCall_Enter(js_, &record_, ANT_FOREIGN_NATIVE);
+  }
+  ForeignCall(const ForeignCall &) = delete;
+  ForeignCall &operator=(const ForeignCall &) = delete;
+  ~ForeignCall() { Ant_ForeignCall_Leave(js_, record_.prev); }
+
+private:
+  ant_t *js_;
+  ant_foreign_call_t record_;
+};
+
 template <auto Function>
 ant_value_t entry(ant_params_t) {
+  ForeignCall foreign(js);
   Call call{js, args, nargs, call_new_target, call_this, call_func};
   if constexpr (std::is_void_v<std::invoke_result_t<decltype(Function), Call &>>) {
     Function(call);

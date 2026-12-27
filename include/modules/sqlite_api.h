@@ -1,3 +1,25 @@
+#ifdef OP
+OP(finalize, sqlite3_finalize)
+OP(exec, sqlite3_exec)
+OP(prepare_v2, sqlite3_prepare_v2)
+OP(step, sqlite3_step)
+OP(reset, sqlite3_reset)
+#undef OP
+#endif
+
+#ifdef OPTIONAL_OP
+OPTIONAL_OP(prepare_v3, sqlite3_prepare_v3)
+OPTIONAL_OP(load_extension, sqlite3_load_extension)
+OPTIONAL_OP(serialize, sqlite3_serialize)
+OPTIONAL_OP(deserialize, sqlite3_deserialize)
+OPTIONAL_OP(session_create, sqlite3session_create)
+OPTIONAL_OP(session_attach, sqlite3session_attach)
+OPTIONAL_OP(changeset_apply, sqlite3changeset_apply)
+OPTIONAL_OP(session_patchset, sqlite3session_patchset)
+OPTIONAL_OP(session_changeset, sqlite3session_changeset)
+#undef OPTIONAL_OP
+#endif
+
 #ifdef M
 M(initialize, sqlite3_initialize)
 M(open_v2, sqlite3_open_v2)
@@ -8,8 +30,6 @@ M(busy_timeout, sqlite3_busy_timeout)
 M(limit, sqlite3_limit)
 M(get_autocommit, sqlite3_get_autocommit)
 M(db_filename, sqlite3_db_filename)
-M(exec, sqlite3_exec)
-M(prepare_v2, sqlite3_prepare_v2)
 M(errmsg, sqlite3_errmsg)
 M(errstr, sqlite3_errstr)
 M(errcode, sqlite3_errcode)
@@ -36,9 +56,6 @@ M(column_name, sqlite3_column_name)
 M(column_decltype, sqlite3_column_decltype)
 M(changes, sqlite3_changes)
 M(last_insert_rowid, sqlite3_last_insert_rowid)
-M(reset, sqlite3_reset)
-M(step, sqlite3_step)
-M(finalize, sqlite3_finalize)
 M(sql, sqlite3_sql)
 M(stmt_status, sqlite3_stmt_status)
 M(create_function_v2, sqlite3_create_function_v2)
@@ -70,22 +87,13 @@ M(backup_pagecount, sqlite3_backup_pagecount)
 
 #ifdef O
 O(changes64, sqlite3_changes64)
-O(prepare_v3, sqlite3_prepare_v3)
 O(expanded_sql, sqlite3_expanded_sql)
 O(trace_v2, sqlite3_trace_v2)
 O(create_window_function, sqlite3_create_window_function)
-O(serialize, sqlite3_serialize)
-O(deserialize, sqlite3_deserialize)
-O(load_extension, sqlite3_load_extension)
 O(enable_load_extension, sqlite3_enable_load_extension)
 O(column_origin_name, sqlite3_column_origin_name)
 O(column_table_name, sqlite3_column_table_name)
 O(column_database_name, sqlite3_column_database_name)
-O(session_create, sqlite3session_create)
-O(session_attach, sqlite3session_attach)
-O(session_changeset, sqlite3session_changeset)
-O(session_patchset, sqlite3session_patchset)
 O(session_delete, sqlite3session_delete)
-O(changeset_apply, sqlite3changeset_apply)
 #undef O
 #endif

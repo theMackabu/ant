@@ -307,7 +307,7 @@ static void Channel_Teardown(ant_ipc_channel_t *ch, bool deferred) {
 }
 
 static void Channel_OnWrite(uv_write_t *req, int status) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(req->handle);
   ipc_write_req_t *w = (ipc_write_req_t *)req->data;
   ant_ipc_channel_t *ch = w->ch;
   ant_t *js = ch->js;
@@ -462,7 +462,7 @@ static void Channel_Allocate(uv_handle_t *handle, size_t suggested_size, uv_buf_
 }
 
 static void Channel_OnRead(uv_stream_t *stream, ssize_t nread, const uv_buf_t *buf) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(stream);
   ant_ipc_channel_t *ch = (ant_ipc_channel_t *)stream->data;
   ANT_HOST_CONTEXT(ch->js, Ant_AsyncContext_Recorded(ch->target, ch->js->async_root));
   if (nread > 0 && ch->open) IPC_Codec_Consume(ch, buf->base, (size_t)nread);

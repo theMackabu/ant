@@ -1,6 +1,7 @@
 #include <stddefer.h>
 
 #include "wasm_internal.h"
+#include "foreign_call.h"
 
 static ant_value_t wasm_call_failure(ant_t *js, const sf_error_t *error) {
   if (js->wasm_pending_import_throw) return js_throw(js, wasm_consume_pending_import_throw(js));
@@ -72,12 +73,12 @@ static ant_value_t js_wasm_exported_func_call(ant_params_t) {
   size_t count = handle->types.param_count, nresults = handle->types.result_count;
   if (count > (size_t)nargs) return js_mkerr_typed(js, JS_ERR_TYPE, "Missing WebAssembly argument");
 
-  js->wasm_call_depth++;
-  defer js->wasm_call_depth--;
+  ANT_FOREIGN_CALL_SCOPE(foreign, js, ANT_FOREIGN_WASM);
   if (handle->types.numeric) return wasm_call_slots(js, handle, args);
 
   wasm_val_t local[WASM_INLINE_VALUES] = {0};
   size_t total = count + nresults;
+  
   wasm_val_t *values = total <= WASM_INLINE_VALUES ? local : calloc(total, sizeof(*values));
   if (!values) return Ant_Error_CreateOutOfMemory(js);
   defer { if (values != local) free(values); }

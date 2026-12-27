@@ -1,6 +1,7 @@
 #include <stddefer.h>
 
 #include "wasm_internal.h"
+#include "foreign_call.h"
 
 static void wasm_instance_finalize(ant_t *js, ant_object_t *obj) {
   ant_value_t value = js_obj_from_ptr(obj);
@@ -22,6 +23,7 @@ static bool wasm_import_callback(
   const wasm_val_t *args, size_t count,
   wasm_val_t *results, size_t nresults
 ) {
+  ANT_FOREIGN_REQUIRE(js, ANT_FOREIGN_WASM);
   wasm_sync_memory_views(js);
 
   ant_value_t local[WASM_INLINE_VALUES];
@@ -52,6 +54,7 @@ static bool wasm_import_slot_callback(
   ant_t *js, ant_value_t fn, const sf_function_types_t *types,
   const uint64_t *args, uint64_t *results
 ) {
+  ANT_FOREIGN_REQUIRE(js, ANT_FOREIGN_WASM);
   wasm_sync_memory_views(js);
 
   ant_value_t local[WASM_INLINE_VALUES];
@@ -219,8 +222,7 @@ ant_value_t wasm_instantiate_module(ant_t *js, ant_value_t module_obj, ant_value
   sf_bindings_t *bindings = sf_bindings_new();
   defer sf_bindings_free(bindings);
 
-  js->wasm_call_depth++;
-  defer js->wasm_call_depth--;
+  ANT_FOREIGN_CALL_SCOPE(foreign, js, ANT_FOREIGN_WASM);
 
   ant_value_t err = wasm_bind_imports(js, module, bindings, import_obj, retained);
   if (vtype(err) != kTypeUndefined) return err;

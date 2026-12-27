@@ -108,7 +108,7 @@ static napi_status External_Create(
 static void External_Finalize(napi_env env, const napi_external_buffer_t *entry) {
   if (entry->storage.is_shared) {
     if (entry->finalizer.without_env) entry->finalizer.without_env(entry->bytes, entry->finalize_hint);
-  } else if (entry->finalizer.with_env) entry->finalizer.with_env(env, entry->bytes, entry->finalize_hint);
+  } else Napi_FinalizeBasic(env, entry->finalizer.with_env, entry->bytes, entry->finalize_hint);
 }
 
 void Ant_Napi_SweepExternalBuffers(napi_env env, bool teardown) {

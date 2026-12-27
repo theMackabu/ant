@@ -19,7 +19,9 @@ static constexpr uint32_t ISOLATE_NATIVE_TAG = Ant_NativeTag("ISOL");
 static constexpr uint32_t ISOLATE_HANDLE_TAG = Ant_NativeTag("IHDL");
 static constexpr uint32_t ISOLATE_COPY_TAG = Ant_NativeTag("ICPY");
 static constexpr uint32_t ISOLATE_AWAIT_TAG = Ant_NativeTag("IAWT");
+
 static constexpr double ISOLATE_DEFAULT_MEMORY_MB = 128.0;
+static constexpr uint32_t ISOLATE_INLINE_ARGS = 4;
 
 static const char *const guest_type_names[] = {
   "undefined", "object", "boolean", "number", 
@@ -382,8 +384,10 @@ void guest_host_run_callback(ant_t *js, ant_guest_t *g, guest_host_call_t *call)
 
   GC_ROOT_SAVE(mark, js);
   ant_value_t fn = g->callbacks[call->callback];
-  ant_value_t *argv = call->argc ? calloc(call->argc, sizeof(*argv)) : NULL;
-  ant_value_t result = call->argc && !argv ? Ant_Error_CreateOutOfMemory(js) : Ant_Value_Undefined;
+  
+  ant_value_t local[ISOLATE_INLINE_ARGS];
+  ant_value_t *argv = call->argc <= ISOLATE_INLINE_ARGS ? local : calloc(call->argc, sizeof(*argv));
+  ant_value_t result = argv ? Ant_Value_Undefined : Ant_Error_CreateOutOfMemory(js);
 
   for (uint32_t i = 0; i < call->argc && !is_err(result); i++) {
     argv[i] = guest_decode_host(js, g, &call->args[i]);
@@ -406,7 +410,7 @@ void guest_host_run_callback(ant_t *js, ant_guest_t *g, guest_host_call_t *call)
     isolate_host_call_error(js, call, js_mkerr_typed(js, JS_ERR_TYPE, "A Callback cannot return a promise on thread 'current'"));
 
   GC_ROOT_RESTORE(js, mark);
-  free(argv);
+  if (argv != local) free(argv);
   if (!waiting) isolate_host_call_done(js, g, call);
 }
 
@@ -588,20 +592,22 @@ static ant_value_t isolate_apply(ant_native_params_t, ant_value_t call_this, boo
     return Ant_Error_CreateInvalidArgType(js, "arguments", "an instance of Array", list);
   uint32_t count = vtype(list) == kTypeArray ? (uint32_t)js_arr_len(js, list) : 0;
 
-  ant_value_t *values = calloc((size_t)count + 1, sizeof(*values));
+  ant_value_t local[ISOLATE_INLINE_ARGS + 1];
+  ant_value_t *values = count <= ISOLATE_INLINE_ARGS ? local : calloc((size_t)count + 1, sizeof(*values));
   if (!values) return Ant_Error_CreateOutOfMemory(js);
+  
   values[0] = nargs > 0 ? args[0] : Ant_Value_Undefined;
   for (uint32_t i = 0; i < count; i++) values[i + 1] = js_arr_get(js, list, i);
 
   guest_call_t *call = isolate_call_new(js, GUEST_OP_APPLY, &opts);
   if (!call) {
-    free(values);
+    if (values != local) free(values);
     return Ant_Error_CreateOutOfMemory(js);
   }
 
   call->target = ref->id;
   r = isolate_call_args(js, ref->g, call, values, count + 1);
-  free(values);
+  if (values != local) free(values);
 
   return is_err(r) ? isolate_fail(call, r) : isolate_submit(js, ref->g, call, sync);
 }

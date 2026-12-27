@@ -6,20 +6,10 @@
 #include "utils.h"
 #include "internal.h"
 
+#include "buffer/encoding.h"
 #include "modules/bigint.h"
 #include "modules/buffer.h"
 #include "native_getter.h" // IWYU pragma: keep
-
-typedef enum {
-  ENC_UTF8,
-  ENC_HEX,
-  ENC_BASE64,
-  ENC_BASE64URL,
-  ENC_ASCII,
-  ENC_LATIN1,
-  ENC_UCS2,
-  ENC_UNKNOWN
-} BufferEncoding;
 
 typedef enum {
   BUFFER_NUM_UINT,
@@ -67,7 +57,6 @@ ant_value_t typedarray_write_value(ant_t *js, TypedArrayData *ta_data, size_t in
 ant_value_t js_typedarray_of(ant_native_params_t, TypedArrayType type, ant_value_t proto);
 ant_value_t buffer_unknown_encoding_error(ant_t *js, ant_value_t encoding);
 ant_value_t buffer_require_encoding(ant_t *js, ant_value_t value, BufferEncoding *out);
-ant_value_t buffer_bytes_to_string_enc(ant_t *js, const uint8_t *data, size_t len, BufferEncoding encoding);
 
 ant_value_t create_typed_array_like(ant_t *js, ant_value_t this_val, TypedArrayType type, ArrayBufferData *buffer, size_t byte_offset, size_t length);
 ant_value_t buffer_decode_binary(ant_t *js, const char *str, size_t len, BufferEncoding encoding, uint8_t **out, size_t *out_len);

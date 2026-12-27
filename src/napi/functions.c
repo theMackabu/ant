@@ -3,6 +3,13 @@
 #include "silver/engine.h"
 #include "napi_internal.h"
 
+static void Callback_Finalize(ant_t *js, ant_object_t *obj) {
+  ant_value_t value = js_obj_from_ptr(obj);
+  napi_callback_binding_t *binding = js_get_native(value, NAPI_CALLBACK_NATIVE_TAG);
+  js_clear_native(value, NAPI_CALLBACK_NATIVE_TAG);
+  free(binding);
+}
+
 static ant_value_t Callback_Trampoline(ant_params_t) {
   napi_callback_binding_t *binding = js_get_native(call_func, NAPI_CALLBACK_NATIVE_TAG);
   if (!binding || !binding->cb) return Ant_Value_Undefined;
@@ -17,7 +24,8 @@ static ant_value_t Callback_Trampoline(ant_params_t) {
     .data = binding->data,
   };
 
-  napi_value returned = binding->cb(env, &info);
+  napi_value returned = NAPI_CALL_ADDON(env, binding->cb, env, &info);
+
   if (is_err(env->exception)) {
     ant_value_t exception = env->exception;
     env->exception = Ant_Value_Undefined;
@@ -60,6 +68,11 @@ napi_status Ant_Napi_CreateFunction(
   binding->data = data;
 
   ant_value_t fn = js_heavy_mkfun_native(env->js, Callback_Trampoline, binding, NAPI_CALLBACK_NATIVE_TAG);
+  if (vtype(fn) != kTypeFunction) {
+    free(binding);
+    return Napi_OutOfMemory(env);
+  }
+  js_set_finalizer(fn, Callback_Finalize);
   js_mark_constructor(fn, true);
 
   if (utf8name && utf8name[0]) {

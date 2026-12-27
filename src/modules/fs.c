@@ -406,7 +406,7 @@ static fs_request_t *fs_stream_request(ant_t *js, ant_value_t stream_obj, fs_op_
 }
 
 static void fs_stream_on_open(uv_fs_t *uv_req) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(uv_req);
   fs_request_t *req = (fs_request_t *)uv_req->data;
   
   ant_t *js = fs_req_isolate(req);
@@ -485,7 +485,7 @@ static ant_value_t fs_stream_close_done(ant_t *js, ant_value_t stream_obj, ant_v
 }
 
 static void fs_stream_on_close(uv_fs_t *uv_req) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(uv_req);
   fs_request_t *req = (fs_request_t *)uv_req->data;
 
   ant_t *js = fs_req_isolate(req);
@@ -780,7 +780,7 @@ static void fs_readstream_deliver(ant_t *js, ant_value_t stream_obj, fs_readstre
 }
 
 static void fs_readstream_on_read(uv_fs_t *uv_req) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(uv_req);
   fs_request_t *req = (fs_request_t *)uv_req->data;
 
   ant_t *js = fs_req_isolate(req);
@@ -2420,7 +2420,7 @@ static int fs_read_next_chunk(fs_request_t *req) {
 }
 
 static void on_read_complete(uv_fs_t *uv_req) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(uv_req);
   fs_request_t *req = (fs_request_t *)uv_req->data;
   ssize_t n = uv_req->result;
   uv_fs_req_cleanup(uv_req);
@@ -2490,7 +2490,7 @@ static void on_open_for_read(uv_fs_t *uv_req) {
 }
 
 static void on_write_complete(uv_fs_t *uv_req) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(uv_req);
   fs_request_t *req = (fs_request_t *)uv_req->data;
   
   if (uv_req->result < 0) {
@@ -2533,7 +2533,7 @@ static void on_open_for_write(uv_fs_t *uv_req) {
 }
 
 static void on_unlink_complete(uv_fs_t *uv_req) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(uv_req);
   fs_request_t *req = (fs_request_t *)uv_req->data;
   
   if (uv_req->result < 0) {
@@ -2546,7 +2546,7 @@ static void on_unlink_complete(uv_fs_t *uv_req) {
 }
 
 static void on_rename_complete(uv_fs_t *uv_req) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(uv_req);
   fs_request_t *req = (fs_request_t *)uv_req->data;
 
   if (uv_req->result < 0) {
@@ -2559,7 +2559,7 @@ static void on_rename_complete(uv_fs_t *uv_req) {
 }
 
 static void on_symlink_complete(uv_fs_t *uv_req) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(uv_req);
   fs_request_t *req = (fs_request_t *)uv_req->data;
 
   if (uv_req->result < 0) {
@@ -2572,7 +2572,7 @@ static void on_symlink_complete(uv_fs_t *uv_req) {
 }
 
 static void on_link_complete(uv_fs_t *uv_req) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(uv_req);
   fs_request_t *req = (fs_request_t *)uv_req->data;
 
   if (uv_req->result < 0) {
@@ -2660,7 +2660,7 @@ static int mkdirp(const char *path, mode_t mode) {
 }
 
 static void on_mkdir_complete(uv_fs_t *uv_req) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(uv_req);
   fs_request_t *req = (fs_request_t *)uv_req->data;
   
   if (uv_req->result < 0) {
@@ -2674,7 +2674,7 @@ static void on_mkdir_complete(uv_fs_t *uv_req) {
 }
 
 static void on_rmdir_complete(uv_fs_t *uv_req) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(uv_req);
   fs_request_t *req = (fs_request_t *)uv_req->data;
   
   if (uv_req->result < 0) {
@@ -2687,7 +2687,7 @@ static void on_rmdir_complete(uv_fs_t *uv_req) {
 }
 
 static void on_stat_complete(uv_fs_t *uv_req) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(uv_req);
   fs_request_t *req = (fs_request_t *)uv_req->data;
   
   if (uv_req->result < 0) {
@@ -2706,7 +2706,7 @@ static void on_stat_complete(uv_fs_t *uv_req) {
 }
 
 static void on_realpath_complete(uv_fs_t *uv_req) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(uv_req);
   fs_request_t *req = (fs_request_t *)uv_req->data;
 
   if (uv_req->result < 0 || !uv_req->ptr) {
@@ -2806,7 +2806,7 @@ static ant_value_t create_dirent_object(
 }
 
 static void on_mkdtemp_complete(uv_fs_t *uv_req) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(uv_req);
   fs_request_t *req = (fs_request_t *)uv_req->data;
 
   if (uv_req->result < 0) {
@@ -2834,7 +2834,7 @@ static void on_mkdtemp_complete(uv_fs_t *uv_req) {
 }
 
 static void on_exists_complete(uv_fs_t *uv_req) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(uv_req);
   fs_request_t *req = (fs_request_t *)uv_req->data;
   ant_value_t result = Ant_Value_FromBool(uv_req->result >= 0);
   
@@ -2845,7 +2845,7 @@ static void on_exists_complete(uv_fs_t *uv_req) {
 }
 
 static void on_access_complete(uv_fs_t *uv_req) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(uv_req);
   fs_request_t *req = (fs_request_t *)uv_req->data;
   
   if (uv_req->result < 0) {
@@ -2862,7 +2862,7 @@ static void on_access_complete(uv_fs_t *uv_req) {
 }
 
 static void on_chmod_complete(uv_fs_t *uv_req) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(uv_req);
   fs_request_t *req = (fs_request_t *)uv_req->data;
 
   if (uv_req->result < 0) {
@@ -2879,7 +2879,7 @@ static void on_chmod_complete(uv_fs_t *uv_req) {
 }
 
 static void on_readdir_complete(uv_fs_t *uv_req) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(uv_req);
   fs_request_t *req = (fs_request_t *)uv_req->data;
   
   if (uv_req->result < 0) {
@@ -5287,7 +5287,7 @@ static void fs_walk_work(uv_work_t *work) {
 }
 
 static void fs_walk_after_work(uv_work_t *work, int status) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(work);
   fs_walk_job_t *job = (fs_walk_job_t *)work->data;
   fs_request_t *req = job->req;
   ant_t *js = fs_req_isolate(req);
@@ -5460,7 +5460,7 @@ static ant_value_t builtin_fs_readdir(ant_params_t) {
 }
 
 static void on_fsync_complete(uv_fs_t *uv_req) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(uv_req);
   fs_request_t *req = (fs_request_t *)uv_req->data;
 
   if (uv_req->result < 0) {
@@ -5509,7 +5509,7 @@ static ant_value_t builtin_fs_fsync(ant_params_t) {
 }
 
 static void on_write_fd_complete(uv_fs_t *uv_req) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(uv_req);
   fs_request_t *req = (fs_request_t *)uv_req->data;
   
   if (uv_req->result < 0) {
@@ -5526,7 +5526,7 @@ static void on_write_fd_complete(uv_fs_t *uv_req) {
 }
 
 static void on_read_fd_complete(uv_fs_t *uv_req) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(uv_req);
   fs_request_t *req = (fs_request_t *)uv_req->data;
 
   if (uv_req->result < 0) {
@@ -6033,7 +6033,7 @@ static ant_value_t builtin_fs_closeSync(ant_params_t) {
 }
 
 static void on_open_fd_complete(uv_fs_t *uv_req) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(uv_req);
   fs_request_t *req = (fs_request_t *)uv_req->data;
   
   if (uv_req->result < 0) {
@@ -6050,7 +6050,7 @@ static void on_open_fd_complete(uv_fs_t *uv_req) {
 }
 
 static void on_open_filehandle_complete(uv_fs_t *uv_req) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(uv_req);
   fs_request_t *req = (fs_request_t *)uv_req->data;
 
   if (uv_req->result < 0) {
@@ -6142,7 +6142,7 @@ static ant_value_t builtin_fs_open_filehandle(ant_params_t) {
 }
 
 static void on_close_fd_complete(uv_fs_t *uv_req) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(uv_req);
   fs_request_t *req = (fs_request_t *)uv_req->data;
   
   if (uv_req->result < 0) {
@@ -6783,7 +6783,7 @@ static void on_dir_op_closed(uv_fs_t *uv_req);
 static void fs_dir_after_close(fs_request_t *req, fs_dir_t *d, int rc);
 
 static void on_dir_op_opened(uv_fs_t *uv_req) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(uv_req);
   fs_request_t *req = (fs_request_t *)uv_req->data;
   fs_dir_t *d = fs_dir_of_op(req);
   int rc = (int)uv_req->result;
@@ -6803,7 +6803,7 @@ static void on_dir_op_opened(uv_fs_t *uv_req) {
 }
 
 static void on_dir_op_read(uv_fs_t *uv_req) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(uv_req);
   fs_request_t *req = (fs_request_t *)uv_req->data;
   fs_dir_t *d = fs_dir_of_op(req);
   int rc = (int)uv_req->result;
@@ -6846,7 +6846,7 @@ static void fs_dir_after_close(fs_request_t *req, fs_dir_t *d, int rc) {
 }
 
 static void on_dir_op_closed(uv_fs_t *uv_req) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(uv_req);
   fs_request_t *req = (fs_request_t *)uv_req->data;
   int rc = (int)uv_req->result;
   uv_fs_req_cleanup(uv_req);
@@ -7160,7 +7160,7 @@ static ant_value_t builtin_fs_opendirSync(ant_params_t) {
 }
 
 static void on_opendir_complete(uv_fs_t *uv_req) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(uv_req);
   fs_request_t *req = (fs_request_t *)uv_req->data;
   ant_t *js = fs_req_isolate(req);
   int rc = (int)uv_req->result;

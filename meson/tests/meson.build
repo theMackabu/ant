@@ -14,6 +14,7 @@ libant_tests = [
   'module-loader',
   'embed',
   'isolate-host-loop',
+  'napi-shutdown',
   'isolate-threads',
   'isolate-teardown',
   'error-handoffs',
@@ -109,6 +110,16 @@ native_module_test = executable(
   build_by_default: false
 )
 test('native-module', native_module_test)
+
+if host_machine.system() == 'linux' and host_machine.cpu_family() in ['x86_64', 'aarch64']
+  crash_frames_test = executable(
+    'test-crash-frames',
+    files(tests_root / 'test_crash_frames.c'),
+    c_args: test_c_args,
+    build_by_default: false
+  )
+  test('crash-frames', crash_frames_test)
+endif
 
 shape_transition_test = executable(
   'test-shape-transition-identity',

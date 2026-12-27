@@ -1,16 +1,14 @@
 #include "wasm_internal.h"
-
-static bool wasm_traces_all_refs(ant_t *js) {
-  return js->gc.minor || js->wasm_call_depth;
-}
+#include "foreign_call.h"
 
 void gc_mark_wasm(ant_t *js, gc_mark_fn mark) {
-  if (!js->wasm_store || !wasm_traces_all_refs(js)) return;
-  sf_trace_refs(js->wasm_store, NULL, NULL, js, mark);
+  if (!js->wasm_store) return;
+  js->wasm_traced_all = js->gc.minor || Ant_ForeignCall_Active(js, ANT_FOREIGN_WASM);
+  if (js->wasm_traced_all) sf_trace_refs(js->wasm_store, NULL, NULL, js, mark);
 }
 
 void gc_mark_wasm_object(ant_t *js, ant_value_t value, gc_mark_fn mark) {
-  if (!js->wasm_store || wasm_traces_all_refs(js)) return;
+  if (!js->wasm_store || js->gc.minor || js->wasm_traced_all) return;
 
   sf_instance_t *instance = js_get_native(value, WASM_INSTANCE_NATIVE_TAG);
   wasm_extern_handle_t *handle = js_get_native(value, WASM_EXTERN_NATIVE_TAG);

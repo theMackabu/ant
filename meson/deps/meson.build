@@ -36,6 +36,10 @@ else
   boringssl_opts.append_compile_args('c', '-DOPENSSL_SMALL')
   boringssl_opts.append_compile_args('cpp', '-DOPENSSL_SMALL')
 
+  if host_machine.system() == 'linux'
+    boringssl_opts.append_compile_args('cpp', no_unwind_tables)
+  endif
+
   if host_machine.system() == 'windows'
     boringssl_opts.append_compile_args('c', '-DOPENSSL_WINDOWS')
     boringssl_opts.append_compile_args('cpp', '-DOPENSSL_WINDOWS')

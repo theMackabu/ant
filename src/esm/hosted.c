@@ -5,6 +5,7 @@
 #include "esm/loader.h"
 #include "esm/builtin_bundle.h"
 #include "errors.h"
+#include "foreign_call.h"
 #include "gc/roots.h"
 #include "internal.h"
 #include "loader_internal.h"
@@ -28,7 +29,8 @@ ant_value_t esm_hosted_resolve(ant_t *js, const char *specifier, const char *ref
   char *key = NULL;
   if (!loader->resolve) key = strdup(specifier);
   else {
-    ant_value_t resolved = loader->resolve(js, specifier, referrer, loader->data);
+    ant_value_t resolved = ANT_FOREIGN_CALL(js, ANT_FOREIGN_EMBED,
+      loader->resolve(js, specifier, referrer, loader->data));
     if (is_err(resolved) || is_object_type(resolved)) return resolved;
     if (vtype(resolved) == kTypeUndefined || vtype(resolved) == kTypeNull) return Ant_Value_Undefined;
     if (vtype(resolved) != kTypeString) return js_mkerr_typed(js, JS_ERR_TYPE, "Module loader resolve must return a key or a module");
@@ -86,7 +88,7 @@ ant_value_t esm_hosted_load(ant_t *js, esm_module_t *mod) {
   const ant_module_loader_t *loader = &js->modules.loader;
   
   ant_value_t loaded = loader->load
-    ? loader->load(js, mod->resolved_path, loader->data)
+    ? ANT_FOREIGN_CALL(js, ANT_FOREIGN_EMBED, loader->load(js, mod->resolved_path, loader->data))
     : js_mkerr(js, "Cannot find module '%s'", mod->resolved_path);
 
   if (vtype(loaded) == kTypeString) loaded = Hosted_AdoptSource(js, mod, loaded);

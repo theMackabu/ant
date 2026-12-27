@@ -3,6 +3,7 @@
 
 #include "ant.h"
 #include "errors.h"
+#include "foreign_call.h"
 #include "handles.h"
 #include "internal.h"
 #include "reactor.h"
@@ -12,6 +13,7 @@
 
 typedef struct {
   ant_realm_t *cfunc_realm;
+  ant_foreign_call_t host_call;
 } current_saved_t;
 
 typedef struct {
@@ -36,20 +38,28 @@ static current_state_t *current_state(ant_guest_t *g) { return g->transport; }
 static inline __attribute__((always_inline)) void current_enter(ant_guest_t *g, current_saved_t *saved) {
   current_state_t *st = current_state(g);
   if (st->depth++ == 0) Ant_Isolate_NestStack(g->host, g->child, __builtin_frame_address(0));
+  Ant_ForeignCall_Enter(g->host, &saved->host_call, ANT_FOREIGN_NATIVE);
   saved->cfunc_realm = Ant_Isolate_Enter(g->child);
 }
 
-static void current_exit(ant_guest_t *g, current_saved_t *saved) {
-  current_state_t *st = current_state(g);
+static inline void current_restore(ant_guest_t *g, current_saved_t *saved) {
   Ant_Isolate_Exit(saved->cfunc_realm);
-  if (--st->depth != 0 || !st->destroy_pending) return;
+  Ant_ForeignCall_Leave(g->host, saved->host_call.prev);
+  current_state(g)->depth--;
+}
+
+static inline __attribute__((always_inline)) void current_exit(ant_guest_t *g, current_saved_t *saved) {
+  current_state_t *st = current_state(g);
+  current_restore(g, saved);
+  if (st->depth != 0 || !st->destroy_pending) return;
   current_destroy(g);
   guest_finish_dispose(g);
 }
 
 static void current_complete(ant_guest_t *g, guest_call_t *call) {
   call->done = true;
-  if (!call->sync && !g->disposed && g->host) guest_finish_host(g->host, g, call);
+  if (!call->sync && !g->disposed && g->host)
+    ANT_FOREIGN_CALL(g->child, ANT_FOREIGN_NATIVE, guest_finish_host(g->host, g, call));
 }
 
 static bool current_call_host(ant_guest_t *g, guest_host_call_t *call) {
@@ -57,9 +67,11 @@ static bool current_call_host(ant_guest_t *g, guest_host_call_t *call) {
     call->status = GUEST_STATUS_DISPOSED;
     return true;
   }
+  
   ant_realm_t *inner = Ant_Isolate_Enter(g->host);
-  guest_host_run_callback(g->host, g, call);
+  ANT_FOREIGN_CALL(g->child, ANT_FOREIGN_NATIVE, guest_host_run_callback(g->host, g, call));
   Ant_Isolate_Exit(inner);
+  
   return true;
 }
 
@@ -129,8 +141,7 @@ static void current_destroy(ant_guest_t *g) {
   current_saved_t saved;
   current_enter(g, &saved);
   guest_child_teardown(g);
-  st->depth--;
-  Ant_Isolate_Exit(saved.cfunc_realm);
+  current_restore(g, &saved);
 
   child->terminating = false;
   atomic_store_explicit(&child->interrupt_pending, 0, memory_order_relaxed);
@@ -224,10 +235,13 @@ ant_value_t guest_current_submit(ant_t *js, ant_guest_t *g, guest_call_t *call) 
   current_enter(g, &saved);
   guest_child_execute(g, call);
   
-  if (sync) current_keepalive(current_state(g), false);
-  while (sync && !call->done && !g->disposed && g->child && uv_loop_alive(g->child->loop)) current_run_loop(g, UV_RUN_ONCE);
+  if (sync && !call->done) {
+    current_state_t *st = current_state(g);
+    current_keepalive(st, false);
+    while (!call->done && !g->disposed && g->child && uv_loop_alive(g->child->loop)) current_run_loop(g, UV_RUN_ONCE);
+    current_keepalive(st, st->busy);
+  }
   
-  if (sync && g->transport) current_keepalive(current_state(g), current_state(g)->busy);
   current_exit(g, &saved);
   current_rearm(g);
 

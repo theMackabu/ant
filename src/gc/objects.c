@@ -1253,9 +1253,6 @@ void gc_mark_conservative_range(ant_t *js, const void *ptr, size_t size) {
   gc_scan_range(js, lo, lo + bytes);
 }
 
-_Thread_local gc_uv_seg_t *gc_uv_segs = NULL;
-_Thread_local uintptr_t gc_uv_run_sp = 0;
-
 #if (defined(__aarch64__) || defined(__x86_64__)) && !defined(_WIN32) && !defined(ANT_WASM_EMBED)
 #define GC_SCAN_SEGMENTED 1
 #else
@@ -1270,14 +1267,15 @@ typedef struct {
 
 static bool gc_next_interp_stub_save(ant_t *js, gc_stub_walk_t *w, uintptr_t *save_lo, uintptr_t *save_hi) {
 #if ANT_JIT_ENTER_STUB
-  while (w->fp >= w->lo && w->fp + 16 <= w->hi && (w->fp & 7) == 0) {
+  const uintptr_t last = w->hi - 2 * sizeof(uintptr_t);
+  while (w->fp >= w->lo && w->fp <= last && (w->fp & 7) == 0) {
     uintptr_t fp = w->fp;
     uintptr_t next = ((const uintptr_t *)fp)[0];
     if (next <= fp) break;
     w->fp = next;
 
     if (!ant_jit_entered_clean(((const uintptr_t *)fp)[1])) continue;
-    if (next + 16 > w->hi) continue;
+    if (next > last || (next & 7)) break;
 
     uintptr_t lo = next + ANT_JIT_ENTER_SAVED_LO;
     uintptr_t hi = next + ANT_JIT_ENTER_SAVED_HI;
@@ -1309,7 +1307,7 @@ static inline void gc_walk_segmented(ant_t *js, uintptr_t lo, uintptr_t hi, gc_s
 
   uintptr_t cur = lo;
   gc_vm_seg_t *seg = js->vm_segs;
-  gc_uv_seg_t *useg = gc_uv_segs;
+  gc_uv_seg_t *useg = js->uv_segs;
   
   for (;;) {
     while (seg && (seg->lo < cur || seg->hi > hi || seg->lo >= seg->hi)) seg = seg->prev;
@@ -1359,7 +1357,7 @@ static inline void gc_walk_current_stack(ant_t *js, gc_stack_range_fn fn, void *
   uintptr_t lo, hi;
   if (!gc_get_stack_bounds((uintptr_t)js->cstk.base, gc_native_sp(), &lo, &hi)) return;
 #if GC_SCAN_SEGMENTED
-  if (js->vm_segs || gc_uv_segs) {
+  if (js->vm_segs || js->uv_segs) {
     gc_walk_segmented(js, lo, hi, fn, ctx);
     return;
   }

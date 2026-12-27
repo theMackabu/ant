@@ -154,7 +154,7 @@ static bool dns_addrinfo_text(const struct addrinfo *ai, char *out, size_t len) 
 }
 
 static void dns_getaddrinfo_cb(uv_getaddrinfo_t *uvreq, int status, struct addrinfo *res) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(uvreq);
   dns_request_t *req = uvreq->data;
   ant_t *js = req->js;
 
@@ -282,7 +282,7 @@ static ant_value_t dns_parse_port(ant_t *js, ant_value_t value, int *out) {
 }
 
 static void dns_getnameinfo_cb(uv_getnameinfo_t *uvreq, int status, const char *hostname, const char *service) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(uvreq);
   dns_request_t *req = uvreq->data;
   ant_t *js = req->js;
 

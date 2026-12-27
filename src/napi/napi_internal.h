@@ -10,11 +10,24 @@
 #include <string.h>
 #include "uthash_keyed.h"
 
+#include "foreign_call.h"
 #include "internal.h"
+#include "list.h"
 #include "errors.h"
 #include "native_tag.h"
 #include "modules/buffer.h"
 #include "modules/napi.h"
+
+#define NAPI_CALL_ADDON(environment, fn, ...) ({                           \
+  napi_env const addon_env_ = (environment);                               \
+  size_t const addon_mark_ = addon_env_->handle_slots_len;                 \
+  _Defer addon_env_->handle_slots_len = addon_mark_;                       \
+  ANT_FOREIGN_CALL(addon_env_->js, ANT_FOREIGN_NATIVE, (fn)(__VA_ARGS__)); \
+})
+
+static inline void Napi_FinalizeBasic(napi_env env, node_api_basic_finalize fn, void *data, void *hint) {
+  if (fn) fn(env, data, hint);
+}
 
 #if defined(__has_include) && __has_include(<uchar.h>)
 #include <uchar.h>
@@ -28,12 +41,20 @@ typedef struct napi_cleanup_hook_entry {
   struct napi_cleanup_hook_entry *next;
 } napi_cleanup_hook_entry_t;
 
+typedef struct napi_finalizer {
+  napi_finalize finalize_cb;
+  void *finalize_data;
+  void *finalize_hint;
+  struct napi_finalizer *next;
+} napi_finalizer_t;
+
 struct napi_async_cleanup_hook_handle__ {
-  napi_env env;
   napi_async_cleanup_hook hook;
   void *arg;
+  uv_async_t done;
+  bool started;
   struct napi_async_cleanup_hook_handle__ *next;
-  struct napi_async_cleanup_hook_handle__ *prev;
+  struct napi_async_cleanup_hook_handle__ **pprev;
 };
 
 typedef union {
@@ -60,6 +81,11 @@ struct ant_napi_env__ {
   void *instance_data_finalize_hint;
   napi_cleanup_hook_entry_t *cleanup_hooks;
   struct napi_async_cleanup_hook_handle__ *async_cleanup_hooks;
+  struct napi_async_cleanup_hook_handle__ *running_cleanup_hooks;
+  size_t pending_work;
+  napi_async_work work_handles;
+  uv_idle_t *finalizer_idle;
+  struct napi_posted_batch *posted_finalizers;
   napi_external_buffer_t *external_buffers;
   bool external_sweep_posted;
   const char *module_file_name;
@@ -131,6 +157,7 @@ struct napi_callback_scope__ {
 
 typedef struct napi_external_entry {
   uint64_t id;
+  ant_value_t object;
   void *data;
   node_api_basic_finalize finalize_cb;
   void *finalize_hint;
@@ -139,12 +166,11 @@ typedef struct napi_external_entry {
 
 typedef struct napi_wrap_entry {
   uint64_t id;
+  ant_value_t object;
   void *native_object;
   node_api_basic_finalize finalize_cb;
   void *finalize_hint;
-  void *attached_data;
-  node_api_basic_finalize attached_finalize_cb;
-  void *attached_finalize_hint;
+  napi_finalizer_t *finalizers;
   bool has_wrap;
   bool has_type_tag;
   napi_type_tag type_tag;
@@ -163,8 +189,11 @@ struct napi_threadsafe_function__ {
   size_t thread_count;
   bool closing;
   bool aborted;
+  bool dispatching;
+  uv_thread_t owner;
   uv_async_t async;
   uv_mutex_t mutex;
+  uv_cond_t space;
   struct napi_tsfn_item *head;
   struct napi_tsfn_item *tail;
   struct napi_threadsafe_function__ *next;
@@ -215,11 +244,16 @@ static inline void Napi_FreeArgs(napi_args_t *args) {
 napi_status Ant_Napi_SetLastError(napi_env env, napi_status status, const char *message);
 
 static inline napi_status Napi_Ok(napi_env env) {
-  return Ant_Napi_SetLastError(env, napi_ok, NULL);
+  if (env) env->last_error.error_code = napi_ok;
+  return napi_ok;
 }
 
 static inline napi_status Napi_InvalidArg(napi_env env) {
   return Ant_Napi_SetLastError(env, napi_invalid_arg, "invalid argument");
+}
+
+static inline napi_status Napi_Closing(napi_env env) {
+  return Ant_Napi_SetLastError(env, napi_closing, NULL);
 }
 
 static inline napi_status Napi_OutOfMemory(napi_env env) {
@@ -250,6 +284,9 @@ napi_status Ant_Napi_CreateFunction(
 );
 
 bool Ant_Napi_IsExternal(ant_t *js, napi_value value);
+void Ant_Napi_FreeAsyncWork(napi_env env);
+void Ant_Napi_CancelAsyncWork(napi_env env);
+void Ant_Napi_AbortThreadsafeFunctions(napi_env env);
 void Ant_Napi_CloseThreadsafeFunctions(napi_env env);
 void Ant_Napi_SweepExternalBuffers(napi_env env, bool teardown);
 void Ant_Napi_ExternalBufferReleased(ant_t *js);

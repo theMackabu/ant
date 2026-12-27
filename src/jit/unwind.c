@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 
+#include "foreign_call.h"
 #include "gc/objects.h"
 #include "jit_internal.h"
 #include "silver/engine.h"
@@ -9,23 +10,12 @@
 #include "silver/feedback.h"
 
 #include <pthread.h>
-#include <unwind.h>
 #include <uv.h>
 
 #if defined(_WIN32) || !(defined(__x86_64__) || defined(__aarch64__))
 #define JIT_UNWIND_SUPPORTED 0
 #else
 #define JIT_UNWIND_SUPPORTED 1
-#endif
-
-#if JIT_UNWIND_SUPPORTED && !defined(__APPLE__)
-#define JIT_UNWIND_REGISTER 1
-extern void __register_frame(const void *);
-extern void __deregister_frame(const void *);
-extern void __unw_add_dynamic_fde(uintptr_t) __attribute__((weak));
-extern void __unw_remove_dynamic_fde(uintptr_t) __attribute__((weak));
-#else
-#define JIT_UNWIND_REGISTER 0
 #endif
 
 typedef struct {
@@ -42,7 +32,6 @@ typedef struct {
   uint32_t next;
 } jit_site_checkpoint_t;
 
-
 typedef struct jit_code_range {
   uintptr_t start, end;
   sv_func_t *func;
@@ -52,19 +41,12 @@ typedef struct jit_code_range {
   uint32_t n_resume;
   uintptr_t catch_ret;
   uint8_t catch_known;
-#if JIT_UNWIND_REGISTER
-  uint32_t fp_cfa_off;
-  uint8_t *eh_frame;
-#endif
 } jit_code_range_t;
 
 struct jit_code_registry {
   jit_code_range_t *ranges;
   size_t len, cap;
   uintptr_t lo, hi;
-#if JIT_UNWIND_REGISTER
-  bool registering;
-#endif
 };
 
 _Thread_local jit_code_info_ctx_t jit_code_info_ctx;
@@ -130,130 +112,6 @@ static uint32_t jit_zigzag(int32_t v) {
 static int32_t jit_unzigzag(uint32_t v) {
   return (int32_t)((v >> 1) ^ -(v & 1));
 }
-
-#if JIT_UNWIND_REGISTER
-
-enum {
-  DW_CFA_nop = 0x00,
-  DW_CFA_def_cfa = 0x0c,
-  DW_CFA_offset = 0x80,
-};
-
-#if defined(__x86_64__)
-enum { DW_REG_FP = 6, DW_REG_SP = 7, DW_REG_RA = 16, DW_CODE_ALIGN = 1 };
-#else
-enum { DW_REG_FP = 29, DW_REG_SP = 31, DW_REG_RA = 30, DW_CODE_ALIGN = 4 };
-#endif
-
-typedef struct {
-  uint8_t buf[96];
-  size_t n;
-} cfi_buf_t;
-
-static void cfi_u8(cfi_buf_t *b, uint8_t v) { b->buf[b->n++] = v; }
-
-static void cfi_u32(cfi_buf_t *b, uint32_t v) {
-  memcpy(b->buf + b->n, &v, 4);
-  b->n += 4;
-}
-
-static void cfi_u64(cfi_buf_t *b, uint64_t v) {
-  memcpy(b->buf + b->n, &v, 8);
-  b->n += 8;
-}
-
-static void cfi_uleb(cfi_buf_t *b, uint64_t v) {
-  uint8_t *p = b->buf + b->n;
-  jit_put_uleb(&p, v);
-  b->n = (size_t)(p - b->buf);
-}
-
-static void cfi_sleb(cfi_buf_t *b, int64_t v) {
-  for (;;) {
-    uint8_t byte = v & 0x7f;
-    v >>= 7;
-    bool done = (v == 0 && !(byte & 0x40)) || (v == -1 && (byte & 0x40));
-    cfi_u8(b, done ? byte : byte | 0x80);
-    if (done) return;
-  }
-}
-
-static void cfi_close(cfi_buf_t *b, size_t length_at) {
-  while ((b->n - length_at) % 8) cfi_u8(b, DW_CFA_nop);
-  uint32_t length = (uint32_t)(b->n - length_at - 4);
-  memcpy(b->buf + length_at, &length, 4);
-}
-
-static uint8_t *jit_build_eh_frame(uintptr_t start, size_t len, uint32_t fp_cfa_off) {
-  cfi_buf_t b = {0};
-
-  size_t cie_at = b.n;
-  cfi_u32(&b, 0);
-  cfi_u32(&b, 0);
-  cfi_u8(&b, 1);
-  cfi_u8(&b, 'z');
-  cfi_u8(&b, 'R');
-  cfi_u8(&b, 0);
-  cfi_uleb(&b, DW_CODE_ALIGN);
-  cfi_sleb(&b, -8);
-  cfi_uleb(&b, DW_REG_RA);
-  cfi_uleb(&b, 1);
-  cfi_u8(&b, 0x00);
-  cfi_u8(&b, DW_CFA_def_cfa);
-  cfi_uleb(&b, DW_REG_SP);
-  cfi_uleb(&b, DW_CODE_ALIGN == 1 ? 8 : 0);
-  cfi_close(&b, cie_at);
-
-  size_t fde_at = b.n;
-  cfi_u32(&b, 0);
-  cfi_u32(&b, (uint32_t)(b.n - cie_at));
-  cfi_u64(&b, (uint64_t)start);
-  cfi_u64(&b, (uint64_t)len);
-  cfi_uleb(&b, 0);
-  cfi_u8(&b, DW_CFA_def_cfa);
-  cfi_uleb(&b, DW_REG_FP);
-  cfi_uleb(&b, fp_cfa_off);
-  cfi_u8(&b, DW_CFA_offset | DW_REG_RA);
-  cfi_uleb(&b, (fp_cfa_off - 8) / 8);
-  cfi_u8(&b, DW_CFA_offset | DW_REG_FP);
-  cfi_uleb(&b, fp_cfa_off / 8);
-  cfi_close(&b, fde_at);
-  cfi_u32(&b, 0);
-
-  uint8_t *out = malloc(b.n);
-  if (out) memcpy(out, b.buf, b.n);
-  return out;
-}
-
-static uintptr_t jit_eh_frame_fde(const uint8_t *eh_frame) {
-  uint32_t cie_len;
-  memcpy(&cie_len, eh_frame, 4);
-  return (uintptr_t)(eh_frame + 4 + cie_len);
-}
-
-static void jit_register_unwind(jit_code_range_t *r) {
-  r->eh_frame = jit_build_eh_frame(r->start, r->end - r->start, r->fp_cfa_off);
-  if (!r->eh_frame) return;
-  if (__unw_add_dynamic_fde) __unw_add_dynamic_fde(jit_eh_frame_fde(r->eh_frame));
-  else __register_frame(r->eh_frame);
-}
-
-static void jit_register_all(struct jit_code_registry *reg) {
-  if (reg->registering) return;
-  reg->registering = true;
-  for (size_t i = 0; i < reg->len; i++)
-    if (reg->ranges[i].fp_cfa_off) jit_register_unwind(&reg->ranges[i]);
-}
-
-static void jit_deregister_unwind(jit_code_range_t *r) {
-  if (!r->eh_frame) return;
-  if (__unw_remove_dynamic_fde) __unw_remove_dynamic_fde(jit_eh_frame_fde(r->eh_frame));
-  else __deregister_frame(r->eh_frame);
-  free(r->eh_frame);
-  r->eh_frame = NULL;
-}
-
-#endif
 
 static jit_code_range_t *jit_code_range_find(struct jit_code_registry *reg, uintptr_t pc) {
   if (!reg || !reg->len) return NULL;
@@ -421,11 +279,6 @@ bool jit_code_add(sv_jit_ctx_t *jc, const jit_code_desc_t *desc) {
     r.n_resume = desc->n_resume;
   }
 
-#if JIT_UNWIND_REGISTER
-  if (desc->fp_cfa_off >= 16 && desc->fp_cfa_off % 8 == 0) r.fp_cfa_off = desc->fp_cfa_off;
-  if (reg->registering && r.fp_cfa_off) jit_register_unwind(&r);
-#endif
-
   size_t at = reg->len;
   while (at > 0 && reg->ranges[at - 1].start > r.start) at--;
   memmove(&reg->ranges[at + 1], &reg->ranges[at], (reg->len - at) * sizeof(*reg->ranges));
@@ -449,17 +302,21 @@ void jit_code_info(
   sv_jit_ctx_t *jc = data;
   jit_code_info_ctx_t *info = &jit_code_info_ctx;
   bool body = info->item && func_item == info->item;
-  if (!body && !JIT_UNWIND_REGISTER) return;
+  if (!body) return;
+
+  if (n_sites && !fp_cfa_off) {
+    info->failed = true;
+    return;
+  }
 
   jit_code_desc_t desc = {
-    .func = body ? info->func : NULL,
+    .func = info->func,
     .code = code,
     .code_len = code_len,
-    .fp_cfa_off = fp_cfa_off,
   };
 
-  if (!body || !n_sites) {
-    if (!jit_code_add(jc, &desc) && body) info->failed = true;
+  if (!n_sites) {
+    if (!jit_code_add(jc, &desc)) info->failed = true;
     return;
   }
 
@@ -498,9 +355,6 @@ void jit_code_unregister(sv_jit_ctx_t *jc, const void *code) {
   jit_code_range_t *r = reg ? jit_code_range_find(reg, (uintptr_t)code) : NULL;
   if (!r || r->start != (uintptr_t)code) return;
   
-  #if JIT_UNWIND_REGISTER
-  jit_deregister_unwind(r);
-  #endif
   
   free(r->sites);
   size_t at = (size_t)(r - reg->ranges);
@@ -528,9 +382,6 @@ void jit_code_registry_destroy(sv_jit_ctx_t *jc) {
   struct jit_code_registry *reg = jc ? jc->code_registry : NULL;
   if (!reg) return;
   for (size_t i = 0; i < reg->len; i++) {
-#if JIT_UNWIND_REGISTER
-    jit_deregister_unwind(&reg->ranges[i]);
-#endif
     free(reg->ranges[i].sites);
   }
   free(reg->ranges);
@@ -555,9 +406,6 @@ void sv_jit_forget_dying(ant_t *js, uint64_t epoch) {
     jit_code_range_t *r = &reg->ranges[i];
     
     if (r->func && sv_code_unit_dying(r->func->unit, epoch)) {
-      #if JIT_UNWIND_REGISTER
-      jit_deregister_unwind(r);
-      #endif
       free(r->sites);
       continue;
     }
@@ -608,12 +456,6 @@ int sv_jit_frames_at(ant_t *js, uintptr_t pc, sv_jit_frame_t *out, int cap) {
 
 #if JIT_UNWIND_SUPPORTED
 
-#if defined(__APPLE__)
-static constexpr bool JIT_WALK_PEEKS = true;
-#else
-static constexpr bool JIT_WALK_PEEKS = false;
-#endif
-
 typedef struct {
   struct jit_code_registry *reg;
   sv_jit_activation_t **out;
@@ -622,7 +464,7 @@ typedef struct {
   int funcs, limit;
   gc_vm_seg_t *seg;
   sv_jit_osr_mark_t *osr;
-  uintptr_t stack_top;
+  uintptr_t next_mark;
   int vm_fp;
   int seg_start;
   uint32_t runs, jit_entries;
@@ -655,13 +497,16 @@ static bool jit_walk_push(jit_walk_t *w, sv_jit_activation_t a) {
   return true;
 }
 
+// The nearest mark changes only when the walk crosses it.
+static uintptr_t jit_walk_next_mark(const jit_walk_t *w) {
+  uintptr_t seg = w->seg ? (uintptr_t)w->seg : UINTPTR_MAX;
+  uintptr_t osr = w->osr ? (uintptr_t)w->osr : UINTPTR_MAX;
+  return osr < seg ? osr : seg;
+}
+
 static void jit_walk_pass_marks(jit_walk_t *w, uintptr_t frame_addr) {
-  for (;;) {
-    uintptr_t seg = w->seg && (uintptr_t)w->seg < frame_addr ? (uintptr_t)w->seg : UINTPTR_MAX;
-    uintptr_t osr = w->osr && (uintptr_t)w->osr < frame_addr ? (uintptr_t)w->osr : UINTPTR_MAX;
-    if (seg == UINTPTR_MAX && osr == UINTPTR_MAX) return;
-    
-    if (osr < seg) {
+  while (w->next_mark < frame_addr) {
+    if (w->next_mark != (uintptr_t)w->seg) {
       if (w->n > w->seg_start) (*w->out)[w->n - 1].osr_host = true;
       w->osr = w->osr->prev;
     } else {
@@ -671,12 +516,12 @@ static void jit_walk_pass_marks(jit_walk_t *w, uintptr_t frame_addr) {
     }
     
     w->seg_start = w->n;
+    w->next_mark = jit_walk_next_mark(w);
   }
 }
 
 static bool jit_walk_visit(jit_walk_t *w, uintptr_t pc, uintptr_t frame_addr) {
-  if (frame_addr > w->stack_top) return false;
-  jit_walk_pass_marks(w, frame_addr);
+  if (w->next_mark < frame_addr) jit_walk_pass_marks(w, frame_addr);
 
   jit_code_range_t *r = jit_code_range_at(w->reg, pc);
   if (!r && w->host_pending) {
@@ -687,8 +532,7 @@ static bool jit_walk_visit(jit_walk_t *w, uintptr_t pc, uintptr_t frame_addr) {
   if (!r) {
     if (!w->in_run) return true;
     jit_walk_close_run(w, pc);
-    if (w->full) return false;
-    
+
     if (w->runs >= w->jit_entries) {
       jit_walk_pass_marks(w, w->seg ? (uintptr_t)w->seg : UINTPTR_MAX);
       return false;
@@ -698,11 +542,6 @@ static bool jit_walk_visit(jit_walk_t *w, uintptr_t pc, uintptr_t frame_addr) {
     return true;
   }
   
-  if (w->full) {
-    jit_walk_push(w, (sv_jit_activation_t){ .pc = pc, .vm_fp = w->vm_fp });
-    return false;
-  }
-
   if (!w->in_run) w->runs++;
   w->in_run = true;
 
@@ -723,55 +562,36 @@ static bool jit_walk_visit(jit_walk_t *w, uintptr_t pc, uintptr_t frame_addr) {
   if (!jit_walk_push(w, a)) return false;
   if (w->limit < 0 || w->funcs < w->limit) return true;
   w->full = sv_func_construct_needs_caller(a.func);
-  return w->full && !JIT_WALK_PEEKS;
+  return false;
 }
-
-#if defined(__APPLE__)
 
 static void jit_walk_peek(jit_walk_t *w, uintptr_t caller_pc) {
   if (ant_jit_entered_as_construct(caller_pc)) jit_walk_close_run(w, caller_pc);
   else jit_walk_push(w, (sv_jit_activation_t){ .pc = caller_pc, .vm_fp = w->vm_fp });
 }
 
-static uintptr_t jit_stack_top(void) {
-  static _Thread_local uintptr_t top;
-  if (!top) top = (uintptr_t)pthread_get_stackaddr_np(pthread_self());
-  return top;
+static uintptr_t jit_caller_frame(const ant_foreign_call_t **foreign, uintptr_t fp, uintptr_t top) {
+  while (*foreign && (*foreign)->fp <= fp) *foreign = (*foreign)->prev;
+
+  uintptr_t known = *foreign ? (*foreign)->fp : 0;
+  uintptr_t caller = ((const uintptr_t *)fp)[0];
+  bool plausible = caller > fp && caller <= (known ? known : top) && !(caller & 7);
+
+  return plausible ? caller : known;
 }
 
 __attribute__((noinline))
-static void jit_walk_native(jit_walk_t *w) {
+static void jit_walk_native(jit_walk_t *w, ant_t *js) {
+  const ant_foreign_call_t *foreign = js->foreign_calls;
+  uintptr_t top = (uintptr_t)js->cstk.base - 2 * sizeof(uintptr_t);
   uintptr_t fp = (uintptr_t)__builtin_frame_address(0);
-  while (fp && !(fp & 7)) {
-    uintptr_t caller_fp = ((const uintptr_t *)fp)[0];
-    uintptr_t ret = ((const uintptr_t *)fp)[1];
-    if (caller_fp <= fp) return;
-    if (!jit_walk_visit(w, ret, caller_fp)) {
-      if (w->full) jit_walk_peek(w, ((const uintptr_t *)caller_fp)[1]);
-      return;
-    }
-    fp = caller_fp;
+
+  for (uintptr_t caller; (caller = jit_caller_frame(&foreign, fp, top)); fp = caller) {
+    if (jit_walk_visit(w, ((const uintptr_t *)fp)[1], caller)) continue;
+    if (w->full) jit_walk_peek(w, ((const uintptr_t *)caller)[1]);
+    return;
   }
 }
-
-#else
-
-static uintptr_t jit_stack_top(void) {
-  return UINTPTR_MAX;
-}
-
-static _Unwind_Reason_Code jit_walk_frame(struct _Unwind_Context *uc, void *arg) {
-  jit_walk_t *w = arg;
-  uintptr_t pc = (uintptr_t)_Unwind_GetIP(uc);
-  return jit_walk_visit(w, pc, (uintptr_t)_Unwind_GetCFA(uc)) ? _URC_NO_REASON : _URC_NORMAL_STOP;
-}
-
-static void jit_walk_native(jit_walk_t *w) {
-  jit_register_all(w->reg);
-  _Unwind_Backtrace(jit_walk_frame, w);
-}
-
-#endif
 
 typedef enum : uint8_t {
   JIT_CATCH_PASSES,
@@ -809,11 +629,9 @@ static jit_catch_t jit_catch_at(struct jit_code_registry *reg, uintptr_t pc) {
   return known;
 }
 
-#if defined(__APPLE__)
-
 static constexpr int JIT_CATCH_WALK_HELPERS = 4;
 
-[[gnu::always_inline]] static inline bool jit_catch_walk(struct jit_code_registry *reg) {
+static inline __attribute__((always_inline)) bool jit_catch_walk(struct jit_code_registry *reg) {
   const uintptr_t *fp = __builtin_frame_address(0);
   int helpers = 0;
   while (fp[1] < reg->lo || fp[1] >= reg->hi) {
@@ -830,35 +648,6 @@ static constexpr int JIT_CATCH_WALK_HELPERS = 4;
   }
   return false;
 }
-
-#else
-
-typedef struct {
-  struct jit_code_registry *reg;
-  int compiled, native;
-  bool caught;
-} jit_catch_walk_t;
-
-static constexpr int JIT_CATCH_WALK_UNWOUND = 5;
-
-static _Unwind_Reason_Code jit_catch_frame(struct _Unwind_Context *uc, void *arg) {
-  jit_catch_walk_t *w = arg;
-  uintptr_t pc = (uintptr_t)_Unwind_GetIP(uc);
-  if (pc < w->reg->lo || pc >= w->reg->hi) return !w->compiled && ++w->native <= JIT_CATCH_WALK_UNWOUND ? _URC_NO_REASON : _URC_NORMAL_STOP;
-  if (!w->compiled++) return _URC_NO_REASON;
-  jit_catch_t known = jit_catch_at(w->reg, pc);
-  w->caught = known == JIT_CATCH_CAUGHT;
-  return known == JIT_CATCH_PASSES && w->compiled <= JIT_CATCH_WALK_FRAMES ? _URC_NO_REASON : _URC_NORMAL_STOP;
-}
-
-static bool jit_catch_walk(struct jit_code_registry *reg) {
-  jit_catch_walk_t w = { .reg = reg };
-  jit_register_all(reg);
-  _Unwind_Backtrace(jit_catch_frame, &w);
-  return w.caught;
-}
-
-#endif
 
 uint64_t sv_jit_throw_captures;
 
@@ -880,11 +669,11 @@ int sv_jit_collect_activations(sv_vm_t *vm, sv_jit_activation_t **acts, int cap,
     .limit = limit,
     .seg = js->vm_segs,
     .osr = vm->jit.osr_marks,
-    .stack_top = jit_stack_top(),
     .vm_fp = vm->fp,
     .jit_entries = js->jit_active_depth,
   };
-  jit_walk_native(&w);
+  w.next_mark = jit_walk_next_mark(&w);
+  jit_walk_native(&w, js);
   return w.n;
 }
 

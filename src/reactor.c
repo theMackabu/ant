@@ -1,8 +1,11 @@
 #include "gc.h"
 #include "gc/uv.h"
 #include "gc/roots.h"
+
+#include "loop.h"
 #include "reactor.h"
 #include "readline.h"
+
 #include "modules/fs.h"
 #include "modules/timer.h"
 #include "modules/fetch.h"
@@ -47,10 +50,9 @@ int ant_uv_run(uv_loop_t *loop, uv_run_mode mode) {
 #if defined(__GNUC__)
   __builtin_unwind_init();
 #endif
-  uintptr_t prev = gc_uv_run_sp;
-  gc_uv_run_sp = gc_native_sp();
+  ant_t *js = Ant_Loop_Isolate(loop);
+  GC_UV_RUN_SCOPE(js);
   int result = uv_run(loop, mode);
-  gc_uv_run_sp = prev;
   __asm__ volatile("" : "+r"(result) :: "memory");
   return result;
 }

@@ -43,7 +43,7 @@ static void dns_channel_process(dns_channel_t *channel, ares_socket_t read_fd, a
 }
 
 static void dns_timer_cb(uv_timer_t *timer) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(timer);
   dns_channel_process(timer->data, ARES_SOCKET_BAD, ARES_SOCKET_BAD);
 }
 
@@ -61,7 +61,7 @@ void dns_channel_schedule(dns_channel_t *channel) {
 }
 
 static void dns_poll_cb(uv_poll_t *handle, int status, int events) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(handle);
   dns_poll_t *poll = handle->data;
   ares_socket_t read_fd = status < 0 || (events & UV_READABLE) ? poll->fd : ARES_SOCKET_BAD;
   ares_socket_t write_fd = status < 0 || (events & UV_WRITABLE) ? poll->fd : ARES_SOCKET_BAD;

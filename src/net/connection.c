@@ -209,7 +209,7 @@ static void ant_conn_alloc_cb(uv_handle_t *handle, size_t suggested_size, uv_buf
 }
 
 static void ant_conn_read_cb(uv_stream_t *stream, ssize_t nread, const uv_buf_t *buf) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(stream);
   ant_conn_t *conn = (ant_conn_t *)stream->data;
   ant_listener_t *listener = conn ? conn->listener : NULL;
   if (!conn || !listener) return;
@@ -253,7 +253,7 @@ static void ant_conn_finish_writes(ant_conn_write_req_t *wr, int status) {
 }
 
 static void ant_conn_write_cb_impl(uv_write_t *req, int status) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(req->handle);
 
   ant_conn_write_req_t *wr = (ant_conn_write_req_t *)req;
   ant_conn_t *conn = wr->conn;
@@ -274,7 +274,7 @@ static void ant_conn_finish_shutdown(ant_conn_t *conn, int status) {
 }
 
 static void ant_conn_shutdown_cb(uv_shutdown_t *req, int status) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(req->handle);
   
   ant_conn_shutdown_req_t *shutdown_req = (ant_conn_shutdown_req_t *)req;
   ant_conn_t *conn = shutdown_req ? shutdown_req->conn : NULL;
@@ -543,7 +543,7 @@ static void ant_conn_connect_cb_impl(uv_connect_t *connect_req, int status);
 static void ant_conn_connect_failed(ant_conn_connect_req_t *req, int status);
 
 static void ant_conn_attempt_timeout_cb(uv_timer_t *timer) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(timer);
   ant_conn_connect_req_t *req = ((ant_conn_attempt_timer_t *)timer->data)->req;
   if (!req || req->conn->closing || req->conn->connect_waiting) return;
 
@@ -600,7 +600,7 @@ static void ant_conn_connect_next(ant_conn_connect_req_t *req) {
 }
 
 static void ant_conn_connect_cb_impl(uv_connect_t *connect_req, int status) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(connect_req->handle);
   ant_conn_connect_req_t *req = (ant_conn_connect_req_t *)connect_req->data;
   if (req->attempt) uv_timer_stop(&req->attempt->timer);
 
@@ -625,7 +625,7 @@ static bool ant_conn_connect_resume(ant_conn_connect_req_t *req) {
 }
 
 static void ant_conn_connect_retry_cb(uv_handle_t *handle) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(handle);
   ant_conn_t *conn = (ant_conn_t *)handle->data;
   ant_conn_connect_req_t *req = conn->connect;
   if (!ant_conn_connect_resume(req)) return;
@@ -648,7 +648,7 @@ static bool ant_conn_targets_from_addrinfo(ant_conn_connect_req_t *req, const st
 }
 
 static void ant_conn_resolved_cb(uv_getaddrinfo_t *resolver, int status, struct addrinfo *res) {
-  GC_UV_CALLBACK();
+  GC_UV_CALLBACK(resolver);
   ant_conn_connect_req_t *req = (ant_conn_connect_req_t *)resolver->data;
   if (status == 0 && !ant_conn_targets_from_addrinfo(req, res)) status = UV_ENOMEM;
   if (res) uv_freeaddrinfo(res);

@@ -38,6 +38,14 @@ for (const thread of ['own', 'current']) {
   assert.equal(script.runSync(ctx), 3);
   assert.deepEqual(logged, [['hi', 1], ['hi', 1]]);
 
+  const relay = ctx.evalReferenceSync('(...args) => log(...args)');
+  for (const args of [[], [1, 2, 3, 4], [1, 2, 3, 4, 5]]) {
+    assert.equal(relay.applySync(undefined, args), args.length);
+    assert.deepEqual(logged.pop(), args);
+    assert.equal(await relay.apply(undefined, args), args.length);
+    assert.deepEqual(logged.pop(), args);
+  }
+
   const other = iso.createContextSync();
   syncThrows(() => script.runSync(other));
   other.global.setSync('log', new Callback(() => 0));

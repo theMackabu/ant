@@ -7,6 +7,7 @@
 #include <string.h>
 
 #ifndef _WIN32
+#include "fixtures/foreign-frames/frame_pointer.h"
 #include <pthread.h>
 #include <signal.h>
 #include <time.h>
@@ -475,6 +476,37 @@ static bool Reenter(ant_t *js, const ant_embed_call_t *call, ant_value_t *result
   return Ant_Embed_Call(js, call->args[0], Ant_Embed_Undefined(), NULL, 0, result);
 }
 
+#ifdef ANT_HAVE_WASM
+static bool CollectDuringWasm(ant_t *js, const ant_embed_call_t *call, ant_value_t *result) {
+  (*(int *)call->data)++;
+  Ant_Embed_CollectGarbage(js);
+  *result = Ant_Embed_Undefined();
+  return true;
+}
+
+static void TestWasmReentryGC(ant_t *js) {
+  int collections = 0;
+  ant_value_t collect = Ant_Embed_CreateFunction(js, "collect", 7, 0, CollectDuringWasm, &collections, NULL);
+  ant_value_t probe = Eval(js,
+    "(collect => {"
+    "  const mod = new WebAssembly.Module(new Uint8Array(["
+    "    0,97,115,109,1,0,0,0,1,8,2,96,0,1,111,96,0,0,2,26,2,3,101,110,118,4,109,97,107,101,0,0,"
+    "    3,101,110,118,7,114,101,101,110,116,101,114,0,1,3,2,1,0,7,8,1,4,104,111,108,100,0,2,10,8,1,6,0,16,0,16,1,11"
+    "  ]));"
+    "  let next = 0, inner;"
+    "  const { hold } = new WebAssembly.Instance(mod, { env: {"
+    "    make() { return { id: ++next }; },"
+    "    reenter() { if (next === 1) inner = hold(); collect(); }"
+    "  } }).exports;"
+    "  const outer = hold();"
+    "  return outer.id === 1 && inner.id === 2;"
+    "})");
+  ant_value_t out;
+  assert(Ant_Embed_Call(js, probe, Ant_Embed_Undefined(), &collect, 1, &out));
+  assert(collections == 2 && Ant_Embed_ToBoolean(js, out));
+}
+#endif
+
 static void TestAsyncContextReentry(ant_t *js) {
   ant_value_t args[2], out;
   assert(Ant_Embed_Import(js, "node:async_hooks", 16, &args[0]));
@@ -540,10 +572,41 @@ typedef struct {
   int loaded;
 } loader_counts_t;
 
+#ifndef _WIN32
+static void CaptureResolverStack(void *data) {
+  ant_t *js = data;
+  ant_value_t leaf = Get(js, Ant_Embed_Global(js), "leaf");
+  assert(Ant_Embed_Call(js, leaf, Ant_Embed_Undefined(), NULL, 0, NULL));
+}
+
+static void TestResolverStack(ant_t *js) {
+  static const char source[] =
+    "export let stack = '';"
+    "let capture = false;"
+    "globalThis.leaf = function leaf() { if (capture) stack = new Error().stack; };"
+    "function inner(i) { import.meta.resolve('host:frames'); return i; }"
+    "function outer(i) { return inner(i) + 1; }"
+    "for (let i = 0; i < 6000; i++) outer(i);"
+    "capture = true; outer(0);";
+  ant_value_t ns;
+  assert(Ant_Embed_EvalModule(js, "frames.mjs", 10, source, sizeof(source) - 1, &ns));
+  const char *stack = Ant_Embed_StringData(js, Get(js, ns, "stack"), NULL);
+  assert(stack && strstr(stack, "at inner (") && strstr(stack, "at outer ("));
+}
+#endif
+
 static bool Resolve(ant_t *js, const char *specifier, const char *referrer, void *data, ant_value_t *result) {
   loader_counts_t *counts = data;
   counts->resolved++;
   assert(referrer != NULL);
+
+#ifndef _WIN32
+  if (strcmp(specifier, "host:frames") == 0) {
+    call_with_frame_pointer(CaptureResolverStack, js, 0);
+    *result = String(js, "app:frames");
+    return true;
+  }
+#endif
 
   if (strcmp(specifier, "./math") == 0) *result = String(js, "app:math");
   else if (strcmp(specifier, "host:config") == 0) *result = String(js, "app:config");
@@ -620,6 +683,9 @@ static void TestBare(void) {
   assert(!Ant_Embed_EvalModule(js, "sandbox/missing.mjs", 19, missing, sizeof(missing) - 1, &out));
   assert(Ant_Embed_IsError(out));
 
+#ifndef _WIN32
+  TestResolverStack(js);
+#endif
   Ant_Embed_Destroy(js);
 }
 
@@ -1004,6 +1070,9 @@ int main(void) {
   TestHandles(js);
   TestSourceLifetime(js);
   TestModules(js);
+#ifdef ANT_HAVE_WASM
+  TestWasmReentryGC(js);
+#endif
   TestAsyncContextReentry(js);
   TestAsync(js);
 

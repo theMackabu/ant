@@ -211,6 +211,76 @@ function testIterate() {
   db.close();
 }
 
+function testCallbackStacks() {
+  const db = new Database(':memory:');
+  let capture = false;
+  let stack;
+  function leaf() {
+    if (capture) stack = new Error().stack;
+    return constants.SQLITE_OK;
+  }
+  function inner(run) { run(); return 1; }
+  function outer(run) { return inner(run) + 1; }
+  function check(name, run) {
+    for (let i = 0; i < 6000; i++) outer(run);
+    stack = '';
+    capture = true;
+    outer(run);
+    capture = false;
+    for (const caller of ['leaf', 'inner', 'outer'])
+      assert.ok(stack.includes(`at ${caller} (`), `${name} lost ${caller}: ${stack}`);
+  }
+
+  db.function('probe', leaf);
+  const stmt = db.prepare('SELECT probe()');
+  check('get', () => stmt.get());
+  check('exec', () => db.exec('SELECT probe()'));
+  check('iterate', () => stmt.iterate().next());
+  db.aggregate('agg', { start: 0, step: leaf });
+  const agg = db.prepare('SELECT agg()');
+  check('aggregate', () => agg.get());
+
+  db.exec('CREATE TABLE t(id INTEGER PRIMARY KEY)');
+  const session = db.createSession();
+  db.exec('INSERT INTO t VALUES (1)');
+  const changes = session.changeset();
+  session.close();
+  check('changeset', () => db.applyChangeset(changes, { filter: leaf }));
+
+  db.setAuthorizer(leaf);
+  check('authorizer', () => db.prepare('SELECT 1').close());
+  db.close();
+}
+
+function testGuestCallbackStack() {
+  const { Isolate, Callback } = require('ant:isolate');
+  const guest = new Isolate({ thread: 'current', globals: 'ant' });
+  const ctx = guest.mainContext;
+  let capture = false, stack;
+  function leaf(value) {
+    if (capture) stack = new Error().stack;
+    return value;
+  }
+
+  ctx.global.setSync('leaf', new Callback(leaf));
+  const query = ctx.evalReferenceSync(`
+    const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+    const db = new DatabaseSync(':memory:');
+    db.function('host', x => leaf(x));
+    const stmt = db.prepare('SELECT host(?) AS n');
+    x => stmt.get(x).n
+  `);
+  function inner(i) { return query.applySync(undefined, [i]); }
+  function outer(i) { return inner(i) + 1; }
+  for (let i = 0; i < 6000; i++) outer(i);
+  capture = true;
+  assert.strictEqual(outer(41), 42);
+  // Leave the statement and database open to exercise isolate teardown.
+  guest.dispose();
+  for (const caller of ['leaf', 'inner', 'outer'])
+    assert.ok(stack.includes(`at ${caller} (`), `guest query lost ${caller}: ${stack}`);
+}
+
 function testFunctions() {
   const db = new Database(':memory:');
 
@@ -614,6 +684,8 @@ async function main() {
   testBindingAndReading();
   testColumnsStatsAndClose();
   testIterate();
+  testCallbackStacks();
+  testGuestCallbackStack();
   testFunctions();
   testAggregates();
   testAuthorizer();

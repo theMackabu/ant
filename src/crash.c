@@ -16,7 +16,7 @@
 #include "reactor.h"
 #include "utils.h"
 
-#include "silver/call.h"
+#include "silver/vm.h"
 #include "modules/assert.h"
 #include "modules/fetch.h"
 #include "modules/json.h"
@@ -69,12 +69,17 @@ bool ant_crash_is_internal_report(int argc, char **argv) {
 #include <sys/utsname.h>
 #endif
 
-#if defined(__APPLE__) || defined(__GLIBC__)
+#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
+#define ANT_CRASH_WALK_FRAMES 1
+#include "crash_linux.h"
+#endif
+
+#if !defined(ANT_CRASH_WALK_FRAMES) && (defined(__APPLE__) || defined(__GLIBC__))
 #define ANT_CRASH_HAVE_EXECINFO 1
 #include <execinfo.h>
 #endif
 
-#if !defined(ANT_CRASH_HAVE_EXECINFO) && defined(__has_include)
+#if !defined(ANT_CRASH_WALK_FRAMES) && !defined(ANT_CRASH_HAVE_EXECINFO) && defined(__has_include)
 #if __has_include(<unwind.h>)
 #define ANT_CRASH_HAVE_UNWIND_BACKTRACE 1
 #include <unwind.h>
@@ -955,7 +960,9 @@ static void crash_handler(int sig, siginfo_t *info, void *ucontext) {
 
   uintptr_t frames[ANT_CRASH_FRAME_MAX] = {0};
   int frame_count = 0;
-#ifdef ANT_CRASH_HAVE_EXECINFO
+#if defined(ANT_CRASH_WALK_FRAMES)
+  frame_count = crash_walk_frames(ucontext, frames, ANT_CRASH_FRAME_MAX);
+#elif defined(ANT_CRASH_HAVE_EXECINFO)
   void *raw_frames[64];
   int n = backtrace(raw_frames, (int)(sizeof(raw_frames) / sizeof(raw_frames[0])));
   int skip = n > 1 ? 1 : 0;
@@ -1002,6 +1009,9 @@ void ant_crash_init(int argc, char **argv) {
   sa.sa_sigaction = crash_handler;
   sa.sa_flags = SA_SIGINFO;
 #ifdef SA_ONSTACK
+#ifdef ANT_CRASH_WALK_FRAMES
+  dl_iterate_phdr(crash_record_text, NULL);
+#endif
   if (install_altstack()) sa.sa_flags |= SA_ONSTACK;
 #endif
   sigemptyset(&sa.sa_mask);

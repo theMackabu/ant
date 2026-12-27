@@ -62,7 +62,6 @@ typedef struct {
   sv_func_t *func;
   const void *code;
   size_t code_len;
-  uint32_t fp_cfa_off;
   const sv_jit_call_site_t *sites;
   uint32_t n_sites;
   const uint32_t *resume_offs;

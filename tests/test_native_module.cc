@@ -1,6 +1,9 @@
 #include "native.hh"
 
 extern "C" {
+#ifndef _WIN32
+#include "fixtures/foreign-frames/frame_pointer.h"
+#endif
 #include "bootstrap.h"
 #include "runtime.h"
 #include "gc.h"
@@ -119,6 +122,18 @@ static void Bank_Reject(Call &call) {
   call.raise(call.string("rejected"));
 }
 
+#ifndef _WIN32
+static void InvokeCallback(void *data) {
+  auto &call = *static_cast<Call *>(data);
+  Value result = call[0].call(call.js, Value::undefined());
+  assert(!result.is_error());
+}
+
+static void Bank_Through(Call &call) {
+  call_with_frame_pointer(InvokeCallback, &call, 0);
+}
+#endif
+
 static Value Bank_Initialize(ant_t *js) {
   Value exports = object(js);
   Roots roots(js, exports);
@@ -129,6 +144,9 @@ static Value Bank_Initialize(ant_t *js) {
   expose<Bank_Counter, "counter", 1>(js, exports);
   expose<Bank_Note, "note", 1>(js, exports);
   expose<Bank_Reject, "reject">(js, exports);
+#ifndef _WIN32
+  expose<Bank_Through, "through", 1>(js, exports);
+#endif
   exports.set(js, "currency", string(js, "ANT"));
 
   return exports;
@@ -161,6 +179,23 @@ static std::string Text(ant_t *js, Value value) {
 int main() {
   ant_t *js = Create();
   assert(register_module<Bank_Initialize>(js, "host:bank"));
+
+#ifndef _WIN32
+  Value trace = Run(js, "native/frames.mjs", R"js(
+    import { through } from 'host:bank';
+    let capture = false;
+    export let stack = '';
+    function leaf() { if (capture) stack = new Error().stack; }
+    function inner(i) { through(leaf); return i; }
+    function outer(i) { return inner(i) + 1; }
+    for (let i = 0; i < 6000; i++) outer(i);
+    capture = true;
+    outer(0);
+  )js");
+  assert(!trace.is_error());
+  auto stack = Text(js, trace.get(js, "stack"));
+  assert(stack.contains("at inner (") && stack.contains("at outer ("));
+#endif
 
   Value ns = Run(js, "native/bank.mjs", R"js(
     import bank, { open, total, labels, counter, note, reject, currency } from 'host:bank';

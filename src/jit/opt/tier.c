@@ -1586,17 +1586,19 @@ static bool opt_register_code(sv_jit_ctx_t *jc, opt_code_t *code) {
     .func = code->func,
     .code = (const void *)code->entry,
     .code_len = code->code_bytes,
-    .fp_cfa_off = 16,
     .sites = code->call_sites,
     .n_sites = code->call_site_count,
     .resume_offs = &resume,
     .n_resume = resume != UINT32_MAX,
     .opt = true,
   };
+  
   bool registered = jit_code_add(jc, &desc);
   free(code->call_sites);
+  
   code->call_sites = NULL;
   code->call_site_count = 0;
+  
   return registered;
 }
 

@@ -15,6 +15,11 @@ fs = import('fs')
 is_static = get_option('static_link')
 is_wasi = host_machine.system() == 'wasi'
 
+no_unwind_tables = ['-fno-asynchronous-unwind-tables', '-fno-unwind-tables']
+if host_machine.system() == 'linux'
+  add_global_arguments(no_unwind_tables, language: 'c')
+endif
+
 src_root = meson.project_source_root()
 include = include_directories('include')
 
@@ -190,6 +195,11 @@ libant_dep = declare_dependency(
   dependencies: ant_deps + rust_link_deps
 )
 
+icf_link_args = []
+if host_machine.system() == 'linux'
+  icf_link_args = meson.get_compiler('c').get_supported_link_arguments('-Wl,--icf=safe')
+endif
+
 link_args = []
 if get_option('static_link')
   link_args += ['-static']
@@ -234,6 +244,7 @@ if host_machine.system() == 'linux'
     '-Wl,--gc-sections',
     '-Wl,--dynamic-list=' + meson.current_source_dir() / 'meson/ant.dynlist',
   ]
+  ant_link_args += icf_link_args
   ant_link_depends += files('meson/ant.dynlist')
 endif
 
@@ -327,6 +338,7 @@ if not runtime_binary.disabled()
     ant_runtime_link_args += [
       '-Wl,--dynamic-list=' + meson.current_source_dir() / 'meson/ant.dynlist',
     ]
+    ant_runtime_link_args += icf_link_args
     ant_runtime_link_depends += files('meson/ant.dynlist')
   endif
 

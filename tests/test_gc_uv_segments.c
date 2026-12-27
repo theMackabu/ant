@@ -14,8 +14,11 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <uv.h>
 
 #if (defined(__aarch64__) || defined(__x86_64__)) && !defined(_WIN32)
+#include "fixtures/foreign-frames/frame_pointer.h"
+
 static constexpr uint64_t MASK = 0x5a5a5a5a5a5a5a5aull;
 
 static ant_t *g_js;
@@ -30,8 +33,9 @@ static void check_object(void) {
 }
 
 __attribute__((noinline)) static void marked_callback(void) {
-  GC_UV_CALLBACK();
-  g_sp_exact = gc_uv_segs->lo == g_call_sp;
+  uv_handle_t handle = { .loop = g_js->loop };
+  GC_UV_CALLBACK(&handle);
+  g_sp_exact = g_js->uv_segs->lo == g_call_sp;
   check_object();
 }
 
@@ -52,10 +56,32 @@ __attribute__((noinline)) static void fake_libuv(void (*callback)(void)) {
 // ant_uv_run's recording, around the stand-in for libuv
 __attribute__((noinline)) static void fake_uv_run(void (*callback)(void)) {
   __builtin_unwind_init();
-  uintptr_t prev = gc_uv_run_sp;
-  gc_uv_run_sp = gc_native_sp();
+  GC_UV_RUN_SCOPE(g_js);
   fake_libuv(callback);
-  gc_uv_run_sp = prev;
+}
+
+static void nested_callback(void) {
+  uv_handle_t handle = { .loop = g_js->loop };
+  GC_UV_CALLBACK(&handle);
+  assert(g_js->uv_segs->prev && g_js->foreign_calls->prev);
+  assert(g_js->uv_segs->hi == g_js->uv_run_sp);
+  assert(g_js->uv_segs->hi < g_js->uv_segs->prev->lo);
+}
+
+static void collect(void *data) {
+  gc_run(data);
+}
+
+static void outer_callback(void) {
+  uv_handle_t handle = { .loop = g_js->loop };
+  GC_UV_CALLBACK(&handle);
+  gc_uv_seg_t *seg = g_js->uv_segs;
+  ant_foreign_call_t *call = g_js->foreign_calls;
+  uintptr_t sp = g_js->uv_run_sp;
+  // Force the segmented scan across an aligned foreign FP whose record end wraps.
+  call_with_frame_pointer(collect, g_js, UINTPTR_MAX - 7);
+  fake_uv_run(nested_callback);
+  assert(g_js->uv_segs == seg && g_js->foreign_calls == call && g_js->uv_run_sp == sp);
 }
 
 __attribute__((noinline)) static void make_object(ant_t *js) {
@@ -87,7 +113,9 @@ int main(void) {
   assert(!run(js, marked_callback));
   // and the skipped range starts exactly at libuv's stack pointer
   assert(g_sp_exact);
-  assert(gc_uv_segs == NULL);
+  assert(!js->uv_segs && !js->uv_run_sp && !js->foreign_calls);
+  fake_uv_run(outer_callback);
+  assert(!js->uv_segs && !js->uv_run_sp && !js->foreign_calls);
 
   puts("PASS libuv frames are skipped under a marked callback and scanned otherwise");
   return 0;

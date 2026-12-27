@@ -42,6 +42,7 @@ static napi_wrap_entry_t *Wrap_FindOrCreate(napi_env env, ant_value_t object) {
   if (!entry) return NULL;
 
   entry->id = env->wrap_next_id++;
+  entry->object = object;
   HASH_ADD(hh, env->wraps, id, sizeof(entry->id), entry);
   Slot_WriteId(object, SLOT_NAPI_WRAP_ID, entry->id);
 
@@ -49,7 +50,7 @@ static napi_wrap_entry_t *Wrap_FindOrCreate(napi_env env, ant_value_t object) {
 }
 
 static void Wrap_ReleaseIfUnused(napi_env env, napi_wrap_entry_t *entry, ant_value_t object) {
-  if (entry->has_wrap || entry->attached_finalize_cb || entry->has_type_tag) return;
+  if (entry->has_wrap || entry->finalizers || entry->has_type_tag) return;
 
   HASH_DEL(env->wraps, entry);
   free(entry);
@@ -75,13 +76,18 @@ napi_create_external(
   napi_external_entry_t *entry = calloc(1, sizeof(*entry));
   if (!entry) return Napi_OutOfMemory(env);
 
+  ant_value_t object = Ant_Object_CreateBare(env->js);
+  if (Napi_Failed(env, object)) {
+    free(entry);
+    return Ant_Napi_CapturePending(env, object);
+  }
   entry->id = env->external_next_id++;
+  entry->object = object;
   entry->data = data;
   entry->finalize_cb = finalize_cb;
   entry->finalize_hint = finalize_hint;
   HASH_ADD(hh, env->externals, id, sizeof(entry->id), entry);
 
-  ant_value_t object = Ant_Object_CreateBare(env->js);
   Slot_WriteId(object, SLOT_NAPI_EXTERNAL_ID, entry->id);
 
   *result = Ant_Napi_Pin(env, object);
@@ -109,13 +115,19 @@ napi_wrap(
 
   napi_wrap_entry_t *entry = Wrap_FindOrCreate(env, object);
   if (!entry) return Napi_OutOfMemory(env);
+  if (entry->has_wrap) return Napi_InvalidArg(env);
+  napi_status status = Wrap_Finish(env, js_object, result);
+  if (status != napi_ok) {
+    Wrap_ReleaseIfUnused(env, entry, object);
+    return status;
+  }
 
   entry->native_object = native_object;
   entry->finalize_cb = finalize_cb;
   entry->finalize_hint = finalize_hint;
   entry->has_wrap = true;
 
-  return Wrap_Finish(env, js_object, result);
+  return napi_ok;
 }
 
 NAPI_EXTERN napi_status NAPI_CDECL
@@ -153,16 +165,24 @@ napi_add_finalizer(
   void *finalize_hint, napi_ref *result
 ) {
   ant_value_t object = Napi_Decode(js_object);
-  if (!env || !env->js || !is_object_type(object)) return Napi_InvalidArg(env);
+  if (!env || !env->js || !is_object_type(object) || !finalize_cb) return Napi_InvalidArg(env);
 
   napi_wrap_entry_t *entry = Wrap_FindOrCreate(env, object);
   if (!entry) return Napi_OutOfMemory(env);
 
-  entry->attached_data = finalize_data;
-  entry->attached_finalize_cb = finalize_cb;
-  entry->attached_finalize_hint = finalize_hint;
-
-  return Wrap_Finish(env, js_object, result);
+  napi_finalizer_t *item = malloc(sizeof(*item));
+  napi_status status = item ? Wrap_Finish(env, js_object, result) : Napi_OutOfMemory(env);
+  if (status != napi_ok) {
+    free(item);
+    Wrap_ReleaseIfUnused(env, entry, object);
+    return status;
+  }
+  *item = (napi_finalizer_t){
+    .finalize_cb = finalize_cb, .finalize_data = finalize_data, .finalize_hint = finalize_hint,
+    .next = entry->finalizers,
+  };
+  entry->finalizers = item;
+  return napi_ok;
 }
 
 NAPI_EXTERN napi_status NAPI_CDECL

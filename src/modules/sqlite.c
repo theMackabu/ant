@@ -13,7 +13,9 @@
 #include "cfunc.h"
 #include "ptr.h"
 #include "errors.h"
+#include "foreign_call.h"
 #include "internal.h"
+#include "list.h"
 #include "descriptors.h"
 #include "gc/roots.h"
 #include "silver/call.h"
@@ -21,6 +23,19 @@
 #include "modules/bigint.h"
 #include "modules/buffer.h"
 #include "modules/sqlite.h"
+
+typedef struct {
+  #define OP(field, symbol) typeof(symbol) *field;
+  #define OPTIONAL_OP(field, symbol) typeof(symbol) *field;
+  #include "modules/sqlite_api.h"
+} sqlite_ops_t;
+
+typedef struct {
+  sqlite_ops_t ops;
+  #define M(field, symbol) typeof(symbol) *field;
+  #define O(field, symbol) typeof(symbol) *field;
+  #include "modules/sqlite_api.h"
+} sqlite_api_t;
 
 #ifdef ANT_SQLITE_SYSTEM
 
@@ -31,12 +46,7 @@
 #include <windows.h>
 #endif
 
-static struct {
-  #define M(field, symbol) typeof(symbol) *field;
-  #define O(field, symbol) typeof(symbol) *field;
-  #include "modules/sqlite_api.h"
-} sqlite_api;
-
+static sqlite_api_t sqlite_api;
 static uv_once_t sqlite_api_once = UV_ONCE_INIT;
 static uv_lib_t sqlite_api_lib;
 static bool sqlite_api_ready;
@@ -62,6 +72,8 @@ static void sqlite_api_load(void) {
     if (uv_dlsym(&sqlite_api_lib, #symbol, (void **)&sqlite_api.field) != 0) return;
   #define O(field, symbol) \
     if (uv_dlsym(&sqlite_api_lib, #symbol, (void **)&sqlite_api.field) != 0) sqlite_api.field = NULL;
+  #define OP(field, symbol) M(ops.field, symbol)
+  #define OPTIONAL_OP(field, symbol) O(ops.field, symbol)
   #include "modules/sqlite_api.h"
 
   sqlite_api_ready = true;
@@ -74,13 +86,11 @@ static bool sqlite_api_available(void) {
 
 #else
 
-static const struct {
-  #define M(field, symbol) typeof(symbol) *field;
-  #define O(field, symbol) typeof(symbol) *field;
-  #include "modules/sqlite_api.h"
-} sqlite_api = {
+static const sqlite_api_t sqlite_api = {
   #define M(field, symbol) .field = symbol,
   #define O(field, symbol) .field = symbol,
+  #define OP(field, symbol) .ops.field = symbol,
+  #define OPTIONAL_OP(field, symbol) .ops.field = symbol,
   #include "modules/sqlite_api.h"
 };
 
@@ -92,6 +102,10 @@ static bool sqlite_api_available(void) {
 
 #define SQ(name) sqlite_api.name
 #define SQ_HAS(name) (sqlite_api.name != NULL)
+#define SQ_CALL(js, name, ...) ANT_FOREIGN_CALL(js, ANT_FOREIGN_SQLITE, sqlite_api.ops.name(__VA_ARGS__))
+#define SQ_BATCH(name, js)                                      \
+  ANT_FOREIGN_CALL_SCOPE(name##_scope, js, ANT_FOREIGN_SQLITE); \
+  const sqlite_ops_t *name = &sqlite_api.ops
 
 enum {
   SQLITE_OPT_READ_ONLY = 1 << 0,
@@ -144,7 +158,7 @@ struct sqlite_db {
   sqlite_stmt_t *stmts;
   sqlite_session_t *sessions;
   sqlite_db_t *next;
-  sqlite_db_t **prev;
+  sqlite_db_t **pprev;
 };
 
 struct sqlite_stmt {
@@ -345,6 +359,7 @@ static ant_value_t sqlite_take_error(sqlite_db_t *db) {
 }
 
 static ant_value_t sqlite_callback(sqlite_db_t *db, ant_value_t fn, ant_value_t *args, int nargs) {
+  ANT_FOREIGN_REQUIRE(db->js, ANT_FOREIGN_SQLITE);
   db->callback_depth++;
   ant_value_t result = sv_call_value(db->js, fn, Ant_Value_Undefined, args, nargs);
   db->callback_depth--;
@@ -556,8 +571,8 @@ static void sqlite_sync_trace(sqlite_db_t *db) {
   SQ(trace_v2)(db->db, enabled ? SQLITE_TRACE_PROFILE : 0, enabled ? sqlite_trace : NULL, db);
 }
 
-static void sqlite_stmt_release(sqlite_stmt_t *st) {
-  if (st->stmt) SQ(finalize)(st->stmt);
+static void sqlite_stmt_release(ant_t *js, sqlite_stmt_t *st) {
+  if (st->stmt) SQ_CALL(js, finalize, st->stmt);
   st->stmt = NULL;
 
   if (!st->prev) return;
@@ -579,7 +594,7 @@ static void sqlite_session_release(sqlite_session_t *session) {
 }
 
 static void sqlite_db_release_statements(sqlite_db_t *db) {
-  while (db->stmts) sqlite_stmt_release(db->stmts);
+  while (db->stmts) sqlite_stmt_release(db->js, db->stmts);
 }
 
 static void sqlite_db_shutdown(sqlite_db_t *db) {
@@ -588,13 +603,7 @@ static void sqlite_db_shutdown(sqlite_db_t *db) {
   sqlite_db_release_statements(db);
   while (db->sessions) sqlite_session_release(db->sessions);
 
-  if (db->prev) {
-    *db->prev = db->next;
-    if (db->next) db->next->prev = db->prev;
-    db->prev = NULL;
-    db->next = NULL;
-  }
-
+  Ant_List_Remove(db);
   SQ(close_v2)(db->db);
   db->db = NULL;
 }
@@ -621,7 +630,7 @@ static void sqlite_stmt_finalize(ant_t *js, ant_object_t *obj) {
   sqlite_stmt_t *st = js_get_native(value, SQLITE_STMT_NATIVE_TAG);
 
   if (st) {
-    sqlite_stmt_release(st);
+    sqlite_stmt_release(js, st);
     free(st);
   }
 
@@ -661,7 +670,11 @@ static void sqlite_backup_finalize(ant_t *js, ant_object_t *obj) {
 
 static void sqlite_module_finalize(ant_t *js, ant_object_t *obj) {
   ant_value_t value = js_obj_from_ptr(obj);
-  free(js_get_native(value, SQLITE_MODULE_NATIVE_TAG));
+  sqlite_module_state_t *module = js_get_native(value, SQLITE_MODULE_NATIVE_TAG);
+  if (module) {
+    while (module->open) Ant_List_Remove(module->open);
+    free(module);
+  }
   js_clear_native(value, SQLITE_MODULE_NATIVE_TAG);
 }
 
@@ -693,10 +706,7 @@ static ant_value_t sqlite_db_do_open(ant_t *js, sqlite_db_t *db) {
   }
 
   sqlite_module_state_t *module = sqlite_module_state(js);
-  db->next = module->open;
-  db->prev = &module->open;
-  if (module->open) module->open->prev = &db->next;
-  module->open = db;
+  Ant_List_Insert(&module->open, db);
 
   sqlite_sync_trace(db);
   return Ant_Value_Undefined;
@@ -852,7 +862,7 @@ static ant_value_t sqlite_db_exec(ant_params_t) {
   const char *sql = sqlite_string_arg(js, nargs > 0 ? args[0] : Ant_Value_Undefined, "sql", NULL, &err);
   if (!sql) return err;
 
-  if (SQ(exec)(db->db, sql, NULL, NULL, NULL) != SQLITE_OK) return sqlite_take_error(db);
+  if (SQ_CALL(js, exec, db->db, sql, NULL, NULL, NULL) != SQLITE_OK) return sqlite_take_error(db);
   return db->has_pending ? sqlite_take_error(db) : Ant_Value_Undefined;
 }
 
@@ -898,9 +908,10 @@ static ant_value_t sqlite_db_prepare(ant_params_t) {
   sqlite_stmt_t *st = calloc(1, sizeof(*st));
   if (!st) return Ant_Error_CreateOutOfMemory(js);
 
-  int rc = SQ_HAS(prepare_v3)
-    ? SQ(prepare_v3)(db->db, sql, (int)sql_len, persistent ? SQLITE_PREPARE_PERSISTENT : 0, &st->stmt, NULL)
-    : SQ(prepare_v2)(db->db, sql, (int)sql_len, &st->stmt, NULL);
+  SQ_BATCH(ops, js);
+  int rc = SQ_HAS(ops.prepare_v3)
+    ? ops->prepare_v3(db->db, sql, (int)sql_len, persistent ? SQLITE_PREPARE_PERSISTENT : 0, &st->stmt, NULL)
+    : ops->prepare_v2(db->db, sql, (int)sql_len, &st->stmt, NULL);
 
   if (rc != SQLITE_OK) {
     free(st);
@@ -1247,7 +1258,7 @@ static ant_value_t sqlite_db_load_extension(ant_params_t) {
 
   if (!(db->flags & SQLITE_OPT_ALLOW_EXTENSION) || !(db->flags & SQLITE_OPT_EXTENSION_ENABLED))
     return sqlite_state_error(js, "extension loading is not allowed");
-  if (!SQ_HAS(load_extension)) return sqlite_unsupported(js, "Extension loading");
+  if (!SQ_HAS(ops.load_extension)) return sqlite_unsupported(js, "Extension loading");
 
   const char *path = sqlite_string_arg(js, nargs > 0 ? args[0] : Ant_Value_Undefined, "path", NULL, &err);
   if (!path) return err;
@@ -1259,7 +1270,7 @@ static ant_value_t sqlite_db_load_extension(ant_params_t) {
   }
 
   char *message = NULL;
-  int rc = SQ(load_extension)(db->db, path, entry, &message);
+  int rc = SQ_CALL(js, load_extension, db->db, path, entry, &message);
   if (rc == SQLITE_OK) return Ant_Value_Undefined;
 
   err = sqlite_result_error_value(js, rc, message ? message : SQ(errmsg)(db->db));
@@ -1299,7 +1310,7 @@ static ant_value_t sqlite_db_serialize(ant_params_t) {
   ant_value_t err = Ant_Value_Undefined;
   sqlite_db_t *db = sqlite_db_idle_state(js, call_this, &err);
   if (!db) return err;
-  if (!SQ_HAS(serialize)) return sqlite_unsupported(js, "serialize()");
+  if (!SQ_HAS(ops.serialize)) return sqlite_unsupported(js, "serialize()");
 
   const char *name = "main";
   if (nargs > 0 && !is_undefined(args[0])) {
@@ -1308,7 +1319,7 @@ static ant_value_t sqlite_db_serialize(ant_params_t) {
   }
 
   sqlite3_int64 size = 0;
-  unsigned char *data = SQ(serialize)(db->db, name, &size, 0);
+  unsigned char *data = SQ_CALL(js, serialize, db->db, name, &size, 0);
   if (!data && size > 0) return sqlite_take_error(db);
 
   ant_value_t bytes = sqlite_bytes(js, data, (size_t)size);
@@ -1320,7 +1331,7 @@ static ant_value_t sqlite_db_deserialize(ant_params_t) {
   ant_value_t err = Ant_Value_Undefined;
   sqlite_db_t *db = sqlite_db_idle_state(js, call_this, &err);
   if (!db) return err;
-  if (!SQ_HAS(deserialize)) return sqlite_unsupported(js, "deserialize()");
+  if (!SQ_HAS(ops.deserialize)) return sqlite_unsupported(js, "deserialize()");
   if (db->callback_depth > 0) return sqlite_state_error(js, "database cannot be deserialized while a statement is executing");
 
   const uint8_t *bytes = NULL;
@@ -1343,7 +1354,7 @@ static ant_value_t sqlite_db_deserialize(ant_params_t) {
   if (!copy) return Ant_Error_CreateOutOfMemory(js);
   memcpy(copy, bytes, len);
 
-  int rc = SQ(deserialize)(
+  int rc = SQ_CALL(js, deserialize,
     db->db, name, copy, (sqlite3_int64)len, (sqlite3_int64)len,
     SQLITE_DESERIALIZE_FREEONCLOSE | SQLITE_DESERIALIZE_RESIZEABLE
   );
@@ -1355,7 +1366,7 @@ static ant_value_t sqlite_db_create_session(ant_params_t) {
   ant_value_t err = Ant_Value_Undefined;
   sqlite_db_t *db = sqlite_db_idle_state(js, call_this, &err);
   if (!db) return err;
-  if (!SQ_HAS(session_create) || !SQ_HAS(session_attach) || !SQ_HAS(session_delete))
+  if (!SQ_HAS(ops.session_create) || !SQ_HAS(ops.session_attach) || !SQ_HAS(session_delete))
     return sqlite_unsupported(js, "The session extension");
 
   const char *table = NULL;
@@ -1371,11 +1382,12 @@ static ant_value_t sqlite_db_create_session(ant_params_t) {
   sqlite_session_t *session = calloc(1, sizeof(*session));
   if (!session) return Ant_Error_CreateOutOfMemory(js);
 
-  if (SQ(session_create)(db->db, name, &session->session) != SQLITE_OK) {
+  SQ_BATCH(ops, js);
+  if (ops->session_create(db->db, name, &session->session) != SQLITE_OK) {
     free(session);
     return sqlite_take_error(db);
   }
-  if (SQ(session_attach)(session->session, table) != SQLITE_OK) {
+  if (ops->session_attach(session->session, table) != SQLITE_OK) {
     SQ(session_delete)(session->session);
     free(session);
     return sqlite_take_error(db);
@@ -1424,7 +1436,7 @@ static ant_value_t sqlite_db_apply_changeset(ant_params_t) {
   ant_value_t err = Ant_Value_Undefined;
   sqlite_db_t *db = sqlite_db_idle_state(js, call_this, &err);
   if (!db) return err;
-  if (!SQ_HAS(changeset_apply)) return sqlite_unsupported(js, "The session extension");
+  if (!SQ_HAS(ops.changeset_apply)) return sqlite_unsupported(js, "The session extension");
 
   const uint8_t *bytes = NULL;
   size_t len = 0;
@@ -1447,7 +1459,7 @@ static ant_value_t sqlite_db_apply_changeset(ant_params_t) {
 
   if (len > INT32_MAX) return sqlite_code_error(js, JS_ERR_RANGE, "ERR_OUT_OF_RANGE", "The changeset is too large.");
 
-  int rc = SQ(changeset_apply)(
+  int rc = SQ_CALL(js, changeset_apply,
     db->db, (int)len, (void *)bytes,
     is_callable(apply.filter) ? sqlite_apply_filter : NULL,
     sqlite_apply_conflict, &apply
@@ -1890,11 +1902,11 @@ static ant_value_t sqlite_stmt_execute(ant_params_t, sqlite_read_mode_t mode) {
   sqlite_stmt_t *st = sqlite_stmt_idle_state(js, call_this, &err);
   if (!st) return err;
 
-  sqlite_db_t *db = st->db;
   sqlite3_stmt *stmt = st->stmt;
 
+  SQ_BATCH(ops, js);
   st->generation++;
-  SQ(reset)(stmt);
+  ops->reset(stmt);
 
   ant_value_t bound = sqlite_bind_args(js, st, args, nargs);
   if (is_err(bound)) return bound;
@@ -1904,7 +1916,7 @@ static ant_value_t sqlite_stmt_execute(ant_params_t, sqlite_read_mode_t mode) {
   GC_ROOT_PIN(js, result);
 
   st->executing = true;
-  int rc = SQ(step)(stmt);
+  int rc = ops->step(stmt);
 
   while (rc == SQLITE_ROW && mode != SQLITE_READ_RUN) {
     ant_value_t row = sqlite_row(js, st);
@@ -1913,14 +1925,15 @@ static ant_value_t sqlite_stmt_execute(ant_params_t, sqlite_read_mode_t mode) {
       break;
     }
     js_arr_push(js, result, row);
-    rc = SQ(step)(stmt);
+    rc = ops->step(stmt);
   }
-  while (rc == SQLITE_ROW && mode == SQLITE_READ_RUN) rc = SQ(step)(stmt);
+  while (rc == SQLITE_ROW && mode == SQLITE_READ_RUN) rc = ops->step(stmt);
 
+  sqlite_db_t *db = st->db;
   if (!is_err(result) && rc != SQLITE_ROW && rc != SQLITE_DONE) result = sqlite_take_error(db);
   else if (!is_err(result) && mode == SQLITE_READ_RUN) result = sqlite_changes(js, st);
 
-  SQ(reset)(stmt);
+  ops->reset(stmt);
   st->executing = false;
 
   if (db->has_pending) result = sqlite_take_error(db);
@@ -1946,7 +1959,7 @@ static ant_value_t sqlite_stmt_begin(ant_params_t) {
   if (!st) return err;
 
   st->generation++;
-  SQ(reset)(st->stmt);
+  SQ_CALL(js, reset, st->stmt);
 
   ant_value_t bound = sqlite_bind_args(js, st, args, nargs);
   return is_err(bound) ? bound : Ant_Value_FromNumber(st->generation);
@@ -1961,19 +1974,20 @@ static ant_value_t sqlite_stmt_step(ant_params_t) {
     return sqlite_state_error(js, "iterator was invalidated");
 
   sqlite_db_t *db = st->db;
+  SQ_BATCH(ops, js);
   st->executing = true;
-  int rc = SQ(step)(st->stmt);
+  int rc = ops->step(st->stmt);
   st->executing = false;
 
   if (rc == SQLITE_ROW) {
     ant_value_t row = sqlite_row(js, st);
-    if (is_err(row)) SQ(reset)(st->stmt);
+    if (is_err(row)) ops->reset(st->stmt);
     return row;
   }
 
   ant_value_t result = rc == SQLITE_DONE ? Ant_Value_Undefined : sqlite_take_error(db);
   st->executing = true;
-  SQ(reset)(st->stmt);
+  ops->reset(st->stmt);
   st->executing = false;
   st->generation++;
 
@@ -1986,7 +2000,7 @@ static ant_value_t sqlite_stmt_end(ant_params_t) {
   if (!st) return err;
 
   if (nargs > 0 && vtype(args[0]) == kTypeNumber && Ant_Value_AsNumberUnchecked(args[0]) == (double)st->generation) {
-    SQ(reset)(st->stmt);
+    SQ_CALL(js, reset, st->stmt);
     st->generation++;
   }
 
@@ -2101,7 +2115,7 @@ static ant_value_t sqlite_stmt_close(ant_params_t) {
   if (!st) return err;
   if (st->executing) return sqlite_state_error(js, "statement is currently executing");
 
-  sqlite_stmt_release(st);
+  sqlite_stmt_release(js, st);
   return Ant_Value_Undefined;
 }
 
@@ -2136,10 +2150,11 @@ static ant_value_t sqlite_session_generate(ant_params_t, bool patchset) {
   int size = 0;
   void *data = NULL;
 
+  SQ_BATCH(ops, js);
   session->busy = true;
   int rc = patchset
-    ? SQ(session_patchset)(session->session, &size, &data)
-    : SQ(session_changeset)(session->session, &size, &data);
+    ? ops->session_patchset(session->session, &size, &data)
+    : ops->session_changeset(session->session, &size, &data);
   session->busy = false;
 
   if (rc != SQLITE_OK) return sqlite_take_error(session->db);

@@ -131,11 +131,26 @@ typedef struct {
 } ant_ptr_pair_map_t;
 
 struct ant_isolate_t {
+  // silver virtual machine for this isolate
   sv_vm_t *vm;
+  
+  // JIT compiler state and compiled code registry
   void *jit_ctx;
   
+  // event loop driving asynchronous operations
   struct uv_loop_s *loop;
+  
+  // active VM stack segments used by GC and stack walks
   gc_vm_seg_t *vm_segs;
+  
+  // saved Ant frames across calls into foreign code
+  struct ant_foreign_call *foreign_calls;
+  
+  // stack pointer saved before entering libuv
+  uintptr_t uv_run_sp;
+  
+  // libuv stack segments skipped by conservative GC
+  struct gc_uv_seg *uv_segs;
 
   ant_object_t *objects;
   ant_object_t *permanent_objects;
@@ -181,10 +196,6 @@ struct ant_isolate_t {
   perf_eld_monitor_t *eld_monitors;
   ant_http_pool_t *http_pool;
   navigator_locks_t *navigator_locks;
-  wasm_extern_handle_t *wasm_memory_views;
-  size_t wasm_view_epoch;
-  ant_ptr_pair_map_t wasm_instance_owners;
-  bool wasm_pending_import_throw;
   fetch_request_t *fetch_requests;
   fs_request_t *fs_requests;
   crypto_random_job_t *crypto_random_jobs;
@@ -194,7 +205,11 @@ struct ant_isolate_t {
   // END TODO
   
   sf_store_t *wasm_store;
-  uint32_t wasm_call_depth;
+  wasm_extern_handle_t *wasm_memory_views;
+  size_t wasm_view_epoch;
+  ant_ptr_pair_map_t wasm_instance_owners;
+  bool wasm_pending_import_throw;
+  bool wasm_traced_all;
   
   struct {
     double stream_high_water_mark;

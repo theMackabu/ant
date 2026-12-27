@@ -1,4 +1,5 @@
 #include "utf8.h"
+#include "buffer/encoding.h"
 #include "napi_internal.h"
 
 static size_t Utf16_Length(const char16_t *str) {
@@ -14,13 +15,11 @@ static size_t Utf8_FloorToBoundary(const char *str, size_t length) {
 
 static napi_status String_Decode(
   napi_env env, const void *bytes, size_t byte_length,
-  const char *encoding, napi_value *result
+  BufferEncoding encoding, napi_value *result
 ) {
-  ant_value_t out = Ant_Value_Undefined;
-
-  if (byte_length == 0) out = js_mkstr(env->js, "", 0);
-  else if (!buffer_bytes_to_string(env->js, bytes, byte_length, encoding, strlen(encoding), &out))
-    return Ant_Napi_SetLastError(env, napi_generic_failure, "string decoding failed");
+  ant_value_t out = byte_length
+    ? buffer_bytes_to_string_enc(env->js, bytes, byte_length, encoding)
+    : js_mkstr(env->js, "", 0);
 
   if (Napi_Failed(env, out)) return Ant_Napi_CapturePending(env, out);
   *result = Ant_Napi_Pin(env, out);
@@ -41,14 +40,14 @@ static napi_status String_FromUtf8(napi_env env, const char *str, size_t length,
 static napi_status String_FromLatin1(napi_env env, const char *str, size_t length, napi_value *result) {
   if (!env || !env->js || !result || (!str && length != 0)) return Napi_InvalidArg(env);
   if (length == NAPI_AUTO_LENGTH) length = strlen(str);
-  return String_Decode(env, str, length, "latin1", result);
+  return String_Decode(env, str, length, ENC_LATIN1, result);
 }
 
 static napi_status String_FromUtf16(napi_env env, const char16_t *str, size_t length, napi_value *result) {
   if (!env || !env->js || !result || (!str && length != 0)) return Napi_InvalidArg(env);
   if (length == NAPI_AUTO_LENGTH) length = Utf16_Length(str);
   if (length > SIZE_MAX / sizeof(char16_t)) return Ant_Napi_SetLastError(env, napi_invalid_arg, "string too long");
-  return String_Decode(env, str, length * sizeof(char16_t), "utf16le", result);
+  return String_Decode(env, str, length * sizeof(char16_t), ENC_UCS2, result);
 }
 
 static napi_status String_Read(napi_env env, napi_value value, const char **str, size_t *length) {
@@ -65,7 +64,7 @@ static napi_status String_FinishExternal(
 ) {
   if (status != napi_ok) return status;
   if (copied) *copied = true;
-  if (finalize_callback) finalize_callback(env, str, finalize_hint);
+  Napi_FinalizeBasic(env, finalize_callback, str, finalize_hint);
   return Napi_Ok(env);
 }
 

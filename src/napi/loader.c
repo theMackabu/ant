@@ -32,11 +32,6 @@
 #include "esm/commonjs.h"
 #include "esm/loader.h"
 
-typedef napi_value(NAPI_CDECL* napi_register_module_v1_fn)(
-  napi_env env,
-  napi_value exports
-);
-
 typedef struct napi_native_lib {
   void *handle;
   napi_module *module;
@@ -103,7 +98,10 @@ static ant_value_t napi_dlopen_common(ant_t *js, ant_value_t module_obj, const c
   const char *file_url_str = vtype(file_url) == kTypeString ? js_getstr(js, file_url, &file_url_len) : NULL;
   if (file_url_str) (env)->module_file_name = intern_string(js, file_url_str, file_url_len);
 
-  napi_register_module_v1_fn reg_fn = (napi_register_module_v1_fn)NAPI_DLSYM(handle, "napi_register_module_v1");
+  napi_addon_register_func reg_fn = (napi_addon_register_func)NAPI_DLSYM(handle, "napi_register_module_v1");
+  if (!reg_fn && module) reg_fn = module->nm_register_func;
+  if (!reg_fn) return js_mkerr(js, "No N-API registration entrypoint found in '%s'", filename);
+
   ant_value_t exports = js_get(js, module_obj, "exports");
 
   if (!is_object_type(exports)) {
@@ -111,11 +109,7 @@ static ant_value_t napi_dlopen_common(ant_t *js, ant_value_t module_obj, const c
     js_set(js, module_obj, "exports", exports);
   }
 
-  ant_value_t ret = Ant_Value_Undefined;
-  if (reg_fn) ret = Napi_Decode(reg_fn(env, Napi_Encode(exports)));
-  else if (module && module->nm_register_func) {
-    ret = Napi_Decode(module->nm_register_func(env, Napi_Encode(exports)));
-  } else return js_mkerr(js, "No N-API registration entrypoint found in '%s'", filename);
+  ant_value_t ret = Napi_Decode(NAPI_CALL_ADDON(env, reg_fn, env, Napi_Encode(exports)));
 
   if (is_err(env->exception) || Ant_Exception_Pending(js)) {
     ant_value_t ex = is_err(env->exception)
