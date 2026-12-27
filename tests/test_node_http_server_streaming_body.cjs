@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const net = require('node:net');
+const { Duplex } = require('node:stream');
 
 function listen(server) {
   return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
@@ -153,6 +154,82 @@ async function earlyResponseKeepAlive() {
   await close(server);
 }
 
+async function throwingRequestHandler() {
+  const failure = new Error('handler failed');
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    seen.push(req.url);
+    if (req.url === '/partial') res.write('part');
+    else res.end('ok' + req.url);
+    if (req.url === '/b' || req.url === '/partial') throw failure;
+  });
+
+  function connection() {
+    const socket = new Duplex({
+      read() {},
+      write(chunk, encoding, done) {
+        socket.output += chunk;
+        done();
+      }
+    });
+    socket.output = '';
+    server.emit('connection', socket);
+    return socket;
+  }
+
+  const get = url => `GET ${url} HTTP/1.1\r\nHost: x\r\n\r\n`;
+  const send = (socket, data) => socket.emit('data', Buffer.from(data));
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const failed = connection();
+  const ended = connection();
+  const partial = connection();
+  const fresh = connection();
+
+  try {
+    let clientError;
+    server.once('clientError', (error, socket) => {
+      clientError = error;
+      socket.destroy();
+    });
+
+    const headers = get('/a') + '\r\nPOST /b HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n';
+    const packet = Buffer.from(headers + '3\r\nfoo\r\n0\r\n\r\n' + get('/c'));
+    assert.throws(() => failed.emit('data', packet), error => error === failure);
+    await tick();
+    assert.deepEqual(seen, ['/a', '/b']);
+    assert.match(failed.output, /ok\/b$/);
+    assert.equal(clientError, undefined);
+
+    const written = packet.write(get('/d'));
+    failed.emit('data', packet.subarray(0, written));
+    assert.equal(clientError.code, 'HPE_CB_HEADERS_COMPLETE');
+    assert.equal(clientError.bytesParsed, headers.length);
+    assert.equal(clientError.rawPacket.toString(), get('/d'));
+
+    assert.throws(() => send(ended, get('/b')), error => error === failure);
+    await tick();
+    send(ended, get('/d'));
+    await tick();
+    assert.match(ended.output, /ok\/bHTTP\/1\.1 400 Bad Request/);
+    assert.ok(ended.destroyed);
+
+    assert.throws(() => send(partial, get('/partial')), error => error === failure);
+    send(partial, get('/d'));
+    assert.ok(partial.destroyed);
+    assert.doesNotMatch(partial.output, /400 Bad Request/);
+
+    send(fresh, get('/fresh'));
+    await tick();
+    assert.match(fresh.output, /ok\/fresh$/);
+    assert.deepEqual(seen, ['/a', '/b', '/b', '/partial', '/fresh']);
+  } finally {
+    failed.destroy();
+    ended.destroy();
+    partial.destroy();
+    fresh.destroy();
+  }
+}
+
 async function largeBodySlowReader() {
   const size = 8 * 1024 * 1024;
   const server = http.createServer(async (req, res) => {
@@ -179,6 +256,7 @@ async function largeBodySlowReader() {
   await expectContinue();
   await abortMidBody();
   await earlyResponseKeepAlive();
+  await throwingRequestHandler();
   await largeBodySlowReader();
   console.log('node:http server streaming body: ok');
 })();

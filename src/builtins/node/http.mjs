@@ -142,8 +142,10 @@ function makeSocketState(server, socket) {
     server, socket,
     parser: httpParser.createRequestParser(server.maxHeaderSize, server.maxHeadersCount ?? DEFAULT_MAX_HEADERS_COUNT),
     pending: [],
+    inputOffset: 0,
     incoming: null,
     activeResponse: null,
+    handlerErrorOffset: null,
     paused: false,
     closed: false,
     eof: false,
@@ -284,6 +286,29 @@ function drainUpgrade(state, body, result) {
   return !state.paused && !socket.destroyed && !state.closed && state.pending.length > 0;
 }
 
+function parsedHeaderBytes(chunk, result) {
+  const limit = result.bodyStart ?? result.consumed;
+  let prefix = 0;
+  while (prefix < limit && (chunk[prefix] === 13 || chunk[prefix] === 10)) prefix++;
+
+  const method = result.head.method + ' ';
+  if (prefix && chunk.toString('latin1', prefix, prefix + method.length) !== method) return prefix;
+
+  const end = chunk.indexOf('\r\n\r\n', prefix);
+  return end < 0 ? limit : end + 4;
+}
+
+function dispatchRequest(state, chunk, result) {
+  try {
+    state.server._startRequest(state.socket, state, result.head);
+  } catch (error) {
+    state.handlerErrorOffset = state.inputOffset + parsedHeaderBytes(chunk, result);
+    state.pending.length = 0;
+    if (!state.activeResponse) state.incoming = null;
+    throw error;
+  }
+}
+
 function drainNext(state) {
   const { server, socket } = state;
   if (!state.incoming && state.activeResponse && !state.activeResponse.writableEnded) {
@@ -312,8 +337,10 @@ function drainNext(state) {
   if (hasRemainder) state.pending[0] = chunk.subarray(result.consumed);
   else state.pending.shift();
 
-  if (result.head) server._startRequest(socket, state, result.head);
+  if (result.head) dispatchRequest(state, chunk, result);
   else if (result.begun) state.awaitingHead = true;
+
+  state.inputOffset = hasRemainder ? state.inputOffset + result.consumed : 0;
 
   const req = state.incoming;
   if (state.closed || socket.destroyed) return false;
@@ -326,6 +353,7 @@ function drainNext(state) {
 
   if (result.complete && state.declinedUpgrade) {
     state.declinedUpgrade = false;
+    state.inputOffset = 0;
     if (hasRemainder) state.pending.shift();
   }
 
@@ -342,9 +370,31 @@ function drainNext(state) {
   return !state.paused && !state.closed && state.pending.length > 0;
 }
 
+function rejectAfterHandlerError(state, chunk) {
+  const { server, socket, activeResponse } = state;
+  state.closed = true;
+  clearKeepAlive(state);
+
+  if (server.listenerCount('clientError') > 0) {
+    const error = httpError(Error, 'HPE_CB_HEADERS_COMPLETE', 'Parse Error: User callback error');
+    error.reason = 'User callback error';
+    error.bytesParsed = state.handlerErrorOffset;
+    error.rawPacket = bufferFrom(chunk);
+    server.emit('clientError', error, socket);
+    return;
+  }
+
+  if (!socket.writable || (activeResponse?.headersSent && activeResponse._pendingHead === null)) {
+    return closeSocket(socket);
+  }
+
+  socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n', () => closeSocket(socket));
+}
+
 function onSocketData(chunk) {
   const state = this._httpState;
   if (!state || state.closed) return;
+  if (state.handlerErrorOffset !== null) return rejectAfterHandlerError(state, chunk);
 
   state.active = true;
   state.pending.push(bufferFrom(chunk));
