@@ -41,6 +41,7 @@
 #include "modules/microtasks.h"
 #include "modules/net.h"
 #include "modules/stream.h"
+#include "modules/tls.h"
 
 #include "net_write.h"
 
@@ -1104,18 +1105,50 @@ static ant_value_t js_net_socket__read(ant_params_t) {
   return Ant_Value_Undefined;
 }
 
-bool net_is_socket(ant_value_t value) {
-  return net_socket_data(value) != NULL;
+static void socket_set_read_paused(ant_value_t value, bool paused) {
+  net_socket_t *socket = net_socket_data(value);
+  if (!socket) {
+    tls_socket_set_raw_paused(value, paused);
+    return;
+  }
+
+  if (!socket->conn) return;
+  if (paused) ant_conn_pause_read(socket->conn);
+  else ant_conn_resume_read(socket->conn);
 }
 
-bool net_socket_set_raw_paused(ant_value_t value, bool paused) {
-  net_socket_t *socket = net_socket_data(value);
-  if (!socket) return false;
-  if (socket->conn) {
-    if (paused) ant_conn_pause_read(socket->conn);
-    else ant_conn_resume_read(socket->conn);
-  }
-  return true;
+static ant_value_t js_socket_attach_raw_reader(ant_params_t) {
+  if (nargs < 3 || !is_callable(args[1]) || !is_callable(args[2])) return Ant_Value_False;
+  if (!net_socket_data(args[0]) && !tls_is_socket(args[0])) return Ant_Value_False;
+
+  return Ant_Value_FromBool(stream_set_raw_reader(js, args[0], args[1], args[2]));
+}
+
+static ant_value_t js_socket_set_raw_paused(ant_params_t) {
+  if (nargs < 2) return Ant_Value_Undefined;
+
+  bool paused = js_truthy(js, args[1]);
+  if (stream_set_raw_paused(args[0], paused)) socket_set_read_paused(args[0], paused);
+  return Ant_Value_Undefined;
+}
+
+static ant_value_t js_socket_detach_raw_reader(ant_params_t) {
+  if (nargs < 1) return Ant_Value_Undefined;
+
+  ant_value_t extra = nargs > 1 ? args[1] : Ant_Value_Undefined;
+  ant_value_t result = stream_detach_raw_reader(js, args[0], extra);
+  if (is_err(result) || is_undefined(result)) return result;
+
+  socket_set_read_paused(args[0], result == Ant_Value_False);
+  return Ant_Value_Undefined;
+}
+
+ant_value_t internal_socket_library(ant_t *js) {
+  ant_value_t lib = Ant_Object_CreateBare(js);
+  js_set(js, lib, "attachRawReader", Ant_Function_Create(js_socket_attach_raw_reader));
+  js_set(js, lib, "setRawPaused", Ant_Function_Create(js_socket_set_raw_paused));
+  js_set(js, lib, "detachRawReader", Ant_Function_Create(js_socket_detach_raw_reader));
+  return lib;
 }
 
 static void net_record_timeout_context(ant_t *js, ant_value_t socket_obj, bool armed) {

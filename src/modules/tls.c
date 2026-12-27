@@ -864,12 +864,12 @@ bool tls_is_socket(ant_value_t value) {
   return tls_socket_data(value) != NULL;
 }
 
-bool tls_socket_set_raw_paused(ant_value_t value, bool paused) {
+void tls_socket_set_raw_paused(ant_value_t value, bool paused) {
   ant_tls_socket_t *socket = tls_socket_data(value);
-  if (!socket) return false;
+  if (!socket) return;
+
   if (paused) tls_socket_pause_read(socket);
   else tls_socket_resume_read(socket);
-  return true;
 }
 
 static ant_value_t js_tls_socket_setNoDelay(ant_params_t) {
