@@ -179,6 +179,47 @@ async function testUpgradeFallbackWithoutConnectionOrListener() {
   }
 }
 
+async function testDeclinedUpgradePipelining(options) {
+  const server = http.createServer(options, (req, res) => {
+    assert.strictEqual(req.upgrade, false);
+    let body = '';
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', () => res.end(req.url + ':' + body + '\n'));
+  });
+
+  if (options.shouldUpgradeCallback) {
+    server.on('upgrade', () => assert.fail('declined upgrade must not emit'));
+  }
+
+  let responses = '';
+  const socket = new Duplex({
+    read() {},
+    write(chunk, encoding, callback) {
+      responses += chunk;
+      callback();
+    }
+  });
+  server.emit('connection', socket);
+
+  const get = url => 'GET ' + url + ' HTTP/1.1\r\nHost: x\r\n\r\n';
+  const send = async data => {
+    socket.push(Buffer.from(data));
+    await new Promise(resolve => setImmediate(resolve));
+  };
+
+  try {
+    await send('GET /no HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: ws\r\n\r\n' + get('/buffered'));
+    await send(get('/next') + get('/last'));
+    await send(upgradePost(4) + 'ab');
+    await send('cd' + get('/buffered'));
+    await send(get('/after'));
+
+    assert.deepStrictEqual(responses.match(/^\/.*$/gm), ['/no:', '/next:', '/last:', '/u:abcd', '/after:']);
+  } finally {
+    socket.destroy();
+  }
+}
+
 async function testUpgradeWithoutHostHeader() {
   let upgraded = false;
   const server = http.createServer(() => {
@@ -1563,6 +1604,8 @@ process.on('exit', () => assert.strictEqual(finished, true, 'test stalled before
   await testBasicWebsocketUpgrade();
   await testUpgradeHeadSplitAndBidirectional();
   await testUpgradeFallbackWithoutConnectionOrListener();
+  await testDeclinedUpgradePipelining({});
+  await testDeclinedUpgradePipelining({ shouldUpgradeCallback: () => false });
   await testUpgradeWithoutHostHeader();
   await testUpgradeDetachesTimeoutsListenersAndCloseHelpers();
   await testUpgradeWithBody();

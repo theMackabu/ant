@@ -149,6 +149,7 @@ function makeSocketState(server, socket) {
     eof: false,
     rawAttached: false,
     upgradeEvent: null,
+    declinedUpgrade: false,
     keepAliveTimer: null,
     active: false,
     awaitingHead: true,
@@ -307,7 +308,8 @@ function drainNext(state) {
     return false;
   }
 
-  if (result.consumed < chunk.length) state.pending[0] = chunk.subarray(result.consumed);
+  const hasRemainder = result.consumed < chunk.length;
+  if (hasRemainder) state.pending[0] = chunk.subarray(result.consumed);
   else state.pending.shift();
 
   if (result.head) server._startRequest(socket, state, result.head);
@@ -321,6 +323,11 @@ function drainNext(state) {
   if (!body && result.bodyEnd > result.bodyStart) body = chunk.subarray(result.bodyStart, result.bodyEnd);
 
   if (state.upgradeEvent !== null) return drainUpgrade(state, body, result);
+
+  if (result.complete && state.declinedUpgrade) {
+    state.declinedUpgrade = false;
+    if (hasRemainder) state.pending.shift();
+  }
 
   if (body && !req._pushBody(body)) pauseSocket(state);
   if (state.closed || socket.destroyed) return false;
@@ -1527,6 +1534,7 @@ function startUpgrade(state, req) {
 
   if (!accepted) {
     req.upgrade = false;
+    state.declinedUpgrade = true;
     return false;
   }
 
