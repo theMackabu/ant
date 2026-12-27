@@ -126,9 +126,10 @@ export class Server extends tls.Server {
     const split = splitServerOptions(normalized.serverOptions);
 
     super(split.tlsOptions);
-    this._initHttpServer(normalized.serverOptions);
+    this._initHttpServer(split.httpOptions);
 
     this.on('secureConnection', socket => {
+      socket.allowHalfOpen = this.allowHalfOpen;
       this.emit('connection', socket);
       this._attachSocket(socket);
     });

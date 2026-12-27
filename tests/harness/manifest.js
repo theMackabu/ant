@@ -576,6 +576,7 @@ export function targets() {
     'test_node_http_incoming_message_readable.cjs',
     'test_module_errors.mjs',
     'test_node_http_server_streaming_body.cjs',
+    'test_node_http_upgrade_streaming.cjs',
     'test_node_http_keepalive_after_unread_body.cjs',
     'test_node_http_require_host_header.cjs',
     'test_node_http_keepalive_timeout.cjs',

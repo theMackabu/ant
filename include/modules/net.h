@@ -4,8 +4,8 @@
 #include <stddef.h>
 #include "types.h"
 
-__attribute__((cold, minsize)) 
-ant_value_t net_library(ant_t *js);
+__attribute__((cold, minsize)) ant_value_t net_library(ant_t *js);
+__attribute__((cold, minsize)) ant_value_t internal_socket_library(ant_t *js);
 void cleanup_net_module(ant_t *js);
 
 static constexpr size_t NET_SERVER_KEY_MAX = 32;

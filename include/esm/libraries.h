@@ -14,6 +14,7 @@ ANT_LIBRARY(ANT, "internal/realm", realm_internal_library)
 ANT_LIBRARY(ANT, "internal/http_parser", internal_http_parser_library)
 ANT_LIBRARY(ANT, "internal/http_writer", internal_http_writer_library)
 ANT_LIBRARY(ANT, "internal/http_metadata", internal_http_metadata_library)
+ANT_LIBRARY(ANT, "internal/socket", internal_socket_library)
 ANT_LIBRARY(ANT, "internal/url", internal_url_library)
 ANT_LIBRARY(ANT, "internal/v8", v8_library)
 #ifdef ANT_HAVE_SQLITE
