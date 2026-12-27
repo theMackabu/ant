@@ -50,6 +50,47 @@ const readAll = socket => new Promise((resolve, reject) => {
   await once(server, 'close');
 }
 
+{
+  const server = tls.createServer(serverOptions, socket => socket.end('ok'));
+  const port = await listen(server);
+  const options = { host: '127.0.0.1', servername: 'localhost', port };
+
+  const hidden = Object.defineProperty({ ...options }, 'rejectUnauthorized', { value: false });
+  const inherited = Object.assign(Object.create({ rejectUnauthorized: false }), options);
+  for (const strict of [hidden, inherited]) {
+    const client = tls.connect(strict);
+    await assert.rejects(readAll(client), /CERTIFICATE_VERIFY_FAILED/);
+  }
+
+  const client = tls.connect({ ...options, rejectUnauthorized: false });
+  assert.strictEqual(await readAll(client), 'ok');
+  assert.strictEqual(client.authorized, false);
+  assert.strictEqual(client.authorizationError, 'UNABLE_TO_VERIFY_LEAF_SIGNATURE');
+
+  server.close();
+  await once(server, 'close');
+}
+
+{
+  const serverContext = tls.createSecureContext(serverOptions);
+  const server = tls.createServer({ secureContext: serverContext }, socket => socket.end('ok'));
+  serverContext.close();
+
+  const port = await listen(server);
+  const secureContext = tls.createSecureContext({ ca });
+  const options = { host: '127.0.0.1', servername: 'localhost', port, secureContext };
+  const clients = [tls.connect(options), tls.connect(options)];
+  const responses = clients.map(readAll);
+
+  secureContext.close();
+  secureContext.close();
+  assert.strictEqual(tls.isSecureContext(secureContext), false);
+  assert.deepStrictEqual(await Promise.all(responses), ['ok', 'ok']);
+
+  server.close();
+  await once(server, 'close');
+}
+
 for (const empty of [undefined, null, [], '', Buffer.alloc(0)]) {
   assert.throws(() => tls.createServer({ ...serverOptions, ca: empty, requestCert: true }), /requires a ca/);
 
