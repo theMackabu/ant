@@ -16,30 +16,6 @@ export function hasUpgradeHeader(headers) {
   return value !== undefined && value !== null;
 }
 
-export function upgradeEventName(head) {
-  return head.method === 'CONNECT' ? 'connect' : 'upgrade';
-}
-
-export function handOffUpgrade(state, req, listeners) {
-  const { server, socket } = state;
-  const head = concatChunks(state.pending);
-  state.pending = [];
-
-  socket.removeListener('data', listeners.data);
-  socket.removeListener('error', listeners.error);
-  socket.removeListener('close', listeners.close);
-  socket.removeListener('timeout', listeners.timeout);
-  if (server.timeout > 0 && socket.setTimeout) socket.setTimeout(0);
-
-  if (state.paused) {
-    state.paused = false;
-    socket.resume();
-  }
-  if (socket.listenerCount('data') === 0) socket.readableFlowing = null;
-
-  server.emit(state.upgradeEvent, req, socket, head);
-}
-
 function parseResponseHead(text) {
   const lines = text.split('\r\n');
   const match = /^HTTP\/([0-9]+)\.([0-9]+)\s+(\d{3})(?:\s+(.*))?$/.exec(lines[0]);

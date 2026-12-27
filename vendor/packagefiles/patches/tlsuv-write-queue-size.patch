@@ -1,0 +1,92 @@
+diff --git a/include/tlsuv/tlsuv.h b/include/tlsuv/tlsuv.h
+--- a/include/tlsuv/tlsuv.h
++++ b/include/tlsuv/tlsuv.h
+@@ -207,2 +207,3 @@
+     size_t queue_len;
++    size_t queue_bytes;
+
+@@ -218,2 +219,4 @@
+
++size_t tlsuv_stream_get_write_queue_size(const tlsuv_stream_t *clt);
++
+ int tlsuv_stream_resolve_server_name(tlsuv_stream_t *clt, tls_context *tls, int status);
+diff --git a/src/tlsuv.c b/src/tlsuv.c
+--- a/src/tlsuv.c
++++ b/src/tlsuv.c
+@@ -86,4 +86,8 @@
+     TAILQ_ENTRY(tlsuv_write_s) _next;
+ };
++
++size_t tlsuv_stream_get_write_queue_size(const tlsuv_stream_t *clt) {
++    return clt->queue_bytes;
++}
+
+ static void init_default_tls() {
+@@ -537,4 +541,5 @@
+         TAILQ_REMOVE(&clt->queue, req, _next);
+         clt->queue_len -= 1;
++        clt->queue_bytes -= req->buf.len;
+
+         if (req->wr->cb) {
+@@ -572,4 +577,5 @@
+                 req->buf.base += ret;
+                 req->buf.len -= ret;
++                clt->queue_bytes -= ret;
+             }
+
+@@ -601,4 +607,5 @@
+             TAILQ_REMOVE(&clt->queue, req, _next);
+             clt->queue_len -= 1;
++            clt->queue_bytes -= req->buf.len;
+             if (req->wr->cb) {
+                 req->wr->cb(req->wr, (int) ret);
+@@ -1008,4 +1015,5 @@
+     }
+     clt->queue_len += 1;
++    clt->queue_bytes += wr->buf.len;
+     TAILQ_INSERT_TAIL(&clt->queue, wr, _next);
+
+@@ -1017,4 +1025,5 @@
+         TAILQ_REMOVE(&clt->queue, wr, _next);
+         clt->queue_len -= 1;
++        clt->queue_bytes -= wr->buf.len;
+         tlsuv__free(wr);
+     }
+diff --git a/src/boringssl/engine.c b/src/boringssl/engine.c
+--- a/src/boringssl/engine.c
++++ b/src/boringssl/engine.c
+@@ -976,6 +976,7 @@
+     }
+
+     SSL_set_connect_state(engine->ssl);
++    SSL_set_mode(engine->ssl, SSL_MODE_ENABLE_PARTIAL_WRITE);
+
+     SSL_set_app_data(engine->ssl, engine);
+
+@@ -1063,6 +1064,7 @@
+     }
+
+     SSL_set_accept_state(engine->ssl);
++    SSL_set_mode(engine->ssl, SSL_MODE_ENABLE_PARTIAL_WRITE);
+     SSL_set_app_data(engine->ssl, engine);
+
+     if (tls_set_cert_internal(engine->ssl, context->store, context->pkey) != 0) {
+diff --git a/src/openssl/engine.c b/src/openssl/engine.c
+--- a/src/openssl/engine.c
++++ b/src/openssl/engine.c
+@@ -1034,6 +1034,7 @@
+     }
+     SSL_set1_host(engine->ssl, host);
+     SSL_set_connect_state(engine->ssl);
++    SSL_set_mode(engine->ssl, SSL_MODE_ENABLE_PARTIAL_WRITE);
+
+     SSL_set_app_data(engine->ssl, engine);
+
+@@ -1122,6 +1123,7 @@
+     }
+
+     SSL_set_accept_state(engine->ssl);
++    SSL_set_mode(engine->ssl, SSL_MODE_ENABLE_PARTIAL_WRITE);
+     SSL_set_app_data(engine->ssl, engine);
+
+     if (tls_set_cert_internal(engine->ssl, context->store, context->pkey) != 0) {

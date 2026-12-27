@@ -52,3 +52,8 @@ bool stream_get_auto_destroy(ant_value_t stream_obj);
 void stream_set_readable(ant_t *js, ant_value_t stream_obj, bool readable);
 void stream_set_attached_state(ant_value_t stream_obj, void *state, stream_finalize_fn finalize);
 bool stream_object_holds_attached_state(ant_value_t stream_obj);
+
+bool stream_set_raw_reader(ant_t *js, ant_value_t stream_obj, ant_value_t reader, ant_value_t on_read);
+bool stream_set_raw_paused(ant_value_t stream_obj, bool paused);
+bool stream_is_raw_paused(ant_value_t stream_obj);
+ant_value_t stream_detach_raw_reader(ant_t *js, ant_value_t stream_obj, ant_value_t extra);

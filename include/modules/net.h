@@ -4,8 +4,8 @@
 #include <stddef.h>
 #include "types.h"
 
-__attribute__((cold, minsize)) 
-ant_value_t net_library(ant_t *js);
+__attribute__((cold, minsize)) ant_value_t net_library(ant_t *js);
+__attribute__((cold, minsize)) ant_value_t internal_socket_library(ant_t *js);
 void cleanup_net_module(ant_t *js);
 
 static constexpr size_t NET_SERVER_KEY_MAX = 32;
@@ -44,7 +44,8 @@ typedef struct net_listen_args_s {
   ant_value_t error;
 } net_listen_args_t;
 
-void net_update_timeout_listener(ant_t *js, ant_value_t socket_obj, uint64_t timeout, ant_value_t callback);
+ant_value_t net_parse_timeout(ant_t *js, ant_value_t value, ant_value_t callback, uint64_t *out);
+void net_update_timeout(ant_t *js, ant_value_t socket_obj, ant_value_t timeout, ant_value_t callback);
 void net_emit_timeout(ant_t *js, ant_value_t socket_obj);
 
 bool net_value_is_port(ant_t *js, ant_value_t value);
