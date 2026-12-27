@@ -122,9 +122,8 @@ installed dependencies:
 ./build/ant tests/harness/run.js browser
 ```
 
-Set `CHROME` to use a specific browser. The `runtime-tests` job in
-`.github/workflows/build.yml` runs this test and the networking regression tests
-against the Linux x64 build.
+Set `CHROME` to use a specific browser. Set `BROWSER_TEST_OUT` to a directory
+to save logs and a screenshot on failure.
 
 ## test262
 
