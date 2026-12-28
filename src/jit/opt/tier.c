@@ -1349,6 +1349,11 @@ ant_value_t opt_rt_define_field(sv_vm_t *vm, ant_value_t object, ant_value_t val
   return Ant_Value_Undefined;
 }
 
+ant_value_t opt_rt_copy_data_props(sv_vm_t *vm, ant_value_t object, ant_value_t source, ant_value_t *args, int64_t argc, int64_t unused) {
+  ant_value_t status = js_copy_data_props(vm->js, object, source, args, (int)argc);
+  return is_err(status) ? status : Ant_Value_Undefined;
+}
+
 ant_value_t opt_rt_init_field(sv_vm_t *vm, ant_value_t object, ant_value_t value, ant_value_t *args, int64_t argc, const opt_rt_site_t *site) {
   return jit_helper_slow_init_field(vm->js, object, value, site->func, site->func->code + site->bc_off);
 }

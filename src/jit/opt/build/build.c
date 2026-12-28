@@ -6242,6 +6242,22 @@ static opt_flow_t opt_build_define_field(opt_builder_t *b) {
   return OPT_FLOW_CONTINUE;
 }
 
+static opt_flow_t opt_build_copy_data_props(opt_builder_t *b, uint32_t excluded) {
+  if (excluded > OPT_MAX_CALL_ARGS) return OPT_FLOW_GENERIC;
+
+  ir_node_id_t inputs[2 + OPT_MAX_CALL_ARGS];
+  for (uint32_t i = 0; i < excluded + 2; i++) {
+    ir_node_id_t operand = opt_peek(b, excluded + 1 - i);
+    if (opt_is_any_virtual_arguments(b, operand)) return opt_no_virtual_arguments(b);
+    inputs[i] = opt_tagged(b, operand);
+  }
+
+  opt_runtime_call(b, (uintptr_t)opt_rt_copy_data_props, 0, inputs, excluded + 2, false, false);
+  opt_drop(b, excluded);
+  opt_forget_memory(b);
+  return OPT_FLOW_CONTINUE;
+}
+
 static ir_node_id_t opt_new_target(opt_builder_t *b) {
   ir_op_t load = ir_op(IR_OP_LOAD_FRAME_FIELD);
   load.field = IR_FIELD_NEW_TARGET;
@@ -7109,6 +7125,8 @@ static opt_flow_t opt_build_instruction(opt_builder_t *b) {
       return opt_build_in_field(b);
     case OP_DEFINE_FIELD:
       return opt_build_define_field(b);
+    case OP_COPY_DATA_PROPS:
+      return opt_build_copy_data_props(b, sv_get_u16(ip + 1));
     case OP_FOR_IN:
       return opt_build_for_in(b);
     case OP_NOT:
