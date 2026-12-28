@@ -11,6 +11,7 @@
 #include "uthash_keyed.h"
 
 #include "foreign_call.h"
+#include "gc/weak.h"
 #include "internal.h"
 #include "list.h"
 #include "errors.h"
@@ -42,9 +43,9 @@ typedef struct napi_cleanup_hook_entry {
 } napi_cleanup_hook_entry_t;
 
 typedef struct napi_finalizer {
-  napi_finalize finalize_cb;
-  void *finalize_data;
-  void *finalize_hint;
+  napi_finalize callback;
+  void *data;
+  void *hint;
   struct napi_finalizer *next;
 } napi_finalizer_t;
 
@@ -86,6 +87,7 @@ struct ant_napi_env__ {
   napi_async_work work_handles;
   uv_idle_t *finalizer_idle;
   struct napi_posted_batch *posted_finalizers;
+  napi_finalizer_t *pending_finalizers;
   napi_external_buffer_t *external_buffers;
   bool external_sweep_posted;
   const char *module_file_name;
@@ -98,6 +100,8 @@ struct ant_napi_env__ {
   size_t handle_slots_cap;
   struct napi_external_entry *externals;
   struct napi_wrap_entry *wraps;
+  struct napi_external_entry *young_externals;
+  struct napi_wrap_entry *young_wraps;
   uint64_t external_next_id;
   uint64_t wrap_next_id;
   int64_t external_memory;
@@ -155,28 +159,6 @@ struct napi_callback_scope__ {
   napi_env env;
 };
 
-typedef struct napi_external_entry {
-  uint64_t id;
-  ant_value_t object;
-  void *data;
-  node_api_basic_finalize finalize_cb;
-  void *finalize_hint;
-  UT_hash_handle hh;
-} napi_external_entry_t;
-
-typedef struct napi_wrap_entry {
-  uint64_t id;
-  ant_value_t object;
-  void *native_object;
-  node_api_basic_finalize finalize_cb;
-  void *finalize_hint;
-  napi_finalizer_t *finalizers;
-  bool has_wrap;
-  bool has_type_tag;
-  napi_type_tag type_tag;
-  UT_hash_handle hh;
-} napi_wrap_entry_t;
-
 struct napi_threadsafe_function__ {
   napi_env env;
   ant_value_t func_val;
@@ -197,7 +179,7 @@ struct napi_threadsafe_function__ {
   struct napi_tsfn_item *head;
   struct napi_tsfn_item *tail;
   struct napi_threadsafe_function__ *next;
-  struct napi_threadsafe_function__ *prev;
+  struct napi_threadsafe_function__ **pprev;
 };
 
 static constexpr uint32_t NAPI_CALLBACK_NATIVE_TAG = Ant_NativeTag("NCBK");
@@ -284,11 +266,17 @@ napi_status Ant_Napi_CreateFunction(
 );
 
 bool Ant_Napi_IsExternal(ant_t *js, napi_value value);
+napi_status Ant_Napi_PrepareFinalizer(napi_env env, napi_finalize callback);
+void Ant_Napi_SweepObjects(napi_env env, gc_weak_key_alive_fn alive);
+void Ant_Napi_RunFinalizers(napi_env env, napi_finalizer_t *pending);
+void Ant_Napi_FinishObjects(napi_env env);
+void Ant_Napi_SettleFinalizer(napi_env env);
 void Ant_Napi_FreeAsyncWork(napi_env env);
 void Ant_Napi_CancelAsyncWork(napi_env env);
 void Ant_Napi_AbortThreadsafeFunctions(napi_env env);
 void Ant_Napi_CloseThreadsafeFunctions(napi_env env);
 void Ant_Napi_SweepExternalBuffers(napi_env env, bool teardown);
+void Ant_Napi_PostReleasedBuffers(napi_env env);
 void Ant_Napi_ExternalBufferReleased(ant_t *js);
 
 NAPI_EXTERN napi_status NAPI_CDECL

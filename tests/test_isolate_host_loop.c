@@ -77,7 +77,7 @@ static void on_idle(uv_idle_t *idle) {
 }
 
 static ant_value_t poll_once(ant_params_t) {
-  ant_uv_run(js->loop, UV_RUN_NOWAIT);
+  ant_uv_run(js, UV_RUN_NOWAIT);
   return Ant_Value_Undefined;
 }
 
@@ -115,7 +115,7 @@ static void test_reentry(ant_t *js) {
   assert(uv_idle_start(&idle, on_idle) == 0);
   check_stack(js, Ant_Function_Create(poll_once));
   uv_close((uv_handle_t *)&idle, NULL);
-  ant_uv_run(js->loop, UV_RUN_NOWAIT);
+  ant_uv_run(js, UV_RUN_NOWAIT);
   check_stack(js, Ant_Function_Create(poll_host_once));
 }
 #endif

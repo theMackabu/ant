@@ -9,6 +9,7 @@ typedef napi_value (*napi_callback)(napi_env, napi_callback_info);
 
 int napi_get_cb_info(napi_env, napi_callback_info, size_t *, napi_value *, napi_value *, void **);
 int napi_get_value_int32(napi_env, napi_value, int32_t *);
+int napi_create_int32(napi_env, int32_t, napi_value *);
 int napi_get_undefined(napi_env, napi_value *);
 int napi_call_function(napi_env, napi_value, napi_value, size_t, const napi_value *, napi_value *);
 int napi_create_function(napi_env, const char *, size_t, napi_callback, void *, napi_value *);
@@ -16,15 +17,24 @@ int napi_has_named_property(napi_env, napi_value, const char *, bool *);
 int napi_get_named_property(napi_env, napi_value, const char *, napi_value *);
 int napi_set_named_property(napi_env, napi_value, const char *, napi_value);
 
+static const struct {
+  uintptr_t value;
+  bool relative;
+  bool indirect;
+} cases[] = {
+  {0}, {1}, {8}, {1, true}, {UINTPTR_MAX}, {UINTPTR_MAX - 7}, {1u << 30, true},
+  {0, false, true}, {0, true, true}, {8, true, true}, {1u << 30, true, true}, {UINTPTR_MAX - 7, false, true},
+};
+
+enum { CASE_COUNT = sizeof(cases) / sizeof(cases[0]) };
+
 static void call_through(void (*fn)(void *), void *arg, int kind) {
+  if (kind < 0 || kind >= CASE_COUNT) return;
   uintptr_t record[4] = {0};
   uintptr_t here = (uintptr_t)record;
-  uintptr_t next[] = { 0, here, here + 8, here + (1u << 30), UINTPTR_MAX - 7 };
-  uintptr_t pointers[] = { 0, 1, 8, here + 1, UINTPTR_MAX, UINTPTR_MAX - 7, here + (1u << 30) };
-  int count = sizeof(pointers) / sizeof(pointers[0]);
-
-  if (kind >= count) record[0] = next[(kind - count) % 5];
-  call_with_frame_pointer(fn, arg, kind < count ? pointers[kind] : here);
+  uintptr_t value = cases[kind].value + (cases[kind].relative ? here : 0);
+  if (cases[kind].indirect) record[0] = value;
+  call_with_frame_pointer(fn, arg, cases[kind].indirect ? here : value);
 }
 
 typedef struct {
@@ -78,7 +88,9 @@ __attribute__((visibility("default"))) napi_value napi_register_module_v1(napi_e
     return exports;
   }
 
-  napi_value fn;
+  napi_value fn, count;
+  napi_create_int32(env, CASE_COUNT, &count);
+  napi_set_named_property(env, exports, "kinds", count);
   napi_create_function(env, "through", (size_t)-1, Addon_Through, NULL, &fn);
   napi_set_named_property(env, exports, "through", fn);
   return exports;

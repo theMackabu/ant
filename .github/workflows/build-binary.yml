@@ -185,6 +185,29 @@ jobs:
           binary_name: ${{ steps.config.outputs.binary_name }}
           runtime_binary: ${{ inputs.binary_only && 'disabled' || 'enabled' }}
 
+      - name: Test Linux crash frames
+        if: startsWith(inputs.platform, 'linux-')
+        run: meson test -C build crash-frames --print-errorlogs
+
+      - name: Check native callbacks with debug assertions
+        if: github.event_name == 'pull_request' && inputs.platform == 'linux-glibc-x64' && !inputs.binary_only
+        env:
+          CC: ${{ steps.llvm.outputs.cc }}
+          CXX: ${{ steps.llvm.outputs.cxx }}
+          AR: ${{ steps.llvm.outputs.ar }}
+          CC_LD: ${{ steps.llvm.outputs.ld }}
+          PKG_CONFIG_PATH: ${{ github.workspace }}/.deps-cache/lib/pkgconfig
+          CMAKE_PREFIX_PATH: ${{ github.workspace }}/.deps-cache
+        run: |
+          meson setup build-frames -Ddebug=true -Doptimization=1 -Db_lto=false \
+            -Dpgo=disabled -Dnative_tuning=disabled -Dsandbox=disabled -Dsqlite=bundled \
+            -Druntime_binary=disabled -Ddeps_prefix_cmake="$CMAKE_PREFIX_PATH"
+          meson compile -C build-frames ant:executable
+          meson test -C build-frames embed native-module napi-shutdown isolate-host-loop --print-errorlogs
+          for test in stack_foreign_frames sqlite_api dns_resolver wasm_reentrant_calls; do
+            ./build-frames/ant "tests/test_$test.cjs"
+          done
+
       - name: Test cron scheduler backend
         if: inputs.platform != 'macos-x64'
         shell: bash

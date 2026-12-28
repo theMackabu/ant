@@ -17,14 +17,11 @@ static void ThreadsafeFunction_AbortLocked(napi_threadsafe_function tsfn) {
   tsfn->aborted = true;
   if (tsfn->max_queue_size) uv_cond_broadcast(&tsfn->space);
 }
-
-static void ThreadsafeFunction_ReleaseLocked(napi_threadsafe_function tsfn) {
+static bool ThreadsafeFunction_ReleaseLocked(napi_threadsafe_function tsfn) {
   if (tsfn->thread_count) tsfn->thread_count--;
   bool last = !tsfn->thread_count;
-  bool detached = !tsfn->env;
   if (!tsfn->closing && (last || tsfn->aborted)) uv_async_send(&tsfn->async);
-  uv_mutex_unlock(&tsfn->mutex);
-  if (last && detached) ThreadsafeFunction_Free(tsfn);
+  return last && !tsfn->env;
 }
 
 static void ThreadsafeFunction_Dispatch(napi_threadsafe_function tsfn, void *data, bool aborted) {
@@ -54,9 +51,7 @@ static void ThreadsafeFunction_OnClose(uv_handle_t *handle) {
   }
   if (tsfn->thread_finalize_cb) NAPI_CALL_ADDON(env, tsfn->thread_finalize_cb, env, tsfn->thread_finalize_data, tsfn->context);
 
-  if (tsfn->prev) tsfn->prev->next = tsfn->next;
-  else env->tsfns = tsfn->next;
-  if (tsfn->next) tsfn->next->prev = tsfn->prev;
+  Ant_List_Remove(tsfn);
 
   uv_mutex_lock(&tsfn->mutex);
   tsfn->env = NULL;
@@ -88,7 +83,7 @@ static void ThreadsafeFunction_OnAsync(uv_async_t *handle) {
     free(item);
     uv_mutex_lock(&tsfn->mutex);
   }
-  if (!tsfn->thread_count) ThreadsafeFunction_CloseLocked(tsfn);
+  if (tsfn->aborted || !tsfn->thread_count) ThreadsafeFunction_CloseLocked(tsfn);
   uv_mutex_unlock(&tsfn->mutex);
   tsfn->dispatching = false;
 }
@@ -147,9 +142,7 @@ napi_create_threadsafe_function(
   tsfn->context = context;
   tsfn->thread_count = initial_thread_count;
 
-  tsfn->next = env->tsfns;
-  if (tsfn->next) tsfn->next->prev = tsfn;
-  env->tsfns = tsfn;
+  Ant_List_Insert(&env->tsfns, tsfn);
 
   *result = tsfn;
   return Napi_Ok(env);
@@ -158,11 +151,8 @@ napi_create_threadsafe_function(
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_get_threadsafe_function_context(napi_threadsafe_function func, void **result) {
   if (!func || !result) return napi_invalid_arg;
-  uv_mutex_lock(&func->mutex);
-  napi_status status = func->aborted || !func->thread_count ? napi_closing : napi_ok;
-  if (status == napi_ok) *result = func->context;
-  uv_mutex_unlock(&func->mutex);
-  return status;
+  *result = func->context;
+  return napi_ok;
 }
 
 NAPI_EXTERN napi_status NAPI_CDECL
@@ -171,31 +161,32 @@ napi_call_threadsafe_function(
 ) {
   if (!func) return napi_invalid_arg;
 
+  struct napi_tsfn_item *item = malloc(sizeof(*item));
+  if (!item) return napi_generic_failure;
+  *item = (struct napi_tsfn_item){ .data = data };
+
   uv_mutex_lock(&func->mutex);
   while (!func->aborted && func->thread_count && func->max_queue_size && func->queue_size >= func->max_queue_size) {
     uv_thread_t caller = uv_thread_self();
     if (mode == napi_tsfn_nonblocking || uv_thread_equal(&caller, &func->owner)) {
       uv_mutex_unlock(&func->mutex);
+      free(item);
       return napi_queue_full;
     }
     uv_cond_wait(&func->space, &func->mutex);
   }
   if (func->aborted || !func->thread_count) {
-    ThreadsafeFunction_ReleaseLocked(func);
+    bool dispose = ThreadsafeFunction_ReleaseLocked(func);
+    uv_mutex_unlock(&func->mutex);
+    free(item);
+    if (dispose) ThreadsafeFunction_Free(func);
     return napi_closing;
   }
 
-  struct napi_tsfn_item *item = calloc(1, sizeof(*item));
-  if (!item) {
-    uv_mutex_unlock(&func->mutex);
-    return napi_generic_failure;
-  }
-  item->data = data;
   if (func->tail) func->tail->next = item;
   else func->head = item;
   func->tail = item;
-  func->queue_size++;
-  uv_async_send(&func->async);
+  if (func->queue_size++ == 0) uv_async_send(&func->async);
   uv_mutex_unlock(&func->mutex);
   return napi_ok;
 }
@@ -218,7 +209,9 @@ napi_release_threadsafe_function(napi_threadsafe_function func, napi_threadsafe_
 
   uv_mutex_lock(&func->mutex);
   if (mode == napi_tsfn_abort) ThreadsafeFunction_AbortLocked(func);
-  ThreadsafeFunction_ReleaseLocked(func);
+  bool dispose = ThreadsafeFunction_ReleaseLocked(func);
+  uv_mutex_unlock(&func->mutex);
+  if (dispose) ThreadsafeFunction_Free(func);
   return napi_ok;
 }
 

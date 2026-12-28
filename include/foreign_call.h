@@ -10,11 +10,8 @@ typedef enum {
   ANT_FOREIGN_NATIVE,
   ANT_FOREIGN_EMBED,
   ANT_FOREIGN_WASM,
-#ifdef ANT_DEBUG_BUILD
+  ANT_FOREIGN_DNS,
   ANT_FOREIGN_SQLITE,
-#else
-  ANT_FOREIGN_SQLITE = ANT_FOREIGN_NATIVE,
-#endif
 } ant_foreign_kind_t;
 
 typedef struct ant_foreign_call {

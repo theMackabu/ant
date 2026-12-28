@@ -308,7 +308,7 @@ char *esm_fetch_url(ant_t *js, const char *url, size_t *out_len, char **out_erro
   }
 
   ctx.http_req->data = &ctx;
-  while (!ctx.completed) ant_uv_run(loop, UV_RUN_ONCE);
+  while (!ctx.completed) ant_uv_run(js, UV_RUN_ONCE);
 
   if (ctx.failed || ctx.status_code < 200 || ctx.status_code >= 300) {
     char err_buf[64];

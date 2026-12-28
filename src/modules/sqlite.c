@@ -31,10 +31,14 @@ typedef struct {
 } sqlite_ops_t;
 
 typedef struct {
-  sqlite_ops_t ops;
   #define M(field, symbol) typeof(symbol) *field;
   #define O(field, symbol) typeof(symbol) *field;
   #include "modules/sqlite_api.h"
+} sqlite_leaf_api_t;
+
+typedef struct {
+  sqlite_leaf_api_t leaf;
+  sqlite_ops_t ops;
 } sqlite_api_t;
 
 #ifdef ANT_SQLITE_SYSTEM
@@ -68,14 +72,18 @@ static bool sqlite_api_open(void) {
 static void sqlite_api_load(void) {
   if (!sqlite_api_open()) return;
 
-  #define M(field, symbol) \
+  #define SQ_REQUIRED(field, symbol) \
     if (uv_dlsym(&sqlite_api_lib, #symbol, (void **)&sqlite_api.field) != 0) return;
-  #define O(field, symbol) \
+  #define SQ_OPTIONAL(field, symbol) \
     if (uv_dlsym(&sqlite_api_lib, #symbol, (void **)&sqlite_api.field) != 0) sqlite_api.field = NULL;
-  #define OP(field, symbol) M(ops.field, symbol)
-  #define OPTIONAL_OP(field, symbol) O(ops.field, symbol)
+  #define M(field, symbol) SQ_REQUIRED(leaf.field, symbol)
+  #define O(field, symbol) SQ_OPTIONAL(leaf.field, symbol)
+  #define OP(field, symbol) SQ_REQUIRED(ops.field, symbol)
+  #define OPTIONAL_OP(field, symbol) SQ_OPTIONAL(ops.field, symbol)
   #include "modules/sqlite_api.h"
 
+  #undef SQ_REQUIRED
+  #undef SQ_OPTIONAL
   sqlite_api_ready = true;
 }
 
@@ -87,8 +95,8 @@ static bool sqlite_api_available(void) {
 #else
 
 static const sqlite_api_t sqlite_api = {
-  #define M(field, symbol) .field = symbol,
-  #define O(field, symbol) .field = symbol,
+  #define M(field, symbol) .leaf.field = symbol,
+  #define O(field, symbol) .leaf.field = symbol,
   #define OP(field, symbol) .ops.field = symbol,
   #define OPTIONAL_OP(field, symbol) .ops.field = symbol,
   #include "modules/sqlite_api.h"
@@ -100,9 +108,11 @@ static bool sqlite_api_available(void) {
 
 #endif
 
-#define SQ(name) sqlite_api.name
-#define SQ_HAS(name) (sqlite_api.name != NULL)
+#define SQ(name) sqlite_api.leaf.name
+#define SQ_HAS(name) (SQ(name) != NULL)
+#define SQ_HAS_OP(name) (sqlite_api.ops.name != NULL)
 #define SQ_CALL(js, name, ...) ANT_FOREIGN_CALL(js, ANT_FOREIGN_SQLITE, sqlite_api.ops.name(__VA_ARGS__))
+
 #define SQ_BATCH(name, js)                                      \
   ANT_FOREIGN_CALL_SCOPE(name##_scope, js, ANT_FOREIGN_SQLITE); \
   const sqlite_ops_t *name = &sqlite_api.ops
@@ -909,7 +919,7 @@ static ant_value_t sqlite_db_prepare(ant_params_t) {
   if (!st) return Ant_Error_CreateOutOfMemory(js);
 
   SQ_BATCH(ops, js);
-  int rc = SQ_HAS(ops.prepare_v3)
+  int rc = SQ_HAS_OP(prepare_v3)
     ? ops->prepare_v3(db->db, sql, (int)sql_len, persistent ? SQLITE_PREPARE_PERSISTENT : 0, &st->stmt, NULL)
     : ops->prepare_v2(db->db, sql, (int)sql_len, &st->stmt, NULL);
 
@@ -1258,7 +1268,7 @@ static ant_value_t sqlite_db_load_extension(ant_params_t) {
 
   if (!(db->flags & SQLITE_OPT_ALLOW_EXTENSION) || !(db->flags & SQLITE_OPT_EXTENSION_ENABLED))
     return sqlite_state_error(js, "extension loading is not allowed");
-  if (!SQ_HAS(ops.load_extension)) return sqlite_unsupported(js, "Extension loading");
+  if (!SQ_HAS_OP(load_extension)) return sqlite_unsupported(js, "Extension loading");
 
   const char *path = sqlite_string_arg(js, nargs > 0 ? args[0] : Ant_Value_Undefined, "path", NULL, &err);
   if (!path) return err;
@@ -1310,7 +1320,7 @@ static ant_value_t sqlite_db_serialize(ant_params_t) {
   ant_value_t err = Ant_Value_Undefined;
   sqlite_db_t *db = sqlite_db_idle_state(js, call_this, &err);
   if (!db) return err;
-  if (!SQ_HAS(ops.serialize)) return sqlite_unsupported(js, "serialize()");
+  if (!SQ_HAS_OP(serialize)) return sqlite_unsupported(js, "serialize()");
 
   const char *name = "main";
   if (nargs > 0 && !is_undefined(args[0])) {
@@ -1331,7 +1341,7 @@ static ant_value_t sqlite_db_deserialize(ant_params_t) {
   ant_value_t err = Ant_Value_Undefined;
   sqlite_db_t *db = sqlite_db_idle_state(js, call_this, &err);
   if (!db) return err;
-  if (!SQ_HAS(ops.deserialize)) return sqlite_unsupported(js, "deserialize()");
+  if (!SQ_HAS_OP(deserialize)) return sqlite_unsupported(js, "deserialize()");
   if (db->callback_depth > 0) return sqlite_state_error(js, "database cannot be deserialized while a statement is executing");
 
   const uint8_t *bytes = NULL;
@@ -1366,7 +1376,7 @@ static ant_value_t sqlite_db_create_session(ant_params_t) {
   ant_value_t err = Ant_Value_Undefined;
   sqlite_db_t *db = sqlite_db_idle_state(js, call_this, &err);
   if (!db) return err;
-  if (!SQ_HAS(ops.session_create) || !SQ_HAS(ops.session_attach) || !SQ_HAS(session_delete))
+  if (!SQ_HAS_OP(session_create) || !SQ_HAS_OP(session_attach) || !SQ_HAS(session_delete))
     return sqlite_unsupported(js, "The session extension");
 
   const char *table = NULL;
@@ -1436,7 +1446,7 @@ static ant_value_t sqlite_db_apply_changeset(ant_params_t) {
   ant_value_t err = Ant_Value_Undefined;
   sqlite_db_t *db = sqlite_db_idle_state(js, call_this, &err);
   if (!db) return err;
-  if (!SQ_HAS(ops.changeset_apply)) return sqlite_unsupported(js, "The session extension");
+  if (!SQ_HAS_OP(changeset_apply)) return sqlite_unsupported(js, "The session extension");
 
   const uint8_t *bytes = NULL;
   size_t len = 0;

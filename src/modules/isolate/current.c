@@ -82,7 +82,7 @@ ant_value_t guest_current_host_call(ant_t *js, ant_guest_t *g, guest_host_call_t
 
 static void current_run_loop(ant_guest_t *g, uv_run_mode mode) {
   Ant_AsyncContext_EnterLoop(g->child);
-  ant_uv_run(g->child->loop, mode);
+  ant_uv_run(g->child, mode);
   if (!g->child) return;
   process_microtasks(g->child);
   if (g->child) Ant_AsyncContext_LeaveLoop(g->child);

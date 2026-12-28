@@ -27,8 +27,8 @@ bool Ant_Loop_Init(ant_t *js) {
 void Ant_Loop_Drain(ant_t *js) {
   uv_loop_t *loop = js->loop;
   if (!loop) return;
-  for (int pass = 0; pass < 64 && uv_loop_alive(loop); pass++) ant_uv_run(loop, UV_RUN_NOWAIT);
-  if (js->owns_loop) while (loop->active_reqs.count > 0) ant_uv_run(loop, UV_RUN_ONCE);
+  for (int pass = 0; pass < 64 && uv_loop_alive(loop); pass++) ant_uv_run(js, UV_RUN_NOWAIT);
+  if (js->owns_loop) while (loop->active_reqs.count > 0) ant_uv_run(js, UV_RUN_ONCE);
 }
 
 static void loop_close_handle(uv_handle_t *handle, void *arg) {

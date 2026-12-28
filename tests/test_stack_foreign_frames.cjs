@@ -9,8 +9,6 @@ if (process.platform === 'win32') {
   process.exit(0);
 }
 
-const KINDS = 12;
-
 const wasm = `
   const leb = n => { const out = []; do { out.push(n & 127 | (n > 127 ? 128 : 0)); n >>>= 7; } while (n); return out; };
   const section = (id, body) => [id, ...leb(body.length), ...body];
@@ -21,7 +19,7 @@ const wasm = `
   const through = kind => f(kind);
 `;
 
-const program = setup => `
+const makeProgram = (kinds, setup) => `
   let stack, expected;
   function leaf(kind) {
     if (expected === undefined) return;
@@ -31,8 +29,8 @@ const program = setup => `
   ${setup}
   function inner(kind) { through(kind); return kind; }
   function outer(kind) { return inner(kind) + 1; }
-  for (let i = 0; i < 6000; i++) outer(i % ${KINDS});
-  for (let kind = 0; kind < ${KINDS}; kind++) {
+  for (let i = 0; i < 6000; i++) outer(i % ${kinds});
+  for (let kind = 0; kind < ${kinds}; kind++) {
     stack = '';
     expected = kind;
     outer(kind);
@@ -41,7 +39,8 @@ const program = setup => `
   }
 `;
 
-function programs(library) {
+function programs(library, kinds) {
+  const program = setup => makeProgram(kinds, setup);
   const filename = JSON.stringify(library);
   const isolate = `
     const { Isolate, Callback } = require('ant:isolate');
@@ -66,8 +65,8 @@ function programs(library) {
     `),
     nested: program(`
       const binding = require(${filename});
-      const middle = kind => binding.through(leaf, ${KINDS - 1} - kind);
-      const through = kind => binding.through(middle, ${KINDS - 1} - kind);
+      const middle = kind => binding.through(leaf, ${kinds - 1} - kind);
+      const through = kind => binding.through(middle, ${kinds - 1} - kind);
     `),
     wasm: program(wasm),
     start: program(`
@@ -110,7 +109,9 @@ try {
   const build = spawnSync('cc', [...flags, '-O2', fixture, '-o', library], { encoding: 'utf8', timeout: 30000 });
   assert.strictEqual(build.status, 0, build.stderr);
 
-  for (const [name, source] of Object.entries(programs(library))) {
+  const { kinds } = require(library);
+  assert.ok(Number.isInteger(kinds) && kinds > 0);
+  for (const [name, source] of Object.entries(programs(library, kinds))) {
     if (!process.versions.silverfir && (name === 'wasm' || name === 'start')) continue;
     const file = path.join(directory, name + '.cjs');
     fs.writeFileSync(file, source);
@@ -122,7 +123,7 @@ try {
     assert.strictEqual(compiled.status, 0, `${name}: ${compiled.signal} ${compiled.stderr}`);
     assert.strictEqual(compiled.stdout, interpreted.stdout, `${name}: compiled stack differs from the interpreter's`);
     for (const caller of ['leaf', 'inner', 'outer'])
-      assert.strictEqual(compiled.stdout.split(`at ${caller} (`).length - 1, KINDS, `${name}: ${caller} is missing`);
+      assert.strictEqual(compiled.stdout.split(`at ${caller} (`).length - 1, kinds, `${name}: ${caller} is missing`);
   }
   console.log('stacks across foreign frames ok');
 } finally {

@@ -112,7 +112,7 @@ static void External_Finalize(napi_env env, const napi_external_buffer_t *entry)
 }
 
 void Ant_Napi_SweepExternalBuffers(napi_env env, bool teardown) {
-  napi_external_buffer_t **link = &env->external_buffers;
+  napi_external_buffer_t **link = &env->external_buffers, *released = NULL;
   if (teardown) env->js->buffers.external_released = NULL;
 
   while (*link) {
@@ -125,8 +125,27 @@ void Ant_Napi_SweepExternalBuffers(napi_env env, bool teardown) {
     }
 
     *link = entry->next;
-    if (unreferenced) External_Finalize(env, entry);
+    if (unreferenced) {
+      entry->next = released;
+      released = entry;
+    } else free_array_buffer_data(env->js, &entry->storage);
+  }
+
+  while (released) {
+    napi_external_buffer_t *entry = released;
+    released = entry->next;
+    External_Finalize(env, entry);
+    if (!teardown) Ant_Napi_SettleFinalizer(env);
     free_array_buffer_data(env->js, &entry->storage);
+  }
+}
+
+void Ant_Napi_PostReleasedBuffers(napi_env env) {
+  if (env->external_sweep_posted) return;
+  for (napi_external_buffer_t *entry = env->external_buffers; entry; entry = entry->next) {
+    if (atomic_load(&entry->storage.ref_count) != 1) continue;
+    Ant_Napi_ExternalBufferReleased(env->js);
+    return;
   }
 }
 

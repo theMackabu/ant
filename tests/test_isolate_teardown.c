@@ -90,7 +90,7 @@ static ant_t *create(void *stack_base) {
 static void pump(ant_t *js, int passes) {
   for (int i = 0; i < passes; i++) {
     js_poll_events(js);
-    ant_uv_run(js->loop, UV_RUN_NOWAIT);
+    ant_uv_run(js, UV_RUN_NOWAIT);
     js_poll_events(js);
     uv_sleep(2);
   }

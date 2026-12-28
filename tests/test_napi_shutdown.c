@@ -1,7 +1,9 @@
 #include "ant.h"
 #include "bootstrap.h"
 #include "gc.h"
+#include "internal.h"
 #include "modules/napi.h"
+#include "reactor.h"
 #include <assert.h>
 #include <string.h>
 #include <uv.h>
@@ -22,7 +24,13 @@ extern napi_status napi_create_threadsafe_function(napi_env, napi_value, napi_va
 extern napi_status napi_call_threadsafe_function(napi_threadsafe_function, void *, napi_threadsafe_function_call_mode);
 extern napi_status napi_release_threadsafe_function(napi_threadsafe_function, napi_threadsafe_function_release_mode);
 extern napi_status napi_acquire_threadsafe_function(napi_threadsafe_function);
+extern napi_status napi_get_threadsafe_function_context(napi_threadsafe_function, void **);
 extern napi_status napi_unref_threadsafe_function(node_api_basic_env, napi_threadsafe_function);
+extern napi_status napi_create_object(napi_env, napi_value *);
+extern napi_status napi_is_exception_pending(napi_env, bool *);
+extern napi_status napi_create_string_utf8(napi_env, const char *, size_t, napi_value *);
+extern napi_status napi_run_script(napi_env, napi_value, napi_value *);
+extern napi_status napi_get_value_int32(napi_env, napi_value, int32_t *);
 extern napi_status napi_create_external(napi_env, void *, node_api_basic_finalize, void *, napi_value *);
 extern napi_status napi_wrap(napi_env, napi_value, void *, node_api_basic_finalize, void *, napi_ref *);
 extern napi_status napi_add_finalizer(napi_env, napi_value, void *, node_api_basic_finalize, void *, napi_ref *);
@@ -256,9 +264,11 @@ static void test_threadsafe_shutdown(uv_loop_t *host) {
   assert(napi_acquire_threadsafe_function(aborted.func) == napi_ok);
   assert(napi_call_threadsafe_function(aborted.func, &aborted, napi_tsfn_nonblocking) == napi_ok);
   assert(napi_release_threadsafe_function(aborted.func, napi_tsfn_abort) == napi_ok);
+  void *context = NULL;
+  assert(napi_get_threadsafe_function_context(aborted.func, &context) == napi_ok && context == &aborted);
   uv_run(host, UV_RUN_NOWAIT);
   assert(normal.delivered == 1 && normal.finalized == 1);
-  assert(aborted.discarded == 1 && !aborted.delivered && !aborted.finalized);
+  assert(aborted.discarded == 1 && !aborted.delivered && aborted.finalized == 1);
   assert(napi_call_threadsafe_function(aborted.func, NULL, napi_tsfn_nonblocking) == napi_closing);
   uv_run(host, UV_RUN_NOWAIT);
   assert(aborted.finalized == 1);
@@ -290,6 +300,102 @@ static void create_temporary(napi_env env, void *data, void *hint) {
   assert(napi_create_external(env, data, count_release, NULL, &temporary) == napi_ok);
 }
 
+typedef struct {
+  ant_t *js;
+  napi_value other;
+  int calls, removed;
+} finalizer_state_t;
+
+static void reenter(napi_env env, void *data, void *hint) {
+  finalizer_state_t *state = data;
+  assert(!state->js->gc_running && state->js->vm);
+  if (state->other.bits) {
+    void *unwrapped;
+    assert(napi_remove_wrap(env, state->other, &unwrapped) == napi_ok && unwrapped == &state->removed);
+    state->other = empty;
+  }
+  napi_value object, script, result;
+  int32_t answer;
+  assert(napi_create_object(env, &object) == napi_ok);
+  assert(napi_create_string_utf8(env, "(() => 42)()", NAPI_AUTO_LENGTH, &script) == napi_ok);
+  assert(napi_run_script(env, script, &result) == napi_ok);
+  assert(napi_get_value_int32(env, result, &answer) == napi_ok && answer == 42);
+  state->calls++;
+  gc_run(state->js);
+}
+
+static void test_reentrant_finalizers(void) {
+  ant_t *js = Ant_Create(NULL);
+  assert(js && ant_bootstrap_bare(js));
+  js_setstackbase(js, NULL);
+  napi_env env = Ant_Napi_GetEnv(js);
+  finalizer_state_t state = { .js = js };
+  assert(napi_create_object(env, &state.other) == napi_ok);
+  napi_handle_scope scope;
+  napi_value target;
+  assert(napi_open_handle_scope(env, &scope) == napi_ok);
+  assert(napi_create_external(env, &state, reenter, NULL, &target) == napi_ok);
+  assert(napi_wrap(env, target, &state, reenter, NULL, NULL) == napi_ok);
+  assert(napi_add_finalizer(env, target, &state, reenter, NULL, NULL) == napi_ok);
+  assert(napi_wrap(env, state.other, &state.removed, count_release, NULL, NULL) == napi_ok);
+  assert(napi_close_handle_scope(env, scope) == napi_ok);
+  gc_run_minor(js);
+  gc_run(js);
+  assert(!state.calls);
+  ant_uv_run(js, UV_RUN_NOWAIT);
+  assert(state.calls == 3 && !state.removed);
+
+  assert(napi_open_handle_scope(env, &scope) == napi_ok);
+  assert(napi_create_external(env, &state, reenter, NULL, &target) == napi_ok);
+  assert(napi_close_handle_scope(env, scope) == napi_ok);
+  gc_run(js);
+  assert(napi_create_object(env, &target) == napi_ok);
+  assert(napi_wrap(env, target, &state, reenter, NULL, NULL) == napi_ok);
+  assert(state.calls == 3);
+  Ant_Destroy(js);
+  assert(state.calls == 5 && !state.removed);
+}
+
+static int uncaught;
+
+static bool on_uncaught(ant_t *js, ant_value_t promise, ant_value_t reason) {
+  assert(is_object_type(reason));
+  uncaught++;
+  return true;
+}
+
+static void throwing(napi_env env, void *data, void *hint) {
+  napi_value script, result;
+  assert(napi_create_string_utf8(env, "throw new Error('finalizer')", NAPI_AUTO_LENGTH, &script) == napi_ok);
+  assert(napi_run_script(env, script, &result) == napi_pending_exception);
+  (*(int *)data)++;
+}
+
+static void test_throwing_finalizers(void) {
+  ant_t *js = Ant_Create(NULL);
+  assert(js && ant_bootstrap_bare(js));
+  js_setstackbase(js, NULL);
+  js->uncaught_hook = on_uncaught;
+  napi_env env = Ant_Napi_GetEnv(js);
+  int calls = 0;
+  napi_value object;
+  napi_handle_scope scope;
+  assert(napi_open_handle_scope(env, &scope) == napi_ok);
+  assert(napi_create_external(env, &calls, throwing, NULL, &object) == napi_ok);
+  assert(napi_wrap(env, object, &calls, throwing, NULL, NULL) == napi_ok);
+  assert(napi_close_handle_scope(env, scope) == napi_ok);
+  assert(node_api_post_finalizer(env, throwing, &calls, NULL) == napi_ok);
+  gc_run(js);
+  ant_uv_run(js, UV_RUN_NOWAIT);
+  assert(calls == 3 && uncaught == 3);
+  bool pending = true;
+  assert(napi_is_exception_pending(env, &pending) == napi_ok && !pending);
+
+  assert(napi_create_external(env, &calls, throwing, NULL, &object) == napi_ok);
+  Ant_Destroy(js);
+  assert(calls == 4 && uncaught == 3);
+}
+
 static void test_native_finalizers(void) {
   ant_t *js = Ant_Create(NULL);
   assert(js && ant_bootstrap_bare(js));
@@ -301,6 +407,8 @@ static void test_native_finalizers(void) {
   assert(node_api_post_finalizer(env, create_temporary, &temporary, NULL) == napi_ok);
   uv_run(loop, UV_RUN_NOWAIT);
   gc_run(js);
+  assert(temporary == 0);
+  uv_run(loop, UV_RUN_NOWAIT);
   assert(temporary == 1);
   int ext = 0, wrapped = 0, removed = 0, first = 0, second = 0;
   napi_value object;
@@ -316,6 +424,8 @@ static void test_native_finalizers(void) {
   assert(!ext && !first && !second && !removed);
   assert(napi_close_handle_scope(env, scope) == napi_ok);
   gc_run(js);
+  assert(!ext && !first && !second && !removed);
+  uv_run(loop, UV_RUN_NOWAIT);
   assert(ext == 1 && first == 1 && second == 1 && !removed);
 
   assert(napi_create_external(env, &ext, count_release, NULL, &object) == napi_ok);
@@ -337,5 +447,7 @@ int main(void) {
   test_threadsafe_shutdown(&loop);
   assert(uv_loop_close(&loop) == 0);
   test_native_finalizers();
+  test_reentrant_finalizers();
+  test_throwing_finalizers();
   return 0;
 }

@@ -309,7 +309,8 @@ OSR compile must be `SV_JIT_TIER_HOT`, and that compile is exempt from the
 ## Stack Walks Across Foreign Code
 
 JS stack capture and compiled throws find JIT activations by following frame
-pointers. Linux builds carry no unwind tables for C, so there is no fallback.
+pointers. Linux x64 and arm64 builds carry no unwind tables for C, so there is
+no unwind-table fallback on those targets.
 Ant's own C and all JIT code keep a frame record. Addons, libffi, libuv,
 SQLite and WebAssembly code can leave any value in the frame pointer.
 
@@ -324,9 +325,12 @@ the JIT can call a native function directly, so its entry point owns this rule.
 - Invoke isolate-thread addon callbacks through `NAPI_CALL_ADDON`, including
   posted finalizers and cleanup hooks. It restores the foreign frame and
   releases temporary handles on return, including during nested calls.
-  Use `Napi_FinalizeBasic` for native resource release. Basic and
-  no-environment finalizers cannot enter JS. Clear weak references before
-  finalizing unreachable wrappers. Finalizers can delete their references.
+  Basic and no-environment finalizers cannot enter JS. Collect unreachable
+  wrapper and external finalizers without entering addons during GC, then
+  dispatch them on the isolate thread through the shared idle watcher.
+  On minor collections, inspect only wrappers and externals registered since
+  the previous collection. Teardown dispatches remaining finalizers while
+  the VM exists. Finalizers can enter JS and delete other references and wraps.
   Async work executors run on a worker thread and must leave the isolate's
   frame list alone. The C++ entry template, host loader dispatch and FFI
   invocation provide their own scopes.
@@ -354,6 +358,10 @@ the JIT can call a native function directly, so its entry point owns this rule.
 - In [sqlite_api.h](../../include/modules/sqlite_api.h), classify SQLite
   operations that can call JS as `OP` or `OPTIONAL_OP`. Use `SQ_CALL` for one
   operation or `SQ_BATCH` to cover a statement loop with a single record.
+  The leaf accessor has no `ops` member. The native callback job in CI
+  builds with debug assertions and checks the required SQLite scope.
+- c-ares can invoke query callbacks before it returns, for example on
+  cancellation. Use `DNS_ARES_CALL` at these boundaries.
 - Use `ant_uv_run` to drive an isolate's loop. Each run saves the foreign frame
   and the GC stack boundary on that isolate. `GC_UV_CALLBACK(handle)` lets the
   collector skip libuv frames. The handle's loop must still belong to the
@@ -383,10 +391,18 @@ reentry, interrupts, and collection while nested Wasm calls hold externrefs.
 
 The Linux crash reporter counts recursive calls with identical return addresses
 against its limit. On x64 it follows intact frame records through shared
-libraries. If the chain breaks before reaching Ant, a bounded scan can recover
-a saved frame pointer whose record returns into Ant. A code address alone
-does not establish a caller. On arm64 the link register can duplicate the
-first frame record, in which case that caller appears once. See the
+libraries. If the chain breaks before reaching Ant, a bounded scan can recover a
+saved frame pointer whose record returns into Ant. A code address alone does not
+establish a caller. A libc function can fault without a frame record. On x64 the
+next record's return address follows a call to the missing function, so the
+reporter takes the return address that lies in that function. When that call is
+indirect, it accepts only a return address whose call could have entered the
+faulting function, and only if that function sets up no record itself. Inside a
+static binary libc and Ant share one text segment, so the call target must also
+lie just before the fault. On arm64 the link register can duplicate the first
+frame record, in which case that caller appears once. The Linux build flags keep
+frame pointers on while removing C unwind tables. Bundled BoringSSL C++ files
+also disable exceptions before removing their unwind tables. See the
 [crash frame test](../../tests/test_crash_frames.c).
 
 ## Inline-Cache Ownership And Invalidation

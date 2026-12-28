@@ -37,7 +37,7 @@ else
   boringssl_opts.append_compile_args('cpp', '-DOPENSSL_SMALL')
 
   if host_machine.system() == 'linux'
-    boringssl_opts.append_compile_args('cpp', no_unwind_tables)
+    boringssl_opts.append_compile_args('cpp', ['-fno-exceptions', '-fno-omit-frame-pointer'] + no_unwind_tables)
   endif
 
   if host_machine.system() == 'windows'

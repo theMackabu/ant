@@ -179,6 +179,7 @@ static void dns_query_cb(void *arg, ares_status_t status, size_t timeouts, const
   (void)timeouts;
   dns_request_t *req = arg;
   ant_t *js = req->js;
+  ANT_FOREIGN_REQUIRE(js, ANT_FOREIGN_DNS);
   dns_channel_query_finished(req->channel);
 
   if (js->destroying) {
@@ -227,7 +228,7 @@ static ant_value_t dns_query_issue(
   req->completed = &completed;
   dns_channel_enter(channel);
   dns_channel_query_started(channel);
-  ares_query_dnsrec(channel->ares, qname, ARES_CLASS_IN, dns_rr_info[rr].type, dns_query_cb, req, NULL);
+  DNS_ARES_CALL(channel, ares_query_dnsrec(channel->ares, qname, ARES_CLASS_IN, dns_rr_info[rr].type, dns_query_cb, req, NULL));
   
   if (!completed) {
     req->completed = NULL;

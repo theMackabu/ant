@@ -37,7 +37,7 @@ static void dns_channel_refresh_refs(dns_channel_t *channel) {
 static void dns_channel_process(dns_channel_t *channel, ares_socket_t read_fd, ares_socket_t write_fd) {
   if (!channel->ares) return;
   dns_channel_enter(channel);
-  ares_process_fd(channel->ares, read_fd, write_fd);
+  DNS_ARES_CALL(channel, ares_process_fd(channel->ares, read_fd, write_fd));
   dns_channel_schedule(channel);
   dns_channel_leave(channel);
 }
@@ -159,7 +159,7 @@ void dns_channel_query_finished(dns_channel_t *channel) {
 
 static void dns_channel_close(dns_channel_t *channel) {
   if (channel->ares) {
-    ares_destroy(channel->ares);
+    DNS_ARES_CALL(channel, ares_destroy(channel->ares));
     channel->ares = NULL;
     ares_library_cleanup();
   }
@@ -305,7 +305,7 @@ ant_value_t dns_channel_set_servers(ant_t *js, dns_channel_t *channel, ant_value
   }
 
   dns_channel_enter(channel);
-  int status = ares_set_servers_ports_csv(channel->ares, csv);
+  int status = DNS_ARES_CALL(channel, ares_set_servers_ports_csv(channel->ares, csv));
   dns_channel_leave(channel);
   free(csv);
 

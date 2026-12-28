@@ -2,7 +2,6 @@
 #include "gc/uv.h"
 #include "gc/roots.h"
 
-#include "loop.h"
 #include "reactor.h"
 #include "readline.h"
 
@@ -46,13 +45,12 @@ void js_poll_events(ant_t *js) {
 }
 
 __attribute__((noinline))
-int ant_uv_run(uv_loop_t *loop, uv_run_mode mode) {
+int ant_uv_run(ant_t *js, uv_run_mode mode) {
 #if defined(__GNUC__)
   __builtin_unwind_init();
 #endif
-  ant_t *js = Ant_Loop_Isolate(loop);
   GC_UV_RUN_SCOPE(js);
-  int result = uv_run(loop, mode);
+  int result = uv_run(js->loop, mode);
   __asm__ volatile("" : "+r"(result) :: "memory");
   return result;
 }
@@ -61,7 +59,7 @@ static bool reactor_idle_gc(ant_t *js) {
   if (!gc_idle_wanted(js)) return false;
   
   size_t marker = gc_alloc_marker(js);
-  ant_uv_run(js->loop, UV_RUN_NOWAIT);
+  ant_uv_run(js, UV_RUN_NOWAIT);
   
   if (gc_alloc_marker(js) != marker || (get_pending_work(js) & WORK_BLOCKING)) return true;
   gc_idle(js, uv_backend_timeout(js->loop));
@@ -77,9 +75,9 @@ drain:
     work_flags_t work = get_pending_work(js);
   
     if ((work & WORK_BLOCKING) || has_active_immediates(js))
-      ant_uv_run(js->loop, UV_RUN_NOWAIT);
+      ant_uv_run(js, UV_RUN_NOWAIT);
     else if ((work & WORK_ASYNC) || uv_loop_alive(js->loop)) {
-      if (!reactor_idle_gc(js)) ant_uv_run(js->loop, UV_RUN_ONCE);
+      if (!reactor_idle_gc(js)) ant_uv_run(js, UV_RUN_ONCE);
     } else break;
   
     process_report_uncaught_exception_if_pending(js);
@@ -105,7 +103,7 @@ void js_run_event_loop(ant_t *js) {
 void js_reactor_pump_repl_nowait(ant_t *js) {
   Ant_AsyncContext_EnterLoop(js);
   js_poll_events(js);
-  ant_uv_run(js->loop, UV_RUN_NOWAIT);
+  ant_uv_run(js, UV_RUN_NOWAIT);
   js_poll_events(js);
   Ant_AsyncContext_LeaveLoop(js);
 }
@@ -191,7 +189,7 @@ js_reactor_await_status_t js_reactor_blocking_await_promise(
       break;
     }
 
-    ant_uv_run(loop, UV_RUN_ONCE);
+    ant_uv_run(js, UV_RUN_ONCE);
   }
   Ant_AsyncContext_LeaveLoop(js);
 
@@ -200,7 +198,7 @@ js_reactor_await_status_t js_reactor_blocking_await_promise(
     bool wake_timer_closed = false;
     wake_timer.data = &wake_timer_closed;
     uv_close((uv_handle_t *)&wake_timer, reactor_await_close_cb);
-    while (!wake_timer_closed) ant_uv_run(loop, UV_RUN_ONCE);
+    while (!wake_timer_closed) ant_uv_run(js, UV_RUN_ONCE);
   }
   
   if (signal_poll_initialized) {
@@ -208,7 +206,7 @@ js_reactor_await_status_t js_reactor_blocking_await_promise(
     bool signal_poll_closed = false;
     signal_poll.data = &signal_poll_closed;
     uv_close((uv_handle_t *)&signal_poll, reactor_await_close_cb);
-    while (!signal_poll_closed) ant_uv_run(loop, UV_RUN_ONCE);
+    while (!signal_poll_closed) ant_uv_run(js, UV_RUN_ONCE);
   }
 
   if (

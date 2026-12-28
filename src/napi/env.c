@@ -3,6 +3,7 @@
 #include "gc/modules.h"
 #include "silver/vm.h"
 #include "reactor.h"
+#include "modules/process.h"
 #include "napi_internal.h"
 
 static constexpr uint32_t NAPI_VERSION = 8;
@@ -75,6 +76,16 @@ napi_env Ant_Napi_GetEnv(ant_t *js) {
   return env;
 }
 
+void Ant_Napi_SettleFinalizer(napi_env env) {
+  ant_t *js = env->js;
+  ant_value_t exception = env->exception;
+  env->exception = Ant_Value_Undefined;
+
+  if (is_err(exception) && !Ant_Exception_Pending(js)) js_throw(js, exception);
+  if (!js->destroying) process_report_uncaught_exception_if_pending(js);
+  else if (Ant_Exception_Pending(js)) js_take_thrown(js, Ant_Value_Undefined);
+}
+
 static constexpr size_t NAPI_POST_BATCH_SIZE = 16;
 
 typedef struct napi_posted_batch {
@@ -93,6 +104,7 @@ static void napi_run_posted_finalizers(napi_env env) {
     while (batch->count) {
       const auto item = batch->items[--batch->count];
       NAPI_CALL_ADDON(env, item.callback, env, item.data, item.hint);
+      Ant_Napi_SettleFinalizer(env);
     }
     napi_posted_batch_t *next = batch->next;
     if (!next && !env->posted_finalizers && !env->js->destroying) env->posted_finalizers = batch;
@@ -103,7 +115,11 @@ static void napi_run_posted_finalizers(napi_env env) {
 
 static void napi_posted_finalizer_cb(uv_idle_t *idle) {
   uv_idle_stop(idle);
-  napi_run_posted_finalizers(idle->data);
+  napi_env env = idle->data;
+  napi_finalizer_t *pending = env->pending_finalizers;
+  env->pending_finalizers = NULL;
+  napi_run_posted_finalizers(env);
+  Ant_Napi_RunFinalizers(env, pending);
 }
 
 static void napi_finalizer_idle_closed(uv_handle_t *handle) {
@@ -148,42 +164,24 @@ void cleanup_napi_module(ant_t *js) {
     NAPI_CALL_ADDON(env, handle->hook, handle, handle->arg);
   }
 
-  while (env->pending_work) ant_uv_run(js->loop, UV_RUN_ONCE);
+  while (env->pending_work) ant_uv_run(js, UV_RUN_ONCE);
   Ant_Napi_CloseThreadsafeFunctions(env);
 
-  while (env->running_cleanup_hooks || env->tsfns) ant_uv_run(js->loop, UV_RUN_ONCE);
-}
+  while (env->running_cleanup_hooks || env->tsfns) ant_uv_run(js, UV_RUN_ONCE);
 
-static void napi_sweep_objects(napi_env env, gc_weak_key_alive_fn alive) {
-  napi_external_entry_t *ext, *ext_tmp;
-  HASH_ITER(hh, env->externals, ext, ext_tmp) {
-    if (alive && alive(env->js, ext->object)) continue;
-    HASH_DEL(env->externals, ext);
-    Napi_FinalizeBasic(env, ext->finalize_cb, ext->data, ext->finalize_hint);
-    free(ext);
+  Ant_Napi_FinishObjects(env);
+  if (env->instance_data_finalize_cb) {
+    NAPI_CALL_ADDON(env, env->instance_data_finalize_cb, env, env->instance_data, env->instance_data_finalize_hint);
+    Ant_Napi_SettleFinalizer(env);
   }
-  napi_wrap_entry_t *wrap, *wrap_tmp;
-  HASH_ITER(hh, env->wraps, wrap, wrap_tmp) {
-    if (alive && alive(env->js, wrap->object)) continue;
-    HASH_DEL(env->wraps, wrap);
-    while (wrap->finalizers) {
-      napi_finalizer_t *item = wrap->finalizers;
-      wrap->finalizers = item->next;
-      Napi_FinalizeBasic(env, item->finalize_cb, item->finalize_data, item->finalize_hint);
-      free(item);
-    }
-    Napi_FinalizeBasic(env, wrap->finalize_cb, wrap->native_object, wrap->finalize_hint);
-    free(wrap);
-  }
+  env->instance_data = NULL;
 }
 
 void free_napi_module(ant_t *js) {
   napi_env env = js->napi_env;
   if (!env) return;
 
-  napi_sweep_objects(env, NULL);
   Ant_Napi_SweepExternalBuffers(env, true);
-  Napi_FinalizeBasic(env, env->instance_data_finalize_cb, env->instance_data, env->instance_data_finalize_hint);
   Ant_Napi_FreeAsyncWork(env);
 
   for (struct napi_ref__ *r = env->refs, *next; r; r = next) {
@@ -235,8 +233,10 @@ void gc_clear_napi_weak_refs(ant_t *js, gc_weak_key_alive_fn alive) {
     if (r->refcount > 0 || !r->live) continue;
     if (napi_ref_weakly_held(r->value) && !alive(js, r->value)) r->live = false;
   }
-  napi_sweep_objects(env, alive);
-  Ant_Napi_SweepExternalBuffers(env, false);
+  Ant_Napi_SweepObjects(env, alive);
+  if (env->pending_finalizers && env->finalizer_idle)
+    uv_idle_start(env->finalizer_idle, napi_posted_finalizer_cb);
+  Ant_Napi_PostReleasedBuffers(env);
 }
 
 napi_value Ant_Napi_Pin(napi_env env, ant_value_t v) {
@@ -367,24 +367,30 @@ napi_remove_async_cleanup_hook(napi_async_cleanup_hook_handle remove_handle) {
   return napi_ok;
 }
 
+napi_status Ant_Napi_PrepareFinalizer(napi_env env, napi_finalize callback) {
+  if (env->js->destroying) return Napi_Closing(env);
+
+  if (!callback || env->finalizer_idle) return napi_ok;
+
+  uv_idle_t *idle = malloc(sizeof(*idle));
+  if (!idle) return Napi_OutOfMemory(env);
+  if (uv_idle_init(env->js->loop, idle) != 0) {
+    free(idle);
+    return Ant_Napi_SetLastError(env, napi_generic_failure, "failed to initialize finalizer handle");
+  }
+  idle->data = env;
+  env->finalizer_idle = idle;
+  return napi_ok;
+}
+
 NAPI_EXTERN napi_status NAPI_CDECL
 node_api_post_finalizer(
   node_api_basic_env env, napi_finalize finalize_cb, void *finalize_data, void *finalize_hint
 ) {
   if (!env || !env->js || !env->js->loop || !finalize_cb)
     return Napi_InvalidArg(env);
-  if (env->js->destroying) return Napi_Closing(env);
-
-  if (!env->finalizer_idle) {
-    uv_idle_t *idle = malloc(sizeof(*idle));
-    if (!idle) return Napi_OutOfMemory(env);
-    if (uv_idle_init(env->js->loop, idle) != 0) {
-      free(idle);
-      return Ant_Napi_SetLastError(env, napi_generic_failure, "failed to initialize finalizer handle");
-    }
-    idle->data = env;
-    env->finalizer_idle = idle;
-  }
+  napi_status ready = Ant_Napi_PrepareFinalizer(env, finalize_cb);
+  if (ready != napi_ok) return ready;
 
   napi_posted_batch_t *batch = env->posted_finalizers;
   if (!batch || batch->count == NAPI_POST_BATCH_SIZE) {
@@ -420,7 +426,8 @@ node_api_get_module_file_name(node_api_basic_env env, const char **result) {
 
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_set_instance_data(napi_env env, void *data, node_api_basic_finalize finalize_cb, void *finalize_hint) {
-  if (!env) return Ant_Napi_SetLastError(env, napi_invalid_arg, "invalid env");
+  if (!env) return Napi_InvalidArg(env);
+  if (env->js->destroying) return Napi_Closing(env);
 
   env->instance_data = data;
   env->instance_data_finalize_cb = finalize_cb;

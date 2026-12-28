@@ -15,11 +15,6 @@ fs = import('fs')
 is_static = get_option('static_link')
 is_wasi = host_machine.system() == 'wasi'
 
-no_unwind_tables = ['-fno-asynchronous-unwind-tables', '-fno-unwind-tables']
-if host_machine.system() == 'linux'
-  add_global_arguments(no_unwind_tables, language: 'c')
-endif
-
 src_root = meson.project_source_root()
 include = include_directories('include')
 

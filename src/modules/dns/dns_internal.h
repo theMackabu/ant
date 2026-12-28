@@ -5,6 +5,9 @@
 #include <stdbool.h>
 
 #include "types.h"
+#include "foreign_call.h"
+
+#define DNS_ARES_CALL(channel, expr) ANT_FOREIGN_CALL((channel)->js, ANT_FOREIGN_DNS, (expr))
 
 typedef enum {
   DNS_ORDER_VERBATIM,

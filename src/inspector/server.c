@@ -301,7 +301,7 @@ void ant_inspector_stop(void) {
 
 void ant_inspector_wait_for_session(void) {
   while (g_inspector.started && (!g_inspector.attached || g_inspector.waiting_for_debugger)) {
-    ant_uv_run(g_inspector.js->loop, UV_RUN_ONCE);
+    ant_uv_run(g_inspector.js, UV_RUN_ONCE);
     js_poll_events(g_inspector.js);
   }
   

@@ -18,7 +18,7 @@ if get_option('buildtype') != 'release'
 endif
 
 if get_option('debug')
-  add_project_arguments('-DANT_DEBUG_BUILD', language: 'c')
+  add_project_arguments('-DANT_DEBUG_BUILD', language: ['c', 'cpp'])
 endif
 
 add_project_arguments(
@@ -42,9 +42,11 @@ if host_machine.system() == 'darwin'
 endif
 
 if host_machine.system() == 'linux'
+  no_unwind_tables = ['-fno-asynchronous-unwind-tables', '-fno-unwind-tables']
+  add_global_arguments(no_unwind_tables, '-fno-omit-frame-pointer', language: 'c')
+  add_project_arguments('-fno-omit-frame-pointer', language: 'cpp')
   add_project_arguments('-fno-pie', language: ['c', 'cpp'])
   add_project_link_arguments('-no-pie', language: ['c', 'cpp'])
-  add_project_arguments('-fno-omit-frame-pointer', language: ['c', 'cpp'])
   if host_machine.cpu_family() == 'aarch64'
     add_project_arguments('-moutline-atomics', language: ['c', 'cpp'])
   endif

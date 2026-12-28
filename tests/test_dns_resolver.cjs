@@ -63,6 +63,19 @@ server.stdout.once('data', async chunk => {
     r.cancel();
     await expectError(cancelled, 'ECANCELLED', 'queryA', 'slow.fixture.test');
 
+    const callbackResolver = new dns.Resolver();
+    callbackResolver.setServers([address]);
+    let cancelledStack;
+    function cancelInner(i) { callbackResolver.cancel(); return i; }
+    function cancelOuter(i) { return cancelInner(i) + 1; }
+    for (let i = 0; i < 6000; i++) cancelOuter(i);
+    callbackResolver.resolve4('slow.fixture.test', err => {
+      assert.strictEqual(err.code, 'ECANCELLED');
+      cancelledStack = new Error().stack;
+    });
+    cancelOuter(0);
+    assert.ok(cancelledStack.includes('at cancelInner (') && cancelledStack.includes('at cancelOuter ('), cancelledStack);
+
     dns.setServers([address, '[::1]:5353', '8.8.8.8']);
     assert.deepStrictEqual(dns.getServers(), [address, '[::1]:5353', '8.8.8.8']);
     dns.setServers([address]);

@@ -62,11 +62,7 @@ def answer(packet):
     return header + body
 
 
-def main():
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.bind(('127.0.0.1', 0))
-    print(sock.getsockname()[1], flush=True)
-    threading.Thread(target=lambda: (sys.stdin.read(), sock.close()), daemon=True).start()
+def serve(sock):
     while True:
         try:
             packet, addr = sock.recvfrom(4096)
@@ -75,6 +71,14 @@ def main():
         reply = answer(packet)
         if reply:
             sock.sendto(reply, addr)
+
+
+def main():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind(('127.0.0.1', 0))
+    print(sock.getsockname()[1], flush=True)
+    threading.Thread(target=serve, args=(sock,), daemon=True).start()
+    sys.stdin.read()
 
 
 main()
