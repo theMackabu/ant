@@ -50,7 +50,9 @@ static inline uint64_t gc_now_ns(void) {
 #endif
 }
 
-#if defined(__aarch64__)
+#if defined(__aarch64__) && defined(__linux__)
+#define GC_VM_SEG_SAVED_REGS_BYTES 64u
+#elif defined(__aarch64__)
 #define GC_VM_SEG_SAVED_REGS_BYTES 144u
 #elif defined(__x86_64__)
 #define GC_VM_SEG_SAVED_REGS_BYTES 40u

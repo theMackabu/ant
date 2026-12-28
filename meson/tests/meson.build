@@ -34,6 +34,7 @@ libant_tests = [
   'gc-jit-entry-saves',
   'gc-jit-resume',
   'gc-code-stack-segments',
+  'gc-saved-registers',
   'gc-uv-segments',
   'gc-stack-residue',
   'gc-array-cards',
