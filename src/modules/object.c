@@ -125,6 +125,8 @@ static ant_value_t builtin_object_getPrototypeOf(ant_params_t) {
 
 static ant_value_t object_set_prototype_error(ant_t *js, ant_proto_set_t outcome) {
   if (outcome == ANT_PROTO_SET_CYCLE) return js_mkerr_typed(js, JS_ERR_TYPE, "Cyclic __proto__ value");
+  if (outcome == ANT_PROTO_SET_IMMUTABLE)
+    return js_mkerr_typed(js, JS_ERR_TYPE, "Immutable prototype object 'Object.prototype' cannot have their prototype set");
   return js_mkerr_typed(js, JS_ERR_TYPE, "#<Object> is not extensible");
 }
 

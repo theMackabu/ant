@@ -702,6 +702,13 @@ static bool proto_set_would_cycle(ant_t *js, ant_value_t obj, const ant_object_t
   return proto_would_cycle(js, obj, proto);
 }
 
+static bool object_is_object_prototype(const ant_t *js, const ant_object_t *ptr) {
+  if (is_object_type(js->sym.object_proto) && ptr == js_obj_ptr(js->sym.object_proto)) return true;
+  for (const ant_realm_t *realm = js->realms; realm; realm = realm->next)
+    if (is_object_type(realm->sym.object_proto) && ptr == js_obj_ptr(realm->sym.object_proto)) return true;
+  return false;
+}
+
 ant_proto_set_t Ant_Object_TrySetPrototype(ant_t *js, ant_value_t obj, ant_value_t proto) {
   ant_object_t *ptr = is_object_type(obj) ? js_obj_ptr(js_as_obj(obj)) : NULL;
   if (__builtin_expect(!ptr, 0)) {
@@ -709,6 +716,7 @@ ant_proto_set_t Ant_Object_TrySetPrototype(ant_t *js, ant_value_t obj, ant_value
     return ANT_PROTO_SET_OK;
   }
 
+  if (object_is_object_prototype(js, ptr)) return js_get_proto(js, obj) == proto ? ANT_PROTO_SET_OK : ANT_PROTO_SET_IMMUTABLE;
   if (is_object_type(proto) && proto_set_would_cycle(js, obj, ptr, proto)) return ANT_PROTO_SET_CYCLE;
   if (__builtin_expect(!ptr->flags.extensible, 0) && js_get_proto(js, obj) != proto) return ANT_PROTO_SET_NOT_EXTENSIBLE;
 

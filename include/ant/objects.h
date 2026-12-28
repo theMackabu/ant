@@ -6,6 +6,7 @@ typedef enum {
   ANT_PROTO_SET_OK,
   ANT_PROTO_SET_CYCLE,
   ANT_PROTO_SET_NOT_EXTENSIBLE,
+  ANT_PROTO_SET_IMMUTABLE,
 } ant_proto_set_t;
 
 typedef struct {
