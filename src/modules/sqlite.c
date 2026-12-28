@@ -260,20 +260,13 @@ static constexpr uint32_t SQLITE_MODULE_NATIVE_TAG = Ant_NativeTag("SQMD");
 static constexpr double SQLITE_MAX_SAFE_INTEGER = 9007199254740991.0;
 
 static const char *const sqlite_limit_names[SQLITE_LIMIT_COUNT] = {
-  "length", "sqlLength", "column", "exprDepth", "compoundSelect", "vdbeOp",
-  "functionArg", "attach", "likePatternLength", "variableNumber", "triggerDepth",
+  #define SQ_LIMIT(name, id) [SQLITE_LIMIT_##id] = #name,
+  #include "modules/sqlite_names.h"
 };
 
-static const struct { const char *name; int op; } sqlite_stat_counters[] = {
-  { "fullscanStep", SQLITE_STMTSTATUS_FULLSCAN_STEP },
-  { "sort", SQLITE_STMTSTATUS_SORT },
-  { "autoindex", SQLITE_STMTSTATUS_AUTOINDEX },
-  { "vmStep", SQLITE_STMTSTATUS_VM_STEP },
-  { "reprepare", SQLITE_STMTSTATUS_REPREPARE },
-  { "run", SQLITE_STMTSTATUS_RUN },
-  { "filterMiss", SQLITE_STMTSTATUS_FILTER_MISS },
-  { "filterHit", SQLITE_STMTSTATUS_FILTER_HIT },
-  { "memused", SQLITE_STMTSTATUS_MEMUSED },
+static const struct { const char *name; int op, min_version; } sqlite_stat_counters[] = {
+  #define SQ_COUNTER(name, id, min_version) { #name, SQLITE_STMTSTATUS_##id, min_version },
+  #include "modules/sqlite_names.h"
 };
 
 __attribute__((format(printf, 4, 5)))
@@ -2100,9 +2093,11 @@ static ant_value_t sqlite_stmt_stat(ant_params_t) {
   const char *counter = sqlite_string_arg(js, nargs > 0 ? args[0] : Ant_Value_Undefined, "counter", NULL, &err);
   if (!counter) return err;
 
-  for (size_t i = 0; i < sizeof(sqlite_stat_counters) / sizeof(sqlite_stat_counters[0]); i++)
-    if (strcmp(counter, sqlite_stat_counters[i].name) == 0)
-      return Ant_Value_FromNumber(SQ(stmt_status)(st->stmt, sqlite_stat_counters[i].op, 0));
+  for (size_t i = 0; i < sizeof(sqlite_stat_counters) / sizeof(sqlite_stat_counters[0]); i++) {
+    if (strcmp(counter, sqlite_stat_counters[i].name) != 0) continue;
+    if (SQ(libversion_number)() < sqlite_stat_counters[i].min_version) return sqlite_unsupported(js, sqlite_stat_counters[i].name);
+    return Ant_Value_FromNumber(SQ(stmt_status)(st->stmt, sqlite_stat_counters[i].op, 0));
+  }
 
   return sqlite_code_error(js, JS_ERR_TYPE, "ERR_INVALID_ARG_VALUE", "The \"counter\" argument is not a valid statistic name.");
 }
@@ -2113,7 +2108,7 @@ static ant_value_t sqlite_stmt_reset_stats(ant_params_t) {
   if (!st) return err;
 
   for (size_t i = 0; i < sizeof(sqlite_stat_counters) / sizeof(sqlite_stat_counters[0]); i++)
-    if (sqlite_stat_counters[i].op != SQLITE_STMTSTATUS_MEMUSED)
+    if (sqlite_stat_counters[i].op != SQLITE_STMTSTATUS_MEMUSED && SQ(libversion_number)() >= sqlite_stat_counters[i].min_version)
       SQ(stmt_status)(st->stmt, sqlite_stat_counters[i].op, 1);
 
   return Ant_Value_Undefined;
