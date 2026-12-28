@@ -27,6 +27,18 @@ static ant_value_t ta_values(ant_params_t) {
   return iter;
 }
 
+ant_value_t js_typedarray_iterator_finish(ant_t *js, TypedArrayData *view, uint32_t idx, ant_value_t *out, bool *done) {
+  *done = true;
+  if (!typedarray_view_live(view)) return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot iterate a typed array whose buffer is detached or too small");
+  *done = idx >= view->length || !buffer_typedarray_data_read_index(js, view, idx, out);
+  return Ant_Value_Undefined;
+}
+
+bool js_iter_is_typedarray_values(ant_t *js, ant_value_t source, ant_value_t method) {
+  return vtype(method) == kTypeBuiltin && js_as_cfunc(method) == ta_values &&
+    ant_protector_intact(js, ANT_PROTECTOR_ARRAY_ITERATION) && typedarray_live(source);
+}
+
 static ant_value_t ta_keys(ant_params_t) {
   if (!typedarray_live(call_this)) return typedarray_this_error(js, call_this);
   ant_value_t iter = Ant_Object_CreateBare(js);

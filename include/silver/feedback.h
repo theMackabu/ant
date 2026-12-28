@@ -262,7 +262,8 @@ static inline void sv_tfb_record_iteration(sv_func_t *func, uint8_t *ip, ant_val
   uint8_t *site = sv_tfb_site(func, ip);
   if (!site || vtype(tag) != kTypeNumber) return;
   uint8_t old = *site;
-  sv_tfb_site_update(func, site, old, old | (uint8_t)(1u << ((uint32_t)Ant_Value_AsNumberUnchecked(tag) & 7)));
+  uint32_t kind = (uint32_t)Ant_Value_AsNumberUnchecked(tag);
+  sv_tfb_site_update(func, site, old, old | (uint8_t)(1u << (kind < 8 ? kind : 0)));
 }
 
 static inline void sv_tfb_record1(sv_func_t *func, uint8_t *ip, ant_value_t v) {

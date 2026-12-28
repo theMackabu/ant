@@ -84,37 +84,45 @@ static inline ant_offset_t iter_get_length(ant_t *js, ant_value_t obj) {
   return len > 9007199254740991.0 ? (ant_offset_t)9007199254740991.0 : (ant_offset_t)len;
 }
 
-static inline bool iter_read_element(ant_t *js, ant_value_t obj, TypedArrayData *view, uint32_t idx, ant_value_t *out) {
-  if (view) return buffer_typedarray_data_read_index(js, view, idx, out);
-  *out = iter_get_element(js, obj, idx);
-  return !Ant_Exception_Pending(js);
-}
-
-static bool advance_array(ant_t *js, iterator_t *it, ant_value_t *out) {
-  ant_value_t iter = it->iterator;
-  ant_value_t array = js_get_slot(iter, SLOT_DATA);
-  ant_value_t state_v = js_get_slot(iter, SLOT_ITER_STATE);
-
-  uint32_t state = (vtype(state_v) == kTypeNumber) 
-    ? (uint32_t)Ant_Value_AsNumberUnchecked(state_v) : 0;
-  
-  uint32_t kind = iter_state_kind(state);
-  uint32_t idx = iter_state_index(state);
-  
+static inline bool array_iterator_read(ant_t *js, ant_value_t array, uint32_t kind, uint32_t idx, ant_value_t *out) {
   TypedArrayData *view = vtype(array) == kTypeArray ? NULL : buffer_get_typedarray_data(array);
   if (view) {
-    if (!Ant_Buffer_ViewIsLive(view) || idx >= view->length) return false;
+    bool done;
+    js_typedarray_iterator_read(js, view, idx, out, &done);
+    if (done) return false;
   } else {
     // array-likes read through getters, which may throw; a pending exception
     // ends the iteration instead of passing the error on as a value
     ant_offset_t len = iter_get_length(js, array);
     if (Ant_Exception_Pending(js) || (ant_offset_t)idx >= len) return false;
+    if (kind != ARR_ITER_KEYS) *out = iter_get_element(js, array, idx);
+    if (Ant_Exception_Pending(js)) return false;
   }
 
   if (kind == ARR_ITER_KEYS) *out = Ant_Value_FromNumber((double)idx);
-  else if (!iter_read_element(js, array, view, idx, out)) return false;
-
   if (kind == ARR_ITER_ENTRIES) *out = collections_entry_pair(js, Ant_Value_FromNumber((double)idx), *out);
+  return true;
+}
+
+static bool advance_array(ant_t *js, iterator_t *it, ant_value_t *out) {
+  ant_value_t iter = it->iterator;
+  ant_value_t state_v = vtype(iter) == kTypeObject ? js_get_slot(iter, SLOT_ITER_STATE) : Ant_Value_Undefined;
+  if (vtype(state_v) != kTypeNumber) {
+    js_mkerr_typed(js, JS_ERR_TYPE, "Array Iterator next called on incompatible receiver");
+    return false;
+  }
+
+  ant_value_t array = js_get_slot(iter, SLOT_DATA);
+  if (is_undefined(array)) return false;
+
+  uint32_t state = (uint32_t)Ant_Value_AsNumberUnchecked(state_v);
+  uint32_t kind = iter_state_kind(state);
+  uint32_t idx = iter_state_index(state);
+
+  if (!array_iterator_read(js, array, kind, idx, out)) {
+    js_set_slot(iter, SLOT_DATA, Ant_Value_Undefined);
+    return false;
+  }
 
   js_set_slot(iter, SLOT_ITER_STATE, Ant_Value_FromNumber((double)iter_state_pack(kind, idx + 1)));
   

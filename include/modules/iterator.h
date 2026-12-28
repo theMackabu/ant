@@ -2,6 +2,7 @@
 
 #include "types.h"
 #include "internal.h"
+#include "modules/buffer.h"
 
 typedef enum: uint32_t {
   ARR_ITER_VALUES = 0,
@@ -47,6 +48,12 @@ bool js_iter_open(ant_t *js, ant_value_t iterable, iterator_t *it);
 bool js_iter_open_method(ant_t *js, ant_value_t iterable, ant_value_t iter_fn, iterator_t *it);
 bool js_iter_next(ant_t *js, iterator_t *it, ant_value_t *out);
 bool js_iter_is_array_values(ant_value_t iterator, ant_value_t next, ant_value_t source);
+
+static inline ant_value_t js_typedarray_iterator_read(ant_t *js, TypedArrayData *view, uint32_t idx, ant_value_t *out, bool *done) {
+  *done = false;
+  if (Ant_Buffer_ViewIsLive(view) && idx < view->length && buffer_typedarray_data_read_index(js, view, idx, out)) return Ant_Value_Undefined;
+  return js_typedarray_iterator_finish(js, view, idx, out, done);
+}
 
 ant_value_t js_iter_result(ant_t *js, bool has_value, ant_value_t value);
 ant_value_t js_array_iterator_at(ant_t *js, ant_value_t array, uint32_t index);

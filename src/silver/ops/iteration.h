@@ -8,6 +8,7 @@
 #include "protectors.h"
 #include "silver/vm.h"
 #include "silver/engine.h"
+#include "modules/buffer.h"
 #include "modules/collections.h"
 #include "modules/generator.h"
 #include "modules/iterator.h"
@@ -22,6 +23,7 @@ enum: uint8_t {
   SV_ITER_ASYNC   = 6,
   SV_ITER_ASYNC_STEP = 7,
   SV_ITER_ARRAY_EXHAUSTED = 8,
+  SV_ITER_TYPED_ARRAY = 9,
 };
 
 static constexpr int SV_AITER_KIND_MASK = 15;
@@ -319,6 +321,12 @@ static inline ant_value_t sv_iter_advance_values(
     return Ant_Value_FromNumber(idx + 1);
   }
 
+  case SV_ITER_TYPED_ARRAY: {
+    uint32_t idx = (uint32_t)Ant_Value_AsNumberUnchecked(cursor);
+    ant_value_t status = js_typedarray_iterator_read(js, buffer_get_typedarray_data(source), idx, out_value, out_done);
+    return is_err(status) ? status : Ant_Value_FromNumber((double)idx + 1);
+  }
+
   case SV_ITER_MAP: {
     map_iterator_state_t *st = collections_iter_from_slot(cursor);
     map_entry_t *entry = map_iter_take(st);
@@ -412,6 +420,7 @@ static inline ant_value_t sv_iter_record_iterator(ant_t *js, const ant_value_t *
     case SV_ITER_SET:
       return state[0];
     case SV_ITER_ARRAY:
+    case SV_ITER_TYPED_ARRAY:
       return js_array_iterator_at(js, state[0], (uint32_t)Ant_Value_AsNumberUnchecked(state[1]));
     case SV_ITER_ARRAY_EXHAUSTED: {
       ant_value_t empty = Ant_Array_Create(js);
@@ -791,7 +800,7 @@ static inline ant_value_t sv_await_iter_step_sync(sv_vm_t *vm, ant_t *js, ant_va
     return is_err(rejected) ? rejected : sv_await_iter_pending(vm, rejected);
   }
   if (!done) tag[-1] = cursor;
-  else if (state[2] == Ant_Value_FromNumber(SV_ITER_ARRAY)) *tag = Ant_Value_FromNumber(SV_ITER_ARRAY_EXHAUSTED);
+  else if (state[2] == Ant_Value_FromNumber(SV_ITER_ARRAY) || state[2] == Ant_Value_FromNumber(SV_ITER_TYPED_ARRAY)) *tag = Ant_Value_FromNumber(SV_ITER_ARRAY_EXHAUSTED);
 
   ant_value_t adopted = vtype(value) == kTypePromise ? js_promise_assimilate_awaitable(js, value) : sv_adopt_thenable(js, value);
   if (is_err(adopted)) {
@@ -897,6 +906,14 @@ ant_value_t sv_iter_open(sv_vm_t *vm, ant_t *js, ant_value_t iterable, ant_value
       js, JS_ERR_TYPE, for_await ? "%s is not async iterable" : "%s is not iterable",
       sv_iterable_kind_name(iterable)
     );
+  }
+
+  if (js_iter_is_typedarray_values(js, iterable, iter_fn)) {
+    out[0] = iterable;
+    out[1] = Ant_Value_FromNumber(0);
+    out[2] = Ant_Value_FromNumber(SV_ITER_TYPED_ARRAY);
+    GC_ROOT_RESTORE(js, root_mark);
+    return Ant_Value_FromNumber(0);
   }
 
   ant_value_t iterator = sv_vm_call(vm, js, iter_fn, iterable, NULL, 0, NULL, Ant_Value_Undefined);
