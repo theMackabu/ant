@@ -20,6 +20,9 @@ async function main(addon) {
   assert.deepStrictEqual(await Promise.all(Array.from({ length: 32 }, () => b.asyncWork())), new Array(32).fill(1));
   assert.deepStrictEqual(await Promise.all(Array.from({ length: 8 }, () => b.asyncWork(2))), new Array(8).fill(3));
 
+  assert.deepStrictEqual(Object.keys(b.zero), []);
+  assert.deepStrictEqual(Object.getOwnPropertyDescriptor(b.zero, 'name'), { value: 'zero', writable: false, enumerable: false, configurable: true });
+  assert.deepStrictEqual(Object.getOwnPropertyDescriptor(b.zero, 'length'), { value: 0, writable: false, enumerable: false, configurable: true });
   assert.strictEqual(b.zero(), 0);
   assert.strictEqual(b.nothing(), undefined);
   assert.ok(Object.is(b.identity(0), 0));
