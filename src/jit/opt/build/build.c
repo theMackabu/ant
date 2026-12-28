@@ -5822,6 +5822,34 @@ static opt_flow_t opt_build_super_value(opt_builder_t *b) {
   return OPT_FLOW_CONTINUE;
 }
 
+static bool opt_build_import_slot(opt_builder_t *b, const uint8_t *ip, const sv_atom_t *atom) {
+  uint16_t ic_index = sv_get_u16(ip + 5);
+  if (!b->func->ic_slots || ic_index >= b->func->ic_count) return false;
+  if (!opt_may_speculate(b, OPT_EXIT_BAD_SHAPE) || !opt_may_speculate(b, OPT_EXIT_SLOW_PATH)) return false;
+  const sv_ic_entry_t *ic = &b->func->ic_slots[ic_index];
+  opt_field_plan_t plan = {.opcode = OP_GET_FIELD, .ic_index = ic_index};
+  if (ic->get_kind != SV_GF_IC_OWN) return false;
+  plan.count = opt_field_cases(b, ic, atom, false, plan.cases);
+  if (plan.count != 1 || plan.cases[0].getter || plan.cases[0].depth || !opt_retain_field_plan(b, &plan)) return false;
+
+  ir_node_id_t ns = opt_tagged(b, opt_peek(b, 0)), object = ns;
+  ir_node_id_t address = opt_object_address(b, &object);
+  if (address == IR_NONE) return false;
+  object = opt_check_shape(b, object, address, plan.cases[0].shape);
+  ir_node_id_t value = opt_named_access(b, object, address, IR_NONE, &plan.cases[0], NULL, NULL);
+  ir_node_id_t undefined = opt_constant(b, IR_VALUE_UNDEFINED);
+  ir_condition_t defined = ir_cond(IR_COND_TAGGED_EQUALS);
+  defined.equal = false;
+  opt_exit_unless(b, defined, (ir_node_id_t[]){value, undefined}, 2, OPT_EXIT_SLOW_PATH);
+
+  ant_value_t known = opt_likely_value(b, ns);
+  const ant_object_t *holder = known ? opt_prototype_object(b->js, known) : NULL;
+  if (holder && holder->shape == plan.cases[0].shape)
+    opt_note_likely_value(b, value, ant_object_prop_get_unchecked(holder, plan.cases[0].index));
+  opt_poke(b, 0, value);
+  return true;
+}
+
 static opt_flow_t opt_build_import(opt_builder_t *b, const uint8_t *ip, sv_op_t op) {
   ir_node_id_t inputs[2] = {opt_tagged(b, opt_peek(b, 0)), opt_constant(b, IR_VALUE_UNDEFINED)};
   uint32_t index = op == OP_IMPORT_NAMED ? sv_get_u32(ip + 1) : 0;
@@ -5829,6 +5857,7 @@ static opt_flow_t opt_build_import(opt_builder_t *b, const uint8_t *ip, sv_op_t 
     opt_fail(b, "import-atom");
     return OPT_FLOW_FAILED;
   }
+  if (op == OP_IMPORT_NAMED && opt_build_import_slot(b, ip, &b->func->atoms[index])) return OPT_FLOW_CONTINUE;
   ir_node_id_t value = op == OP_IMPORT_DEFAULT
     ? opt_runtime_call(b, (uintptr_t)opt_rt_import_default, 0, inputs, 2, false, false)
     : opt_runtime_call(b, (uintptr_t)opt_rt_import_named, (uintptr_t)&b->func->atoms[index], inputs, 2, false, false);

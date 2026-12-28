@@ -182,17 +182,22 @@ static inline ant_value_t sv_missing_named_export_error(ant_t *js, ant_value_t n
   return js_mkerr_typed(js, JS_ERR_SYNTAX, "The requested module '%s' does not provide an export named '%.*s'", display_name, (int)len, name);
 }
 
+static inline ant_value_t sv_import_undefined_value(
+  ant_t *js, ant_value_t ns, const char *name, uint32_t len
+) {
+  if (
+    sv_module_namespace_has_export(js, ns, name, len) ||
+    js_get_slot(ns, SLOT_MODULE_LOADING) == Ant_Value_True
+  ) return Ant_Value_Undefined;
+  return sv_missing_named_export_error(js, ns, name, len);
+}
+
 static inline ant_value_t sv_import_named_value(
   ant_t *js, ant_value_t ns, const char *name, uint32_t len
 ) {
   if (vtype(ns) == kTypeObject && !is_proxy(js_as_obj(ns))) {
     ant_value_t value = js_get(js, ns, name);
-    if (vtype(value) != kTypeUndefined) return value;
-    if (
-      sv_module_namespace_has_export(js, ns, name, len) ||
-      js_get_slot(ns, SLOT_MODULE_LOADING) == Ant_Value_True
-    ) return value;
-    return sv_missing_named_export_error(js, ns, name, len);
+    return vtype(value) == kTypeUndefined ? sv_import_undefined_value(js, ns, name, len) : value;
   }
 
   if (
@@ -201,23 +206,6 @@ static inline ant_value_t sv_import_named_value(
   ) return sv_missing_named_export_error(js, ns, name, len);
 
   return js_get(js, ns, name);
-}
-
-static inline ant_value_t sv_op_import_named(
-  sv_vm_t *vm, ant_t *js, sv_func_t *func, uint8_t *ip
-) {
-  uint32_t atom_idx = sv_get_u32(ip + 1);
-  if (atom_idx >= (uint32_t)func->atom_count)
-    return js_mkerr(js, "invalid import atom index");
-
-  ant_value_t ns = vm->stack[vm->sp - 1];
-  sv_atom_t *a = &func->atoms[atom_idx];
-
-  ant_value_t value = sv_import_named_value(js, ns, a->str, a->len);
-  if (is_err(value)) return value;
-  vm->stack[vm->sp - 1] = value;
-
-  return Ant_Value_FromNumber(0);
 }
 
 static inline ant_value_t sv_op_export(

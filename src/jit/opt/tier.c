@@ -1016,7 +1016,7 @@ ant_value_t opt_rt_import_default(sv_vm_t *vm, ant_value_t ns, ant_value_t unuse
 }
 
 ant_value_t opt_rt_import_named(sv_vm_t *vm, ant_value_t ns, ant_value_t unused, ant_value_t *args, int64_t argc, const sv_atom_t *atom) {
-  return jit_helper_import_named(vm->js, ns, atom->str, atom->len);
+  return jit_helper_import_atom(vm->js, ns, atom);
 }
 
 ant_value_t opt_rt_derived_return(sv_vm_t *vm, ant_value_t value, ant_value_t this_val, ant_value_t *args, int64_t argc, int64_t kind) {

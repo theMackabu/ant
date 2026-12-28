@@ -31,6 +31,7 @@
 #include "ops/using.h"
 #include "ops/objects.h"
 #include "ops/coercion.h"
+#include "ops/imports.h"
 // IWYU pragma: end_exports
 
 static const bool sv_generic_step_table[OP__COUNT] = {
