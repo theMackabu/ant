@@ -575,6 +575,17 @@ ant_value_t get_proto(ant_t *js, ant_value_t obj) {
   return js_get_proto(js, obj);
 }
 
+static inline void object_change_proto(ant_t *js, ant_object_t *ptr, ant_value_t proto) {
+  if (ant_object_sidecar(ptr)) {
+    ant_proto_watch_note_change(ptr);
+    ant_iterator_holder_proto_changed(js, ptr);
+  }
+
+  ant_object_set_proto(js, ptr, proto);
+  ant_absence_epoch_bump(js);
+  ant_ic_epoch_bump(js);
+}
+
 void js_set_proto(ant_t *js, ant_value_t obj, ant_value_t proto) {
   if (vtype(obj) == kTypeBuiltin) {
     ant_value_t promoted = js_cfunc_promote(js, obj);
@@ -585,13 +596,7 @@ void js_set_proto(ant_t *js, ant_value_t obj, ant_value_t proto) {
 
   ant_value_t as_obj = js_as_obj(obj);
   ant_object_t *ptr = js_obj_ptr(as_obj);
-  if (!ptr || ant_object_proto(ptr) == proto) return;
-
-  ant_proto_watch_note_change(ptr);
-  ant_iterator_holder_proto_changed(js, ptr);
-  ant_object_set_proto(js, ptr, proto);
-  ant_absence_epoch_bump(js);
-  ant_ic_epoch_bump(js);
+  if (ptr && ant_object_proto(ptr) != proto) object_change_proto(js, ptr, proto);
 }
 
 void js_set_proto_init(ant_value_t obj, ant_value_t proto) {
@@ -690,7 +695,7 @@ void js_set_finalizer(ant_value_t obj, js_finalizer_fn fn) {
 static bool proto_set_would_cycle(ant_t *js, ant_value_t obj, const ant_object_t *ptr, ant_value_t proto) {
   ant_value_t cur = proto;
   for (int depth = 0; depth < 8; depth++) {
-    const ant_object_t *at = js_obj_ptr(js_as_obj(cur));
+    const ant_object_t *at = vtype(cur) == kTypeObject ? vptr(cur) : js_obj_ptr(js_as_obj(cur));
     if (at == ptr) return true;
     if (!at || at->flags.is_exotic) break;
 
@@ -712,10 +717,11 @@ ant_proto_set_t Ant_Object_TrySetPrototype(ant_t *js, ant_value_t obj, ant_value
   if (__builtin_expect(ant_object_has_immutable_proto(ptr), 0)) 
     return js_get_proto(js, obj) == proto ? ANT_PROTO_SET_OK : ANT_PROTO_SET_IMMUTABLE;
   
+  if (ant_object_proto(ptr) == proto) return ANT_PROTO_SET_OK;
   if (is_object_type(proto) && proto_set_would_cycle(js, obj, ptr, proto)) return ANT_PROTO_SET_CYCLE;
   if (__builtin_expect(!ptr->flags.extensible, 0) && js_get_proto(js, obj) != proto) return ANT_PROTO_SET_NOT_EXTENSIBLE;
 
-  js_set_proto(js, obj, proto);
+  object_change_proto(js, ptr, proto);
   gc_write_barrier(js, ptr, proto);
   
   return ANT_PROTO_SET_OK;

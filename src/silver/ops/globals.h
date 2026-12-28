@@ -411,16 +411,18 @@ bool sv_global_ic_try_fill(
   ant_object_t *gptr = sv_global_obj_ptr(target);
   if (!gptr || gptr->flags.is_exotic || !gptr->shape) return false;
 
-  int32_t slot = ant_shape_lookup_interned(gptr->shape, interned);
-  if (slot < 0) return false;
+  uint32_t idx = ic->cached_index;
+  const ant_shape_prop_t *prop = ic->cached_shape == gptr->shape && idx < gptr->prop_count
+    ? ant_shape_prop_at(gptr->shape, idx) : NULL;
 
-  uint32_t idx = (uint32_t)slot;
-  if (idx >= gptr->prop_count) return false;
+  if (!prop || prop->type != ANT_SHAPE_KEY_STRING || prop->key.interned != interned) {
+    int32_t slot = ant_shape_lookup_interned(gptr->shape, interned);
+    if (slot < 0 || (uint32_t)slot >= gptr->prop_count) return false;
+    idx = (uint32_t)slot;
+    prop = ant_shape_prop_at(gptr->shape, idx);
+  }
 
-  const ant_shape_prop_t *prop = ant_shape_prop_at(gptr->shape, idx);
-  if (!prop) return false;
-  if (prop->type != ANT_SHAPE_KEY_STRING || prop->key.interned != interned) return false;
-  if (prop->has_getter || prop->has_setter) return false;
+  if (!prop || prop->has_getter || prop->has_setter) return false;
 
   ic->eval_depth = SV_EVAL_IC_NONE;
   ic->cached_shape = gptr->shape;
