@@ -38,19 +38,17 @@ typedef struct AsyncWaitEntry {
   uint8_t pending_handles;
   _Atomic int settle_state;
   _Atomic bool settle_drain_microtasks;
+  struct AsyncWaitEntry **list;
   struct AsyncWaitEntry *next;
   struct AsyncWaitEntry *prev;
 } AsyncWaitEntry;
 
 static WaitQueue global_wait_queue;
 static AsyncWaitEntry *async_waiters_head = NULL;
+static AsyncWaitEntry *async_settling_head = NULL;
 
 static pthread_once_t wait_queue_init_once = PTHREAD_ONCE_INIT;
 static pthread_mutex_t async_waiters_lock = PTHREAD_MUTEX_INITIALIZER;
-
-static inline bool async_waiter_is_linked_locked(AsyncWaitEntry *entry) {
-  return entry && (entry == async_waiters_head || entry->next || entry->prev);
-}
 
 static void init_wait_queue(void) {
   wait_queue_init(&global_wait_queue);
@@ -61,17 +59,20 @@ void wait_queue_init(WaitQueue *queue) {
   pthread_mutex_init(&queue->lock, NULL);
 }
 
-static void async_waiter_add_locked(AsyncWaitEntry *entry) {
-  entry->next = async_waiters_head;
+static void async_waiter_link_locked(AsyncWaitEntry **list, AsyncWaitEntry *entry) {
+  entry->list = list;
+  entry->next = *list;
   entry->prev = NULL;
-  if (async_waiters_head) async_waiters_head->prev = entry;
-  async_waiters_head = entry;
+  if (*list) (*list)->prev = entry;
+  *list = entry;
 }
 
-static void async_waiter_remove_locked(AsyncWaitEntry *entry) {
+static void async_waiter_unlink_locked(AsyncWaitEntry *entry) {
+  if (!entry->list) return;
   if (entry->prev) entry->prev->next = entry->next;
-  else async_waiters_head = entry->next;
+  else *entry->list = entry->next;
   if (entry->next) entry->next->prev = entry->prev;
+  entry->list = NULL;
   entry->next = NULL;
   entry->prev = NULL;
 }
@@ -118,8 +119,9 @@ static void async_waiter_close_handles(AsyncWaitEntry *entry) {
   }
 }
 
-static void async_waiter_queue_settle(AsyncWaitEntry *entry, async_wait_settle_t state, bool drain_microtasks) {
-  if (!entry) return;
+static void async_waiter_settle_locked(AsyncWaitEntry *entry, async_wait_settle_t state, bool drain_microtasks) {
+  async_waiter_unlink_locked(entry);
+  async_waiter_link_locked(&async_settling_head, entry);
   atomic_store(&entry->settle_drain_microtasks, drain_microtasks);
   atomic_store(&entry->settle_state, state);
   if (entry->async_initialized) uv_async_send(&entry->async);
@@ -137,6 +139,9 @@ static void async_waiter_async_cb(uv_async_t *handle) {
   if (atomic_load(&entry->settle_drain_microtasks))
     js_maybe_drain_microtasks_after_async_settle(entry->js);
 
+  pthread_mutex_lock(&async_waiters_lock);
+  async_waiter_unlink_locked(entry);
+  pthread_mutex_unlock(&async_waiters_lock);
   async_waiter_close_handles(entry);
 }
 
@@ -145,37 +150,24 @@ static void async_waiter_timeout_cb(uv_timer_t *timer) {
   if (!entry) return;
 
   pthread_mutex_lock(&async_waiters_lock);
-  bool linked = async_waiter_is_linked_locked(entry);
-  if (linked) async_waiter_remove_locked(entry);
+  if (entry->list == &async_waiters_head) async_waiter_settle_locked(entry, ASYNC_WAIT_SETTLE_TIMED_OUT, true);
   pthread_mutex_unlock(&async_waiters_lock);
-
-  if (linked) async_waiter_queue_settle(entry, ASYNC_WAIT_SETTLE_TIMED_OUT, true);
 }
 
 static int async_waiter_notify(int32_t *address, int count) {
   int notified = 0;
-  AsyncWaitEntry *ready = NULL;
 
   pthread_mutex_lock(&async_waiters_lock);
   AsyncWaitEntry *current = async_waiters_head;
   while (current && (count == -1 || notified < count)) {
     AsyncWaitEntry *next = current->next;
     if (current->address == address) {
-      async_waiter_remove_locked(current);
-      current->next = ready;
-      current->prev = NULL;
-      ready = current;
+      async_waiter_settle_locked(current, ASYNC_WAIT_SETTLE_OK, false);
       notified++;
-    } current = next;
+    }
+    current = next;
   }
-  
   pthread_mutex_unlock(&async_waiters_lock);
-  while (ready) {
-    AsyncWaitEntry *next = ready->next;
-    ready->next = NULL;
-    async_waiter_queue_settle(ready, ASYNC_WAIT_SETTLE_OK, false);
-    ready = next;
-  }
 
   return notified;
 }
@@ -234,23 +226,22 @@ void cleanup_atomics_module(ant_t *js) {
   AsyncWaitEntry *removed = NULL;
 
   pthread_mutex_lock(&async_waiters_lock);
-  AsyncWaitEntry *current = async_waiters_head;
+  AsyncWaitEntry *heads[] = {async_waiters_head, async_settling_head};
   
-  while (current) {
+  for (int i = 0; i < 2; i++) for (AsyncWaitEntry *current = heads[i]; current;) {
     AsyncWaitEntry *next = current->next;
     if (current->js == js) {
-      async_waiter_remove_locked(current);
+      async_waiter_unlink_locked(current);
       current->next = removed;
-      current->prev = NULL;
       removed = current;
-    } current = next;
+    }
+    current = next;
   }
   
   pthread_mutex_unlock(&async_waiters_lock);
   while (removed) {
     AsyncWaitEntry *next = removed->next;
     removed->next = NULL;
-    removed->prev = NULL;
     removed->js = NULL;
     removed->promise = Ant_Value_Undefined;
     async_waiter_release_buffer(removed);
@@ -699,13 +690,12 @@ static ant_value_t js_atomics_waitAsync(ant_params_t) {
 
   pthread_mutex_lock(&async_waiters_lock);
   bool changed = atomic_load(atomic_ptr) != expected_value;
-  if (!changed) async_waiter_add_locked(entry);
-  
+  if (changed) async_waiter_settle_locked(entry, ASYNC_WAIT_SETTLE_OK, false);
+  else async_waiter_link_locked(&async_waiters_head, entry);
   pthread_mutex_unlock(&async_waiters_lock);
-  if (changed) async_waiter_queue_settle(entry, ASYNC_WAIT_SETTLE_OK, false);
 
   js_set(js, result_obj, "async", Ant_Value_True);
-  js_set(js, result_obj, "value", promise);
+  mkprop_interned(js, result_obj, js->intern.value, promise, ANT_PROP_ATTR_DEFAULT);
 
   return result_obj;
 }
@@ -739,8 +729,8 @@ void init_atomics_module(ant_t *js) {
 
 void gc_mark_atomics(ant_t *js, gc_mark_fn mark) {
   pthread_mutex_lock(&async_waiters_lock);
-  for (AsyncWaitEntry *entry = async_waiters_head; entry; entry = entry->next) {
+  AsyncWaitEntry *heads[] = {async_waiters_head, async_settling_head};
+  for (int i = 0; i < 2; i++) for (AsyncWaitEntry *entry = heads[i]; entry; entry = entry->next)
     if (entry->js == js) mark(js, entry->promise);
-  }
   pthread_mutex_unlock(&async_waiters_lock);
 }
