@@ -92,14 +92,10 @@ static bool private_scope_add(
 
   sv_private_name_t *p = &scope->names[scope->count++];
   
-  uint64_t hash64 = Ant_Hash_Keyed(ast_str(name), (size_t)ast_len(name));
-  uint32_t hash = (uint32_t)(hash64 ^ (hash64 >> 32));
-  
   *p = (sv_private_name_t){
     .name = ast_str(name),
     .len = ast_len(name),
     .kind = kind,
-    .hash = hash,
     .is_static = is_static,
     .has_getter = kind == SV_COMP_PRIVATE_GETTER,
     .has_setter = kind == SV_COMP_PRIVATE_SETTER,
@@ -119,8 +115,53 @@ static inline bool private_name_is_instance_method(const sv_private_name_t *p) {
   return p->kind == SV_COMP_PRIVATE_METHOD && !p->is_static;
 }
 
-static uint32_t private_brand_hash(uint32_t method_hash, uint32_t class_off) {
-  return (method_hash * 0x9E3779B1u) ^ class_off;
+static uint32_t private_token_hash(uint32_t order, bool descends, bool solo) {
+  uint32_t hash = (descends ? ~order : order) & ~ANT_PRIVATE_HASH_SOLO;
+  return solo ? hash | ANT_PRIVATE_HASH_SOLO : hash;
+}
+
+static sv_compiler_t *class_slots_holder(sv_compiler_t *c) {
+  while (c->enclosing && c->enclosing->enclosing) c = c->enclosing;
+  return c;
+}
+
+static bool class_parent_is_supplied(sv_compiler_t *c, const sv_ast_t *parent) {
+  if (parent->type != N_IDENT) return true;
+  int local = resolve_local(c, ast_str(parent), ast_len(parent));
+  return local >= 0 && local < c->param_locals;
+}
+
+static sv_class_slots_t class_slots_begin(sv_compiler_t *c, const sv_ast_t *parent, const char *name, uint32_t len) {
+  enum { SEARCHED = 64, UNKNOWN_PARENT_OFFSETS = 4 };
+  sv_class_slots_t slots = {.name = name, .len = len};
+  if (!parent) return slots;
+  bool supplied = class_parent_is_supplied(c, parent);
+  c = class_slots_holder(c);
+  int oldest = c->class_slot_count > SEARCHED ? c->class_slot_count - SEARCHED : 0;
+  for (int i = c->class_slot_count - 1; !supplied && i >= oldest; i--) {
+    const sv_class_slots_t *known = &c->class_slots[i];
+    if (known->len != ast_len(parent) || memcmp(known->name, ast_str(parent), known->len) != 0) continue;
+    slots.used = known->used;
+    slots.descends = known->descends;
+    slots.stacks = known->stacks;
+    return slots;
+  }
+  slots.used = c->stacked_slots ? c->stacked_slots : (uint32_t)Ant_Hash_Stable(name ? name : "", name ? len : 0) % UNKNOWN_PARENT_OFFSETS;
+  slots.descends = true;
+  slots.stacks = supplied;
+  return slots;
+}
+
+static void class_slots_end(sv_compiler_t *c, sv_class_slots_t slots) {
+  c = class_slots_holder(c);
+  if (slots.stacks && c->stacked_slots < slots.used) c->stacked_slots = slots.used;
+  if (!slots.name || !slots.len) return;
+  if (c->class_slot_count >= c->class_slot_cap) {
+    sv_class_slots_t *grown = Silver_Compiler_Grow(c, c->class_slots, &c->class_slot_cap, c->class_slot_count + 1, 8, sizeof(*grown));
+    if (!grown) return;
+    c->class_slots = grown;
+  }
+  c->class_slots[c->class_slot_count++] = slots;
 }
 
 static bool private_token_is_solo(const sv_private_scope_t *scope, bool is_static) {
@@ -715,6 +756,7 @@ static void compile_class_strict(
     class_name_len = inferred_name_len;
   }
 
+  sv_class_slots_t slots = class_slots_begin(c, ast_left(node), class_name, class_name_len);
   int inner_name_local = -1;
   bool inner_name_tdz = false;
   bool has_class_scope = ast_str(node) || private_scope.count > 0 || field_count > 0 || has_computed_key;
@@ -739,6 +781,7 @@ static void compile_class_strict(
   if (has_class_scope) {
     bool solo[2] = { private_token_is_solo(&private_scope, false), private_token_is_solo(&private_scope, true) };
     bool tabled = private_scope.count * 2 + (c->local_count - c->param_locals) >= SV_SPILL_THRESHOLD;
+    uint32_t static_tokens = 0;
     int table_local = -1;
     int next_slot = 0;
     if (tabled) {
@@ -760,11 +803,11 @@ static void compile_class_strict(
         } else p->method_local = add_local(c, "", 0, false, c->scope_depth);
         if (private_scope.brand.local >= 0) continue;
         private_scope.brand.owner = c;
-        private_scope.brand.hash = private_brand_hash(p->hash, node->src_off);
         p = &private_scope.brand;
       }
-      p->hash &= ~ANT_PRIVATE_HASH_SOLO;
-      if (solo[p->is_static]) p->hash |= ANT_PRIVATE_HASH_SOLO;
+      p->hash = p->is_static
+        ? private_token_hash(static_tokens++, false, solo[true])
+        : private_token_hash(slots.used++, slots.descends, solo[false]);
       if (!tabled) {
         p->local = add_local(c, "", 0, true, c->scope_depth);
         emit_op(c, OP_PRIVATE_TOKEN);
@@ -779,6 +822,8 @@ static void compile_class_strict(
       emit_private_table_store(c, table_local, p->slot);
     }
   }
+
+  class_slots_end(c, slots);
 
   sv_ast_t **field_inits = NULL;
   int *field_locals = NULL;
