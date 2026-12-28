@@ -103,8 +103,9 @@ static bool eval_scope_builder_add_binding(
   scope->bindings[binding_index] = (sv_runtime_binding_t){
     name, len, index, kind, is_const,
     meta->import_name ? intern_string(c->js, meta->import_name, meta->import_name_len) : NULL,
-    meta->import_name_len
+    meta->import_name_len, meta->exports
   };
+  if (meta->exports) scope->has_exports = true;
   
   *lookup_slot = binding_index;
   return true;

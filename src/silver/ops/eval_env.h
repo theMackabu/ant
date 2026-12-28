@@ -21,6 +21,7 @@ typedef struct sv_eval_env_state {
   bool lazy_cells;
   ant_value_t arguments_obj;
   ant_value_t arguments_value;
+  ant_value_t exports_ns;
   uint64_t serial;
   sv_upvalue_t *cells[];
 } sv_eval_env_state_t;
@@ -214,6 +215,7 @@ static inline bool sv_eval_binding_store(
     (binding->kind & SV_EVAL_BIND_KIND_MASK) == SV_EVAL_BIND_PARAM &&
     vtype(state->arguments_obj) != kTypeUndefined
   ) js_arguments_sync_slot(js, state->arguments_obj, binding->index, value);
+  if (__builtin_expect(binding->exports != NULL, 0)) sv_eval_write_exports(js, state->exports_ns, binding->exports, value);
     
   return true;
 }
@@ -674,7 +676,10 @@ ant_value_t sv_eval_capture_scope_env(
   if (!state || !sv_eval_env_state_attach(env, state)) {
     free(state);
     env = js_mkerr(js, "failed to capture eval environment");
-  } else state->arguments_deferred = provides;
+  } else {
+    state->arguments_deferred = provides;
+    if (scope->has_exports) state->exports_ns = sv_eval_exports_ns(js, frame);
+  }
   GC_ROOT_RESTORE(js, mark);
   return env;
 }
@@ -720,6 +725,7 @@ ant_value_t sv_eval_leaf_env_acquire(
   state->scope = scope;
   state->frame = frame;
   state->arguments_obj = frame->arguments_obj;
+  state->exports_ns = scope->has_exports ? sv_eval_exports_ns(js, frame) : Ant_Value_Undefined;
   state->cell_count = scope->count;
   memset(state->cells, 0, (size_t)scope->count * sizeof(state->cells[0]));
 

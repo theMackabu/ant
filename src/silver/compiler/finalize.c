@@ -1,5 +1,17 @@
 #include "private/scope.h"
 
+static const sv_export_name_t *copy_export_names(ant_t *js, const sv_export_name_t *exports) {
+  const sv_export_name_t *copied = NULL;
+  for (const sv_export_name_t **slot = &copied; exports; exports = exports->next) {
+    sv_export_name_t *node = sv_code_bump(js, sizeof(*node));
+    Ant_Assert(node != NULL, "failed to copy eval export names");
+    *node = (sv_export_name_t){.name = intern_string(js, exports->name, exports->len), .len = exports->len};
+    *slot = node;
+    slot = (const sv_export_name_t **)&node->next;
+  }
+  return copied;
+}
+
 static int sv_func_compute_max_stack(const sv_func_t *func);
 
 void sv_func_init_code_and_map_templates(
@@ -183,6 +195,7 @@ void sv_func_finalize_type_data(
       dst->parent = src->parent;
       dst->binds_arguments = src->binds_arguments;
       dst->binds_params = src->binds_params;
+      dst->has_exports = src->has_exports;
       dst->flags = src->flags;
       dst->eval_bits = sv_eval_scope_bits(&src->flags);
       dst->bindings = src->count > 0
@@ -195,6 +208,7 @@ void sv_func_finalize_type_data(
           const char *name = copy_name(comp->js, binding->name, binding->len);
           Ant_Assert(name != NULL || binding->len == 0, "failed to copy eval binding name");
           binding->name = name;
+          binding->exports = copy_export_names(comp->js, binding->exports);
         }
         binding_offset += src->count;
       }

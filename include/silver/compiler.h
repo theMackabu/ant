@@ -46,12 +46,6 @@ typedef enum {
   SV_IMPORT_BIND_NAMED,
 } sv_import_bind_kind_t;
 
-typedef struct sv_export_name {
-  const char *name;
-  uint32_t len;
-  struct sv_export_name *next;
-} sv_export_name_t;
-
 typedef struct {
   uint8_t import_kind;
   const char *import_name;
@@ -250,6 +244,7 @@ typedef struct {
   int local_count;
   bool binds_arguments;
   bool binds_params;
+  bool has_exports;
   sv_eval_scope_flags_t flags;
 } sv_eval_scope_builder_t;
 

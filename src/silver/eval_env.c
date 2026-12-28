@@ -12,6 +12,14 @@ ant_value_t sv_eval_read_import(
     : sv_import_named_value(js, value, name, len);
 }
 
+void sv_eval_write_exports(ant_t *js, ant_value_t ns, const sv_export_name_t *exports, ant_value_t value) {
+  for (; exports; exports = exports->next) sv_module_export_to_ns(js, ns, exports->name, exports->len, value);
+}
+
+ant_value_t sv_eval_exports_ns(ant_t *js, const sv_frame_t *frame) {
+  return sv_export_target_ns(js, frame->callee);
+}
+
 void sv_eval_env_gc_mark(ant_t *js, ant_object_t *obj) {
   if (!obj) return;
   
@@ -21,6 +29,7 @@ void sv_eval_env_gc_mark(ant_t *js, ant_object_t *obj) {
   if (state->func) gc_mark_value(js, mkref(kTypeFunctionInfo, state->func));
   gc_mark_value(js, state->arguments_obj);
   gc_mark_value(js, state->arguments_value);
+  gc_mark_value(js, state->exports_ns);
   if (!state->lazy_cells) gc_mark_upvalue_cells(js, state->cells, state->cell_count);
 }
 
