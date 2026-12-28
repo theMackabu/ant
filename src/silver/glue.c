@@ -1022,6 +1022,10 @@ ant_value_t jit_helper_import_atom(ant_t *js, ant_value_t ns, const sv_atom_t *a
   return sv_import_named_atom(js, ns, atom);
 }
 
+ant_value_t jit_helper_export_target(ant_t *js, sv_closure_t *closure) {
+  return sv_export_target_ns_from_closure(js, closure);
+}
+
 ant_value_t jit_helper_export(
   ant_t *js, sv_closure_t *closure,
   const char *str, uint32_t len, ant_value_t value

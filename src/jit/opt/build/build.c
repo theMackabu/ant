@@ -5867,6 +5867,21 @@ static opt_flow_t opt_build_import(opt_builder_t *b, const uint8_t *ip, sv_op_t 
   return OPT_FLOW_CONTINUE;
 }
 
+static opt_flow_t opt_build_export(opt_builder_t *b, const uint8_t *ip) {
+  if (b->inline_call) return OPT_FLOW_GENERIC;
+  uint32_t index = sv_get_u32(ip + 1);
+  ant_value_t space = jit_helper_export_target(b->js, b->ctx->closure);
+  if (index >= (uint32_t)b->func->atom_count || !js_is_namespace_object(space) || !opt_retain(b, space)) {
+    opt_fail(b, "export-target");
+    return OPT_FLOW_FAILED;
+  }
+  ir_node_id_t inputs[2] = {opt_constant(b, space), opt_tagged(b, opt_peek(b, 0))};
+  opt_runtime_call(b, (uintptr_t)opt_rt_export, (uintptr_t)&b->func->atoms[index], inputs, 2, false, false);
+  opt_forget_memory(b);
+  opt_drop(b, 1);
+  return OPT_FLOW_CONTINUE;
+}
+
 static bool opt_super_receiver_unsettled(const opt_builder_t *b) {
   for (; b->inline_call; b = b->inline_call->caller) {
     const opt_inline_t *call = b->inline_call;
@@ -7077,8 +7092,10 @@ static opt_flow_t opt_build_instruction(opt_builder_t *b) {
       return opt_build_exponentiation(b);
     case OP_UPLUS:
       return opt_build_unary_plus(b);
-    case OP_IMPORT_SYNC: case OP_IMPORT_SYNC_TYPE: case OP_EXPORT_FROM:
+    case OP_IMPORT_SYNC: case OP_IMPORT_SYNC_TYPE: case OP_EXPORT_FROM: case OP_EXPORT_ALL:
       return opt_end_with_exit(b, OPT_EXIT_SLOW_PATH);
+    case OP_EXPORT:
+      return opt_build_export(b, ip);
     case OP_BAND: case OP_BOR: case OP_BXOR: case OP_SHL: case OP_SHR: case OP_USHR: case OP_BNOT:
       return opt_build_bitwise(b, op);
 

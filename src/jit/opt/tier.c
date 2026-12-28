@@ -1016,6 +1016,10 @@ ant_value_t opt_rt_import_default(sv_vm_t *vm, ant_value_t ns, ant_value_t unuse
   return esm_import_default(vm->js, ns);
 }
 
+ant_value_t opt_rt_export(sv_vm_t *vm, ant_value_t ns, ant_value_t value, ant_value_t *args, int64_t argc, const sv_atom_t *atom) {
+  return esm_export_write_interned(vm->js, ns, atom->str, atom->len, value);
+}
+
 ant_value_t opt_rt_import_named(sv_vm_t *vm, ant_value_t ns, ant_value_t unused, ant_value_t *args, int64_t argc, const sv_atom_t *atom) {
   return jit_helper_import_atom(vm->js, ns, atom);
 }

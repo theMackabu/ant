@@ -300,6 +300,7 @@ ant_value_t jit_helper_realm_reenter(
   ant_value_t super_val, ant_value_t *args, int argc, sv_closure_t *closure
 );
 
+ant_value_t jit_helper_export_target(ant_t *js, sv_closure_t *closure);
 ant_value_t jit_helper_export(
   ant_t *js, sv_closure_t *closure,
   const char *str, uint32_t len, ant_value_t value
