@@ -170,12 +170,12 @@ void cleanup_napi_module(ant_t *js) {
   while (env->running_cleanup_hooks || env->tsfns) ant_uv_run(js, UV_RUN_ONCE);
 }
 
-void finish_napi_module(ant_t *js) {
+void finalize_napi_module(ant_t *js) {
   napi_env env = js->napi_env;
   if (!env) return;
 
-  Ant_Napi_FinishObjects(env);
-  Ant_Napi_FinishExternalBuffers(env);
+  Ant_Napi_FinalizeObjects(env);
+  Ant_Napi_FinalizeExternalBuffers(env);
   Napi_CallFinalizer(env, env->instance_data_finalize_cb, env->instance_data, env->instance_data_finalize_hint);
   env->instance_data = NULL;
   Ant_Loop_Drain(js);
@@ -185,7 +185,7 @@ void free_napi_module(ant_t *js) {
   napi_env env = js->napi_env;
   if (!env) return;
 
-  Ant_Napi_SweepExternalBuffers(env, true);
+  Ant_Napi_FreeExternalBuffers(env);
   Ant_Napi_FreeAsyncWork(env);
 
   for (struct napi_ref__ *r = env->refs, *next; r; r = next) {
@@ -408,7 +408,7 @@ node_api_post_finalizer(
 
 static void External_SweepPosted(napi_env env, void *data, void *hint) {
   env->external_sweep_posted = false;
-  Ant_Napi_SweepExternalBuffers(env, false);
+  Ant_Napi_SweepExternalBuffers(env);
 }
 
 void Ant_Napi_ExternalBufferReleased(ant_t *js) {

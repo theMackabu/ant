@@ -229,6 +229,12 @@ async function main(addon) {
   assert.deepStrictEqual([...new Uint8Array(externalShared)], [9, 8, 7, 6]);
   assert.strictEqual(b.isShared(externalShared), true);
 
+  const channel = new MessageChannel();
+  const arrived = new Promise(resolve => channel.port2.once('message', resolve));
+  channel.port1.postMessage(externalShared);
+  assert.deepStrictEqual([...new Uint8Array(await arrived)], [9, 8, 7, 6]);
+  channel.port1.close();
+
   assert.strictEqual(b.moduleFileName(), pathToFileURL(addon).href);
 
   const Widget = b.widgetClass();

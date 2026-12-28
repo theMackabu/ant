@@ -113,24 +113,23 @@ static void External_Finalize(napi_env env, const napi_external_buffer_t *entry)
   } else Napi_CallFinalizer(env, entry->finalizer.with_env, entry->bytes, entry->finalize_hint);
 }
 
-void Ant_Napi_SweepExternalBuffers(napi_env env, bool teardown) {
+static bool External_IsReleased(const napi_external_buffer_t *entry) {
+  return atomic_load(&entry->storage.ref_count) == 1;
+}
+
+void Ant_Napi_SweepExternalBuffers(napi_env env) {
   napi_external_buffer_t **link = &env->external_buffers, *released = NULL;
-  if (teardown) env->js->buffers.external_released = NULL;
 
   while (*link) {
     napi_external_buffer_t *entry = *link;
-    bool unreferenced = atomic_load(&entry->storage.ref_count) == 1;
-
-    if (!unreferenced && !teardown) {
+    if (!External_IsReleased(entry)) {
       link = &entry->next;
       continue;
     }
 
     *link = entry->next;
-    if (unreferenced && (!teardown || entry->storage.is_shared)) {
-      entry->next = released;
-      released = entry;
-    } else free_array_buffer_data(env->js, &entry->storage);
+    entry->next = released;
+    released = entry;
   }
 
   while (released) {
@@ -141,21 +140,33 @@ void Ant_Napi_SweepExternalBuffers(napi_env env, bool teardown) {
   }
 }
 
-void Ant_Napi_FinishExternalBuffers(napi_env env) {
+void Ant_Napi_FinalizeExternalBuffers(napi_env env) {
   ant_t *js = env->js;
   js->buffers.external_released = NULL;
   for (uint32_t i = 0; i < js->buffers.count; i++) {
     ArrayBufferData *data = js->buffers.entries[i];
     if (data->owner && data->owner->storage == ARRAY_BUFFER_STORAGE_EXTERNAL) buffer_detach(js, data);
   }
-  Ant_Napi_SweepExternalBuffers(env, false);
+  Ant_Napi_SweepExternalBuffers(env);
+}
+
+void Ant_Napi_FreeExternalBuffers(napi_env env) {
+  while (env->external_buffers) {
+    napi_external_buffer_t *entry = env->external_buffers;
+    env->external_buffers = entry->next;
+    if (entry->storage.is_shared && External_IsReleased(entry)) External_Finalize(env, entry);
+    free_array_buffer_data(env->js, &entry->storage);
+  }
 }
 
 void Ant_Napi_PostReleasedBuffers(napi_env env) {
-  if (env->external_sweep_posted) return;
+  ant_t *js = env->js;
+  if (env->external_sweep_posted || (js->gc.minor && !js->buffers.external_dirty)) return;
+  js->buffers.external_dirty = false;
+
   for (napi_external_buffer_t *entry = env->external_buffers; entry; entry = entry->next) {
-    if (atomic_load(&entry->storage.ref_count) != 1) continue;
-    Ant_Napi_ExternalBufferReleased(env->js);
+    if (!External_IsReleased(entry)) continue;
+    Ant_Napi_ExternalBufferReleased(js);
     return;
   }
 }

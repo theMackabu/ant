@@ -53,6 +53,75 @@ jobs:
       platform: ${{ matrix.platform }}
       build_timestamp: ${{ needs.prepare.outputs.timestamp }}
 
+  debug-callbacks:
+    name: native callbacks (debug)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-26.04
+    container: ghcr.io/themackabu/ant-ci-glibc:ubuntu22.04-llvm23-node22
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Configure git safe directory
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Checkout
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          submodules: recursive
+
+      - name: Restore vendor deps
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae
+        with:
+          path: |
+            vendor/*/
+            build/vendor
+          key: vendor-linux-glibc-x64-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vendor/*.wrap', 'vendor/packagefiles/**', 'meson/deps/meson.build', 'meson/cross/**') }}
+
+      - name: Restore Rust toolchain and crates
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae
+        with:
+          path: .cache/rust
+          key: rust-linux-glibc-x64-${{ runner.os }}-${{ runner.arch }}-debug
+          restore-keys: |
+            rust-linux-glibc-x64-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Load LLVM version
+        id: config
+        run: echo "llvm=$(jq -r '.tools.llvm' .github/versions.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup LLVM
+        id: llvm
+        uses: ./.github/actions/setup-llvm
+        with:
+          version: ${{ steps.config.outputs.llvm }}
+          os_type: linux-glibc
+
+      - name: Build
+        env:
+          CC: ${{ steps.llvm.outputs.cc }}
+          CXX: ${{ steps.llvm.outputs.cxx }}
+          AR: ${{ steps.llvm.outputs.ar }}
+          RANLIB: ${{ steps.llvm.outputs.ranlib }}
+          CC_LD: ${{ steps.llvm.outputs.ld }}
+        run: |
+          meson setup build-debug -Ddebug=true -Doptimization=1 -Db_lto=false \
+            -Dpgo=disabled -Dnative_tuning=disabled -Dsandbox=disabled \
+            -Dsqlite=bundled -Druntime_binary=disabled
+          meson compile -C build-debug ant:executable
+
+      - name: Test
+        env:
+          CC: ${{ steps.llvm.outputs.cc }}
+          CXX: ${{ steps.llvm.outputs.cxx }}
+          AR: ${{ steps.llvm.outputs.ar }}
+          CC_LD: ${{ steps.llvm.outputs.ld }}
+        run: |
+          meson test -C build-debug embed native-module napi-shutdown isolate-host-loop --print-errorlogs
+          for test in stack_foreign_frames sqlite_api dns_resolver wasm_reentrant_calls; do
+            ./build-debug/ant "tests/test_$test.cjs"
+          done
+
   build-musl-x64:
     name: build (linux-musl-x64)
     needs: prepare

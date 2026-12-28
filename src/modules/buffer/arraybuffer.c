@@ -256,9 +256,16 @@ static ArrayBufferData *create_resizable_array_buffer_data(ant_t *js, size_t len
 }
 
 void free_array_buffer_data(ant_t *js, ArrayBufferData *data) {
-  if (!data || --data->ref_count > 0) return;
+  if (!data) return;
+  
+  if (--data->ref_count > 0) {
+    if (js && data->storage == ARRAY_BUFFER_STORAGE_EXTERNAL) js->buffers.external_dirty = true;
+    return;
+  }
+
   ArrayBufferData *owner = data->owner;
   if (!data->is_shared) unregister_buffer(js, data);
+  
   free(data);
   free_array_buffer_data(js, owner);
 }

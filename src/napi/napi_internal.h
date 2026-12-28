@@ -284,14 +284,15 @@ napi_status Ant_Napi_CreateFunction(
 bool Ant_Napi_IsExternal(ant_t *js, napi_value value);
 void Ant_Napi_SweepObjects(napi_env env, gc_weak_key_alive_fn alive);
 void Ant_Napi_RunFinalizers(napi_env env, napi_finalizer_t *pending);
-void Ant_Napi_FinishObjects(napi_env env);
+void Ant_Napi_FinalizeObjects(napi_env env);
 void Ant_Napi_FreeAsyncWork(napi_env env);
 void Ant_Napi_CancelAsyncWork(napi_env env);
 void Ant_Napi_AbortThreadsafeFunctions(napi_env env);
 void Ant_Napi_CloseThreadsafeFunctions(napi_env env);
-void Ant_Napi_SweepExternalBuffers(napi_env env, bool teardown);
+void Ant_Napi_SweepExternalBuffers(napi_env env);
 void Ant_Napi_PostReleasedBuffers(napi_env env);
-void Ant_Napi_FinishExternalBuffers(napi_env env);
+void Ant_Napi_FinalizeExternalBuffers(napi_env env);
+void Ant_Napi_FreeExternalBuffers(napi_env env);
 void Ant_Napi_ExternalBufferReleased(ant_t *js);
 
 NAPI_EXTERN napi_status NAPI_CDECL

@@ -437,6 +437,7 @@ struct ant_isolate_t {
     size_t meta_bytes;
     struct buffer_view_set *views;
     void (*external_released)(ant_t *js);
+    bool external_dirty;
   } buffers;
 
   ant_offset_t max_size;

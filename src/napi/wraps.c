@@ -136,7 +136,7 @@ void Ant_Napi_RunFinalizers(napi_env env, napi_finalizer_t *pending) {
   }
 }
 
-void Ant_Napi_FinishObjects(napi_env env) {
+void Ant_Napi_FinalizeObjects(napi_env env) {
   while (env->pending_finalizers || env->wraps || env->externals) {
     if (env->pending_finalizers) {
       napi_finalizer_t *pending = env->pending_finalizers;
