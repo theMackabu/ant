@@ -46,6 +46,24 @@ ant_value_t Ant_String_CoerceThis(ant_t *js, ant_value_t call_this, const char *
   return to_string_val(js, call_this);
 }
 
+ant_value_t js_string_wrapper_init(ant_t *js, ant_value_t wrapper, ant_value_t string, ant_offset_t units) {
+  js_set_slot_wb(js, wrapper, SLOT_PRIMITIVE, string);
+  ant_value_t length = Ant_Value_FromNumber((double)units);
+  ant_object_t *object = vptr(wrapper);
+  uint32_t slot;
+
+  if (ant_shape_is_empty(object->shape) && ant_shape_add_interned_tr(js, &object->shape, js->intern.length, 0, &slot)) {
+    object->prop_count = slot + 1;
+    ant_object_prop_set_unchecked(object, slot, length);
+    return wrapper;
+  }
+
+  GC_ROOT_SCOPE(root_mark, js);
+  GC_ROOT_PIN(js, wrapper);
+  ant_value_t defined = mkprop_exact_attrs(js, wrapper, js->length_str, length, 0);
+  return is_err(defined) ? defined : wrapper;
+}
+
 static ant_value_t builtin_String(ant_params_t) {
   ant_value_t sval;
   
@@ -61,9 +79,8 @@ static ant_value_t builtin_String(ant_params_t) {
   }
   
   if (is_wrapper_ctor_target(js, call_this, call_new_target)) {
-    js_set_slot_wb(js, call_this, SLOT_PRIMITIVE, sval);
-    ant_value_t length = mkprop_exact_attrs(js, call_this, js->length_str, Ant_Value_FromNumber((double)str_utf16_len(js, sval)), 0);
-    if (is_err(length)) return length;
+    ant_value_t wrapped = js_string_wrapper_init(js, call_this, sval, str_utf16_len(js, sval));
+    if (is_err(wrapped)) return wrapped;
   }
   
   return sval;
@@ -1903,7 +1920,7 @@ ant_value_t builtin_string_toString(ant_params_t) {
 }
 
 void js_string_init_prototype(ant_t *js, ant_value_t string_proto) {
-  js_set_slot(string_proto, SLOT_PRIMITIVE, js_mkstr(js, "", 0));
+  js_string_wrapper_init(js, string_proto, js_mkstr(js, "", 0), 0);
   
   defmethod(js, string_proto, "indexOf", 7, Ant_Function_CreateWithArity(builtin_string_indexOf, 1));
   defmethod(js, string_proto, "substring", 9, Ant_Function_CreateWithArity(builtin_string_substring, 2));
