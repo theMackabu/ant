@@ -476,8 +476,9 @@ void realm_init_core(ant_t *js) {
 
   ant_value_t glob = js->global;
   ant_value_t object_proto = Ant_Object_CreateBare(js);
-  set_proto(js, object_proto, Ant_Value_Null);
   
+  set_proto(js, object_proto, Ant_Value_Null);
+  ant_object_mark_immutable_proto(js_obj_ptr(object_proto));
   js_object_init_prototype(js, object_proto);
   
   ant_value_t function_proto_obj = Ant_Object_CreateBare(js);

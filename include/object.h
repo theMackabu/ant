@@ -147,7 +147,7 @@ typedef struct {
   
   uint8_t native_count;
   uint8_t native_cap;
-  uint8_t flags;
+  bool immutable_proto;
   uint8_t protector_holder;
 } ant_object_sidecar_t;
 
@@ -444,6 +444,16 @@ static inline ant_value_t ant_object_prop_get_unchecked(const ant_object_t *obj,
   return (slot < inobj_limit)
     ? obj->inobj[slot]
     : obj->overflow_prop[slot - inobj_limit];
+}
+
+static inline bool ant_object_has_immutable_proto(const ant_object_t *obj) {
+  const ant_object_sidecar_t *sidecar = ant_object_sidecar(obj);
+  return sidecar && sidecar->immutable_proto;
+}
+
+static inline void ant_object_mark_immutable_proto(ant_object_t *obj) {
+  ant_object_sidecar_t *sidecar = ant_object_ensure_sidecar(obj);
+  if (sidecar) sidecar->immutable_proto = true;
 }
 
 static inline uint8_t ant_object_protector_holder(const ant_object_t *obj) {
