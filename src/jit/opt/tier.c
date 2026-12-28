@@ -1343,6 +1343,12 @@ ant_value_t opt_rt_put_field_adding(sv_vm_t *vm, ant_value_t object, ant_value_t
   return jit_helper_slow_put_field_adding(vm->js, object, value, at->func, at->func->code + at->bc_off, site->adds, site->count);
 }
 
+ant_value_t opt_rt_define_field(sv_vm_t *vm, ant_value_t object, ant_value_t value, ant_value_t *args, int64_t argc, const opt_rt_site_t *site) {
+  const sv_atom_t *atom = &site->func->atoms[sv_get_u32(site->func->code + site->bc_off + 1)];
+  jit_helper_define_field(vm, vm->js, object, value, atom->str, atom->len);
+  return Ant_Value_Undefined;
+}
+
 ant_value_t opt_rt_init_field(sv_vm_t *vm, ant_value_t object, ant_value_t value, ant_value_t *args, int64_t argc, const opt_rt_site_t *site) {
   return jit_helper_slow_init_field(vm->js, object, value, site->func, site->func->code + site->bc_off);
 }
