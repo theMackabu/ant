@@ -911,12 +911,9 @@ static bool bigint_divmod_abs_limbs(
       rhat = numerator - qhat * vn[den_count - 1];
     }
 
-    if (den_count > 1) {
-      while (qhat * (uint64_t)vn[den_count - 2] > ((rhat << 32) | un[j + den_count - 2])) {
-        qhat--;
-        rhat += vn[den_count - 1];
-        if (rhat >= BIGINT_BASE) break;
-      }
+    if (den_count > 1) while (rhat < BIGINT_BASE && qhat * (uint64_t)vn[den_count - 2] > ((rhat << 32) | un[j + den_count - 2])) {
+      qhat--;
+      rhat += vn[den_count - 1];
     }
 
     uint64_t k = 0;
