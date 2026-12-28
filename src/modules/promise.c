@@ -804,10 +804,6 @@ static inline bool is_same_heap_value(ant_value_t a, ant_value_t b) {
   return vtype(a) == vtype(b) && vdata(a) == vdata(b);
 }
 
-static inline bool is_constructor_value(ant_value_t value) {
-  return vtype(value) == kTypeFunction || vtype(value) == kTypeBuiltin;
-}
-
 static ant_value_t builtin_promise_capability_executor(ant_params_t) {
   if (js_get_slot(call_func, SLOT_SETTLED) == Ant_Value_True)
     return js_mkerr_typed(js, JS_ERR_TYPE, "Promise capability executor called twice");
@@ -964,30 +960,6 @@ static ant_value_t builtin_Promise_reject(ant_params_t) {
   return js_promise_reject_with_ctor(js, call_this, val);
 }
 
-static void promise_init_derived_promise(
-  ant_t *js,
-  ant_value_t next_p,
-  ant_value_t parent_p,
-  ant_value_t species_ctor,
-  ant_value_t promise_ctor
-) {
-  ant_value_t next_obj = js_as_obj(next_p);
-
-  if (is_constructor_value(species_ctor) && !is_same_heap_value(species_ctor, promise_ctor)) {
-    ant_value_t species_proto = js_get(js, species_ctor, "prototype");
-    if (is_object_type(species_proto)) js_set_proto_init(next_obj, species_proto);
-    js_set_slot(next_obj, SLOT_CTOR, species_ctor);
-    return;
-  }
-
-  ant_value_t parent_obj = js_as_obj(parent_p);
-  ant_value_t parent_proto = js_get_slot(parent_obj, SLOT_PROTO);
-  if (vtype(parent_proto) == kTypeObject) js_set_proto_init(next_obj, parent_proto);
-
-  ant_value_t parent_ctor = js_get_slot(parent_obj, SLOT_CTOR);
-  if (is_constructor_value(parent_ctor)) js_set_slot(next_obj, SLOT_CTOR, parent_ctor);
-}
-
 static ant_value_t promise_then_species_ctor(ant_t *js, ant_value_t p_obj, ant_value_t *out) {
   *out = js->sym.promise_ctor;
   
@@ -1005,28 +977,27 @@ static ant_value_t promise_then_species_ctor(ant_t *js, ant_value_t p_obj, ant_v
     return ctor;
   }
   
-  if (vtype(ctor) == kTypeUndefined) ctor = js_get_slot(p_obj, SLOT_CTOR);
-  ant_value_t species = get_ctor_species_value(js, ctor);
+  bool callable = vtype(ctor) == kTypeBuiltin;
+  ant_value_t species = vtype(ctor) == kTypeUndefined ? ctor
+    : !callable && !is_object_type(ctor) ? js_mkerr_typed(js, JS_ERR_TYPE, "The .constructor property of a promise is not an object")
+    : get_ctor_species_value(js, ctor);
   
   GC_ROOT_RESTORE(js, root_mark);
   if (is_err(species)) return species;
 
-  if (vtype(species) == kTypeFunction || vtype(species) == kTypeBuiltin) *out = species;
-  else if (vtype(species) != kTypeNull && vtype(species) != kTypeUndefined)
-    return js_mkerr_typed(js, JS_ERR_TYPE, "Promise species is not a constructor");
+  if (vtype(species) == kTypeNull || vtype(species) == kTypeUndefined) return Ant_Value_Undefined;
+  if (!js_is_constructor(species)) return js_mkerr_typed(js, JS_ERR_TYPE, "Promise species is not a constructor");
+  *out = species;
 
   return Ant_Value_Undefined;
 }
 
 static ant_value_t promise_perform_then(
-  ant_t *js, ant_value_t call_this, ant_value_t species_ctor,
-  ant_value_t onFulfilled, ant_value_t onRejected, bool derive
+  ant_t *js, ant_value_t call_this, ant_value_t onFulfilled, ant_value_t onRejected
 ) {
   GC_ROOT_SCOPE(root_mark, js);
-  ant_value_t promise_ctor = js->sym.promise_ctor;
   ant_value_t nextP = js_mkpromise(js);
   GC_ROOT_PIN(js, nextP);
-  if (derive) promise_init_derived_promise(js, nextP, call_this, species_ctor, promise_ctor);
   
   GC_ROOT_PIN(js, onFulfilled);
   GC_ROOT_PIN(js, onRejected);
@@ -1054,6 +1025,54 @@ static ant_value_t promise_perform_then(
   return nextP;
 }
 
+static ant_value_t promise_capability_settle(ant_t *js, ant_value_t reaction, ant_value_t value, bool rejected) {
+  GC_ROOT_SCOPE(root_mark, js);
+  ant_value_t handler = js_get_slot(reaction, SLOT_DATA);
+  if (is_callable(handler)) {
+    value = promise_call_one(js, handler, Ant_Value_Undefined, value);
+    rejected = is_err(value);
+    if (rejected) value = js_take_thrown(js, value);
+  }
+  ant_value_t settled = promise_call_one(js, js_get_slot(reaction, rejected ? SLOT_CTOR : SLOT_AUX), Ant_Value_Undefined, value);
+  return is_err(settled) ? settled : Ant_Value_Undefined;
+}
+
+static ant_value_t promise_capability_fulfilled(ant_params_t) {
+  return promise_capability_settle(js, call_func, nargs > 0 ? args[0] : Ant_Value_Undefined, false);
+}
+
+static ant_value_t promise_capability_rejected(ant_params_t) {
+  return promise_capability_settle(js, call_func, nargs > 0 ? args[0] : Ant_Value_Undefined, true);
+}
+
+static ant_value_t promise_then_with_ctor(
+  ant_t *js, ant_value_t call_this, ant_value_t ctor, ant_value_t on_fulfilled, ant_value_t on_rejected
+) {
+  GC_ROOT_SCOPE(root_mark, js);
+  GC_ROOT_PIN(js, on_fulfilled);
+  GC_ROOT_PIN(js, on_rejected);
+
+  ant_value_t promise, resolve, reject;
+  ant_value_t status = new_promise_capability(js, ctor, &promise, &resolve, &reject);
+  if (is_err(status)) return status;
+  GC_ROOT_PIN(js, promise);
+  GC_ROOT_PIN(js, resolve);
+  GC_ROOT_PIN(js, reject);
+
+  ant_value_t reactions[2] = { on_fulfilled, on_rejected };
+  static const ant_cfunc_t entries[2] = { promise_capability_fulfilled, promise_capability_rejected };
+  for (int i = 0; i < 2; i++) {
+    reactions[i] = js_make_data_cfunc(js, reactions[i], entries[i]);
+    if (is_err(reactions[i])) return reactions[i];
+    js_set_slot_wb(js, reactions[i], SLOT_AUX, resolve);
+    js_set_slot_wb(js, reactions[i], SLOT_CTOR, reject);
+    if (i == 0) on_fulfilled = reactions[0];
+  }
+
+  ant_value_t reacted = promise_perform_then(js, call_this, reactions[0], reactions[1]);
+  return is_err(reacted) ? reacted : promise;
+}
+
 static ant_value_t builtin_promise_then(ant_params_t) {
   if (vtype(call_this) != kTypePromise) return js_mkerr(js, "not a promise");
 
@@ -1064,20 +1083,20 @@ static ant_value_t builtin_promise_then(ant_params_t) {
   GC_ROOT_PIN(js, species_ctor);
 
   ant_value_t species_err = promise_then_species_ctor(js, js_as_obj(call_this), &species_ctor);
-  ant_value_t result = is_err(species_err) ? species_err : promise_perform_then(
-    js, call_this, species_ctor,
-    nargs > 0 ? args[0] : Ant_Value_Undefined,
-    nargs > 1 ? args[1] : Ant_Value_Undefined, true
-  );
+  if (is_err(species_err)) return species_err;
 
-  return result;
+  ant_value_t on_fulfilled = nargs > 0 ? args[0] : Ant_Value_Undefined;
+  ant_value_t on_rejected = nargs > 1 ? args[1] : Ant_Value_Undefined;
+  return is_same_heap_value(species_ctor, js->sym.promise_ctor)
+    ? promise_perform_then(js, call_this, on_fulfilled, on_rejected)
+    : promise_then_with_ctor(js, call_this, species_ctor, on_fulfilled, on_rejected);
 }
 
 ant_value_t js_promise_react(ant_t *js, ant_value_t promise, ant_value_t on_fulfilled, ant_value_t on_rejected) {
   if (vtype(promise) != kTypePromise) return js_mkerr_typed(js, JS_ERR_TYPE, "not a promise");
   GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, promise);
-  return promise_perform_then(js, promise, js->sym.promise_ctor, on_fulfilled, on_rejected, false);
+  return promise_perform_then(js, promise, on_fulfilled, on_rejected);
 }
 
 ant_value_t js_promise_then(ant_t *js, ant_value_t promise, ant_value_t on_fulfilled, ant_value_t on_rejected) {
