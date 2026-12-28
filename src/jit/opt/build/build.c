@@ -6230,6 +6230,18 @@ static opt_flow_t opt_build_append(opt_builder_t *b, bool spread) {
   return OPT_FLOW_CONTINUE;
 }
 
+static opt_flow_t opt_build_define_field(opt_builder_t *b) {
+  if (opt_is_any_virtual_arguments(b, opt_peek(b, 0))) return opt_no_virtual_arguments(b);
+  opt_rt_site_t *site = code_arena_bump(b->js, sizeof *site);
+  if (!site) return OPT_FLOW_GENERIC;
+  *site = (opt_rt_site_t){.func = b->func, .bc_off = b->pc};
+  ir_node_id_t inputs[2] = {opt_tagged(b, opt_peek(b, 1)), opt_tagged(b, opt_peek(b, 0))};
+  opt_runtime_call(b, (uintptr_t)opt_rt_define_field, (uintptr_t)site, inputs, 2, false, false);
+  opt_drop(b, 1);
+  opt_forget_memory(b);
+  return OPT_FLOW_CONTINUE;
+}
+
 static ir_node_id_t opt_new_target(opt_builder_t *b) {
   ir_op_t load = ir_op(IR_OP_LOAD_FRAME_FIELD);
   load.field = IR_FIELD_NEW_TARGET;
@@ -7095,6 +7107,8 @@ static opt_flow_t opt_build_instruction(opt_builder_t *b) {
       return opt_build_map_template(b, ip, op == OP_TAIL_MAP_TEMPLATE);
     case OP_IN_FIELD:
       return opt_build_in_field(b);
+    case OP_DEFINE_FIELD:
+      return opt_build_define_field(b);
     case OP_FOR_IN:
       return opt_build_for_in(b);
     case OP_NOT:
