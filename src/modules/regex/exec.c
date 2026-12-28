@@ -395,7 +395,7 @@ bool regexp_named_capture(void *ctx, const char *name, size_t len, repl_capture_
 }
 
 static ant_value_t regexp_exec_with_exec_fn(ant_t *js, ant_value_t rx, ant_value_t str, ant_value_t exec_fn) {
-  if (vtype(exec_fn) == kTypeFunction || vtype(exec_fn) == kTypeBuiltin) {
+  if (is_callable(exec_fn)) {
     ant_value_t call_args[1] = { str };
     ant_value_t result = sv_vm_call(js->vm, js, exec_fn, rx, call_args, 1, NULL, Ant_Value_Undefined);
     if (is_err(result)) return result;
