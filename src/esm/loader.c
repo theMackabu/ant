@@ -3352,10 +3352,16 @@ static ant_value_t esm_require_file(ant_t *js, const char *specifier, const char
   }
 
   loaded_mod = esm_find_module(js, module_key);
-  if (!loaded_mod) loaded_mod = esm_create_module(
-    js, specifier, resolved_path, module_key,
-    MODULE_EVAL_FORMAT_UNKNOWN, NULL, 0, false, ESM_MODULE_KIND_NONE
-  );
+  if (!loaded_mod) {
+    bool bundled = reload && existing->embedded_code && !existing->owns_embedded;
+    loaded_mod = bundled ? esm_create_module(
+      js, specifier, module_filename, module_key, existing->format,
+      existing->embedded_code, existing->embedded_code_len, false, existing->kind
+    ) : esm_create_module(
+      js, specifier, resolved_path, module_key,
+      MODULE_EVAL_FORMAT_UNKNOWN, NULL, 0, false, ESM_MODULE_KIND_NONE
+    );
+  }
   ant_esm_state_t *state = js->modules.state;
   if (state) state->require_depth++;
   ns = loaded_mod ? esm_load_module(js, loaded_mod, entry) : js_mkerr(js, "Cannot create module");
