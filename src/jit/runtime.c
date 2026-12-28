@@ -468,6 +468,7 @@ __attribute__((noinline)) ant_value_t sv_jit_try_osr(
   sv_jit_osr_mark_t osr_mark = { vm->jit.osr_marks, frame, NULL };
   vm->jit.osr_marks = &osr_mark;
   
+  sv_jit_prepare_entry_stack(func);
   ant_value_t result = sv_jit_invoke(js, SV_JIT_FROM_INTERP, jit, vm, &(sv_call_ctx_t){
     .this_val = frame->this_val,
     .new_target = frame->new_target,

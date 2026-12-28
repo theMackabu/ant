@@ -809,6 +809,7 @@ struct sv_func {
   bool has_map_templates: 1;
   bool uses_super: 1;
   bool has_loop: 1;
+  bool jit_has_loop: 1;
   bool reads_this: 1;
   bool is_synthetic: 1;
   bool display_name_varies: 1;

@@ -4808,6 +4808,7 @@ opt_code_t *opt_cg_generate(ant_t *js, const ir_graph_t *graph, const ir_frame_l
   code->entry_offset = cg.entry_off;
   code->uses_frame = graph->uses_frame;
   code->spill_offset = cg.spill_off;
+  for (ir_block_id_t block = 0; block < ir_block_count(graph); block++) graph->func->jit_has_loop |= ir_block(graph, block)->is_loop_header;
   code->error_offset = cg.error_off;
   code->handler_count = graph->handlers.len;
   code->handlers = malloc((graph->handlers.len + 1) * sizeof *code->handlers);

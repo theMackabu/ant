@@ -533,6 +533,7 @@ static inline bool sv_op_call_call_fused(
         else fake.inline_upvals[i] = &cell;
       }
 
+      sv_jit_prepare_entry_stack(f2);
       ant_value_t result = sv_jit_invoke(js, SV_JIT_FROM_INTERP, jit_fn, vm, &(sv_call_ctx_t){
         .this_val = Ant_Value_Undefined,
         .new_target = Ant_Value_Undefined,

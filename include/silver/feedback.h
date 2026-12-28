@@ -84,6 +84,12 @@ static inline bool sv_jit_interp_innermost(ant_t *js) {
   return js->vm_segs && js->vm_segs->jit_depth == js->jit_active_depth;
 }
 
+void sv_jit_clear_entry_stack(void);
+
+static inline void sv_jit_prepare_entry_stack(const sv_func_t *func) {
+  if (func->has_loop || func->jit_has_loop) sv_jit_clear_entry_stack();
+}
+
 static inline __attribute__((always_inline)) ant_value_t sv_jit_invoke_same_realm(
   ant_t *js, sv_jit_entry_t from, sv_jit_func_t fn, sv_vm_t *vm,
   const sv_call_ctx_t *ctx, sv_closure_t *closure

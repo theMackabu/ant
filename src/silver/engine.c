@@ -1338,6 +1338,7 @@ static inline __attribute__((always_inline)) ant_value_t sv_try_direct_closure_j
   }
 
   if (caller_frame && caller_ip) caller_frame->ip = caller_ip;
+  sv_jit_prepare_entry_stack(closure->func);
   ant_value_t jit_result = sv_jit_invoke(js, SV_JIT_FROM_INTERP, jit_fn, vm, &(sv_call_ctx_t){
     .this_val = jit_this,
     .new_target = Ant_Value_Undefined,
@@ -1352,6 +1353,15 @@ static inline __attribute__((always_inline)) ant_value_t sv_try_direct_closure_j
   }
   
   return jit_result;
+}
+
+static constexpr size_t SV_JIT_ENTRY_STACK_WORDS = 64;
+
+__attribute__((noinline))
+void sv_jit_clear_entry_stack(void) {
+  uint64_t words[SV_JIT_ENTRY_STACK_WORDS];
+  memset(words, 0, sizeof(words));
+  __asm__ volatile("" : : "r"(words) : "memory");
 }
 
 __attribute__((noinline, cold))
