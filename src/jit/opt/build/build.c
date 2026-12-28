@@ -7462,12 +7462,14 @@ static bool opt_is_spread_call(sv_op_t op) {
 static void opt_decide_virtual_rest(opt_builder_t *b) {
   sv_func_t *func = b->func;
   uint32_t rest = 0, rests = 0;
+  bool forwards = false;
   for (uint32_t i = 0; i < b->ins_count; i++) {
+    forwards |= opt_op_at(b, b->ins_off[i]) == OP_SUPER_FORWARD;
     if (opt_op_at(b, b->ins_off[i]) != OP_REST) continue;
     rest = i;
     rests++;
   }
-  b->keeps_arguments = rests > 0;
+  b->keeps_arguments = rests > 0 || forwards;
   if (rests != 1 || rest + 1 >= b->ins_count) return;
   if (!b->inline_call && (b->loop_count || func->has_try)) return;
   for (uint32_t i = 0; i < b->ctx->no_virtual_arguments.len; i++)
