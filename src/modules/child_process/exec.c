@@ -118,7 +118,7 @@ ant_value_t child_builtin_exec(ant_params_t) {
   cp->cwd = cwd;
   cp->collect_output = true;
   exec_output_encoding(js, nargs >= 2 ? args[1] : Ant_Value_Undefined, cp->output_encoding);
-  cp->promise = is_callable(callback) ? Ant_Value_Undefined : js_mkpromise(js);
+  cp->promise = Ant_Value_Undefined;
   cp->exec_callback = Ant_Value_Undefined;
   cp->exec_command = Ant_Value_Undefined;
   cp->exec_spawn_error = Ant_Value_Undefined;
@@ -161,6 +161,10 @@ ant_value_t child_builtin_exec(ant_params_t) {
     .stdio = stdio,
     .stdio_count = 3,
   };
+  
+  Ant_List_Insert(&js->active_children, cp);
+  if (!is_callable(callback)) cp->promise = js_mkpromise(js);
+  
   cp->spawnargs = child_spawnargs_value(js, shell_args);
   int r = ant_process_stage_spawn(&cp->process, &spec);
   free(cmd_str);
@@ -175,7 +179,6 @@ ant_value_t child_builtin_exec(ant_params_t) {
       if (child_stdio_is_pipe(cp, i) && pipe) child_close_handle(cp, (uv_handle_t *)pipe);
     }
 
-    Ant_List_Insert(&js->active_children, cp);
     ant_value_t child_obj = child_create_object(js, cp);
     if (is_err(child_obj)) return child_obj;
     js_set(js, cp->child_obj, "pid", Ant_Value_Undefined);
@@ -193,7 +196,6 @@ ant_value_t child_builtin_exec(ant_params_t) {
   
   uv_read_start((uv_stream_t *)&cp->stdout_pipe, child_stream_alloc, child_stream_on_stdout_read);
   uv_read_start((uv_stream_t *)&cp->stderr_pipe, child_stream_alloc, child_stream_on_stderr_read);
-  Ant_List_Insert(&js->active_children, cp);
   
   ant_value_t child_obj = child_create_object(js, cp);
   if (is_err(child_obj)) return child_obj;
