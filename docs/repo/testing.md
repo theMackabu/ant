@@ -41,6 +41,19 @@ This guide keeps validation proportional to the change while still protecting ru
   opt-tier assertions in `tests/test_opt_*` run on arm64 and x86-64 macOS and
   Linux.
 
+#### Forcing collections
+
+Build with `-Dc_args=-DANT_GC_VERIFY`, then set these when running a script:
+
+- `ANT_GC_STRESS=N`: collect at every Nth stress point.
+- `ANT_GC_STRESS_MINORS=N`: run N minor collections between full ones. The
+  default is 0, so every forced collection is full.
+- `ANT_GC_STRESS_WINDOW=N`: also collect naturally after about N new objects or
+  closures.
+- `ANT_GC_STRESS_SKIP=N`: ignore the first N stress points, to narrow down
+  where a failure starts.
+- `ANT_GC_STRESS_REPORT=1`: print the number of stress points at exit.
+
 ### Intl changes in `src/modules/intl/` or `src/rust/src/intl/`
 
 - Behaviour is covered by `tests/test_intl*.cjs`; run the ones that match the

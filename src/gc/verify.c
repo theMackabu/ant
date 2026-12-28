@@ -8,19 +8,46 @@
 #include <stdlib.h>
 #include <stdio.h>
 
-void gc_verify_stress(ant_t *js) {
-  static long every = -1;
-  static long tick = 0;
-  
-  if (every < 0) {
-    const char *v = getenv("ANT_GC_STRESS");
-    every = v ? atol(v) : 0;
+static long gc_verify_setting(long *cached, const char *name) {
+  if (*cached < 0) {
+    const char *v = getenv(name);
+    *cached = v ? atol(v) : 0;
   }
+  return *cached;
+}
+
+static long stress_tick = 0;
+
+static void gc_verify_report(void) {
+  fprintf(stderr, "gc-stress: %ld points\n", stress_tick);
+}
+
+static bool gc_verify_started(void) {
+  static long skipped = -1;
+  return stress_tick > gc_verify_setting(&skipped, "ANT_GC_STRESS_SKIP");
+}
+
+void gc_verify_stress(ant_t *js) {
+  static long period = -1, minors_per_major = -1, report = -1;
+  long every = gc_verify_setting(&period, "ANT_GC_STRESS");
   
+  if (stress_tick++ == 0 && gc_verify_setting(&report, "ANT_GC_STRESS_REPORT")) atexit(gc_verify_report);
+  if (!gc_verify_started()) return;
   if (every <= 0 || sv_debug_enabled(SV_DEBUG_GC_DISABLE) || js->gc_running || js->gc_objects_running || !js->cstk.base) return;
-  if (++tick % every != 0) return;
+  if (stress_tick % every != 0) return;
   
-  gc_run(js);
+  if (stress_tick / every % (gc_verify_setting(&minors_per_major, "ANT_GC_STRESS_MINORS") + 1)) gc_run_minor(js);
+  else gc_run(js);
+}
+
+void gc_verify_tighten_limits(ant_t *js) {
+  static long window = -1;
+  if (gc_verify_setting(&window, "ANT_GC_STRESS_WINDOW") <= 0 || !gc_verify_started()) return;
+  
+  size_t objects = js->obj_arena.live_count + (size_t)window;
+  size_t closures = js->young_closure_len + (size_t)window;
+  if (objects < js->gc.alloc_limit) js->gc.alloc_limit = objects;
+  if (closures < js->young_closure_trigger) js->young_closure_trigger = closures;
 }
 
 void gc_verify_poison_object(ant_object_t *obj) {

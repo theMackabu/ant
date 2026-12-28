@@ -445,6 +445,7 @@ void gc_run_minor(ant_t *js) {
 }
 
 void gc_pressure(ant_t *js) {
+  GC_VERIFY_STRESS(js);
   if (sv_debug_unlikely(SV_DEBUG_GC_DISABLE)) return;
   js->gc.tick = GC_MIN_TICK;
   gc_safepoint(js);
@@ -663,6 +664,7 @@ void gc_refresh_alloc_limit(ant_t *js) {
   }
 
   if (__builtin_expect(js->gc.heap_limit != 0, 0)) gc_heap_limit_clamp(js);
+  GC_VERIFY_TIGHTEN_LIMITS(js);
 }
 
 void gc_array_limits_init(ant_t *js) {
