@@ -17,51 +17,12 @@
 #include "modules/iterator.h"
 #include "buffer_internal.h"
 
-static bool advance_typedarray(ant_t *js, iterator_t *it, ant_value_t *out) {
-  ant_value_t iter = it->iterator;
-  ant_value_t ta_obj = js_get_slot(iter, SLOT_DATA);
-  ant_value_t state_v = js_get_slot(iter, SLOT_ITER_STATE);
-  uint32_t state = (vtype(state_v) == kTypeNumber) ? (uint32_t)Ant_Value_AsNumberUnchecked(state_v) : 0;
-  
-  uint32_t kind = iter_state_kind(state);
-  uint32_t idx  = iter_state_index(state);
-
-  TypedArrayData *ta = buffer_get_typedarray_data(ta_obj);
-  if (!Ant_Buffer_ViewIsLive(ta) || idx >= (uint32_t)ta->length) return false;
-  
-  ant_value_t value;
-  if (!buffer_typedarray_data_read_index(js, ta, idx, &value)) return false;
-
-  switch (kind) {
-  case ARR_ITER_KEYS:
-    *out = Ant_Value_FromNumber((double)idx);
-    break;
-  case ARR_ITER_ENTRIES: {
-    ant_value_t pair = Ant_Array_Create(js);
-    js_arr_push(js, pair, Ant_Value_FromNumber((double)idx));
-    js_arr_push(js, pair, value);
-    *out = pair;
-    break;
-  }
-  default:
-    *out = value;
-    break;
-  }
-
-  js_set_slot(iter, SLOT_ITER_STATE, Ant_Value_FromNumber((double)iter_state_pack(kind, idx + 1)));
-  return true;
-}
-
-static ant_value_t ta_iter_next(ant_params_t) {
-  return js_iter_next_result(js, call_this, advance_typedarray);
-}
-
 static ant_value_t ta_values(ant_params_t) {
   if (!typedarray_live(call_this)) return typedarray_this_error(js, call_this);
   ant_value_t iter = Ant_Object_CreateBare(js);
   js_set_slot_wb(js, iter, SLOT_DATA, call_this);
   js_set_slot(iter, SLOT_ITER_STATE, Ant_Value_FromNumber((double)iter_state_pack(ARR_ITER_VALUES, 0)));
-  js_set_proto_init(iter, js->builtins.typedarray_iter_proto);
+  js_set_proto_init(iter, js->sym.array_iterator_proto);
   return iter;
 }
 
@@ -70,7 +31,7 @@ static ant_value_t ta_keys(ant_params_t) {
   ant_value_t iter = Ant_Object_CreateBare(js);
   js_set_slot_wb(js, iter, SLOT_DATA, call_this);
   js_set_slot(iter, SLOT_ITER_STATE, Ant_Value_FromNumber((double)iter_state_pack(ARR_ITER_KEYS, 0)));
-  js_set_proto_init(iter, js->builtins.typedarray_iter_proto);
+  js_set_proto_init(iter, js->sym.array_iterator_proto);
   return iter;
 }
 
@@ -79,7 +40,7 @@ static ant_value_t ta_entries(ant_params_t) {
   ant_value_t iter = Ant_Object_CreateBare(js);
   js_set_slot_wb(js, iter, SLOT_DATA, call_this);
   js_set_slot(iter, SLOT_ITER_STATE, Ant_Value_FromNumber((double)iter_state_pack(ARR_ITER_ENTRIES, 0)));
-  js_set_proto_init(iter, js->builtins.typedarray_iter_proto);
+  js_set_proto_init(iter, js->sym.array_iterator_proto);
   return iter;
 }
 
@@ -1222,11 +1183,6 @@ void typedarray_define_methods(ant_t *js, ant_value_t typedarray_proto) {
 }
 
 void typedarray_define_iterators(ant_t *js, ant_value_t typedarray_proto) {
-  js->builtins.typedarray_iter_proto = Ant_Object_CreateBare(js);
-  js_set_proto_init(js->builtins.typedarray_iter_proto, js->sym.iterator_proto);
-  defmethod(js, js->builtins.typedarray_iter_proto, "next", 4, Ant_Function_Create(ta_iter_next));
-  js_iter_register_advance(js, js->builtins.typedarray_iter_proto, advance_typedarray);
-
   defmethod(js, typedarray_proto, "values", 6, Ant_Function_Create(ta_values));
   defmethod(js, typedarray_proto, "keys", 4, Ant_Function_Create(ta_keys));
   defmethod(js, typedarray_proto, "entries", 7, Ant_Function_Create(ta_entries));

@@ -136,9 +136,15 @@ static ant_value_t array_like_length_generic(ant_t *js, ant_value_t obj, ant_off
 
 ant_value_t array_like_length_checked(ant_t *js, ant_value_t obj, ant_offset_t *out) {
   ant_object_t *ptr = real_array_obj_ptr(obj);
-  if (!ptr) return array_like_length_generic(js, obj, out);
+  if (ptr) {
+    *out = (ant_offset_t)ptr->u.array.len;
+    return Ant_Value_Undefined;
+  }
 
-  *out = (ant_offset_t)ptr->u.array.len;
+  ant_value_t val = is_object_type(obj) ? lkp_interned_val(js, obj, js->intern.length) : Ant_Value_Undefined;
+  if (vtype(val) != kTypeNumber) return array_like_length_generic(js, obj, out);
+
+  *out = to_length_offset(Ant_Value_AsNumberUnchecked(val));
   return Ant_Value_Undefined;
 }
 
@@ -1590,25 +1596,10 @@ static bool array_like_index_keys_absent(ant_value_t obj) {
   return false;
 }
 
-static bool array_like_index_absent(ant_t *js, ant_value_t obj, const char *key, size_t key_len) {
-  if (intern_find(js, key, key_len)) return false;
-
-  ant_value_t cur = obj;
-  for (int depth = 0; depth < MAX_PROTO_CHAIN_DEPTH; depth++) {
-    if (vtype(cur) != kTypeObject || is_proxy(cur) || array_obj_ptr(cur)) return false;
-    ant_object_t *ptr = js_obj_ptr(cur);
-    if (!ptr || ptr->flags.is_exotic || ant_object_exotic_ops(ptr)) return false;
-    if (vtype(js_string_wrapper_value(cur)) == kTypeString) return false;
-    cur = ant_object_proto(ptr);
-    if (vtype(cur) == kTypeNull) return true;
-  }
-
-  return false;
-}
-
 ant_value_t array_method_get_index(ant_t *js, ant_value_t arr, ant_offset_t idx) {
   ant_value_t dense;
   if (array_method_dense_element(arr, idx, &dense)) return dense;
+  
   if (is_proxy(arr)) {
     char idxstr[24];
     size_t idxlen = uint_to_str(idxstr, sizeof(idxstr), (uint64_t)idx);
@@ -1619,12 +1610,16 @@ ant_value_t array_method_get_index(ant_t *js, ant_value_t arr, ant_offset_t idx)
   if (arr_type != kTypeArray) {
     TypedArrayData *ta = array_method_typedarray_data(arr, arr_type);
     ant_value_t item = Ant_Value_Undefined;
+    
     if (ta && buffer_typedarray_data_read_index(js, ta, (size_t)idx, &item)) return item;
+    
     if (!ta) {
       if (array_like_index_keys_absent(arr)) return Ant_Value_Undefined;
+      ant_value_t value = js_get_index_fast(js, arr, Ant_Value_FromNumber((double)idx));
+      if (value != T_EMPTY) return value;
+      
       char idxstr[24];
       size_t idxlen = uint_to_str(idxstr, sizeof(idxstr), (uint64_t)idx);
-      if (array_like_index_absent(js, arr, idxstr, idxlen)) return Ant_Value_Undefined;
       return js_getprop_fallback_len(js, arr, idxstr, idxlen);
     }
   }
