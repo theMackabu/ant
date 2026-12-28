@@ -54,10 +54,11 @@ static ant_value_t js_typedarray_every(ant_params_t) {
 
   ant_value_t this_arg = nargs > 1 ? args[1] : Ant_Value_Undefined;
   sv_callback_t cb = sv_callback_prepare(js, args[0], this_arg);
+  size_t length = ta_data->length;
 
-  for (size_t i = 0; i < ta_data->length; i++) {
+  for (size_t i = 0; i < length; i++) {
     ant_value_t value = Ant_Value_Undefined;
-    if (!buffer_typedarray_data_read_index(js, ta_data, i, &value)) return Ant_Value_False;
+    if (!buffer_typedarray_data_read_index(js, ta_data, i, &value)) value = Ant_Value_Undefined;
 
     ant_value_t call_args[3] = { value, Ant_Value_FromNumber((double)i), call_this };
     ant_value_t result = sv_callback_call(js->vm, js, &cb, call_args, 3);
@@ -77,9 +78,10 @@ static ant_value_t js_typedarray_forEach(ant_params_t) {
 
   ant_value_t this_arg = nargs > 1 ? args[1] : Ant_Value_Undefined;
   sv_callback_t cb = sv_callback_prepare(js, args[0], this_arg);
-  for (size_t i = 0; i < ta_data->length; i++) {
+  size_t length = ta_data->length;
+  for (size_t i = 0; i < length; i++) {
     ant_value_t value = Ant_Value_Undefined;
-    if (!buffer_typedarray_data_read_index(js, ta_data, i, &value)) return Ant_Value_Undefined;
+    if (!buffer_typedarray_data_read_index(js, ta_data, i, &value)) value = Ant_Value_Undefined;
     ant_value_t call_args[3] = { value, Ant_Value_FromNumber((double)i), call_this };
     ant_value_t result = sv_callback_call(js->vm, js, &cb, call_args, 3);
     if (is_err(result)) return result;
@@ -97,9 +99,10 @@ static ant_value_t js_typedarray_some(ant_params_t) {
 
   ant_value_t this_arg = nargs > 1 ? args[1] : Ant_Value_Undefined;
   sv_callback_t cb = sv_callback_prepare(js, args[0], this_arg);
-  for (size_t i = 0; i < ta_data->length; i++) {
+  size_t length = ta_data->length;
+  for (size_t i = 0; i < length; i++) {
     ant_value_t value = Ant_Value_Undefined;
-    if (!buffer_typedarray_data_read_index(js, ta_data, i, &value)) return Ant_Value_False;
+    if (!buffer_typedarray_data_read_index(js, ta_data, i, &value)) value = Ant_Value_Undefined;
     ant_value_t call_args[3] = { value, Ant_Value_FromNumber((double)i), call_this };
     ant_value_t result = sv_callback_call(js->vm, js, &cb, call_args, 3);
     if (is_err(result)) return result;
@@ -118,9 +121,10 @@ static ant_value_t js_typedarray_find(ant_params_t) {
 
   ant_value_t this_arg = nargs > 1 ? args[1] : Ant_Value_Undefined;
   sv_callback_t cb = sv_callback_prepare(js, args[0], this_arg);
-  for (size_t i = 0; i < ta_data->length; i++) {
+  size_t length = ta_data->length;
+  for (size_t i = 0; i < length; i++) {
     ant_value_t value = Ant_Value_Undefined;
-    if (!buffer_typedarray_data_read_index(js, ta_data, i, &value)) return Ant_Value_Undefined;
+    if (!buffer_typedarray_data_read_index(js, ta_data, i, &value)) value = Ant_Value_Undefined;
     ant_value_t call_args[3] = { value, Ant_Value_FromNumber((double)i), call_this };
     ant_value_t result = sv_callback_call(js->vm, js, &cb, call_args, 3);
     if (is_err(result)) return result;
@@ -139,9 +143,10 @@ static ant_value_t js_typedarray_findIndex(ant_params_t) {
 
   ant_value_t this_arg = nargs > 1 ? args[1] : Ant_Value_Undefined;
   sv_callback_t cb = sv_callback_prepare(js, args[0], this_arg);
-  for (size_t i = 0; i < ta_data->length; i++) {
+  size_t length = ta_data->length;
+  for (size_t i = 0; i < length; i++) {
     ant_value_t value = Ant_Value_Undefined;
-    if (!buffer_typedarray_data_read_index(js, ta_data, i, &value)) return Ant_Value_FromNumber(-1);
+    if (!buffer_typedarray_data_read_index(js, ta_data, i, &value)) value = Ant_Value_Undefined;
     ant_value_t call_args[3] = { value, Ant_Value_FromNumber((double)i), call_this };
     ant_value_t result = sv_callback_call(js->vm, js, &cb, call_args, 3);
     if (is_err(result)) return result;
@@ -160,7 +165,8 @@ static ant_value_t typedarray_find_last(ant_t *js, ant_value_t *args, int nargs,
 
   ant_value_t this_arg = nargs > 1 ? args[1] : Ant_Value_Undefined;
   sv_callback_t cb = sv_callback_prepare(js, args[0], this_arg);
-  for (size_t i = ta_data->length; i > 0; i--) {
+  size_t length = ta_data->length;
+  for (size_t i = length; i > 0; i--) {
     ant_value_t value = Ant_Value_Undefined;
     if (!buffer_typedarray_data_read_index(js, ta_data, i - 1, &value)) value = Ant_Value_Undefined;
 
@@ -241,9 +247,10 @@ static ant_value_t js_typedarray_map(ant_params_t) {
 
   ant_value_t this_arg = nargs > 1 ? args[1] : Ant_Value_Undefined;
   sv_callback_t cb = sv_callback_prepare(js, args[0], this_arg);
-  for (size_t i = 0; i < ta_data->length; i++) {
+  size_t length = ta_data->length;
+  for (size_t i = 0; i < length; i++) {
     ant_value_t value = Ant_Value_Undefined;
-    if (!buffer_typedarray_data_read_index(js, ta_data, i, &value)) return out;
+    if (!buffer_typedarray_data_read_index(js, ta_data, i, &value)) value = Ant_Value_Undefined;
     ant_value_t call_args[3] = { value, Ant_Value_FromNumber((double)i), call_this };
     ant_value_t mapped = sv_callback_call(js->vm, js, &cb, call_args, 3);
     if (is_err(mapped)) return mapped;
@@ -267,11 +274,12 @@ static ant_value_t js_typedarray_filter(ant_params_t) {
 
   ant_value_t this_arg = nargs > 1 ? args[1] : Ant_Value_Undefined;
   sv_callback_t cb = sv_callback_prepare(js, args[0], this_arg);
+  size_t length = ta_data->length;
   ant_value_t out = Ant_Value_Undefined;
   
-  for (size_t i = 0; i < ta_data->length; i++) {
+  for (size_t i = 0; i < length; i++) {
     ant_value_t value = Ant_Value_Undefined;
-    if (!buffer_typedarray_data_read_index(js, ta_data, i, &value)) continue;
+    if (!buffer_typedarray_data_read_index(js, ta_data, i, &value)) value = Ant_Value_Undefined;
     ant_value_t call_args[3] = { value, Ant_Value_FromNumber((double)i), call_this };
     ant_value_t result = sv_callback_call(js->vm, js, &cb, call_args, 3);
     if (is_err(result)) return result;
@@ -314,10 +322,11 @@ static ant_value_t js_typedarray_reduce_common(ant_native_params_t, ant_value_t 
   }
 
   sv_callback_t cb = sv_callback_prepare(js, args[0], Ant_Value_Undefined);
-  while (right ? (i > 0) : (i < ta_data->length)) {
+  size_t length = ta_data->length;
+  while (right ? (i > 0) : (i < length)) {
     if (right) i--;
     ant_value_t value = Ant_Value_Undefined;
-    if (!buffer_typedarray_data_read_index(js, ta_data, i, &value)) return acc;
+    if (!buffer_typedarray_data_read_index(js, ta_data, i, &value)) value = Ant_Value_Undefined;
     ant_value_t call_args[4] = { acc, value, Ant_Value_FromNumber((double)i), call_this };
     acc = sv_callback_call(js->vm, js, &cb, call_args, 4);
     if (is_err(acc)) return acc;
