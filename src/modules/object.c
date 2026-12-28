@@ -753,8 +753,11 @@ static ant_value_t builtin_object_isSealed(ant_params_t) {
   return object_test_integrity(js, obj, js_obj_ptr(as_obj), false);
 }
 
-static ant_value_t entry_part(ant_t *js, ant_value_t entry, uint32_t index) {
-  return vtype(entry) == kTypeArray ? js_arr_get(js, entry, index) : js_get(js, entry, index ? "1" : "0");
+static inline ant_value_t entry_part(ant_t *js, ant_value_t entry, uint32_t index) {
+  ant_value_t value;
+  if (vtype(entry) != kTypeArray) return js_get(js, entry, index ? "1" : "0");
+  const ant_object_t *array = (const ant_object_t *)vptr(entry);
+  return ant_object_is_array(array) && array_dense_read(array, index, &value) ? value : js_arr_get(js, entry, index);
 }
 
 static iter_action_t object_from_entries_iter_cb(ant_t *js, ant_value_t entry, void *ctx, ant_value_t *out) {
