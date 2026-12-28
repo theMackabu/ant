@@ -478,16 +478,14 @@ static inline sv_callback_t sv_callback_prepare(ant_t *js, ant_value_t func, ant
   return cb;
 }
 
+ant_value_t sv_callback_call_slow(sv_vm_t *vm, ant_t *js, const sv_callback_t *cb, ant_value_t *args, int argc, bool bailed_out);
+
 static inline ant_value_t sv_callback_call(
   sv_vm_t *vm, ant_t *js, const sv_callback_t *cb, ant_value_t *args, int argc
 ) {
-  if (!cb->closure) 
-    return sv_vm_call(vm, js, cb->func, cb->this_val, args, argc, NULL, Ant_Value_Undefined);
-  
-  if (cb->stack_overflow) 
-    return Ant_Error_CreateStackOverflow(js);
-  
-  if (js_interrupt_pending(js)) return js_interrupt_raise(js);
+  sv_jit_func_t code = cb->closure ? cb->closure->func->jit_code : NULL;
+  if (__builtin_expect(!code || cb->stack_overflow || js_interrupt_pending(js), 0))
+    return sv_callback_call_slow(vm, js, cb, args, argc, false);
 
   sv_call_ctx_t ctx = {
     .this_val = cb->this_val,
@@ -498,17 +496,9 @@ static inline ant_value_t sv_callback_call(
     .alloc = NULL,
   };
 
-  sv_func_t *fn = cb->closure->func;
-  ant_value_t result;
-  
-  if (fn->jit_code) {
-    result = sv_jit_invoke_same_realm(js, SV_JIT_FROM_C, fn->jit_code, vm, &ctx, cb->closure);
-    if (!sv_is_jit_bailout(result)) goto done;
-    sv_jit_on_bailout(fn);
-  }
-  result = sv_call_closure_after_jit(vm, js, cb->closure, cb->func, &ctx, NULL);
+  ant_value_t result = sv_jit_invoke_same_realm(js, SV_JIT_FROM_C, code, vm, &ctx, cb->closure);
+  if (__builtin_expect(sv_is_jit_bailout(result), 0)) return sv_callback_call_slow(vm, js, cb, args, argc, true);
 
-done:
   sv_vm_maybe_checkpoint_microtasks(js);
   return result;
 }

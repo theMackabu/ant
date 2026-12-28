@@ -213,6 +213,26 @@ ant_value_t sv_vm_call_mode(
   return sv_execute_call_plan(vm, js, &plan, out_this);
 }
 
+ant_value_t sv_callback_call_slow(sv_vm_t *vm, ant_t *js, const sv_callback_t *cb, ant_value_t *args, int argc, bool bailed_out) {
+  if (!cb->closure) return sv_vm_call(vm, js, cb->func, cb->this_val, args, argc, NULL, Ant_Value_Undefined);
+  if (cb->stack_overflow) return Ant_Error_CreateStackOverflow(js);
+  if (!bailed_out && js_interrupt_pending(js)) return js_interrupt_raise(js);
+
+  sv_call_ctx_t ctx = {
+    .this_val = cb->this_val,
+    .super_val = cb->super_val,
+    .new_target = Ant_Value_Undefined,
+    .args = args,
+    .argc = argc,
+    .alloc = NULL,
+  };
+
+  if (bailed_out) sv_jit_on_bailout(cb->closure->func);
+  ant_value_t result = sv_call_closure_after_jit(vm, js, cb->closure, cb->func, &ctx, NULL);
+  sv_vm_maybe_checkpoint_microtasks(js);
+  return result;
+}
+
 ant_value_t sv_vm_call(
   sv_vm_t *vm, ant_t *js, ant_value_t func,
   ant_value_t this_val, ant_value_t *args, int argc,
