@@ -75,9 +75,10 @@ napi_status Ant_Napi_CreateFunction(
   js_set_finalizer(fn, Callback_Finalize);
   js_mark_constructor(fn, true);
 
+  js_define_function_length(env->js, fn, 0);
   if (utf8name && utf8name[0]) {
     if (length == NAPI_AUTO_LENGTH) length = strlen(utf8name);
-    js_set(env->js, fn, "name", js_mkstr(env->js, utf8name, length));
+    js_set_function_name(env->js, fn, utf8name, length);
   }
 
   *result = Ant_Napi_Pin(env, fn);
