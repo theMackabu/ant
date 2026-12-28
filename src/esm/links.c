@@ -264,7 +264,8 @@ ant_value_t esm_import_default(ant_t *js, ant_value_t ns) {
   if (vtype(ns) != kTypeObject) return ns;
   ant_value_t value = js_get_slot(ns, SLOT_DEFAULT);
   if (vtype(value) != kTypeUndefined) return value;
-  if (esm_export_is_pending(js, ns, "default", 7)) return esm_export_pending_error(js, "default", 7);
+  if (esm_export_is_pending(js, ns, "default", 7) || js_get_slot(ns, SLOT_MODULE_LOADING) == Ant_Value_False)
+    return esm_export_pending_error(js, "default", 7);
   if (js_try_get_own_data_prop(js, ns, "default", 7, &value) && vtype(value) == kTypeUndefined) return value;
   return ns;
 }
@@ -272,16 +273,16 @@ ant_value_t esm_import_default(ant_t *js, ant_value_t ns) {
 ant_value_t esm_import_undefined(
   ant_t *js, ant_value_t ns, const char *name, uint32_t len
 ) {
+  bool known = false;
   if (vtype(ns) == kTypeObject) {
     const ant_object_t *ptr = js_obj_ptr(js_as_obj(ns));
-    bool exported = ptr->shape && ant_shape_lookup_interned(ptr->shape, name) >= 0;
+    known = ptr->shape && ant_shape_lookup_interned(ptr->shape, name) >= 0;
     if (js->modules.uninitialized_exports && link_is_namespace(ns) && link_awaits_origin(ns, name)) return esm_export_pending_error(js, name, len);
-    if (exported) return Ant_Value_Undefined;
   }
-  if (
-    esm_has_export(js, ns, name, len) ||
-    js_get_slot(ns, SLOT_MODULE_LOADING) == Ant_Value_True
-  ) return Ant_Value_Undefined;
+  known = known || esm_has_export(js, ns, name, len);
+  bool loading = vtype(js_get_slot(ns, SLOT_MODULE_LOADING)) == kTypeBool;
+  if (loading && esm_awaits_unread_export(js, ns, name, known)) return esm_export_pending_error(js, name, len);
+  if (known || loading) return Ant_Value_Undefined;
   return esm_missing_export_error(js, ns, name, len);
 }
 

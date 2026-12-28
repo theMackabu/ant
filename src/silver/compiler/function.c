@@ -517,6 +517,8 @@ sv_func_t *compile_function_body(
 
   bool emitted_static_declarations =
     should_emit_module_static_declarations(&comp, ast_body(node));
+  comp.pauses = emitted_static_declarations && enclosing->pauses;
+  if (comp.pauses) compile_module_pause(&comp, ast_args(ast_body(node)));
   if (emitted_static_declarations)
     compile_module_static_declaration_prologue(&comp, ast_args(ast_body(node)));
 

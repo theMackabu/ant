@@ -32,7 +32,8 @@ typedef enum {
 struct esm_linking;
 
 typedef struct esm_module {
-  const struct esm_linking *incoming;
+  struct esm_linking *incoming;
+  coroutine_t *started;
   char *path;
   char *cache_key;
   char *resolved_path;
@@ -51,16 +52,26 @@ typedef struct esm_module {
   esm_module_status_t status;
   bool owns_embedded;
   bool builtin;
+  bool reserved;
 } esm_module_t;
 
+typedef struct esm_cycle_member {
+  esm_module_t *module;
+  int ancestor;
+} esm_cycle_member_t;
+
 typedef struct esm_linking {
-  struct esm_linking *previous;
-  const esm_module_t *module;
-  const struct esm_module_record *record;
+  struct esm_linking *previous, *importer;
+  esm_module_t *module;
+  struct esm_module_record *record;
+  ant_module_t *eval_ctx;
+  const char *source;
+  size_t source_len;
+  sv_func_t *func;
   ant_value_t ns;
   const esm_link_t *links;
   char **keys;
-  int count, request;
+  int count, request, request_count, depth, ancestor;
 } esm_linking_t;
 
 enum {

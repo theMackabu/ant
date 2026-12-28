@@ -16,6 +16,9 @@ struct ant_esm_state {
   #define ESM_CACHE(entry, name) struct entry *name;
   #include "loader_caches.h"
 
+  struct esm_cycle_member *cycle_members;
+  int cycle_member_count, cycle_member_cap;
+
   int module_count;
   int active_condition_count;
   int dynamic_import_depth;

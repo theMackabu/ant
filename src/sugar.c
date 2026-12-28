@@ -2,6 +2,7 @@
 #include "internal.h"
 #include "silver/vm.h"
 #include "silver/engine.h"
+#include "silver/ops/async.h"
 #include "modules/promise.h"
 #include "modules/generator.h"
 
@@ -219,15 +220,7 @@ static void coroutine_deactivate(ant_t *js, coroutine_t *coro) {
   coroutine_unhold(coro, CORO_HOLD_ACTIVE);
 }
 
-static ant_value_t coroutine_resume_and_recapture(
-  ant_t *js, sv_vm_t *vm, coroutine_t *coro, ant_value_t value, bool is_error
-) {
-  vm->suspend.value = value;
-  vm->suspend.is_error = is_error;
-  vm->suspend.kind = is_error ? SV_RESUME_THROW : SV_RESUME_NEXT;
-  vm->suspend.pending = true;
-
-  ant_value_t result = sv_resume_suspended(vm);
+static ant_value_t coroutine_capture(ant_t *js, sv_vm_t *vm, coroutine_t *coro, ant_value_t result) {
   if (!vm->suspend.active || vm->suspend.entry_fp < 0) return result;
 
   sv_activation_t *act = sv_activation_capture(vm, vm->suspend.entry_fp, coro->act);
@@ -239,6 +232,65 @@ static ant_value_t coroutine_resume_and_recapture(
 
   sv_activation_discard(vm, vm->suspend.entry_fp);
   return js_mkerr(js, "out of memory capturing activation");
+}
+
+static ant_value_t coroutine_resume_and_recapture(
+  ant_t *js, sv_vm_t *vm, coroutine_t *coro, ant_value_t value, bool is_error
+) {
+  vm->suspend.value = value;
+  vm->suspend.is_error = is_error;
+  vm->suspend.kind = is_error ? SV_RESUME_THROW : SV_RESUME_NEXT;
+  vm->suspend.pending = true;
+
+  return coroutine_capture(js, vm, coro, sv_resume_suspended(vm));
+}
+
+static ant_value_t coroutine_install_and_resume(ant_t *js, coroutine_t *coro, ant_value_t value, bool is_error) {
+  if (sv_activation_install(js->vm, coro->act)) return coroutine_resume_and_recapture(js, js->vm, coro, value, is_error);
+  coroutine_seal_activation(coro);
+  return js_mkerr(js, "failed to install async activation");
+}
+
+ant_value_t Ant_Coroutine_StartModule(ant_t *js, sv_func_t *func, coroutine_t **out) {
+  GC_ROOT_SCOPE(root_mark, js);
+  ant_value_t promise = func->is_tla ? js_mkpromise(js) : Ant_Value_Undefined;
+  GC_ROOT_PIN(js, promise);
+
+  coroutine_t *coro = coroutine_alloc(js);
+  if (!coro) return js_mkerr(js, "out of memory for module coroutine");
+  sv_async_init_activation(coro, js, promise, Ant_Value_Undefined, Ant_Value_Undefined, Ant_Value_Undefined, Ant_Value_Undefined, 0);
+
+  ant_value_t result = sv_capture_tla_module_ctx(js, coro);
+  if (!is_err(result)) {
+    coroutine_activate(js, coro);
+    result = coroutine_capture(js, js->vm, coro, sv_execute_entry(js->vm, func, Ant_Value_Undefined, NULL, 0));
+    coroutine_deactivate(js, coro);
+  }
+
+  if (!is_err(result) && coroutine_pending(coro)) {
+    *out = coro;
+    return Ant_Value_Undefined;
+  }
+  coroutine_release(coro);
+  return is_err(result) ? result : js_mkerr(js, "module did not pause");
+}
+
+ant_value_t Ant_Coroutine_ResumeModule(ant_t *js, coroutine_t *coro) {
+  GC_ROOT_SCOPE(root_mark, js);
+  ant_value_t promise = coro->async_promise;
+  GC_ROOT_PIN(js, promise);
+
+  coroutine_activate(js, coro);
+  ant_value_t result = coroutine_install_and_resume(js, coro, Ant_Value_Undefined, false);
+  bool pending = coroutine_pending(coro);
+  coroutine_deactivate(js, coro);
+  coroutine_release(coro);
+
+  if (vtype(promise) != kTypePromise || (!pending && js_terminating_error(js, result))) return result;
+  if (pending) return promise;
+  if (is_err(result)) js_reject_promise(js, promise, js_take_thrown(js, result));
+  else js_resolve_promise(js, promise, result);
+  return promise;
 }
 
 static void settle_tail_await(ant_t *js, coroutine_t *coro, ant_value_t value, bool is_error) {
@@ -262,15 +314,8 @@ static void resume_coroutine_if_suspended(
   }
 
   if (coro->act && coro->act->frame_count > 0) {
-    sv_vm_t *vm = js->vm;
     coroutine_activate(js, coro);
-
-    ant_value_t result;
-    if (!sv_activation_install(vm, coro->act)) {
-      sv_activation_seal(js, coro->act);
-      coro->act->frame_count = 0;
-      result = js_mkerr(js, "failed to install async activation");
-    } else result = coroutine_resume_and_recapture(js, vm, coro, value, is_error);
+    ant_value_t result = coroutine_install_and_resume(js, coro, value, is_error);
 
     bool suspended_again = coroutine_pending(coro);
     coroutine_deactivate(js, coro);

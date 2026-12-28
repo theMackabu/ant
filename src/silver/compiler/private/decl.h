@@ -32,6 +32,8 @@ int annex_b_var_local(sv_compiler_t *c, sv_ast_t *node);
 bool annex_b_var_hoist_blocked(sv_compiler_t *c, const sv_ast_t *fn);
 
 void compile_export_emit(sv_compiler_t *c, const char *name, uint32_t len);
+void compile_default_function(sv_compiler_t *c, sv_ast_t *node);
+void compile_module_pause(sv_compiler_t *c, const sv_ast_list_t *list);
 void compile_module_static_declaration_prologue(sv_compiler_t *c, const sv_ast_list_t *list);
 
 void emit_closure(sv_compiler_t *c, int index);

@@ -5420,7 +5420,7 @@ static opt_flow_t opt_build_constant_op(opt_builder_t *b, const uint8_t *ip, sv_
       bits = vtype(value) == kTypeNumber ? ir_value_number(Ant_Value_AsNumberUnchecked(value)) : value;
       break;
     }
-    case OP_UNDEF: bits = IR_VALUE_UNDEFINED; break;
+    case OP_UNDEF: case OP_MODULE_PAUSE: bits = IR_VALUE_UNDEFINED; break;
     case OP_NULL: bits = IR_VALUE_NULL; break;
     case OP_TRUE: bits = IR_VALUE_TRUE; break;
     case OP_FALSE: bits = IR_VALUE_FALSE; break;
@@ -7033,7 +7033,7 @@ static opt_flow_t opt_build_instruction(opt_builder_t *b) {
 
   switch (op) {
     case OP_CONST: case OP_CONST_I8: case OP_CONST8:
-    case OP_UNDEF: case OP_NULL: case OP_TRUE: case OP_FALSE: case OP_GLOBAL:
+    case OP_UNDEF: case OP_MODULE_PAUSE: case OP_NULL: case OP_TRUE: case OP_FALSE: case OP_GLOBAL:
       return opt_build_constant_op(b, ip, op);
     case OP_THIS:
       return opt_build_this(b);

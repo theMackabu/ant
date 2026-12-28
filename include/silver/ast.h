@@ -48,6 +48,7 @@ enum {
   SV_PROGRAM_NEW_TARGET = 1 << 0,
   SV_PROGRAM_SUSPEND    = 1 << 1,
   SV_PROGRAM_SUPER      = 1 << 2,
+  SV_PROGRAM_PAUSES     = 1 << 3,
 };
 
 enum {

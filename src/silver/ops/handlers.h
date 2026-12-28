@@ -1922,6 +1922,15 @@ L_IMPORT_SYNC_TYPE: {
   NEXT(OP_IMPORT_SYNC_TYPE);
 }
 
+L_MODULE_PAUSE: {
+  if (!js->modules.starting) {
+    vm->stack[vm->sp++] = Ant_Value_Undefined;
+    NEXT(OP_MODULE_PAUSE);
+  }
+  js->modules.starting = false;
+  SUSPEND_YIELD(ip + sv_op_size[OP_MODULE_PAUSE], Ant_Value_Undefined);
+}
+
 L_IMPORT_DEFAULT: {
   VM_CHECK(sv_op_import_default(vm, js));
   NEXT(OP_IMPORT_DEFAULT);

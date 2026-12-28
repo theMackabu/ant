@@ -90,6 +90,7 @@ typedef struct {
   bool captured;
   bool is_tdz;
   uint8_t eval_flags;
+  bool exports_function;
   bool char_code_at_hint;
   bool str_accumulating;
   bool type_derived;
@@ -390,6 +391,7 @@ typedef struct sv_compiler {
   uint32_t global_lexical_count;
 
   bool is_tla;
+  bool pauses;
   bool in_strict_region;
   bool has_strict_region;
   int strict_saved_local;

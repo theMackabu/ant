@@ -771,7 +771,14 @@ void hoist_one_func(sv_compiler_t *c, sv_ast_t *node, bool annex_b_update_var) {
     int local = resolve_local(c, ast_str(node), ast_len(node));
     int spill = resolve_spill(c, ast_str(node), ast_len(node));
     if (spill >= 0 && (local < 0 || c->locals[local].depth < c->spills[spill].depth)) emit_spill_define(c, spill);
-    else emit_put_local(c, local);
+    else {
+      if (local >= 0 && c->locals[local].binding.exports) {
+        c->locals[local].exports_function = true;
+        emit_op(c, OP_DUP);
+        emit_export_writes_from_stack(c, c->locals[local].binding.exports);
+      }
+      emit_put_local(c, local);
+    }
   }
   if (annex_var >= 0) emit_put_local(c, annex_var);
   if (eval_annex_var) emit_atom_op(c, OP_PUT_EVAL_FUNCTION, ast_str(node), ast_len(node));
@@ -780,8 +787,10 @@ void hoist_one_func(sv_compiler_t *c, sv_ast_t *node, bool annex_b_update_var) {
 void hoist_func_decls(sv_compiler_t *c, const sv_ast_list_t *stmts) {
   for (int i = 0; i < stmts->count; i++) {
     sv_ast_t *node = stmts->items[i];
-    if (node && node->type == N_EXPORT && ast_left(node))
+    if (node && node->type == N_EXPORT && ast_left(node)) {
+      compile_default_function(c, node);
       node = ast_left(node);
+    }
     if (!node) continue;
     if (node->type == N_FUNC && ast_str(node) && !(node->flags & (FN_ARROW | FN_PAREN))) {
       hoist_one_func(c, node, !c->is_strict && c->scope_depth > 0);

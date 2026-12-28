@@ -30,6 +30,15 @@ bool module_stmt_is_static_declaration(sv_ast_t *node) {
   return node->type == N_EXPORT && (node->flags & EX_FROM);
 }
 
+void compile_module_pause(sv_compiler_t *c, const sv_ast_list_t *list) {
+  for (int i = 0; i < list->count; i++) {
+    sv_ast_t *node = list->items[i];
+    if (node && node->type == N_IMPORT_DECL && ast_argc(node)) compile_import_decl(c, node);
+  }
+  emit_op(c, OP_MODULE_PAUSE);
+  emit_op(c, OP_POP);
+}
+
 void compile_module_static_declaration_prologue(sv_compiler_t *c, const sv_ast_list_t *list) {
   for (int i = 0; i < list->count; i++) {
     sv_ast_t *node = list->items[i];
@@ -86,28 +95,35 @@ void compile_import_decl(sv_compiler_t *c, sv_ast_t *node) {
   }
 }
 
-static void compile_export_emit_as(sv_compiler_t *c, const char *name, uint32_t len, const char *exported, uint32_t exported_len) {
+void compile_export_emit(sv_compiler_t *c, const char *name, uint32_t len) {
+  mark_export_binding(c, name, len);
   int local = resolve_local(c, name, len);
   const sv_export_name_t *exports =
     (local >= 0) ? c->locals[local].binding.exports : NULL;
 
   emit_get_var(c, name, len);
   if (!exports) {
-    emit_atom_op(c, OP_EXPORT, exported, exported_len);
+    emit_atom_op(c, OP_EXPORT, name, len);
     return;
   }
 
   emit_export_writes_from_stack(c, exports);
 }
 
-void compile_export_emit(sv_compiler_t *c, const char *name, uint32_t len) {
-  mark_export_binding(c, name, len);
-  compile_export_emit_as(c, name, len, name, len);
+static bool node_is_function_declaration(const sv_ast_t *node) {
+  return node && node->type == N_FUNC && !(node->flags & (FN_ARROW | FN_PAREN));
 }
 
-static bool export_is_named_default_function(const sv_ast_t *node) {
-  const sv_ast_t *decl = ast_left(node);
-  return decl && decl->type == N_FUNC && ast_str(decl) && !(decl->flags & (FN_ARROW | FN_PAREN));
+static bool function_is_exported(sv_compiler_t *c, const sv_ast_t *name) {
+  int local = resolve_local_at_depth(c, ast_str(name), ast_len(name), c->scope_depth);
+  return local >= 0 && c->locals[local].exports_function;
+}
+
+void compile_default_function(sv_compiler_t *c, sv_ast_t *node) {
+  if (node->type != N_EXPORT || !(node->flags & EX_DEFAULT)) return;
+  if (!node_is_function_declaration(ast_left(node)) || ast_str(ast_left(node))) return;
+  compile_expr_with_inferred_name(c, ast_left(node), "default", 7);
+  emit_atom_op(c, OP_EXPORT, "default", 7);
 }
 
 static void defer_export(sv_compiler_t *c, const char *name, uint32_t len) {
@@ -168,8 +184,11 @@ void compile_export_decl(sv_compiler_t *c, sv_ast_t *node) {
   if (!node) return;
 
   if (node->flags & EX_DEFAULT) {
-    if (export_is_named_default_function(node)) {
-      compile_export_emit_as(c, ast_str(ast_left(node)), ast_len(ast_left(node)), "default", 7);
+    const sv_ast_t *decl = ast_left(node);
+    if (node_is_function_declaration(decl)) {
+      if (!ast_str(decl) || function_is_exported(c, decl)) return;
+      emit_get_var(c, ast_str(decl), ast_len(decl));
+      emit_atom_op(c, OP_EXPORT, "default", 7);
       return;
     }
     if (ast_left(node)) compile_expr_with_inferred_name(c, ast_left(node), "default", 7);
@@ -198,7 +217,7 @@ void compile_export_decl(sv_compiler_t *c, sv_ast_t *node) {
     }
 
     compile_stmt(c, decl);
-    if ((decl->type == N_FUNC || decl->type == N_CLASS) &&
+    if ((decl->type == N_CLASS || (decl->type == N_FUNC && !function_is_exported(c, decl))) &&
         ast_str(decl) && ast_len(decl) > 0) {
       compile_export_emit(c, ast_str(decl), ast_len(decl));
     }
@@ -255,7 +274,7 @@ void compile_export_decl(sv_compiler_t *c, sv_ast_t *node) {
         js_mkerr_typed(c->js, JS_ERR_SYNTAX, "Export '%.*s' is not defined in module", (int)ast_len(ast_left(spec)), ast_str(ast_left(spec)));
         return;
       }
-      if (export_clause_is_metadata_only(c, spec))
+      if (export_clause_is_metadata_only(c, spec) || function_is_exported(c, ast_left(spec)))
         continue;
       if (emit_imported_export(c, spec)) continue;
       emit_get_var(c, ast_str(ast_left(spec)), ast_len(ast_left(spec)));

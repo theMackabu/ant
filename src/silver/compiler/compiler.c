@@ -159,6 +159,7 @@ sv_func_t *sv_compile(
   root.eval_super_binding = (eval_shadows & SV_EVAL_SCOPE_SUPER_BINDING) != 0;
   root.is_static = (eval_shadows & SV_EVAL_SCOPE_STATIC) != 0;
   root.eval_no_arguments = (eval_shadows & SV_EVAL_SCOPE_NO_ARGUMENTS) != 0;
+  root.pauses = mode == SV_COMPILE_MODULE && sv_program_has_syntax(program, SV_PROGRAM_PAUSES);
   if (sv_compile_mode_is_eval(mode)) {
     root.eval_env = eval_env;
     const sv_eval_scope_flags_t *scope_flags = sv_eval_env_flags(eval_env);

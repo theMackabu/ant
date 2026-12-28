@@ -354,6 +354,7 @@ void esm_loader_cache_cleanup(ant_t *js) {
   }
 
   esm_tsconfig_cache_cleanup(st);
+  free(st->cycle_members);
   free(st);
   js->modules.state = NULL;
 }

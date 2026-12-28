@@ -73,6 +73,9 @@ void coroutine_abandon_await(coroutine_t *coro);
 void coroutine_hold(coroutine_t *coro, uint8_t hold);
 void coroutine_unhold(coroutine_t *coro, uint8_t hold);
 
+ant_value_t Ant_Coroutine_StartModule(ant_t *js, sv_func_t *func, coroutine_t **out);
+ant_value_t Ant_Coroutine_ResumeModule(ant_t *js, coroutine_t *coro);
+
 void Ant_Coroutine_ResumeAwaitJob(ant_t *js, coroutine_t *coro, ant_value_t value, bool is_error);
 void Ant_Coroutine_DeferResume(ant_t *js, coroutine_t *coro, ant_value_t value, bool is_error);
 void Ant_Coroutine_SettleAndResume(ant_t *js, coroutine_t *coro, ant_value_t value, bool is_error);
