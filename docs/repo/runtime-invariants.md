@@ -348,9 +348,9 @@ the JIT can call a native function directly, so its entry point owns this rule.
   before polling. Only the owner unlinks and frees a started hook.
   A borrowed loop can have unrelated requests that outlive the isolate.
 - Only workers may wait for space in a thread-safe function's queue.
-  The owner must remain free to drain it. Abort and close thread-safe functions
-  before waiting for workers, since a worker can depend on the finalizer to
-  tell it to stop. Wake blocked producers and return undelivered payloads
+  The owner must remain free to drain it. Abort thread-safe functions before
+  waiting for workers, but close them only once async work has completed. The
+  work can still use the function, and its finalizer can free their context. Wake blocked producers and return undelivered payloads
   to the addon with a null environment and callback. After the loop handle
   closes, producers can acknowledge shutdown without touching the
   environment. See the

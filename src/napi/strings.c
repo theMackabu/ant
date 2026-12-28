@@ -64,7 +64,7 @@ static napi_status String_FinishExternal(
 ) {
   if (status != napi_ok) return status;
   if (copied) *copied = true;
-  Napi_FinalizeBasic(env, finalize_callback, str, finalize_hint);
+  if (finalize_callback) finalize_callback(env, str, finalize_hint);
   return Napi_Ok(env);
 }
 

@@ -130,8 +130,7 @@ void Ant_Napi_SweepObjects(napi_env env, gc_weak_key_alive_fn alive) {
 void Ant_Napi_RunFinalizers(napi_env env, napi_finalizer_t *pending) {
   while (pending) {
     napi_finalizer_t *next = pending->next;
-    NAPI_CALL_ADDON(env, pending->callback, env, pending->data, pending->hint);
-    Ant_Napi_SettleFinalizer(env);
+    Napi_CallFinalizer(env, pending->callback, pending->data, pending->hint);
     free(pending);
     pending = next;
   }
@@ -163,7 +162,7 @@ napi_create_external(
   napi_value *result
 ) {
   if (!env || !env->js || !result) return Napi_InvalidArg(env);
-  napi_status status = Ant_Napi_PrepareFinalizer(env, finalize_cb);
+  napi_status status = Napi_PrepareFinalizer(env, finalize_cb);
   if (status != napi_ok) return status;
 
   napi_external_entry_t *entry = calloc(1, sizeof(*entry));
@@ -204,7 +203,7 @@ napi_wrap(
 ) {
   ant_value_t object = Napi_Decode(js_object);
   if (!env || !env->js || !is_object_type(object)) return Napi_InvalidArg(env);
-  napi_status status = Ant_Napi_PrepareFinalizer(env, finalize_cb);
+  napi_status status = Napi_PrepareFinalizer(env, finalize_cb);
   if (status != napi_ok) return status;
 
   napi_wrap_entry_t *entry = Wrap_FindOrCreate(env, object);
@@ -256,7 +255,7 @@ napi_add_finalizer(
 ) {
   ant_value_t object = Napi_Decode(js_object);
   if (!env || !env->js || !is_object_type(object) || !finalize_cb) return Napi_InvalidArg(env);
-  napi_status status = Ant_Napi_PrepareFinalizer(env, finalize_cb);
+  napi_status status = Napi_PrepareFinalizer(env, finalize_cb);
   if (status != napi_ok) return status;
 
   napi_wrap_entry_t *entry = Wrap_FindOrCreate(env, object);

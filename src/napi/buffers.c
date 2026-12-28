@@ -110,7 +110,7 @@ static napi_status External_Create(
 static void External_Finalize(napi_env env, const napi_external_buffer_t *entry) {
   if (entry->storage.is_shared) {
     if (entry->finalizer.without_env) entry->finalizer.without_env(entry->bytes, entry->finalize_hint);
-  } else Napi_FinalizeBasic(env, entry->finalizer.with_env, entry->bytes, entry->finalize_hint);
+  } else Napi_CallFinalizer(env, entry->finalizer.with_env, entry->bytes, entry->finalize_hint);
 }
 
 void Ant_Napi_SweepExternalBuffers(napi_env env, bool teardown) {
@@ -137,7 +137,6 @@ void Ant_Napi_SweepExternalBuffers(napi_env env, bool teardown) {
     napi_external_buffer_t *entry = released;
     released = entry->next;
     External_Finalize(env, entry);
-    if (!teardown) Ant_Napi_SettleFinalizer(env);
     free_array_buffer_data(env->js, &entry->storage);
   }
 }

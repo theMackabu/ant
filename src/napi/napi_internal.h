@@ -26,10 +26,6 @@
   ANT_FOREIGN_CALL(addon_env_->js, ANT_FOREIGN_NATIVE, (fn)(__VA_ARGS__)); \
 })
 
-static inline void Napi_FinalizeBasic(napi_env env, node_api_basic_finalize fn, void *data, void *hint) {
-  if (fn) fn(env, data, hint);
-}
-
 #if defined(__has_include) && __has_include(<uchar.h>)
 #include <uchar.h>
 #else
@@ -250,6 +246,26 @@ static inline bool Napi_Failed(napi_env env, ant_value_t result) {
   return is_err(result) || Ant_Exception_Pending(env->js);
 }
 
+void Ant_Napi_ReportException(napi_env env);
+napi_status Ant_Napi_CreateFinalizerIdle(napi_env env);
+
+static inline void Napi_SettleCallback(napi_env env) {
+  bool pending = env->exception != Ant_Value_Undefined || env->js->exception != Ant_Value_Undefined;
+  if (__builtin_expect(pending, 0)) Ant_Napi_ReportException(env);
+}
+
+static inline void Napi_CallFinalizer(napi_env env, napi_finalize callback, void *data, void *hint) {
+  if (!callback) return;
+  NAPI_CALL_ADDON(env, callback, env, data, hint);
+  Napi_SettleCallback(env);
+}
+
+static inline napi_status Napi_PrepareFinalizer(napi_env env, napi_finalize callback) {
+  if (__builtin_expect(env->js->destroying, 0)) return Napi_Closing(env);
+  if (__builtin_expect(!callback || env->finalizer_idle, 1)) return napi_ok;
+  return Ant_Napi_CreateFinalizerIdle(env);
+}
+
 static inline ArrayBufferData *Napi_ArrayBufferData(napi_value value) {
   ant_value_t buffer = Napi_Decode(value);
   return is_object_type(buffer) ? buffer_get_arraybuffer_data(buffer) : NULL;
@@ -266,11 +282,9 @@ napi_status Ant_Napi_CreateFunction(
 );
 
 bool Ant_Napi_IsExternal(ant_t *js, napi_value value);
-napi_status Ant_Napi_PrepareFinalizer(napi_env env, napi_finalize callback);
 void Ant_Napi_SweepObjects(napi_env env, gc_weak_key_alive_fn alive);
 void Ant_Napi_RunFinalizers(napi_env env, napi_finalizer_t *pending);
 void Ant_Napi_FinishObjects(napi_env env);
-void Ant_Napi_SettleFinalizer(napi_env env);
 void Ant_Napi_FreeAsyncWork(napi_env env);
 void Ant_Napi_CancelAsyncWork(napi_env env);
 void Ant_Napi_AbortThreadsafeFunctions(napi_env env);

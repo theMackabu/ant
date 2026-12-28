@@ -364,43 +364,54 @@ static void test_reentrant_finalizers(void) {
 typedef struct {
   napi_threadsafe_function func;
   uv_sem_t started, stop;
-  bool finalized, completed;
-} idle_holder_t;
+  _Atomic bool finalized;
+  bool completed;
+} late_user_t;
 
-static void hold_until_finalized(napi_env env, void *data) {
-  idle_holder_t *holder = data;
-  uv_sem_post(&holder->started);
-  uv_sem_wait(&holder->stop);
-  assert(napi_release_threadsafe_function(holder->func, napi_tsfn_release) == napi_ok);
+static void use_during_shutdown(napi_env env, void *data) {
+  late_user_t *user = data;
+  uv_sem_post(&user->started);
+  uv_sem_wait(&user->stop);
+  for (int i = 0; i < 50; i++) {
+    assert(napi_call_threadsafe_function(user->func, NULL, napi_tsfn_nonblocking) == napi_closing);
+    assert(!user->finalized);
+    uv_sleep(1);
+  }
 }
 
-static void holder_completed(napi_env env, napi_status status, void *data) {
-  idle_holder_t *holder = data;
-  assert(status == napi_ok && holder->finalized);
-  holder->completed = true;
+static void late_user_completed(napi_env env, napi_status status, void *data) {
+  late_user_t *user = data;
+  assert(status == napi_ok && !user->finalized);
+  assert(napi_release_threadsafe_function(user->func, napi_tsfn_release) == napi_ok);
+  user->completed = true;
 }
 
-static void stop_holder(napi_env env, void *data, void *context) {
-  idle_holder_t *holder = context;
-  holder->finalized = true;
-  uv_sem_post(&holder->stop);
+static void late_user_finalized(napi_env env, void *data, void *context) {
+  late_user_t *user = context;
+  assert(user->completed && !user->finalized);
+  user->finalized = true;
 }
 
-static void test_idle_holder_shutdown(void) {
+static void stop_late_user(void *data) {
+  uv_sem_post(&((late_user_t *)data)->stop);
+}
+
+static void test_late_user_shutdown(void) {
   ant_t *js = Ant_Create(NULL);
   assert(js && ant_bootstrap_bare(js));
   napi_env env = Ant_Napi_GetEnv(js);
-  idle_holder_t holder = {0};
+  late_user_t user = {0};
   napi_async_work work;
-  assert(uv_sem_init(&holder.started, 0) == 0 && uv_sem_init(&holder.stop, 0) == 0);
-  assert(napi_create_threadsafe_function(env, empty, empty, empty, 0, 1, NULL, stop_holder, &holder, dispatch, &holder.func) == napi_ok);
-  assert(napi_create_async_work(env, empty, empty, hold_until_finalized, holder_completed, &holder, &work) == napi_ok);
+  assert(uv_sem_init(&user.started, 0) == 0 && uv_sem_init(&user.stop, 0) == 0);
+  assert(napi_create_threadsafe_function(env, empty, empty, empty, 0, 1, NULL, late_user_finalized, &user, dispatch, &user.func) == napi_ok);
+  assert(napi_create_async_work(env, empty, empty, use_during_shutdown, late_user_completed, &user, &work) == napi_ok);
+  assert(napi_add_env_cleanup_hook(env, stop_late_user, &user) == napi_ok);
   assert(napi_queue_async_work(env, work) == napi_ok);
-  uv_sem_wait(&holder.started);
+  uv_sem_wait(&user.started);
   Ant_Destroy(js);
-  assert(holder.finalized && holder.completed);
-  uv_sem_destroy(&holder.started);
-  uv_sem_destroy(&holder.stop);
+  assert(user.completed && user.finalized);
+  uv_sem_destroy(&user.started);
+  uv_sem_destroy(&user.stop);
 }
 
 typedef struct {
@@ -462,11 +473,43 @@ static void throwing(napi_env env, void *data, void *hint) {
   (*(int *)data)++;
 }
 
+static void throwing_dispatch(napi_env env, napi_value callback, void *context, void *data) {
+  throwing(env, context, NULL);
+}
+
+static void run_nothing(napi_env env, void *data) {}
+
+static void throwing_complete(napi_env env, napi_status status, void *data) {
+  throwing(env, data, NULL);
+}
+
+static void test_throwing_callbacks(void) {
+  ant_t *js = Ant_Create(NULL);
+  assert(js && ant_bootstrap_bare(js));
+  js->uncaught_hook = on_uncaught;
+  uncaught = 0;
+  napi_env env = Ant_Napi_GetEnv(js);
+  int calls = 0, quiet = 0;
+  napi_threadsafe_function func;
+  assert(napi_create_threadsafe_function(env, empty, empty, empty, 0, 1, NULL, NULL, &calls, throwing_dispatch, &func) == napi_ok);
+  for (int i = 0; i < 2; i++) assert(napi_call_threadsafe_function(func, NULL, napi_tsfn_nonblocking) == napi_ok);
+  assert(napi_release_threadsafe_function(func, napi_tsfn_release) == napi_ok);
+  napi_async_work work;
+  assert(napi_create_async_work(env, empty, empty, run_nothing, throwing_complete, &calls, &work) == napi_ok);
+  assert(napi_queue_async_work(env, work) == napi_ok);
+  while (calls < 3) ant_uv_run(js, UV_RUN_ONCE);
+  assert(node_api_post_finalizer(env, count_release, &quiet, NULL) == napi_ok);
+  ant_uv_run(js, UV_RUN_NOWAIT);
+  assert(quiet == 1 && uncaught == 3);
+  Ant_Destroy(js);
+}
+
 static void test_throwing_finalizers(void) {
   ant_t *js = Ant_Create(NULL);
   assert(js && ant_bootstrap_bare(js));
   js_setstackbase(js, NULL);
   js->uncaught_hook = on_uncaught;
+  uncaught = 0;
   napi_env env = Ant_Napi_GetEnv(js);
   int calls = 0;
   napi_value object;
@@ -544,8 +587,9 @@ int main(void) {
   assert(uv_loop_close(&loop) == 0);
   test_native_finalizers();
   test_reentrant_finalizers();
+  test_throwing_callbacks();
   test_throwing_finalizers();
-  test_idle_holder_shutdown();
+  test_late_user_shutdown();
   test_external_buffer_teardown();
   return 0;
 }

@@ -36,6 +36,7 @@ static void ThreadsafeFunction_Dispatch(napi_threadsafe_function tsfn, void *dat
   Ant_AsyncContext_EnterHost(js, &scope, js->async_context);
   if (tsfn->call_js_cb) NAPI_CALL_ADDON(tsfn->env, tsfn->call_js_cb, tsfn->env, Napi_Encode(callback), tsfn->context, data);
   else if (is_callable(callback)) sv_vm_call(js->vm, js, callback, Ant_Value_Undefined, NULL, 0, NULL, Ant_Value_Undefined);
+  Napi_SettleCallback(tsfn->env);
   Ant_AsyncContext_LeaveHost(js, &scope);
 }
 
@@ -49,10 +50,7 @@ static void ThreadsafeFunction_OnClose(uv_handle_t *handle) {
     ThreadsafeFunction_Dispatch(tsfn, item->data, true);
     free(item);
   }
-  if (tsfn->thread_finalize_cb) {
-    NAPI_CALL_ADDON(env, tsfn->thread_finalize_cb, env, tsfn->thread_finalize_data, tsfn->context);
-    Ant_Napi_SettleFinalizer(env);
-  }
+  Napi_CallFinalizer(env, tsfn->thread_finalize_cb, tsfn->thread_finalize_data, tsfn->context);
 
   Ant_List_Remove(tsfn);
 
@@ -86,7 +84,8 @@ static void ThreadsafeFunction_OnAsync(uv_async_t *handle) {
     free(item);
     uv_mutex_lock(&tsfn->mutex);
   }
-  if (tsfn->aborted || !tsfn->thread_count) ThreadsafeFunction_CloseLocked(tsfn);
+  bool finished = tsfn->aborted || !tsfn->thread_count;
+  if (finished && !tsfn->env->js->destroying) ThreadsafeFunction_CloseLocked(tsfn);
   uv_mutex_unlock(&tsfn->mutex);
   tsfn->dispatching = false;
 }

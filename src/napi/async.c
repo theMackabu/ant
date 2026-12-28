@@ -47,6 +47,7 @@ static void AsyncWork_Complete(uv_work_t *req, int status) {
   ant_async_scope_t scope;
   Ant_AsyncContext_EnterHost(js, &scope, js->async_context);
   if (work->complete) NAPI_CALL_ADDON(work->env, work->complete, work->env, status == UV_ECANCELED ? napi_cancelled : napi_ok, work->data);
+  Napi_SettleCallback(work->env);
   Ant_AsyncContext_LeaveHost(js, &scope);
 
   work->env->pending_work--;
