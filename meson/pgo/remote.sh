@@ -66,15 +66,28 @@ SSH=(ssh
   -o ControlPersist=60
   -o "ControlPath=$CTL_DIR/%C")
 
+WORK_NAME="ant-pgo.$(date +%s).$$"
+STARTED=0
+FINISHED=0
+pids=()
 cleanup() {
   local host
+  trap '' INT TERM
+  local pid
+  for pid in ${pids[@]+"${pids[@]}"}; do
+    kill -- "-$pid" 2>/dev/null || true
+  done
   for host in "${HOSTS[@]}"; do
+    [ "$FINISHED" -eq 1 ] || "${SSH[@]}" -O exit "$host" >/dev/null 2>&1 || true
+    if [ "$STARTED" -eq 1 ] && [ "$KEEP" -eq 0 ]; then
+      "${SSH[@]}" "$host" "rm -rf \"\${TMPDIR:-/tmp}/$WORK_NAME\"" >/dev/null 2>&1 || true
+    fi
     "${SSH[@]}" -O exit "$host" >/dev/null 2>&1 || true
   done
   rm -rf "$CTL_DIR"
 }
 trap cleanup EXIT
-trap 'kill 0 2>/dev/null; exit 130' INT TERM
+trap 'exit 130' INT TERM
 
 read -r -d '' REMOTE_SCRIPT <<'EOF' || true
 set -euo pipefail
@@ -87,6 +100,7 @@ if [ -n "${SHELL:-}" ]; then
   login_path="$("$SHELL" -lic 'printf "\n%s" "$PATH"' 2>/dev/null </dev/null | tail -n 1 || true)"
   [ -z "$login_path" ] || PATH="$login_path"
 fi
+export CC="${CC:-clang}" CXX="${CXX:-clang++}"
 
 missing=""
 for tool in git meson ninja clang llvm-profdata node npm cargo curl perl; do
@@ -125,7 +139,7 @@ quote() {
 
 run_host() {
   local host="$1" work name tmp
-  work="$("${SSH[@]}" "$host" 'find "${TMPDIR:-/tmp}" -maxdepth 1 -name "ant-pgo.*" -mmin +1440 -exec rm -rf {} + 2>/dev/null; mktemp -d "${TMPDIR:-/tmp}/ant-pgo.XXXXXX"')"
+  work="$("${SSH[@]}" "$host" 'find "${TMPDIR:-/tmp}" -maxdepth 1 -name "ant-pgo.*" -mmin +1440 -exec rm -rf {} + 2>/dev/null; d="${TMPDIR:-/tmp}/'"$WORK_NAME"'"; mkdir "$d" && echo "$d"')"
   if [ "$ARCHIVE" -eq 1 ]; then
     git -C "$ROOT" archive "$SHA" | "${SSH[@]}" "$host" "tar -x -C $(quote "$work")"
   fi
@@ -137,11 +151,7 @@ run_host() {
     mv "$tmp" "$PROFILE_DIR/$name"
     echo "copied $name ($(wc -c < "$PROFILE_DIR/$name" | tr -d ' ') bytes)"
   fi
-  if [ "$KEEP" -eq 0 ]; then
-    "${SSH[@]}" "$host" "rm -rf $(quote "$work")"
-  else
-    echo "kept $work"
-  fi
+  [ "$KEEP" -eq 0 ] || echo "kept $work"
 }
 
 label_of() {
@@ -150,7 +160,8 @@ label_of() {
 }
 
 mkdir -p "$LOG_DIR" "$PROFILE_DIR"
-pids=()
+STARTED=1
+set -m
 for host in "${HOSTS[@]}"; do
   label="$(label_of "$host")"
   (
@@ -171,4 +182,5 @@ for i in "${!HOSTS[@]}"; do
     failed=1
   fi
 done
+FINISHED=1
 exit "$failed"
