@@ -31,6 +31,10 @@
   X(SLOT_MODULE_CTX)              \
   X(SLOT_IMPORT_META)             \
   X(SLOT_MODULE_LOADING)          \
+  X(SLOT_MODULE_LINKS)            \
+  X(SLOT_MODULE_STARS)            \
+  X(SLOT_MODULE_ORIGINS)          \
+  X(SLOT_MODULE_PENDING)          \
   X(SLOT_MODULE_EVALUATION)       \
   X(SLOT_MAP)                     \
   X(SLOT_SET)                     \

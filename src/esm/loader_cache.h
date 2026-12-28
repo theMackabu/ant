@@ -8,6 +8,7 @@
 struct ant_bundle;
 
 struct ant_esm_state {
+  struct esm_linking *linking, *incoming;
   const struct ant_bundle *bundle;
   struct esm_module *modules;
   char **active_conditions;

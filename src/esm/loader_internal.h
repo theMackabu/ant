@@ -4,6 +4,7 @@
 #include "esm/loader.h"
 #include "esm/library.h"
 #include "esm/builtin_bundle.h"
+#include "esm/links.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -28,7 +29,10 @@ typedef enum {
   ESM_MODULE_LOADED,
 } esm_module_status_t;
 
+struct esm_linking;
+
 typedef struct esm_module {
+  const struct esm_linking *incoming;
   char *path;
   char *cache_key;
   char *resolved_path;
@@ -48,6 +52,16 @@ typedef struct esm_module {
   bool owns_embedded;
   bool builtin;
 } esm_module_t;
+
+typedef struct esm_linking {
+  struct esm_linking *previous;
+  const esm_module_t *module;
+  const struct esm_module_record *record;
+  ant_value_t ns;
+  const esm_link_t *links;
+  char **keys;
+  int count, request;
+} esm_linking_t;
 
 enum {
   ESM_LOCATE_REQUIRE     = 1 << 0,

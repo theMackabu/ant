@@ -264,6 +264,7 @@ OP_DEF(  IMPORT_SYNC_TYPE,  5,   1,   1, atom)
 OP_DEF(  IMPORT_DEFAULT,    1,   1,   1, none)      /* ns -> default (SLOT_DEFAULT or ns) */
 OP_DEF(  IMPORT_NAMED,      7,   1,   1, atom)      /* ns -> named export (throw if missing) */
 OP_DEF(  EXPORT,            5,   1,   0, atom)      /* value -> (module namespace[name] = value) */
+OP_DEF(  EXPORT_FROM,       9,   1,   0, atom)      /* ns -> (module namespace[second atom] follows ns[atom]) */
 OP_DEF(  EXPORT_ALL,        1,   1,   0, none)      /* ns -> (export all properties) */
 
 OP_DEF(  WITH_TRY_GET,      9,   1,   1, atom_label)
@@ -527,6 +528,7 @@ OP_FLAG(ITER_CLOSE_CHECK      , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_NEEDS_BAILOUT |
 OP_FLAG(IMPORT                , SV_OPF_OPT_NO_GENERIC)
 OP_FLAG(IMPORT_SYNC           , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_NEEDS_BAILOUT | SV_OPF_JIT_NEEDS_ARGS_BUF | SV_OPF_OPT_NO_GENERIC | SV_OPF_OPT_NATIVE | SV_OPF_OPT_ROOT_ONLY)
 OP_FLAG(IMPORT_SYNC_TYPE      , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_NEEDS_BAILOUT | SV_OPF_JIT_NEEDS_ARGS_BUF | SV_OPF_OPT_NO_GENERIC | SV_OPF_OPT_NATIVE | SV_OPF_OPT_ROOT_ONLY)
+OP_FLAG(EXPORT_FROM           , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_NEEDS_BAILOUT | SV_OPF_JIT_NEEDS_ARGS_BUF | SV_OPF_OPT_NO_GENERIC | SV_OPF_OPT_NATIVE | SV_OPF_OPT_ROOT_ONLY)
 OP_FLAG(EXPORT_ALL            , SV_OPF_OPT_NO_GENERIC)
 OP_FLAG(WITH_TRY_GET          , SV_OPF_OPT_NO_GENERIC)
 OP_FLAG(WITH_TRY_CALL         , SV_OPF_OPT_NO_GENERIC)

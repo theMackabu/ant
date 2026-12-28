@@ -3,6 +3,7 @@
 
 #include "errors.h"
 #include "esm/exports.h"
+#include "esm/links.h"
 #include "esm/library.h"
 #include "esm/loader.h"
 #include "modules/globals.h"
@@ -14,8 +15,13 @@ void js_esm_cleanup_module_cache(ant_t *js) {}
 void ant_host_modules_destroy(ant_t *js) {}
 
 bool js_is_namespace_object(ant_value_t obj) { return false; }
-bool esm_export_star_skips(ant_t *js, const char *name, size_t len) { return false; }
-void esm_export_star_finish(ant_t *js) {}
+bool esm_has_export(ant_t *js, ant_value_t ns, const char *name, size_t len) { return false; }
+ant_value_t esm_missing_export_error(ant_t *js, ant_value_t ns, const char *name, size_t len) { return Ant_Value_Undefined; }
+ant_value_t esm_import_default(ant_t *js, ant_value_t ns) { return ns; }
+ant_value_t esm_import_undefined(ant_t *js, ant_value_t ns, const char *name, uint32_t len) { return Ant_Value_Undefined; }
+ant_value_t esm_link_export(ant_t *js, ant_value_t source, ant_value_t target, const esm_link_t *link, bool loaded) { return Ant_Value_Undefined; }
+ant_value_t esm_export_write_interned(ant_t *js, ant_value_t ns, const char *name, size_t len, ant_value_t value) { return Ant_Value_Undefined; }
+ant_value_t esm_export_write(ant_t *js, ant_value_t ns, const char *name, size_t len, ant_value_t value) { return Ant_Value_Undefined; }
 
 void esm_predeclare_exports(ant_t *js, sv_ast_t *program, ant_value_t ns) {}
 void emit_process_event(ant_t *js, const char *event_type, ant_value_t *args, int nargs) {}

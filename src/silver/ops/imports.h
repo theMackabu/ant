@@ -13,7 +13,7 @@ static inline ant_value_t sv_import_named_ic(
   if (vtype(ns) != kTypeObject || is_proxy(js_as_obj(ns))) return sv_import_named_value(js, ns, a->str, a->len);
 
   value = sv_prop_get_field_ic_entry(js, ns, a, ic, func, ip);
-  return vtype(value) == kTypeUndefined ? sv_import_undefined_value(js, ns, a->str, a->len) : value;
+  return vtype(value) == kTypeUndefined ? esm_import_undefined(js, ns, a->str, a->len) : value;
 }
 
 static inline ant_value_t sv_import_named_atom(ant_t *js, ant_value_t ns, const sv_atom_t *a) {

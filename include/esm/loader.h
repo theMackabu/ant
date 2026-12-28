@@ -33,12 +33,10 @@ ant_value_t Ant_Module_ImportBuiltin(ant_t *js, const char *specifier);
 
 void js_esm_cleanup_module_cache(ant_t *js);
 void js_esm_invalidate_files(ant_t *js);
-void esm_export_star_finish(ant_t *js);
 
 bool js_esm_entry_pending(ant_t *js);
 bool js_esm_bundle_active(ant_t *js);
 bool js_esm_bundle_activate(ant_t *js, const struct ant_bundle *bundle);
-bool esm_export_star_skips(ant_t *js, const char *name, size_t len);
 bool js_esm_is_node_builtin(const char *specifier, size_t spec_len);
 
 const char *esm_platform_condition(ant_t *js);

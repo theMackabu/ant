@@ -7076,7 +7076,7 @@ static opt_flow_t opt_build_instruction(opt_builder_t *b) {
       return opt_build_exponentiation(b);
     case OP_UPLUS:
       return opt_build_unary_plus(b);
-    case OP_IMPORT_SYNC: case OP_IMPORT_SYNC_TYPE:
+    case OP_IMPORT_SYNC: case OP_IMPORT_SYNC_TYPE: case OP_EXPORT_FROM:
       return opt_end_with_exit(b, OPT_EXIT_SLOW_PATH);
     case OP_BAND: case OP_BOR: case OP_BXOR: case OP_SHL: case OP_SHR: case OP_USHR: case OP_BNOT:
       return opt_build_bitwise(b, op);

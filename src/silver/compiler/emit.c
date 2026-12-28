@@ -105,6 +105,7 @@ void emit_op(sv_compiler_t *c, sv_op_t op) {
     case OP_SPECIAL_OBJ:
     case OP_EVAL:
     case OP_EXPORT:
+    case OP_EXPORT_FROM:
     case OP_EXPORT_ALL:
     case OP_GET_SUPER_VAL:
     case OP_PUT_SUPER_VAL:

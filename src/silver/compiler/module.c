@@ -139,6 +139,22 @@ static bool export_clause_is_metadata_only(sv_compiler_t *c, sv_ast_t *spec) {
   return loc->is_tdz && loc->binding.import_kind == SV_IMPORT_BIND_NONE;
 }
 
+static void emit_export_from(sv_compiler_t *c, const char *from, uint32_t len, const sv_ast_t *name) {
+  emit_atom_op(c, OP_EXPORT_FROM, from, len);
+  emit_u32(c, (uint32_t)add_atom(c, ast_str(name), ast_len(name)));
+}
+
+static bool emit_imported_export(sv_compiler_t *c, const sv_ast_t *spec) {
+  int local = resolve_local(c, ast_str(ast_left(spec)), ast_len(ast_left(spec)));
+  if (local < 0) return false;
+  const sv_binding_meta_t *binding = &c->locals[local].binding;
+  if (binding->import_kind != SV_IMPORT_BIND_NAMED && binding->import_kind != SV_IMPORT_BIND_DEFAULT) return false;
+  bool named = binding->import_kind == SV_IMPORT_BIND_NAMED && binding->import_name;
+  emit_get_local(c, local);
+  emit_export_from(c, named ? binding->import_name : "default", named ? binding->import_name_len : 7, ast_right(spec));
+  return true;
+}
+
 void compile_export_decl(sv_compiler_t *c, sv_ast_t *node) {
   if (!node) return;
 
@@ -162,10 +178,8 @@ void compile_export_decl(sv_compiler_t *c, sv_ast_t *node) {
       for (int i = 0; i < ast_argc(decl); i++) {
         sv_ast_t *var = ast_arg(decl, i);
         if (!var || var->type != N_VARDECL) continue;
-        if (is_var && c->mode == SV_COMPILE_MODULE)
-          defer_export_pattern(c, ast_left(var));
-        else
-          compile_export_pattern(c, ast_left(var));
+        if (is_var && c->mode == SV_COMPILE_MODULE) defer_export_pattern(c, ast_left(var));
+        compile_export_pattern(c, ast_left(var));
       }
       return;
     }
@@ -218,11 +232,7 @@ void compile_export_decl(sv_compiler_t *c, sv_ast_t *node) {
 
     if (node->flags & EX_FROM) {
       emit_get_local(c, ns_local);
-      if (ast_len(ast_left(spec)) == 7 && memcmp(ast_str(ast_left(spec)), "default", 7) == 0)
-        emit_op(c, OP_IMPORT_DEFAULT);
-      else
-        emit_atom_op(c, OP_IMPORT_NAMED, ast_str(ast_left(spec)), ast_len(ast_left(spec)));
-      emit_atom_op(c, OP_EXPORT, ast_str(ast_right(spec)), ast_len(ast_right(spec)));
+      emit_export_from(c, ast_str(ast_left(spec)), ast_len(ast_left(spec)), ast_right(spec));
     } else {
       if (
         c->mode == SV_COMPILE_MODULE && c->enclosing && !c->enclosing->enclosing &&
@@ -234,6 +244,7 @@ void compile_export_decl(sv_compiler_t *c, sv_ast_t *node) {
       }
       if (export_clause_is_metadata_only(c, spec))
         continue;
+      if (emit_imported_export(c, spec)) continue;
       emit_get_var(c, ast_str(ast_left(spec)), ast_len(ast_left(spec)));
       emit_atom_op(c, OP_EXPORT, ast_str(ast_right(spec)), ast_len(ast_right(spec)));
     }

@@ -1011,7 +1011,7 @@ ant_value_t jit_helper_to_propkey(sv_vm_t *vm, ant_t *js, ant_value_t v) {
 }
 
 ant_value_t jit_helper_import_default(ant_t *js, ant_value_t ns) {
-  return sv_import_default_value(ns);
+  return esm_import_default(js, ns);
 }
 
 ant_value_t jit_helper_import_named(ant_t *js, ant_value_t ns, sv_atom_t *atom, sv_func_t *func, int32_t bc_off) {
@@ -1027,7 +1027,7 @@ ant_value_t jit_helper_export(
   const char *str, uint32_t len, ant_value_t value
 ) {
   ant_value_t ns = sv_export_target_ns_from_closure(js, closure);
-  return sv_module_export_to_ns(js, ns, str, (size_t)len, value);
+  return esm_export_write_interned(js, ns, str, (size_t)len, value);
 }
 
 static inline sv_upvalue_t *jit_make_undef_upvalue(ant_t *js) {

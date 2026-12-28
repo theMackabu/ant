@@ -1923,7 +1923,7 @@ L_IMPORT_SYNC_TYPE: {
 }
 
 L_IMPORT_DEFAULT: {
-  sv_op_import_default(vm, js);
+  VM_CHECK(sv_op_import_default(vm, js));
   NEXT(OP_IMPORT_DEFAULT);
 }
 
@@ -1935,6 +1935,11 @@ L_IMPORT_NAMED: {
 L_EXPORT: {
   VM_CHECK(sv_op_export(vm, js, frame, func, ip));
   NEXT(OP_EXPORT);
+}
+
+L_EXPORT_FROM: {
+  VM_CHECK(sv_op_export_from(vm, js, func, ip));
+  NEXT(OP_EXPORT_FROM);
 }
 
 L_EXPORT_ALL: {

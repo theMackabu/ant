@@ -446,6 +446,7 @@ void jit_emit_bindings(jit_compile_t *c) {
                                         MIR_new_reg_op(c->ctx, dst),
                                         MIR_new_reg_op(c->ctx, c->r_js),
                                         MIR_new_reg_op(c->ctx, ns)));
+      jit_emit_throw_if_error(c, dst);
       break;
     }
 

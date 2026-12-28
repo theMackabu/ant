@@ -44,7 +44,7 @@
 #include "uthash_keyed.h"
 #include <yyjson.h>
 
-typedef struct {
+typedef struct esm_module_record {
   sv_ast_t *program;
   code_arena_mark_t mark;
   bool has_mark;
@@ -593,18 +593,27 @@ static void esm_sort_namespace_exports(ant_t *js, ant_object_t *ptr) {
   free(order);
 }
 
-bool esm_export_star_skips(ant_t *js, const char *name, size_t len) {
-  if (len == 7 && memcmp(name, "default", 7) == 0) return true;
-  ant_value_t target = js_module_eval_active_ns(js);
-  ant_value_t declared;
-  return is_object_type(target) && js_try_get_own_data_prop(js, target, name, len, &declared);
+void esm_namespace_sort(ant_t *js, ant_value_t ns) {
+  ant_object_t *ptr = is_object_type(ns) ? js_obj_ptr(js_as_obj(ns)) : NULL;
+  if (!ptr || !ptr->shape || !js_check_brand(ns, BRAND_MODULE_NAMESPACE)) return;
+  if (js_obj_ensure_unique_shape(ptr)) esm_sort_namespace_exports(js, ptr);
 }
 
-void esm_export_star_finish(ant_t *js) {
-  ant_value_t target = js_module_eval_active_ns(js);
-  ant_object_t *ptr = is_object_type(target) ? js_obj_ptr(js_as_obj(target)) : NULL;
-  if (!ptr || !ptr->shape || !js_check_brand(target, BRAND_MODULE_NAMESPACE)) return;
-  if (js_obj_ensure_unique_shape(ptr)) esm_sort_namespace_exports(js, ptr);
+void esm_namespace_remove(ant_t *js, ant_value_t ns, const char *interned) {
+  ant_object_t *ptr = js_obj_ptr(js_as_obj(ns));
+  int32_t slot = ptr && ptr->shape ? ant_shape_lookup_interned(ptr->shape, interned) : -1;
+  if (slot < 0 || !js_obj_ensure_unique_shape(ptr)) return;
+  uint32_t count = ant_shape_count(ptr->shape);
+  if (!ant_shape_remove_slot(js, ptr->shape, (uint32_t)slot)) return;
+  for (uint32_t i = (uint32_t)slot; i + 1 < count; i++) {
+    ant_value_t moved = ant_object_prop_get_unchecked(ptr, i + 1);
+    ant_object_prop_set_unchecked(ptr, i, moved);
+    gc_write_barrier(js, ptr, moved);
+  }
+  ant_object_prop_set_unchecked(ptr, count - 1, Ant_Value_Undefined);
+  ptr->prop_count = ant_shape_compact(ptr->shape);
+  ant_property_mutation_invalidate(js, ptr, interned);
+  ant_ic_epoch_bump(js);
 }
 
 static void esm_seal_namespace(ant_t *js, ant_value_t ns) {
@@ -2061,6 +2070,7 @@ static ant_value_t esm_parse_module_record(
 ) {
   *out = (esm_module_record_t){0};
 
+
   if (*format == MODULE_EVAL_FORMAT_CJS) {
     out->fallback_cjs = true;
     return Ant_Value_Undefined;
@@ -2328,26 +2338,29 @@ ant_value_t js_esm_load_node_builtin(ant_t *js, const char *specifier, size_t sp
     : esm_load_builtin(js, specifier, builtin);
 }
 
-static ant_value_t esm_load_static_dependency(ant_t *js, esm_module_t *parent, sv_ast_t *spec) {
-  if (!spec || spec->type != N_STRING || !ast_str(spec)) return Ant_Value_Undefined;
-
+static ant_value_t esm_load_static_dependency(
+  ant_t *js, esm_module_t *parent, const char *name, size_t len, const esm_linking_t *linking
+) {
   if (esm_hooks_present(js)) {
     bool handled = false;
-    ant_value_t ns = esm_import_via_hooks(js, ast_str(spec), ast_len(spec), parent->resolved_path, Ant_Value_Undefined, false, &handled);
+    ant_value_t ns = esm_import_via_hooks(js, name, len, parent->resolved_path, Ant_Value_Undefined, false, &handled);
     if (handled) return ns;
   }
 
   esm_target_t target;
   ant_value_t result = esm_locate(
-    js, ast_str(spec), ast_len(spec), parent->resolved_path,
+    js, name, len, parent->resolved_path,
     parent->builtin ? ESM_LOCATE_TRUSTED : 0, &target
   );
   if (is_err(result)) return result;
 
+  ant_esm_state_t *state = js->modules.state;
+  if (target.kind == ESM_TARGET_MODULE && linking->count) state->incoming = linking;
   result = target.kind == ESM_TARGET_MISSING
     ? esm_import_not_found_error(js, target.specifier, parent->resolved_path)
     : esm_load_target(js, &target);
 
+  state->incoming = NULL;
   esm_target_free(&target);
   return result;
 }
@@ -2396,25 +2409,117 @@ static void esm_prepare_registry_dependencies(ant_t *js, esm_module_t *mod, sv_a
   free(specifiers);
 }
 
+static bool esm_dependency_name(const esm_module_record_t *record, int request, const char **name, size_t *len) {
+  sv_ast_t *spec = NULL;
+  if (!esm_static_dependency_specifier(ast_arg(record->program, request), &spec)) return false;
+  if (!spec || spec->type != N_STRING || !ast_str(spec)) return false;
+  *name = ast_str(spec);
+  *len = ast_len(spec);
+  return true;
+}
+
+static ant_value_t esm_apply_links(ant_t *js, const esm_linking_t *linking, int request, ant_value_t source, bool loaded) {
+  for (int i = 0; i < linking->count; i++) {
+    if (linking->links[i].request != request) continue;
+    ant_value_t result = esm_link_export(js, source, linking->ns, &linking->links[i], loaded);
+    if (is_err(result)) return result;
+  }
+  return Ant_Value_Undefined;
+}
+
+static void esm_link_early(ant_t *js, const esm_linking_t *linking, int request, ant_value_t source) {
+  if (vtype(source) == kTypeObject && is_err(esm_apply_links(js, linking, request, source, false))) js_take_thrown(js, Ant_Value_Undefined);
+}
+
+static void esm_link_waiting(ant_t *js, const esm_module_t *mod) {
+  for (const esm_linking_t *linking = js->modules.state->linking; linking; linking = linking->previous)
+    for (int i = 0; linking->keys && i < linking->count; i++) {
+      int request = linking->links[i].request;
+      if (i && linking->links[i - 1].request == request) continue;
+      if (linking->keys[i] && strcmp(linking->keys[i], mod->cache_key) == 0) esm_link_early(js, linking, request, mod->namespace_obj);
+    }
+}
+
+static void esm_link_cycle(ant_t *js, const esm_module_t *mod) {
+  esm_linking_t *linking = js->modules.state->linking;
+  while (linking && linking->module != mod) linking = linking->previous;
+  if (!linking || linking->keys || !linking->count || esm_hooks_present(js)) return;
+  linking->keys = calloc((size_t)linking->count, sizeof(*linking->keys));
+  if (!linking->keys) return;
+
+  for (int i = 0; i < linking->count; i++) {
+    int request = linking->links[i].request;
+    if (request <= linking->request || (i && linking->links[i - 1].request == request)) continue;
+    const char *name;
+    size_t len;
+    esm_target_t target;
+    if (!esm_dependency_name(linking->record, request, &name, &len)) continue;
+    if (is_err(esm_locate(js, name, len, mod->resolved_path, mod->builtin ? ESM_LOCATE_TRUSTED : 0, &target))) {
+      js_take_thrown(js, Ant_Value_Undefined);
+      continue;
+    }
+    if (target.kind == ESM_TARGET_MODULE && target.path) {
+      linking->keys[i] = strdup(target.path);
+      esm_module_t *known = esm_find_module(js, target.path);
+      if (known) esm_link_early(js, linking, request, known->namespace_obj);
+    }
+    esm_target_free(&target);
+  }
+}
+
+static ant_value_t esm_load_dependencies(
+  ant_t *js, esm_module_t *mod, esm_module_record_t *record, esm_linking_t *linking, int count, esm_pending_evaluations_t *pending
+);
+
 static ant_value_t esm_instantiate_static_dependencies(
-  ant_t *js, esm_module_t *mod, sv_ast_t *program, ant_value_t ns, esm_pending_evaluations_t *pending
+  ant_t *js, esm_module_t *mod, esm_module_record_t *record, ant_value_t ns, esm_pending_evaluations_t *pending
 ) {
+  sv_ast_t *program = record->program;
+  esm_link_t *collected = NULL;
+  esm_linking_t linking = {.module = mod, .record = record, .ns = ns};
   if (!program || program->type != N_PROGRAM) return Ant_Value_Undefined;
-
   esm_predeclare_exports(js, program, ns);
+  int count = ast_argc(program);
+  linking.count = esm_links_collect(program, &collected);
+  linking.links = collected;
+  if (linking.count < 0) return js_mkerr(js, "oom");
+
+  ant_esm_state_t *state = js->modules.state;
+  const esm_linking_t *incoming = mod->incoming;
+  mod->incoming = NULL;
+  esm_links_declare(js, ns, linking.links, linking.count);
+  if (incoming) esm_link_early(js, incoming, incoming->request, ns);
+  esm_link_waiting(js, mod);
+
+  linking.previous = state->linking;
+  state->linking = &linking;
+  ant_value_t result = esm_load_dependencies(js, mod, record, &linking, count, pending);
+  state->linking = linking.previous;
+
+  for (int i = 0; linking.keys && i < linking.count; i++) free(linking.keys[i]);
+  free(linking.keys);
+  free(collected);
+  return result;
+}
+
+static ant_value_t esm_load_dependencies(
+  ant_t *js, esm_module_t *mod, esm_module_record_t *record, esm_linking_t *linking, int count, esm_pending_evaluations_t *pending
+) {
   bool prepared = false;
-
-  for (int i = 0; i < ast_argc(program); i++) {
-    sv_ast_t *spec = NULL;
-    if (!esm_static_dependency_specifier(ast_arg(program, i), &spec)) continue;
-
-    if (!prepared && spec && spec->type == N_STRING && esm_registry_specifier(ast_str(spec))) {
-      esm_prepare_registry_dependencies(js, mod, program, i);
+  for (int i = 0; i < count; i++) {
+    const char *name;
+    size_t len;
+    if (!esm_dependency_name(record, i, &name, &len)) continue;
+    if (!prepared && record->program && esm_registry_specifier(name)) {
+      esm_prepare_registry_dependencies(js, mod, record->program, i);
       prepared = true;
     }
 
-    ant_value_t dep = esm_load_static_dependency(js, mod, spec);
+    linking->request = i;
+    ant_value_t dep = esm_load_static_dependency(js, mod, name, len, linking);
     if (is_err(dep)) return dep;
+    ant_value_t linked = esm_apply_links(js, linking, i, dep, true);
+    if (is_err(linked)) return linked;
     
     ant_value_t evaluation = esm_evaluation_promise(dep);
     if (vtype(evaluation) != kTypePromise) continue;
@@ -2549,7 +2654,7 @@ static ant_value_t esm_evaluate_esm_record(
   ant_module_t *eval_ctx, char *source, size_t source_len, bool *deferred
 ) {
   esm_pending_evaluations_t pending = {0};
-  ant_value_t loaded = esm_instantiate_static_dependencies(js, mod, record->program, eval_ctx->module_ns, &pending);
+  ant_value_t loaded = esm_instantiate_static_dependencies(js, mod, record, eval_ctx->module_ns, &pending);
   
   if (is_err(loaded)) {
     esm_module_record_cleanup(js, record);
@@ -2588,8 +2693,16 @@ static ant_value_t esm_evaluate_esm_record(
 static ant_value_t esm_load_module(ant_t *js, esm_module_t *mod, ant_value_t require_module) {
   ant_value_t failure = Ant_Value_Undefined;
   if (esm_evaluation_settlement(js, mod->namespace_obj, &failure) == JS_PROMISE_REJECTED) return js_throw(js, failure);
-  if (mod->status != ESM_MODULE_UNLOADED) return mod->namespace_obj;
+  ant_esm_state_t *links = js->modules.state;
+  const esm_linking_t *incoming = links ? links->incoming : NULL;
+  if (links) links->incoming = NULL;
+  if (mod->status != ESM_MODULE_UNLOADED) {
+    if (incoming) esm_link_early(js, incoming, incoming->request, mod->namespace_obj);
+    if (links && mod->status == ESM_MODULE_LOADING) esm_link_cycle(js, mod);
+    return mod->namespace_obj;
+  }
 
+  mod->incoming = incoming;
   mod->status = ESM_MODULE_LOADING;
 
   if (js->modules.sealed && !mod->embedded_code) {
