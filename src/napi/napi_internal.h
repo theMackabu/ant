@@ -277,6 +277,7 @@ void Ant_Napi_AbortThreadsafeFunctions(napi_env env);
 void Ant_Napi_CloseThreadsafeFunctions(napi_env env);
 void Ant_Napi_SweepExternalBuffers(napi_env env, bool teardown);
 void Ant_Napi_PostReleasedBuffers(napi_env env);
+void Ant_Napi_FinishExternalBuffers(napi_env env);
 void Ant_Napi_ExternalBufferReleased(ant_t *js);
 
 NAPI_EXTERN napi_status NAPI_CDECL

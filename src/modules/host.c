@@ -62,6 +62,7 @@ void Ant_Host_Stop(ant_t *js) {
   cleanup_process_module(js);
 
   Ant_Loop_Drain(js);
+  finish_napi_module(js);
   cleanup_timer_module(js);
 }
 

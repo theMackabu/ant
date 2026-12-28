@@ -49,7 +49,10 @@ static void ThreadsafeFunction_OnClose(uv_handle_t *handle) {
     ThreadsafeFunction_Dispatch(tsfn, item->data, true);
     free(item);
   }
-  if (tsfn->thread_finalize_cb) NAPI_CALL_ADDON(env, tsfn->thread_finalize_cb, env, tsfn->thread_finalize_data, tsfn->context);
+  if (tsfn->thread_finalize_cb) {
+    NAPI_CALL_ADDON(env, tsfn->thread_finalize_cb, env, tsfn->thread_finalize_data, tsfn->context);
+    Ant_Napi_SettleFinalizer(env);
+  }
 
   Ant_List_Remove(tsfn);
 

@@ -200,4 +200,5 @@ ant_value_t napi_process_dlopen_js(ant_params_t);
 ant_value_t napi_load_native_module(ant_t *js, const char *module_path, ant_value_t ns, ant_value_t module);
 
 void cleanup_napi_module(ant_t *js);
+void finish_napi_module(ant_t *js);
 void free_napi_module(ant_t *js);

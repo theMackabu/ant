@@ -305,7 +305,7 @@ ArrayBufferData *buffer_storage_holder_new(void) {
   return data;
 }
 
-ArrayBufferData *Ant_Buffer_BorrowStorage(ArrayBufferData *owner) {
+ArrayBufferData *Ant_Buffer_BorrowStorage(ant_t *js, ArrayBufferData *owner) {
   ArrayBufferData *data = calloc(1, sizeof(*data));
   if (!data) return NULL;
 
@@ -315,6 +315,7 @@ ArrayBufferData *Ant_Buffer_BorrowStorage(ArrayBufferData *owner) {
   data->length = owner->length;
   data->capacity = owner->capacity;
   data->storage = ARRAY_BUFFER_STORAGE_BORROWED;
+  register_buffer(js, data);
 
   return data;
 }

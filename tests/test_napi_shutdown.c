@@ -27,6 +27,11 @@ extern napi_status napi_acquire_threadsafe_function(napi_threadsafe_function);
 extern napi_status napi_get_threadsafe_function_context(napi_threadsafe_function, void **);
 extern napi_status napi_unref_threadsafe_function(node_api_basic_env, napi_threadsafe_function);
 extern napi_status napi_create_object(napi_env, napi_value *);
+extern napi_status napi_get_global(napi_env, napi_value *);
+extern napi_status napi_set_named_property(napi_env, napi_value, const char *, napi_value);
+extern napi_status napi_set_instance_data(napi_env, void *, node_api_basic_finalize, void *);
+extern napi_status napi_get_instance_data(napi_env, void **);
+extern napi_status napi_create_external_arraybuffer(napi_env, void *, size_t, node_api_basic_finalize, void *, napi_value *);
 extern napi_status napi_is_exception_pending(napi_env, bool *);
 extern napi_status napi_create_string_utf8(napi_env, const char *, size_t, napi_value *);
 extern napi_status napi_run_script(napi_env, napi_value, napi_value *);
@@ -356,6 +361,92 @@ static void test_reentrant_finalizers(void) {
   assert(state.calls == 5 && !state.removed);
 }
 
+typedef struct {
+  napi_threadsafe_function func;
+  uv_sem_t started, stop;
+  bool finalized, completed;
+} idle_holder_t;
+
+static void hold_until_finalized(napi_env env, void *data) {
+  idle_holder_t *holder = data;
+  uv_sem_post(&holder->started);
+  uv_sem_wait(&holder->stop);
+  assert(napi_release_threadsafe_function(holder->func, napi_tsfn_release) == napi_ok);
+}
+
+static void holder_completed(napi_env env, napi_status status, void *data) {
+  idle_holder_t *holder = data;
+  assert(status == napi_ok && holder->finalized);
+  holder->completed = true;
+}
+
+static void stop_holder(napi_env env, void *data, void *context) {
+  idle_holder_t *holder = context;
+  holder->finalized = true;
+  uv_sem_post(&holder->stop);
+}
+
+static void test_idle_holder_shutdown(void) {
+  ant_t *js = Ant_Create(NULL);
+  assert(js && ant_bootstrap_bare(js));
+  napi_env env = Ant_Napi_GetEnv(js);
+  idle_holder_t holder = {0};
+  napi_async_work work;
+  assert(uv_sem_init(&holder.started, 0) == 0 && uv_sem_init(&holder.stop, 0) == 0);
+  assert(napi_create_threadsafe_function(env, empty, empty, empty, 0, 1, NULL, stop_holder, &holder, dispatch, &holder.func) == napi_ok);
+  assert(napi_create_async_work(env, empty, empty, hold_until_finalized, holder_completed, &holder, &work) == napi_ok);
+  assert(napi_queue_async_work(env, work) == napi_ok);
+  uv_sem_wait(&holder.started);
+  Ant_Destroy(js);
+  assert(holder.finalized && holder.completed);
+  uv_sem_destroy(&holder.started);
+  uv_sem_destroy(&holder.stop);
+}
+
+typedef struct {
+  ant_t *js;
+  int buffers;
+  bool finalized;
+} teardown_t;
+
+static void finish_buffer(napi_env env, void *data, void *hint) {
+  teardown_t *state = NULL;
+  assert(napi_get_instance_data(env, (void **)&state) == napi_ok && state && !state->finalized);
+  assert(state->js->vm);
+  napi_value script, result;
+  int32_t length;
+  assert(napi_create_string_utf8(env, "bytes.length + kept.byteLength", NAPI_AUTO_LENGTH, &script) == napi_ok);
+  assert(napi_run_script(env, script, &result) == napi_ok);
+  assert(napi_get_value_int32(env, result, &length) == napi_ok && length == 0);
+  assert(napi_create_external_arraybuffer(env, data, 1, finish_buffer, NULL, &result) == napi_closing);
+  state->buffers++;
+}
+
+static void finish_instance(napi_env env, void *data, void *hint) {
+  teardown_t *state = data;
+  assert(state->buffers == 2);
+  state->finalized = true;
+}
+
+static void test_external_buffer_teardown(void) {
+  static unsigned char bytes[2][64];
+  ant_t *js = Ant_Create(NULL);
+  assert(js && ant_bootstrap_bare(js));
+  napi_env env = Ant_Napi_GetEnv(js);
+  teardown_t state = { .js = js };
+  napi_value global, buffer, script, result;
+  assert(napi_set_instance_data(env, &state, finish_instance, NULL) == napi_ok);
+  assert(napi_get_global(env, &global) == napi_ok);
+  for (int i = 0; i < 2; i++) {
+    assert(napi_create_external_arraybuffer(env, bytes[i], sizeof(bytes[i]), finish_buffer, NULL, &buffer) == napi_ok);
+    assert(napi_set_named_property(env, global, i ? "kept" : "viewed", buffer) == napi_ok);
+  }
+  assert(napi_create_string_utf8(env, "globalThis.bytes = new Uint8Array(viewed)", NAPI_AUTO_LENGTH, &script) == napi_ok);
+  assert(napi_run_script(env, script, &result) == napi_ok);
+  Ant_Destroy(js);
+  assert(state.buffers == 2 && state.finalized);
+}
+
 static int uncaught;
 
 static bool on_uncaught(ant_t *js, ant_value_t promise, ant_value_t reason) {
@@ -388,12 +479,17 @@ static void test_throwing_finalizers(void) {
   gc_run(js);
   ant_uv_run(js, UV_RUN_NOWAIT);
   assert(calls == 3 && uncaught == 3);
+  napi_threadsafe_function func;
+  assert(napi_create_threadsafe_function(env, empty, empty, empty, 0, 1, &calls, throwing, NULL, dispatch, &func) == napi_ok);
+  assert(napi_release_threadsafe_function(func, napi_tsfn_abort) == napi_ok);
+  ant_uv_run(js, UV_RUN_NOWAIT);
+  assert(calls == 4 && uncaught == 4);
   bool pending = true;
   assert(napi_is_exception_pending(env, &pending) == napi_ok && !pending);
 
   assert(napi_create_external(env, &calls, throwing, NULL, &object) == napi_ok);
   Ant_Destroy(js);
-  assert(calls == 4 && uncaught == 3);
+  assert(calls == 5 && uncaught == 4);
 }
 
 static void test_native_finalizers(void) {
@@ -449,5 +545,7 @@ int main(void) {
   test_native_finalizers();
   test_reentrant_finalizers();
   test_throwing_finalizers();
+  test_idle_holder_shutdown();
+  test_external_buffer_teardown();
   return 0;
 }

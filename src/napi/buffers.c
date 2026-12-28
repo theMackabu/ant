@@ -67,6 +67,8 @@ static napi_status External_Create(
   napi_external_buffer_finalizer_t finalizer, void *finalize_hint,
   ArrayBufferData **buffer_out, ant_value_t *object_out
 ) {
+  if (env->js->destroying) return Napi_Closing(env);
+
   napi_external_buffer_t *entry = calloc(1, sizeof(*entry));
   if (!entry) return Napi_OutOfMemory(env);
 
@@ -77,7 +79,7 @@ static napi_status External_Create(
   storage->is_shared = shared;
   storage->ref_count = 1;
 
-  ArrayBufferData *buffer = shared ? storage : Ant_Buffer_BorrowStorage(storage);
+  ArrayBufferData *buffer = shared ? storage : Ant_Buffer_BorrowStorage(env->js, storage);
   if (!buffer) {
     free(entry);
     return Napi_OutOfMemory(env);
@@ -125,7 +127,7 @@ void Ant_Napi_SweepExternalBuffers(napi_env env, bool teardown) {
     }
 
     *link = entry->next;
-    if (unreferenced) {
+    if (unreferenced && (!teardown || entry->storage.is_shared)) {
       entry->next = released;
       released = entry;
     } else free_array_buffer_data(env->js, &entry->storage);
@@ -138,6 +140,16 @@ void Ant_Napi_SweepExternalBuffers(napi_env env, bool teardown) {
     if (!teardown) Ant_Napi_SettleFinalizer(env);
     free_array_buffer_data(env->js, &entry->storage);
   }
+}
+
+void Ant_Napi_FinishExternalBuffers(napi_env env) {
+  ant_t *js = env->js;
+  js->buffers.external_released = NULL;
+  for (uint32_t i = 0; i < js->buffers.count; i++) {
+    ArrayBufferData *data = js->buffers.entries[i];
+    if (data->owner && data->owner->storage == ARRAY_BUFFER_STORAGE_EXTERNAL) buffer_detach(js, data);
+  }
+  Ant_Napi_SweepExternalBuffers(env, false);
 }
 
 void Ant_Napi_PostReleasedBuffers(napi_env env) {

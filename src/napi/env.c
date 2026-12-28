@@ -2,6 +2,7 @@
 #include "internal.h"
 #include "gc/modules.h"
 #include "silver/vm.h"
+#include "loop.h"
 #include "reactor.h"
 #include "modules/process.h"
 #include "napi_internal.h"
@@ -164,17 +165,22 @@ void cleanup_napi_module(ant_t *js) {
     NAPI_CALL_ADDON(env, handle->hook, handle, handle->arg);
   }
 
-  while (env->pending_work) ant_uv_run(js, UV_RUN_ONCE);
   Ant_Napi_CloseThreadsafeFunctions(env);
+  while (env->pending_work || env->running_cleanup_hooks || env->tsfns) ant_uv_run(js, UV_RUN_ONCE);
+}
 
-  while (env->running_cleanup_hooks || env->tsfns) ant_uv_run(js, UV_RUN_ONCE);
+void finish_napi_module(ant_t *js) {
+  napi_env env = js->napi_env;
+  if (!env) return;
 
   Ant_Napi_FinishObjects(env);
+  Ant_Napi_FinishExternalBuffers(env);
   if (env->instance_data_finalize_cb) {
     NAPI_CALL_ADDON(env, env->instance_data_finalize_cb, env, env->instance_data, env->instance_data_finalize_hint);
     Ant_Napi_SettleFinalizer(env);
   }
   env->instance_data = NULL;
+  Ant_Loop_Drain(js);
 }
 
 void free_napi_module(ant_t *js) {

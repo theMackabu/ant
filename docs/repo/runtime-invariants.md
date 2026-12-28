@@ -329,8 +329,10 @@ the JIT can call a native function directly, so its entry point owns this rule.
   wrapper and external finalizers without entering addons during GC, then
   dispatch them on the isolate thread through the shared idle watcher.
   On minor collections, inspect only wrappers and externals registered since
-  the previous collection. Teardown dispatches remaining finalizers while
-  the VM exists. Finalizers can enter JS and delete other references and wraps.
+  the previous collection. Teardown dispatches remaining finalizers after the
+  loop has drained and while the VM exists, first wrappers and externals, then
+  external buffers, then instance data. Reachable external buffers are detached
+  before their finalizer runs, so later JS cannot read released memory. Finalizers can enter JS and delete other references and wraps.
   Async work executors run on a worker thread and must leave the isolate's
   frame list alone. The C++ entry template, host loader dispatch and FFI
   invocation provide their own scopes.
@@ -346,8 +348,9 @@ the JIT can call a native function directly, so its entry point owns this rule.
   before polling. Only the owner unlinks and frees a started hook.
   A borrowed loop can have unrelated requests that outlive the isolate.
 - Only workers may wait for space in a thread-safe function's queue.
-  The owner must remain free to drain it. Abort thread-safe functions before
-  waiting for workers. Wake blocked producers and return undelivered payloads
+  The owner must remain free to drain it. Abort and close thread-safe functions
+  before waiting for workers, since a worker can depend on the finalizer to
+  tell it to stop. Wake blocked producers and return undelivered payloads
   to the addon with a null environment and callback. After the loop handle
   closes, producers can acknowledge shutdown without touching the
   environment. See the

@@ -119,7 +119,7 @@ TypedArrayData *buffer_get_typedarray_data(ant_value_t value);
 DataViewData *buffer_get_dataview_data(ant_value_t value);
 ArrayBufferData *create_external_array_buffer_data(uint8_t *data, size_t length);
 ArrayBufferData *buffer_storage_holder_new(void);
-ArrayBufferData *Ant_Buffer_BorrowStorage(ArrayBufferData *owner);
+ArrayBufferData *Ant_Buffer_BorrowStorage(ant_t *js, ArrayBufferData *owner);
 
 bool buffer_is_dataview(ant_value_t obj);
 bool buffer_is_binary_source(ant_value_t value);
