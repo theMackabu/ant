@@ -15,6 +15,8 @@
 #include "descriptors.h"
 
 #include "modules/assert.h"
+#include "modules/buffer.h"
+#include "modules/collections.h"
 #include "modules/iterator.h"
 #include "modules/generator.h"
 #include "modules/symbol.h"
@@ -82,6 +84,12 @@ static inline ant_offset_t iter_get_length(ant_t *js, ant_value_t obj) {
   return len > 9007199254740991.0 ? (ant_offset_t)9007199254740991.0 : (ant_offset_t)len;
 }
 
+static inline bool iter_read_element(ant_t *js, ant_value_t obj, TypedArrayData *view, uint32_t idx, ant_value_t *out) {
+  if (view) return buffer_typedarray_data_read_index(js, view, idx, out);
+  *out = iter_get_element(js, obj, idx);
+  return !Ant_Exception_Pending(js);
+}
+
 static bool advance_array(ant_t *js, iterator_t *it, ant_value_t *out) {
   ant_value_t iter = it->iterator;
   ant_value_t array = js_get_slot(iter, SLOT_DATA);
@@ -93,34 +101,20 @@ static bool advance_array(ant_t *js, iterator_t *it, ant_value_t *out) {
   uint32_t kind = iter_state_kind(state);
   uint32_t idx = iter_state_index(state);
   
-  // array-likes read through getters, which may throw; a pending exception
-  // ends the iteration instead of passing the error on as a value
-  ant_offset_t len = iter_get_length(js, array);
-  if (Ant_Exception_Pending(js) || (ant_offset_t)idx >= len) return false;
-
-  switch (kind) {
-    case ARR_ITER_KEYS:
-      *out = Ant_Value_FromNumber((double)idx);
-      break;
-    case ARR_ITER_ENTRIES: {
-      ant_value_t elem = iter_get_element(js, array, idx);
-      if (Ant_Exception_Pending(js)) return false;
-      GC_ROOT_SAVE(mark, js);
-      GC_ROOT_PIN(js, elem);
-      ant_value_t pair = Ant_Array_Create(js);
-      js_arr_push(js, pair, Ant_Value_FromNumber((double)idx));
-      js_arr_push(js, pair, elem);
-      GC_ROOT_RESTORE(js, mark);
-      *out = pair;
-      break;
-    }
-    default: {
-      ant_value_t elem = iter_get_element(js, array, idx);
-      if (Ant_Exception_Pending(js)) return false;
-      *out = elem;
-      break;
-    }
+  TypedArrayData *view = vtype(array) == kTypeArray ? NULL : buffer_get_typedarray_data(array);
+  if (view) {
+    if (!Ant_Buffer_ViewIsLive(view) || idx >= view->length) return false;
+  } else {
+    // array-likes read through getters, which may throw; a pending exception
+    // ends the iteration instead of passing the error on as a value
+    ant_offset_t len = iter_get_length(js, array);
+    if (Ant_Exception_Pending(js) || (ant_offset_t)idx >= len) return false;
   }
+
+  if (kind == ARR_ITER_KEYS) *out = Ant_Value_FromNumber((double)idx);
+  else if (!iter_read_element(js, array, view, idx, out)) return false;
+
+  if (kind == ARR_ITER_ENTRIES) *out = collections_entry_pair(js, Ant_Value_FromNumber((double)idx), *out);
 
   js_set_slot(iter, SLOT_ITER_STATE, Ant_Value_FromNumber((double)iter_state_pack(kind, idx + 1)));
   
