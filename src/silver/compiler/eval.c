@@ -94,6 +94,7 @@ static bool eval_scope_builder_add_binding(
     scope->bindings = bindings;
     scope->capacity = capacity;
   }
+  
   uint32_t binding_index = scope->count++;
   if (len == 9 && memcmp(name, "arguments", 9) == 0) scope->binds_arguments = true;
   if ((kind & SV_EVAL_BIND_KIND_MASK) == SV_EVAL_BIND_PARAM) scope->binds_params = true;
@@ -103,10 +104,12 @@ static bool eval_scope_builder_add_binding(
   scope->bindings[binding_index] = (sv_runtime_binding_t){
     name, len, index, kind, is_const,
     meta->import_name ? intern_string(c->js, meta->import_name, meta->import_name_len) : NULL,
-    meta->import_name_len
+    meta->import_name_len, meta->exports
   };
   
+  if (meta->exports) scope->has_exports = true;
   *lookup_slot = binding_index;
+  
   return true;
 }
 

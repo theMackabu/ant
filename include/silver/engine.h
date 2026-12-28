@@ -608,6 +608,12 @@ static_assert(
   "function sidecar pointer uses low-bit tag"
 );
 
+typedef struct sv_export_name {
+  const char *name;
+  uint32_t len;
+  struct sv_export_name *next;
+} sv_export_name_t;
+
 typedef struct {
   const char *name;
   uint32_t len;
@@ -616,6 +622,7 @@ typedef struct {
   bool is_const;
   const char *import_name;
   uint32_t import_len;
+  const sv_export_name_t *exports;
 } sv_runtime_binding_t;
 
 typedef struct sv_eval_scope {
@@ -624,6 +631,7 @@ typedef struct sv_eval_scope {
   uint32_t parent;
   bool binds_arguments;
   bool binds_params;
+  bool has_exports;
   uint16_t eval_bits;
   sv_eval_scope_flags_t flags;
 } sv_eval_scope_t;
