@@ -46,8 +46,7 @@ ant_value_t Ant_String_CoerceThis(ant_t *js, ant_value_t call_this, const char *
   return to_string_val(js, call_this);
 }
 
-ant_value_t js_string_wrapper_init(ant_t *js, ant_value_t wrapper, ant_value_t string, ant_offset_t units) {
-  js_set_slot_wb(js, wrapper, SLOT_PRIMITIVE, string);
+ant_value_t js_string_wrapper_define_length(ant_t *js, ant_value_t wrapper, ant_offset_t units) {
   ant_value_t length = Ant_Value_FromNumber((double)units);
   
   ant_object_t *object = vptr(wrapper);
@@ -81,7 +80,8 @@ static ant_value_t builtin_String(ant_params_t) {
   }
   
   if (is_wrapper_ctor_target(js, call_this, call_new_target)) {
-    ant_value_t wrapped = js_string_wrapper_init(js, call_this, sval, str_utf16_len(js, sval));
+    js_set_slot_wb(js, call_this, SLOT_PRIMITIVE, sval);
+    ant_value_t wrapped = js_string_wrapper_define_length(js, call_this, str_utf16_len(js, sval));
     if (is_err(wrapped)) return wrapped;
   }
   
@@ -1922,7 +1922,8 @@ ant_value_t builtin_string_toString(ant_params_t) {
 }
 
 void js_string_init_prototype(ant_t *js, ant_value_t string_proto) {
-  js_string_wrapper_init(js, string_proto, js_mkstr(js, "", 0), 0);
+  js_set_slot(string_proto, SLOT_PRIMITIVE, js_mkstr(js, "", 0));
+  js_string_wrapper_define_length(js, string_proto, 0);
   
   defmethod(js, string_proto, "indexOf", 7, Ant_Function_CreateWithArity(builtin_string_indexOf, 1));
   defmethod(js, string_proto, "substring", 9, Ant_Function_CreateWithArity(builtin_string_substring, 2));

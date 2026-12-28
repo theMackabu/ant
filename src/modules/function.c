@@ -32,10 +32,9 @@ ant_value_t js_normalize_sloppy_this(ant_t *js, ant_value_t value) {
   if (!object) return Ant_Error_CreateOutOfMemory(js);
   
   ant_value_t wrapper = mkref(kTypeObject, object);
-  if (type == kTypeString) return js_string_wrapper_init(js, wrapper, value, units);
+  js_set_slot(wrapper, SLOT_PRIMITIVE, value);
   
-  js_set_slot_wb(js, wrapper, SLOT_PRIMITIVE, value);
-  return wrapper;
+  return type == kTypeString ? js_string_wrapper_define_length(js, wrapper, units) : wrapper;
 }
 
 static const char *const anonymous_prefixes[2][2] = {

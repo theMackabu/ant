@@ -31,11 +31,13 @@ ant_value_t obj_extra_get(ant_object_t *obj, internal_slot_t slot) {
 
 bool obj_extra_reserve(ant_object_t *obj, uint8_t capacity) {
   if (!obj) return false;
+  
   ant_object_sidecar_t *sidecar = ant_object_sidecar(obj);
   ant_extra_slots_t *block = ant_object_extra_block(obj);
-
   if (block && capacity <= block->cap) return true;
-  ant_extra_slots_t *next = realloc(block, sizeof(*next) + sizeof(next->entries[0]) * capacity);
+  
+  size_t size = sizeof(ant_extra_slots_t) + sizeof(ant_extra_slot_t) * capacity;
+  ant_extra_slots_t *next = block ? realloc(block, size) : malloc(size);
   if (!next) return false;
 
   if (!block) next->count = 0;
