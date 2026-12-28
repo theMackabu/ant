@@ -13,6 +13,7 @@
 
 #include "modules/function.h"
 #include "modules/proxy.h"
+#include "modules/string.h"
 
 ant_value_t js_normalize_sloppy_this(ant_t *js, ant_value_t value) {
   if (vtype(value) == kTypeUndefined || vtype(value) == kTypeNull) return js->global_this;
@@ -23,13 +24,17 @@ ant_value_t js_normalize_sloppy_this(ant_t *js, ant_value_t value) {
 
   GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, value);
-  ant_value_t wrapper = Ant_Object_CreateBare(js);
-  if (!is_err(wrapper)) {
-    GC_ROOT_PIN(js, wrapper);
-    js_set_slot_wb(js, wrapper, SLOT_PRIMITIVE, value);
-    ant_value_t proto = js_primitive_prototype(js, type);
-    if (is_object_type(proto)) js_set_proto_wb(js, wrapper, proto);
-  }
+  
+  ant_offset_t units = type == kTypeString ? str_utf16_len(js, value) : 0;
+  ant_value_t proto = js_primitive_prototype(js, type);
+  
+  ant_object_t *object = obj_alloc_with_proto(js, kTypeObject, is_object_type(proto) ? proto : mkval(kTypeNull, 0));
+  if (!object) return Ant_Error_CreateOutOfMemory(js);
+  
+  ant_value_t wrapper = mkref(kTypeObject, object);
+  if (type == kTypeString) return js_string_wrapper_init(js, wrapper, value, units);
+  
+  js_set_slot_wb(js, wrapper, SLOT_PRIMITIVE, value);
   return wrapper;
 }
 
