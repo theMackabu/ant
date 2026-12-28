@@ -1519,7 +1519,7 @@ ant_value_t proxy_aware_length_slow(ant_t *js, ant_value_t obj, ant_offset_t *ou
   }
   TypedArrayData *ta = obj_type == kTypeArray ? NULL : array_method_typedarray_data(obj, obj_type);
   if (ta) {
-    *out_len = (ant_offset_t)ta->length;
+    *out_len = Ant_Buffer_ViewIsLive(ta) ? (ant_offset_t)ta->length : 0;
     return Ant_Value_Undefined;
   }
   return array_like_length_checked(js, obj, out_len);
