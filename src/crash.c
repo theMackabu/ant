@@ -21,11 +21,12 @@
 #include "modules/fetch.h"
 #include "modules/json.h"
 
-#define ANT_CRASH_FRAME_MAX      24
-#define ANT_CRASH_ALT_STACK_SIZE 65536
-#define ANT_CRASH_ARGV_MAX       1024
-#define ANT_CRASH_EXE_PATH_MAX   1024
-#define ANT_CRASH_PAYLOAD_MAX    32768
+static constexpr int ANT_CRASH_FRAME_MAX = 24;
+static constexpr size_t ANT_CRASH_ALT_STACK_SIZE = 65536;
+static constexpr size_t ANT_CRASH_ARGV_MAX = 1024;
+static constexpr size_t ANT_CRASH_EXE_PATH_MAX = 1024;
+static constexpr size_t ANT_CRASH_PAYLOAD_MAX = 32768;
+static constexpr unsigned ANT_CRASH_REPORT_SECONDS = 10;
 
 _Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
 
@@ -450,6 +451,27 @@ static bool crash_stderr_is_tty(void) {
 }
 
 #ifndef _WIN32
+static const int crash_signals[] = { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT };
+
+static void crash_end_on_next_fault(void) {
+  struct sigaction dfl;
+  memset(&dfl, 0, sizeof(dfl));
+  dfl.sa_handler = SIG_DFL;
+  sigemptyset(&dfl.sa_mask);
+
+  sigset_t fatal;
+  sigemptyset(&fatal);
+  for (size_t i = 0; i < sizeof(crash_signals) / sizeof(crash_signals[0]); i++) {
+    sigaction(crash_signals[i], &dfl, NULL);
+    sigaddset(&fatal, crash_signals[i]);
+  }
+
+  sigaction(SIGALRM, &dfl, NULL);
+  sigaddset(&fatal, SIGALRM);
+  pthread_sigmask(SIG_UNBLOCK, &fatal, NULL);
+  alarm(ANT_CRASH_REPORT_SECONDS + 5);
+}
+
 static void write_all_fd(int fd, const char *data, size_t len) {
 while (len > 0) {
   ssize_t n = write(fd, data, len);
@@ -485,6 +507,11 @@ static void spawn_reporter(const char *payload, size_t payload_len) {
   }
 
   signal(SIGPIPE, SIG_DFL);
+  sigset_t none;
+  sigemptyset(&none);
+  pthread_sigmask(SIG_SETMASK, &none, NULL);
+  alarm(ANT_CRASH_REPORT_SECONDS);
+
   const char *exe = crash_exe_path[0] ? crash_exe_path : "ant";
   
   char *const reporter_argv[] = {
@@ -508,7 +535,7 @@ static void spawn_reporter(const char *payload, size_t payload_len) {
 
   HANDLE read_pipe = NULL;
   HANDLE write_pipe = NULL;
-  if (!CreatePipe(&read_pipe, &write_pipe, &sa, 0)) return;
+  if (!CreatePipe(&read_pipe, &write_pipe, &sa, (DWORD)payload_len + 1)) return;
   SetHandleInformation(write_pipe, HANDLE_FLAG_INHERIT, 0);
 
   HANDLE null_out = CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -531,7 +558,7 @@ static void spawn_reporter(const char *payload, size_t payload_len) {
     DWORD written = 0;
     WriteFile(write_pipe, payload, (DWORD)payload_len, &written, NULL);
     CloseHandle(write_pipe);
-    WaitForSingleObject(pi.hProcess, INFINITE);
+    if (WaitForSingleObject(pi.hProcess, ANT_CRASH_REPORT_SECONDS * 1000) == WAIT_TIMEOUT) TerminateProcess(pi.hProcess, 1);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
   } else {
@@ -546,6 +573,17 @@ static void crash_report_print_upload_failed(void) {
   if (crash_report_status_inline) crfprintf(stderr, "\r\033[2K <red>Crash report upload failed.</red>\n");
   else crfprintf(stderr, "<red>Crash report upload failed.</red>\n");
 }
+
+#ifndef _WIN32
+static void crash_report_timed_out(int sig) {
+  const char *text = crash_report_status_inline
+    ? "\r\033[2K Crash report upload timed out.\n"
+    : "Crash report upload timed out.\n";
+
+  write_all_fd(STDERR_FILENO, text, strlen(text));
+  _exit(EXIT_FAILURE);
+}
+#endif
 
 static void crash_report_print_upload_error(const char *message) {
   crash_report_print_upload_failed();
@@ -828,6 +866,10 @@ int ant_crash_run_internal_report(ant_t *js) {
   ant_value_t argv = crash_get(js, wrapper, "argv");
   
   crash_report_status_inline = upload && crash_stderr_is_tty();
+#ifndef _WIN32
+  signal(SIGALRM, crash_report_timed_out);
+#endif
+
   crash_print_report_summary(js, report, argv, upload, trace, pid);
 
   if (!upload) {
@@ -921,12 +963,7 @@ static int install_altstack(void) {
 }
 
 static void crash_handler(int sig, siginfo_t *info, void *ucontext) {
-  struct sigaction dfl;
-  memset(&dfl, 0, sizeof(dfl));
-  
-  dfl.sa_handler = SIG_DFL;
-  sigemptyset(&dfl.sa_mask);
-  sigaction(sig, &dfl, NULL);
+  crash_end_on_next_fault();
 
   uintptr_t frames[ANT_CRASH_FRAME_MAX] = {0};
   int frame_count = 0;
@@ -980,8 +1017,7 @@ void ant_crash_init(int argc, char **argv) {
   if (install_altstack()) sa.sa_flags |= SA_ONSTACK;
 #endif
   sigemptyset(&sa.sa_mask);
-  static const int sigs[] = { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT };
-  for (size_t i = 0; i < sizeof(sigs) / sizeof(sigs[0]); i++) sigaction(sigs[i], &sa, NULL);
+  for (size_t i = 0; i < sizeof(crash_signals) / sizeof(crash_signals[0]); i++) sigaction(crash_signals[i], &sa, NULL);
 }
 
 #else // _WIN32
