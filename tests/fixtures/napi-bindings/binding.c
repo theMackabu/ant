@@ -595,5 +595,8 @@ napi_value napi_register_module_v1(napi_env env, napi_value exports) {
     if (napi_create_function(env, methods[i].name, AUTO_LENGTH, methods[i].cb, NULL, &fn) == 0)
       napi_set_named_property(env, exports, methods[i].name, fn);
   }
+  napi_value unnamed = NULL;
+  if (napi_create_function(env, NULL, 0, zero, NULL, &unnamed) == 0)
+    napi_set_named_property(env, exports, "unnamed", unnamed);
   return exports;
 }

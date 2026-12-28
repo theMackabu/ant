@@ -23,6 +23,7 @@ async function main(addon) {
   assert.deepStrictEqual(Object.keys(b.zero), []);
   assert.deepStrictEqual(Object.getOwnPropertyDescriptor(b.zero, 'name'), { value: 'zero', writable: false, enumerable: false, configurable: true });
   assert.deepStrictEqual(Object.getOwnPropertyDescriptor(b.zero, 'length'), { value: 0, writable: false, enumerable: false, configurable: true });
+  assert.deepStrictEqual(Object.getOwnPropertyDescriptor(b.unnamed, 'name'), { value: '', writable: false, enumerable: false, configurable: true });
   assert.strictEqual(b.zero(), 0);
   assert.strictEqual(b.nothing(), undefined);
   assert.ok(Object.is(b.identity(0), 0));
