@@ -5852,15 +5852,16 @@ static bool opt_build_import_slot(opt_builder_t *b, const uint8_t *ip, const sv_
 
 static opt_flow_t opt_build_import(opt_builder_t *b, const uint8_t *ip, sv_op_t op) {
   ir_node_id_t inputs[2] = {opt_tagged(b, opt_peek(b, 0)), opt_constant(b, IR_VALUE_UNDEFINED)};
-  uint32_t index = op == OP_IMPORT_NAMED ? sv_get_u32(ip + 1) : 0;
-  if (op == OP_IMPORT_NAMED && index >= (uint32_t)b->func->atom_count) {
+  uint32_t index = sv_get_u32(ip + 1);
+  if (index >= (uint32_t)b->func->atom_count) {
     opt_fail(b, "import-atom");
     return OPT_FLOW_FAILED;
   }
-  if (op == OP_IMPORT_NAMED && opt_build_import_slot(b, ip, &b->func->atoms[index])) return OPT_FLOW_CONTINUE;
+  const sv_atom_t *atom = &b->func->atoms[index];
+  if (opt_build_import_slot(b, ip, atom)) return OPT_FLOW_CONTINUE;
   ir_node_id_t value = op == OP_IMPORT_DEFAULT
     ? opt_runtime_call(b, (uintptr_t)opt_rt_import_default, 0, inputs, 2, false, false)
-    : opt_runtime_call(b, (uintptr_t)opt_rt_import_named, (uintptr_t)&b->func->atoms[index], inputs, 2, false, false);
+    : opt_runtime_call(b, (uintptr_t)opt_rt_import_named, (uintptr_t)atom, inputs, 2, false, false);
   opt_forget_memory(b);
   opt_poke(b, 0, value);
   return OPT_FLOW_CONTINUE;

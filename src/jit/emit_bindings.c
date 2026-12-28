@@ -435,21 +435,7 @@ void jit_emit_bindings(jit_compile_t *c) {
       break;
     }
 
-    case OP_IMPORT_DEFAULT: {
-      vstack_ensure_boxed(&c->vs, c->vs.sp - 1, c->ctx, c->jit_func, c->r_d_slot);
-      MIR_reg_t ns = vstack_pop(&c->vs);
-      MIR_reg_t dst = vstack_push(&c->vs);
-      MIR_append_insn(c->ctx, c->jit_func,
-                      MIR_new_call_insn(c->ctx, 5,
-                                        MIR_new_ref_op(c->ctx, c->import_default_proto),
-                                        MIR_new_ref_op(c->ctx, c->imp_import_default),
-                                        MIR_new_reg_op(c->ctx, dst),
-                                        MIR_new_reg_op(c->ctx, c->r_js),
-                                        MIR_new_reg_op(c->ctx, ns)));
-      jit_emit_throw_if_error(c, dst);
-      break;
-    }
-
+    case OP_IMPORT_DEFAULT:
     case OP_IMPORT_NAMED: {
       uint32_t idx = sv_get_u32(c->ip + 1);
       if (idx >= (uint32_t)c->func->atom_count) {
@@ -463,7 +449,7 @@ void jit_emit_bindings(jit_compile_t *c) {
       MIR_append_insn(c->ctx, c->jit_func,
                       MIR_new_call_insn(c->ctx, 8,
                                         MIR_new_ref_op(c->ctx, c->gf_proto),
-                                        MIR_new_ref_op(c->ctx, c->imp_import_named),
+                                        MIR_new_ref_op(c->ctx, *c->ip == OP_IMPORT_DEFAULT ? c->imp_import_default : c->imp_import_named),
                                         MIR_new_reg_op(c->ctx, dst),
                                         MIR_new_reg_op(c->ctx, c->r_js),
                                         MIR_new_reg_op(c->ctx, ns),

@@ -6,7 +6,7 @@ void emit_import_binding_resolve(
   const char *import_name,
   uint32_t import_name_len
 ) {
-  if (import_kind == SV_IMPORT_BIND_DEFAULT) emit_op(c, OP_IMPORT_DEFAULT);
+  if (import_kind == SV_IMPORT_BIND_DEFAULT) emit_atom_op(c, OP_IMPORT_DEFAULT, "default", 7);
   else if (import_kind == SV_IMPORT_BIND_NAMED && import_name)
     emit_atom_op(c, OP_IMPORT_NAMED, import_name, import_name_len);
 }

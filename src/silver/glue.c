@@ -1010,8 +1010,8 @@ ant_value_t jit_helper_to_propkey(sv_vm_t *vm, ant_t *js, ant_value_t v) {
   return js_to_property_key(js, v);
 }
 
-ant_value_t jit_helper_import_default(ant_t *js, ant_value_t ns) {
-  return esm_import_default(js, ns);
+ant_value_t jit_helper_import_default(ant_t *js, ant_value_t ns, sv_atom_t *atom, sv_func_t *func, int32_t bc_off) {
+  return sv_import_default_ic(js, ns, atom, func, func->code + bc_off);
 }
 
 ant_value_t jit_helper_import_named(ant_t *js, ant_value_t ns, sv_atom_t *atom, sv_func_t *func, int32_t bc_off) {

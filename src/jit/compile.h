@@ -62,7 +62,6 @@ typedef struct jit_compile {
   MIR_item_t get_eval_global_proto;
   MIR_item_t rest_proto;
   MIR_item_t gf_proto;
-  MIR_item_t import_default_proto;
   MIR_item_t export_proto;
   MIR_item_t ge_proto;
   MIR_item_t inst_proto;

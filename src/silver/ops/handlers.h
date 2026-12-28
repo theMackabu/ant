@@ -1932,7 +1932,7 @@ L_MODULE_PAUSE: {
 }
 
 L_IMPORT_DEFAULT: {
-  VM_CHECK(sv_op_import_default(vm, js));
+  VM_CHECK(sv_op_import_default(vm, js, func, ip));
   NEXT(OP_IMPORT_DEFAULT);
 }
 

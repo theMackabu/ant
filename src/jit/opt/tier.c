@@ -1,5 +1,6 @@
 // TODO: split into multiple module files
 
+#include "esm/links.h"
 #include "gc.h"
 #include "tier.h"
 #include "build/build.h"
@@ -1012,7 +1013,7 @@ ant_value_t opt_rt_super_result(ant_value_t result, ant_value_t this_val) {
 }
 
 ant_value_t opt_rt_import_default(sv_vm_t *vm, ant_value_t ns, ant_value_t unused, ant_value_t *args, int64_t argc, int64_t kind) {
-  return jit_helper_import_default(vm->js, ns);
+  return esm_import_default(vm->js, ns);
 }
 
 ant_value_t opt_rt_import_named(sv_vm_t *vm, ant_value_t ns, ant_value_t unused, ant_value_t *args, int64_t argc, const sv_atom_t *atom) {

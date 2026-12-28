@@ -262,7 +262,7 @@ OP_DEF(  IMPORT,            1,   2,   1, none)      /* dynamic import(specifier)
 OP_DEF(  IMPORT_SYNC,       1,   1,   1, none)      /* sync module load for static import */
 OP_DEF(  IMPORT_SYNC_TYPE,  5,   1,   1, atom)
 OP_DEF(  MODULE_PAUSE,      1,   0,   1, none)      /* -> undefined, after the loader resumes a module started early */
-OP_DEF(  IMPORT_DEFAULT,    1,   1,   1, none)      /* ns -> default (SLOT_DEFAULT or ns) */
+OP_DEF(  IMPORT_DEFAULT,    7,   1,   1, atom)      /* ns -> default (SLOT_DEFAULT or ns) */
 OP_DEF(  IMPORT_NAMED,      7,   1,   1, atom)      /* ns -> named export (throw if missing) */
 OP_DEF(  EXPORT,            5,   1,   0, atom)      /* value -> (module namespace[name] = value) */
 OP_DEF(  EXPORT_FROM,       9,   1,   0, atom)      /* ns -> (module namespace[second atom] follows ns[atom]) */
@@ -558,6 +558,7 @@ OP_IC_SLOT(PUT_FIELD)
 OP_IC_SLOT(GET_SUPER_FIELD)
 OP_IC_SLOT(PUT_SUPER_FIELD)
 OP_IC_SLOT(INIT_FIELD)
+OP_IC_SLOT(IMPORT_DEFAULT)
 OP_IC_SLOT(IMPORT_NAMED)
 #undef OP_IC_SLOT
 #endif

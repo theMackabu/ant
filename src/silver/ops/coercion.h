@@ -137,12 +137,6 @@ static inline ant_value_t sv_op_import_sync_type(sv_vm_t *vm, ant_t *js, sv_func
   return result;
 }
 
-static inline ant_value_t sv_op_import_default(sv_vm_t *vm, ant_t *js) {
-  ant_value_t value = esm_import_default(js, vm->stack[vm->sp - 1]);
-  if (!is_err(value)) vm->stack[vm->sp - 1] = value;
-  return value;
-}
-
 static inline ant_value_t sv_import_named_value(
   ant_t *js, ant_value_t ns, const char *name, uint32_t len
 ) {

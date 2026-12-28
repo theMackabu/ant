@@ -249,11 +249,6 @@ void jit_setup_prototypes(jit_compile_t *c, MIR_type_t ret_type) {
                               MIR_T_P, "func",
                               MIR_T_I32, "bc_off");
 
-  MIR_type_t impd_ret = MIR_JSVAL;
-  c->import_default_proto = MIR_new_proto(c->ctx, "impd_proto",
-                                          1, &impd_ret, 2,
-                                          MIR_T_I64, "js",
-                                          MIR_JSVAL, "ns");
 
   MIR_type_t exp_ret = MIR_JSVAL;
   c->export_proto = MIR_new_proto(c->ctx, "exp_proto",
