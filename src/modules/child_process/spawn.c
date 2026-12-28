@@ -443,11 +443,13 @@ ant_value_t child_builtin_fork(ant_params_t) {
   ant_value_t inherited_argv = js_get(js, js_get(js, js_glob(js), "process"), "execArgv");
 
   ant_value_t argv = Ant_Array_Create(js);
-  if (js_truthy(js, exec_argv) && exec_argv != inherited_argv) fork_push_all(js, argv, exec_argv);
-  else fork_push_inherited(js, argv, inherited_argv);
-  if (!bundled) js_arr_push(js, argv, module_path);
+  if (!bundled) {
+    if (js_truthy(js, exec_argv) && exec_argv != inherited_argv) fork_push_all(js, argv, exec_argv);
+    else fork_push_inherited(js, argv, inherited_argv);
+    js_arr_push(js, argv, module_path);
+  }
+  
   fork_push_all(js, argv, fork_args);
-
   ant_value_t stdio = fork_stdio(js, options);
   if (is_err(stdio)) return stdio;
 

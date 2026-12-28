@@ -1,4 +1,6 @@
 #include "process_stage.h"
+#include "modules/self_start.h"
+#include <stdlib.h>
 #include <string.h>
 
 static void process_stage_closed(uv_handle_t *handle) {
@@ -44,7 +46,8 @@ int ant_process_stage_spawn(
   options.exit_cb = process_stage_exited;
   options.file = spec->file;
   options.args = spec->args;
-  options.env = spec->env;
+  char **child_env = Ant_SelfStart_ChildEnv(spec->env);
+  options.env = child_env ? child_env : spec->env;
   options.cwd = spec->cwd;
   options.flags = spec->flags;
   options.stdio = spec->stdio;
@@ -56,6 +59,7 @@ int ant_process_stage_spawn(
     &stage->handle,
     &options
   );
+  free(child_env);
   stage->handle_open = true;
   if (result < 0) {
     ant_process_stage_close(stage);

@@ -53,6 +53,7 @@
 #include "modules/events.h"
 #include "modules/ipc.h"
 #include "modules/process.h"
+#include "modules/self_start.h"
 #include "modules/async_context.h"
 #include "sandbox/sandbox.h"
 #include "modules/tty.h"
@@ -1710,15 +1711,20 @@ static ant_value_t process_execve(ant_params_t) {
     if (flags >= 0 && (flags & FD_CLOEXEC)) fcntl(fd, F_SETFD, flags & ~FD_CLOEXEC);
   }
 
-  execve(path, argv, envp);
+  char **child_env = Ant_SelfStart_ChildEnv(envp);
+  execve(path, argv, child_env ? child_env : envp);
 
   int err = uv_translate_sys_error(errno);
+  free(child_env);
+  
   const char *code = uv_err_name(err);
   ant_value_t props = Ant_Object_CreateBare(js);
+  
   js_set(js, props, "code", js_mkstr(js, code, strlen(code)));
   js_set(js, props, "errno", Ant_Value_FromNumber(err));
   js_set(js, props, "syscall", js_mkstr(js, "execve", 6));
   js_set(js, props, "path", path_val);
+  
   return js_mkerr_props(js, JS_ERR_GENERIC, props, "%s: %s, execve '%s'", code, uv_strerror(err), path);
 }
 #endif

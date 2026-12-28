@@ -25,6 +25,7 @@
 #include "modules/server.h"
 #include "modules/ipc.h"
 #include "modules/process.h"
+#include "modules/self_start.h"
 
 static int run_bundle_entry(ant_t *js, const ant_bundle_module_t *entry) {
   const char *key = entry->key;
@@ -82,15 +83,7 @@ static int ant_runtime_main(int argc, char *argv[]) {
   if (!internal_crash_report_mode && !getenv("ANT_NO_CRASH_HANDLER")) ant_crash_init(argc, argv);
 
   char run_key[4096] = {0};
-  const char *run_env = getenv(ANT_INTERNAL_RUN_ENV);
-  if (run_env && run_env[0]) {
-    snprintf(run_key, sizeof(run_key), "%s", run_env);
-    #ifdef _WIN32
-    _putenv(ANT_INTERNAL_RUN_ENV "=");
-    #else
-    unsetenv(ANT_INTERNAL_RUN_ENV);
-    #endif
-  }
+  Ant_SelfStart_TakeEnv(run_key, sizeof(run_key));
 
   #ifndef _WIN32
   signal(SIGPIPE, SIG_IGN);
@@ -160,7 +153,13 @@ static int ant_runtime_main(int argc, char *argv[]) {
       ant_bundle_close(&bundle);
       return EXIT_FAILURE;
     }
-  } else entry_mod = ant_bundle_entry(&bundle);
+  } else if (!(entry_mod = Ant_SelfStart_TakeEntry(&bundle, &argc, &argv))) {
+    if (!internal_crash_report_mode && !Ant_SelfStart_EnterMain(exe_path)) {
+      ant_bundle_close(&bundle);
+      return EXIT_FAILURE;
+    }
+    entry_mod = ant_bundle_entry(&bundle);
+  }
 
   int user_argc = argc > 1 ? argc - 1 : 0;
   int proc_argc = 2 + user_argc;

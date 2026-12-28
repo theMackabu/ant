@@ -20,6 +20,7 @@
 
 #include "modules/buffer.h"
 #include "modules/process.h"
+#include "modules/self_start.h"
 #include "child_process_internal.h"
 
 static void win_close_handle(HANDLE *h) {
@@ -299,12 +300,17 @@ ant_value_t child_spawn_sync(ant_native_params_t, bool force_shell, sync_outcome
 
   WCHAR *wide_cmdline = cmdline ? win_wide(cmdline, -1) : NULL;
   WCHAR *wide_cwd = cwd ? win_wide(cwd, -1) : NULL;
-  WCHAR *wide_env = env ? win_env_block(env) : NULL;
+  char **marked_env = Ant_SelfStart_ChildEnv(env);
+  
+  WCHAR *wide_env = env || marked_env ? win_env_block(marked_env ? marked_env : env) : NULL;
+  free(marked_env);
+  
   bool converted = wide_cmdline && (!cwd || wide_cwd) && (!env || wide_env);
-
   if (cmdline != raw_cmdline) free(cmdline);
+  
   free(raw_cmdline);
   free(cwd);
+  
   child_free_env(env);
   child_free_args(spawn_args, spawn_argc);
 
