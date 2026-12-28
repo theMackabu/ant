@@ -581,7 +581,7 @@ static __attribute__((noinline)) ant_value_t array_result_set_checked(ant_t *js,
   return Ant_Value_Undefined;
 }
 
-ant_value_t array_result_set(ant_t *js, ant_value_t result, bool fresh, ant_offset_t idx, ant_value_t val) {
+ant_value_t array_result_set_slow(ant_t *js, ant_value_t result, bool fresh, ant_offset_t idx, ant_value_t val) {
   if (__builtin_expect(!fresh, 0)) return array_result_set_checked(js, result, idx, val);
   arr_set_owned(js, result, idx, val);
   return Ant_Value_Undefined;
@@ -1110,6 +1110,13 @@ static inline bool arguments_proto_chain_plain(ant_t *js, ant_object_t *args) {
     !ant_shape_may_have_index_keys(object_proto->shape);
 }
 
+bool array_like_lacks_elements(ant_t *js, ant_value_t obj) {
+  ant_object_t *ptr = vtype(obj) == kTypeObject ? js_obj_ptr(obj) : NULL;
+  return
+    ptr && ptr->shape && ptr->type_tag == kTypeObject && !ptr->flags.is_exotic && !ptr->extra_slots &&
+    !ant_shape_may_have_index_keys(ptr->shape) && arguments_proto_chain_plain(js, ptr);
+}
+
 bool array_elements_proto_plain(ant_t *js, ant_object_t *ptr) {
   return ptr->flags.arguments_object ? arguments_proto_chain_plain(js, ptr) : array_proto_chain_plain(js, ptr);
 }
@@ -1526,11 +1533,7 @@ ant_object_t *array_method_elements(ant_value_t arr) {
   return is_proxy(arr) ? NULL : array_obj_ptr(arr);
 }
 
-ant_value_t array_method_element(
-  ant_t *js, ant_value_t arr, ant_object_t *elems, ant_offset_t idx, ant_value_t *out
-) {
-  if (array_dense_read(elems, idx, out)) return Ant_Value_True;
-  
+ant_value_t array_method_element_slow(ant_t *js, ant_value_t arr, ant_offset_t idx, ant_value_t *out) {
   ant_value_t has = array_method_has_index(js, arr, idx);
   if (has != Ant_Value_True) return has;
   

@@ -521,6 +521,7 @@ static ant_value_t regexp_replace_fast_function_on(
     Ant_RegExp_Release(&compiled->re);
   }
 
+  sv_callback_t cb = sv_callback_prepare(js, replace_fn, Ant_Value_Undefined);
   for (size_t m = 0; m < scan.count; m++) {
     const size_t *ovector = matches.items + m * stride;
     ant_offset_t str_len, str_off = regexp_vstr(js, subject, &str_len);
@@ -539,7 +540,7 @@ static ant_value_t regexp_replace_fast_function_on(
       call_args[ca++] = groups;
     }
 
-    ant_value_t replacement = sv_vm_call(js->vm, js, replace_fn, Ant_Value_Undefined, call_args, ca, NULL, Ant_Value_Undefined);
+    ant_value_t replacement = sv_callback_call(js->vm, js, &cb, call_args, ca);
     if (is_err(replacement)) return replacement;
     ant_value_t rep_str = js_template_to_string(js, replacement);
     if (is_err(rep_str)) return rep_str;

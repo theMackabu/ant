@@ -2,6 +2,8 @@
 
 #include <limits.h>
 #include "internal.h"
+
+#include "gc.h"
 #include "gc/objects.h"
 
 #define PROXY_AWARE_LENGTH_OR_RETURN(obj_expr, out_var)                       \
@@ -85,7 +87,7 @@ bool array_length_readonly(ant_t *js, ant_value_t arr);
 bool array_result_extensible(ant_value_t result);
 bool array_result_plain(ant_value_t result);
 
-ant_value_t array_result_set(ant_t *js, ant_value_t result, bool fresh, ant_offset_t idx, ant_value_t val);
+ant_value_t array_result_set_slow(ant_t *js, ant_value_t result, bool fresh, ant_offset_t idx, ant_value_t val);
 ant_value_t mkarr_dense_literal_capacity(ant_t *js, const ant_value_t *elements, uint32_t count, bool exact_capacity);
 
 void arr_del(ant_t *js, ant_value_t arr, ant_offset_t idx);
@@ -118,6 +120,7 @@ void array_length_set_unguarded(ant_t *js, ant_value_t obj, ant_offset_t new_len
 bool array_length_set_shared(ant_t *js, ant_value_t obj, ant_object_t *ptr, ant_offset_t new_len);
 bool array_proto_chain_plain(ant_t *js, ant_object_t *arr);
 bool array_elements_proto_plain(ant_t *js, ant_object_t *ptr);
+bool array_like_lacks_elements(ant_t *js, ant_value_t obj);
 
 ant_object_t *array_dense_source(ant_t *js, ant_value_t arr);
 bool array_search_eq(ant_t *js, ant_value_t elem, ant_value_t search);
@@ -136,8 +139,8 @@ ant_value_t proxy_aware_length_slow(ant_t *js, ant_value_t obj, ant_offset_t *ou
 bool array_method_dense_element(ant_value_t arr, ant_offset_t idx, ant_value_t *out);
 ant_object_t *array_method_elements(ant_value_t arr);
 
-ant_value_t array_method_element(
-  ant_t *js, ant_value_t arr, ant_object_t *elems, 
+ant_value_t array_method_element_slow(
+  ant_t *js, ant_value_t arr,
   ant_offset_t idx, ant_value_t *out
 );
 
@@ -169,6 +172,31 @@ static inline bool array_dense_read(const ant_object_t *ptr, ant_offset_t idx, a
   if (is_empty_slot(value)) return false;
   *out = value;
   return true;
+}
+
+static inline ant_value_t array_method_element(
+  ant_t *js, ant_value_t arr, ant_object_t *elems, ant_offset_t idx, ant_value_t *out
+) {
+  if (__builtin_expect(array_dense_read(elems, idx, out), 1)) return Ant_Value_True;
+  return array_method_element_slow(js, arr, idx, out);
+}
+
+static inline ant_value_t array_result_set(ant_t *js, ant_value_t result, bool fresh, ant_offset_t idx, ant_value_t val) {
+  ant_object_t *ptr = fresh && vtype(result) == kTypeArray ? (ant_object_t *)vptr(result) : NULL;
+  
+  if (!array_dense_storage(ptr) || idx > ptr->u.array.len || idx >= ptr->u.array.cap || is_empty_slot(val))
+    return array_result_set_slow(js, result, fresh, idx, val);
+
+  ptr->u.array.data[idx] = val;
+  if (idx == ptr->u.array.len) {
+    ptr->u.array.len = (uint32_t)idx + 1;
+    ptr->flags.dense_length_fits = 1;
+  }
+
+  ptr->flags.may_have_dense_elements = 1;
+  gc_write_barrier_elem(js, ptr, (uint32_t)idx, val);
+  
+  return Ant_Value_Undefined;
 }
 
 static inline ant_value_t proxy_aware_length(ant_t *js, ant_value_t obj, ant_offset_t *out_len) {
