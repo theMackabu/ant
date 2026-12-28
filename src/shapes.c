@@ -812,6 +812,14 @@ ant_shape_t *ant_shape_with_exotic(ant_shape_t *shape, const void *ops) {
   return copy;
 }
 
+ant_shape_t *ant_shape_without_exotic(const ant_shape_t *shape) {
+  ant_shape_t *copy = shape_clone_reserve(shape, 0);
+  if (!copy) return NULL;
+  copy->exotic = false;
+  copy->exotic_ops = NULL;
+  return copy;
+}
+
 bool ant_shape_is_exotic(const ant_shape_t *shape) {
   return shape && shape->exotic;
 }

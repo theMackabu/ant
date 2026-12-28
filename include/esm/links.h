@@ -24,6 +24,10 @@ bool esm_export_is_pending(ant_t *js, ant_value_t ns, const char *name, size_t l
 ant_value_t esm_export_pending_error(ant_t *js, const char *name, size_t len);
 
 bool esm_awaits_unread_export(ant_t *js, ant_value_t ns, const char *name, bool known);
+void esm_guard_exports(ant_t *js, ant_value_t ns);
+void esm_release_guard(ant_value_t ns);
+ant_value_t esm_check_initialized(ant_t *js, ant_value_t obj, const char *interned);
+
 bool esm_has_export(ant_t *js, ant_value_t ns, const char *name, size_t len);
 ant_value_t esm_missing_export_error(ant_t *js, ant_value_t ns, const char *name, size_t len);
 ant_value_t esm_import_default(ant_t *js, ant_value_t ns);

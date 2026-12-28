@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "esm/links.h"
 #include "utf8.h"
 #include "arrays.h"
 #include "keys.h"
@@ -173,6 +174,9 @@ ant_value_t object_enum(ant_t *js, ant_value_t obj, enum obj_enum_mode mode) {
   ant_object_t *ptr = js_obj_ptr(obj);
   if (!ptr || !ptr->shape) return Ant_Array_Create(js);
   
+  ant_value_t initialized = ptr->flags.is_exotic ? esm_check_initialized(js, obj, NULL) : Ant_Value_Undefined;
+  if (is_err(initialized)) return initialized;
+
   TypedArrayData *typed = ptr->flags.is_exotic ? buffer_get_typedarray_data(obj) : NULL;
   bool wrapper = !is_arr && !typed && vtype(js_string_wrapper_value(obj)) == kTypeString;
   if (wrapper || (is_arr && ant_shape_may_have_index_keys(ptr->shape))) return object_enum_collect(js, obj, mode);
@@ -299,6 +303,10 @@ ant_value_t js_own_property_keys(ant_t *js, ant_value_t obj, bool include_symbol
   if (vtype(obj) != kTypeObject && vtype(obj) != kTypeArray) return arr;
 
   ant_object_t *ptr = js_obj_ptr(obj);
+  if (enumerable_only && ptr && ptr->flags.is_exotic) {
+    ant_value_t initialized = esm_check_initialized(js, obj, NULL);
+    if (is_err(initialized)) return initialized;
+  }
   bool has_string_exotic = false;
   
   ant_offset_t string_exotic_len = 0;
@@ -1037,6 +1045,11 @@ static __attribute__((noinline)) ant_value_t for_in_keys_collect(ant_t *js, ant_
     const ant_object_t *ptr = js_obj_ptr(js_func_obj(obj));
     ant_value_t keys;
     if (ptr && for_in_cache_hit(js, ptr, &keys)) return keys;
+  }
+
+  if (t == kTypeObject && js_obj_ptr(obj) && js_obj_ptr(obj)->flags.is_exotic) {
+    ant_value_t initialized = esm_check_initialized(js, obj, NULL);
+    if (is_err(initialized)) return initialized;
   }
 
   for_in_plan_t plan;

@@ -202,6 +202,15 @@ void js_obj_mark_exotic(ant_object_t *obj) {
   js_obj_set_exotic(obj, ant_object_exotic_ops(obj));
 }
 
+bool js_obj_clear_exotic(ant_object_t *obj) {
+  ant_shape_t *next = ant_shape_without_exotic(obj->shape);
+  if (!next) return false;
+  ant_shape_release(obj->shape);
+  obj->shape = next;
+  obj->flags.is_exotic = 0;
+  return true;
+}
+
 bool js_obj_ensure_unique_shape(ant_object_t *obj) {
   if (!obj || !obj->shape) return false;
   if (!ant_shape_is_shared(obj->shape)) return true;

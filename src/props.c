@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "esm/links.h"
 #include "cfunc.h"
 #include "arrays.h"
 #include "props.h"
@@ -1016,6 +1017,11 @@ static bool typed_array_has_index(ant_value_t obj, const char *key, size_t key_l
     parse_array_index(key, key_len, (ant_offset_t)typed->length, &index);
 }
 
+static ant_value_t own_key_initialized(ant_t *js, ant_value_t obj, const property_key_view_t *key) {
+  if (vtype(obj) != kTypeObject || key->is_symbol || !js_obj_ptr(obj)->flags.is_exotic) return Ant_Value_Undefined;
+  return esm_check_initialized(js, obj, intern_string(js, key->bytes, key->length));
+}
+
 ant_value_t object_has_own_key(ant_t *js, ant_value_t obj, property_key_view_t *key) {
   uint8_t t = vtype(obj);
 
@@ -1114,7 +1120,8 @@ ant_value_t Ant_Object_HasOwn(
   size_t root_mark = root_key ? gc_root_scope(js) : 0;
   if (root_key) GC_ROOT_PIN(js, key.js_key);
 
-  ant_value_t result = object_has_own_key(js, obj, &key);
+  ant_value_t result = own_key_initialized(js, obj, &key);
+  if (!is_err(result)) result = object_has_own_key(js, obj, &key);
   property_key_view_dispose(&key);
   if (root_key) GC_ROOT_RESTORE(js, root_mark);
   
@@ -1228,7 +1235,10 @@ ant_value_t Ant_Object_PropertyIsEnumerable(ant_t *js, ant_value_t obj, ant_valu
   else if (!is_err(error) && vtype(obj) == kTypeString && !key.is_symbol) {
     unsigned long idx = 0;
     result = Ant_Value_FromBool(parse_array_index(key.bytes, key.length, str_utf16_len(js, obj), &idx));
-  } else if (!is_err(error)) result = object_property_is_enumerable_key(js, obj, &key);
+  } else if (!is_err(error)) {
+    result = own_key_initialized(js, obj, &key);
+    if (!is_err(result)) result = object_property_is_enumerable_key(js, obj, &key);
+  }
 
   property_key_view_dispose(&key);
   return result;

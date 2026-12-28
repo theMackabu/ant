@@ -315,7 +315,62 @@ static void link_unsubscribe(ant_t *js, link_origin_t origin, ant_value_t ns, co
   }
 }
 
+static ant_value_t link_uninitialized_getter(ant_params_t) {
+  size_t len;
+  const char *name = js_getstr(js, js_func_data(call_func), &len);
+  return esm_export_pending_error(js, name, len);
+}
+
+static const ant_shape_prop_t *link_guarded(const ant_object_t *ptr, uint32_t slot) {
+  const ant_shape_prop_t *prop = ant_shape_prop_at(ptr->shape, slot);
+  return prop && prop->type == ANT_SHAPE_KEY_STRING && prop->has_getter ? prop : NULL;
+}
+
+void esm_guard_exports(ant_t *js, ant_value_t ns) {
+  if (!js->modules.uninitialized_exports || !link_is_namespace(ns)) return;
+  ant_object_t *ptr = js_obj_ptr(js_as_obj(ns));
+  GC_ROOT_SCOPE(mark, js);
+  GC_ROOT_PIN(js, ns);
+  for (uint32_t slot = 0; slot < ant_shape_count(ptr->shape); slot++) {
+    const ant_shape_prop_t *prop = ant_shape_prop_at(ptr->shape, slot);
+    if (!prop || prop->type != ANT_SHAPE_KEY_STRING || prop->has_getter || !link_awaits_origin(ns, prop->key.interned)) continue;
+    const char *name = prop->key.interned;
+    size_t len = intern_length(name);
+    ant_value_t getter = js_make_data_cfunc(js, js_mkstr(js, name, len), link_uninitialized_getter);
+    if (is_err(getter)) return;
+    js_set_accessor_desc(js, js_as_obj(ns), name, len, getter, Ant_Value_Undefined, JS_DESC_E);
+    if (!ptr->flags.is_exotic) js_obj_mark_exotic(ptr);
+  }
+}
+
+void esm_release_guard(ant_value_t ns) {
+  ant_object_t *ptr = link_is_namespace(ns) ? js_obj_ptr(js_as_obj(ns)) : NULL;
+  if (!ptr || !ptr->flags.is_exotic) return;
+  for (uint32_t slot = 0; slot < ant_shape_count(ptr->shape); slot++) if (link_guarded(ptr, slot)) return;
+  js_obj_clear_exotic(ptr);
+}
+
+ant_value_t esm_check_initialized(ant_t *js, ant_value_t obj, const char *interned) {
+  if (!link_is_namespace(obj)) return Ant_Value_Undefined;
+  const ant_object_t *ptr = js_obj_ptr(js_as_obj(obj));
+  int32_t found = interned ? ant_shape_lookup_interned(ptr->shape, interned) : -1;
+  if (interned && (found < 0 || !link_guarded(ptr, (uint32_t)found))) return Ant_Value_Undefined;
+  for (uint32_t slot = 0; !interned && slot < ant_shape_count(ptr->shape); slot++) {
+    const ant_shape_prop_t *prop = link_guarded(ptr, slot);
+    if (prop) interned = prop->key.interned;
+  }
+  return interned ? esm_export_pending_error(js, interned, intern_length(interned)) : Ant_Value_Undefined;
+}
+
+static bool link_unguard(ant_t *js, ant_value_t ns, const char *name) {
+  ant_object_t *ptr = js_obj_ptr(js_as_obj(ns));
+  int32_t slot = ptr->flags.is_exotic ? ant_shape_lookup_interned(ptr->shape, name) : -1;
+  if (slot < 0 || !link_guarded(ptr, (uint32_t)slot)) return true;
+  return js_obj_ensure_unique_shape(ptr) && ant_shape_set_data_slot(js, ptr->shape, (uint32_t)slot, ANT_PROP_ATTR_ENUMERABLE);
+}
+
 static ant_value_t link_store(ant_t *js, ant_value_t ns, const char *name, size_t len, ant_value_t value) {
+  if (!link_unguard(js, ns, name)) return js_mkerr(js, "oom");
   ant_value_t stored = mkprop_interned_attrs_impl(js, ns, name, len, value, ANT_PROP_ATTR_ENUMERABLE, MKPROP_EXPOSE_CFUNC);
   if (!is_err(stored) && link_is_default(name, len)) js_set_slot_wb(js, ns, SLOT_DEFAULT, stored);
   return stored;
@@ -336,7 +391,7 @@ ant_value_t esm_export_write_interned(ant_t *js, ant_value_t ns, const char *nam
     const char *to = link_value_name(readers[i + LINK_NAME]);
     ant_object_t *target = js_obj_ptr(js_as_obj(readers[i + LINK_TARGET]));
     int32_t slot = ant_shape_lookup_interned(target->shape, to);
-    if (slot < 0) continue;
+    if (slot < 0 || !link_unguard(js, readers[i + LINK_TARGET], to)) continue;
     ant_object_prop_set_unchecked(target, (uint32_t)slot, value);
     gc_write_barrier(js, target, value);
     ant_property_mutation_invalidate(js, target, to);
@@ -395,7 +450,7 @@ static ant_value_t link_receive(link_run_t *run, ant_value_t ns, const char *nam
   link_origin_t held;
   bool held_star, known = link_origin_of(js, ns, name, &held, &held_star);
   ant_value_t current;
-  bool exists = js_try_get_own_data_prop_interned(js, ns, name, &current);
+  bool exists = js_try_get_own_data_prop_interned(js, ns, name, &current) || esm_has_export(js, ns, name, strlen(name));
   if (star) {
     if (link_is_default(name, strlen(name)) || (exists && !(known && held_star)) || (known && !held.name)) return Ant_Value_Undefined;
     if (known && !link_origin_same(held, origin)) {
@@ -414,6 +469,12 @@ static ant_value_t link_receive(link_run_t *run, ant_value_t ns, const char *nam
   if (!exists) link_note_changed(run, ns);
   ant_value_t stored = link_store(js, ns, name, strlen(name), value);
   return is_err(stored) ? stored : link_forward(run, ns, name, stored, origin);
+}
+
+static ant_value_t link_read(ant_t *js, ant_value_t source, const char *name) {
+  ant_value_t value;
+  if (js_try_get_own_data_prop_interned(js, source, name, &value)) return value;
+  return link_is_namespace(source) && link_awaits_origin(source, name) ? Ant_Value_Undefined : js_get(js, source, name);
 }
 
 static ant_value_t link_star(link_run_t *run, ant_value_t source, ant_value_t target) {
@@ -436,7 +497,7 @@ static ant_value_t link_star(link_run_t *run, ant_value_t source, ant_value_t ta
     link_origin_t origin;
     bool star;
     link_origin_of(js, source, name, &origin, &star);
-    value = js_get(js, source, name);
+    value = link_read(js, source, name);
     result = is_err(value) ? value : link_receive(run, target, name, value, origin, true);
   }
   free(names.items);
@@ -467,7 +528,7 @@ static ant_value_t link_apply(link_run_t *run, ant_value_t source, ant_value_t t
   link_origin_t origin;
   bool star;
   link_origin_of(js, source, from, &origin, &star);
-  ant_value_t value = exported ? js_get(js, source, from) : Ant_Value_Undefined;
+  ant_value_t value = exported ? link_read(js, source, from) : Ant_Value_Undefined;
   if (is_default && vtype(value) == kTypeUndefined && !esm_export_is_pending(js, source, from, link->from_len)) value = esm_import_default(js, source);
   return is_err(value) ? value : link_receive(run, target, name, value, origin, false);
 }

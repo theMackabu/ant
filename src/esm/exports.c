@@ -115,7 +115,8 @@ int esm_export_names(sv_ast_t *program, esm_export_name_t **out) {
     uint32_t f = stmt->flags;
 
     if (f & EX_DEFAULT) {
-      names.lexical = !ast_left(stmt) || ast_left(stmt)->type != N_FUNC;
+      const sv_ast_t *value = ast_left(stmt);
+      names.lexical = !value || value->type != N_FUNC || (value->flags & (FN_ARROW | FN_PAREN));
       export_names_add(&names, "default", 7);
       names.lexical = false;
     }

@@ -16,6 +16,7 @@ void ant_host_modules_destroy(ant_t *js) {}
 
 bool js_is_namespace_object(ant_value_t obj) { return false; }
 bool esm_has_export(ant_t *js, ant_value_t ns, const char *name, size_t len) { return false; }
+ant_value_t esm_check_initialized(ant_t *js, ant_value_t obj, const char *interned) { return Ant_Value_Undefined; }
 ant_value_t esm_missing_export_error(ant_t *js, ant_value_t ns, const char *name, size_t len) { return Ant_Value_Undefined; }
 ant_value_t esm_import_default(ant_t *js, ant_value_t ns) { return ns; }
 ant_value_t esm_import_undefined(ant_t *js, ant_value_t ns, const char *name, uint32_t len) { return Ant_Value_Undefined; }

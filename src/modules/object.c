@@ -1,6 +1,7 @@
 #include <compat.h> // IWYU pragma: keep
 #include <string.h>
 
+#include "esm/links.h"
 #include "keys.h"
 #include "props.h"
 #include "cfunc.h"
@@ -653,7 +654,7 @@ static inline ant_value_t object_test_integrity(ant_t *js, ant_value_t obj, ant_
   
   if (ptr->flags.is_exotic) {
     integrity_kind_t kind = object_integrity_kind(obj, ptr);
-    if (kind != INTEGRITY_ORDINARY) return object_view_integrity(ptr, kind, frozen);
+    if (kind == INTEGRITY_VIEW || kind == INTEGRITY_VIEW_ELEMENTS) return object_view_integrity(ptr, kind, frozen);
   }
   
   return object_scan_integrity(js, obj, frozen);
@@ -878,6 +879,10 @@ static ant_value_t object_get_own_property_descriptor_keyed(
     ant_value_t materialized = property_key_view_materialize(js, key);
     if (is_err(materialized)) return materialized;
     return proxy_get_own_property_descriptor(js, as_obj, materialized);
+  }
+  if (t == kTypeObject && !is_sym && js_obj_ptr(as_obj)->flags.is_exotic) {
+    ant_value_t initialized = esm_check_initialized(js, as_obj, intern_string(js, key_str, (size_t)key_len));
+    if (is_err(initialized)) return initialized;
   }
 
   bool is_arr_obj = array_obj_ptr(as_obj) != NULL;

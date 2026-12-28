@@ -626,6 +626,7 @@ void esm_namespace_remove(ant_t *js, ant_value_t ns, const char *interned) {
 static void esm_seal_namespace(ant_t *js, ant_value_t ns) {
   ant_object_t *ptr = is_object_type(ns) ? js_obj_ptr(js_as_obj(ns)) : NULL;
   if (!ptr || !ptr->shape || !js_check_brand(ns, BRAND_MODULE_NAMESPACE)) return;
+  esm_release_guard(ns);
   if (!js_obj_ensure_unique_shape(ptr)) return;
   if (!ant_shape_clear_attrs_all(js, ptr->shape, ANT_PROP_ATTR_CONFIGURABLE | ANT_PROP_ATTR_WRITABLE)) return;
   ptr->flags.extensible = 0;
@@ -2582,6 +2583,7 @@ static ant_value_t esm_close_cycle(ant_t *js, const esm_linking_t *linking, ant_
   for (int i = 0; i < state->cycle_member_count; i++) {
     esm_cycle_member_t member = state->cycle_members[i];
     if (member.ancestor >= linking->depth) {
+      if (!failed && !open) esm_release_guard(member.module->namespace_obj);
       if (failed) esm_fail_member(js, member.module, reason);
       else if (!open && vtype(root) == kTypePromise) esm_set_evaluation_promise(js, member.module->namespace_obj, root);
       if (!open) continue;
@@ -2594,6 +2596,7 @@ static ant_value_t esm_close_cycle(ant_t *js, const esm_linking_t *linking, ant_
   if (!open) return result;
 
   esm_reaches(linking->importer, linking->ancestor);
+  esm_guard_exports(js, linking->ns);
   if (kept == state->cycle_member_cap) {
     int cap = kept ? kept * 2 : 8;
     esm_cycle_member_t *grown = realloc(state->cycle_members, (size_t)cap * sizeof(*grown));
@@ -2869,6 +2872,7 @@ static ant_value_t esm_load_module(ant_t *js, esm_module_t *mod, ant_value_t req
     if (links && mod->status == ESM_MODULE_LOADING) {
       const esm_linking_t *target = esm_linking_of(links, mod);
       if (target) esm_reaches(incoming, target->depth);
+      esm_guard_exports(js, mod->namespace_obj);
       ant_value_t started = esm_start_cycle(js, mod);
       if (is_err(started)) return started;
     } else if (incoming && links->cycle_member_count) esm_reaches_member(links, incoming, mod);

@@ -550,6 +550,7 @@ static bool js_inspect_shape_entry(js_inspect_builder_t *builder, ant_value_t as
     if (!js_inspect_property_prefix(builder)) return false;
     if (!js_inspect_append_prop_key(builder, prop, key, (size_t)klen)) return false;
     if (!js_inspect_append(builder, ": ", 2)) return false;
+    if (js_check_brand(as_obj, BRAND_MODULE_NAMESPACE)) return js_inspect_append(builder, "<uninitialized>", 15);
     if (prop->has_getter && prop->has_setter) {
       if (!js_inspect_append(builder, "[Getter/Setter]", 15)) return false;
     } else if (prop->has_getter) {
