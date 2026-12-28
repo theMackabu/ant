@@ -1767,6 +1767,7 @@ static esm_module_t *esm_create_module(
     .resolved_path = strdup(resolved_path),
     .namespace_obj = Ant_Value_Undefined,
     .default_export = Ant_Value_Undefined,
+    .require_entry = Ant_Value_Undefined,
     .status = ESM_MODULE_UNLOADED,
     .kind = kind_hint != ESM_MODULE_KIND_NONE ? kind_hint : esm_classify_module_kind(resolved_path),
     .format = format,
@@ -1790,6 +1791,27 @@ static esm_module_t *esm_create_module(
   st->module_count++;
 
   return mod;
+}
+
+static void esm_forget_required_module(esm_module_t *mod) {
+  if (vtype(mod->require_entry) == kTypeUndefined || mod->status != ESM_MODULE_LOADED) return;
+  if (mod->format != MODULE_EVAL_FORMAT_CJS && mod->kind != ESM_MODULE_KIND_JSON) return;
+
+  mod->namespace_obj = Ant_Value_Undefined;
+  mod->default_export = Ant_Value_Undefined;
+  mod->status = ESM_MODULE_UNLOADED;
+  if (!mod->embedded_code) mod->format = MODULE_EVAL_FORMAT_UNKNOWN;
+}
+
+ant_value_t esm_import_required_module(ant_t *js, esm_module_t *mod) {
+  if (vtype(mod->require_entry) == kTypeUndefined) return Ant_Value_Undefined;
+
+  ant_value_t entry = esm_require_cache_lookup(js, mod->resolved_path, strlen(mod->resolved_path));
+  if (is_err(entry)) return entry;
+
+  if (entry != mod->require_entry) esm_forget_required_module(mod);
+  mod->require_entry = Ant_Value_Undefined;
+  return Ant_Value_Undefined;
 }
 
 static void esm_remove_module(ant_esm_state_t *state, esm_module_t *module) {
@@ -2803,7 +2825,9 @@ ant_value_t esm_get_or_load_ex(
     );
     if (!mod) return js_mkerr(js, "Cannot create module");
   }
-  return esm_load_module(js, mod, Ant_Value_Undefined);
+
+  ant_value_t claimed = esm_import_required_module(js, mod);
+  return is_err(claimed) ? claimed : esm_load_module(js, mod, Ant_Value_Undefined);
 }
 
 bool js_esm_bundle_active(ant_t *js) {
@@ -3030,6 +3054,7 @@ static ant_value_t esm_require_file(ant_t *js, const char *specifier, const char
   }
 
   esm_module_t *existing = esm_find_module(js, resolved_path);
+  if (existing) esm_forget_required_module(existing);
   bool reload = esm_require_reloads(existing);
   char *reload_key = reload ? esm_require_reload_key(js, resolved_path) : NULL;
   
@@ -3072,6 +3097,7 @@ static ant_value_t esm_require_file(ant_t *js, const char *specifier, const char
     );
   }
   
+  if (loaded_mod && loaded_mod->status == ESM_MODULE_UNLOADED) loaded_mod->require_entry = entry;
   ant_esm_state_t *state = js->modules.state;
   if (state) state->require_depth++;
   
@@ -3247,6 +3273,7 @@ esm_module_t *mod = NULL, *tmp = NULL;
 HASH_ITER(hh, st->modules, mod, tmp) {
   mark(js, mod->namespace_obj);
   mark(js, mod->default_export);
+  mark(js, mod->require_entry);
 }}
 
 static ant_value_t esm_resolved_url(ant_t *js, const char *path) {

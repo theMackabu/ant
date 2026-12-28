@@ -40,6 +40,7 @@ typedef struct esm_module {
   
   ant_value_t namespace_obj;
   ant_value_t default_export;
+  ant_value_t require_entry;
   UT_hash_handle hh;
   esm_module_kind_t kind;
   ant_module_format_t format;
@@ -89,6 +90,7 @@ ant_module_format_t esm_decide_module_format(ant_t *js, const char *resolved_pat
 bool esm_compile_commonjs_only(ant_t *js, const char *code, size_t code_len);
 esm_module_kind_t esm_classify_kind_for_path(const char *resolved_path);
 esm_module_t *esm_find_module(ant_t *js, const char *module_key);
+ant_value_t esm_import_required_module(ant_t *js, esm_module_t *mod);
 esm_builtin_t esm_find_builtin(ant_t *js, const char *specifier, size_t spec_len);
 
 ant_value_t esm_require_load_builtin(ant_t *js, const char *specifier, esm_builtin_t builtin);

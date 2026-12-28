@@ -410,6 +410,7 @@ ant_value_t esm_import_via_hooks(
     *handled = true;
     return url_val;
   }
+  
   if (vtype(url_val) != kTypeString) {
     *handled = true;
     return js_mkerr_typed(js, JS_ERR_TYPE, "resolve hook result must include a string 'url'");
@@ -420,22 +421,32 @@ ant_value_t esm_import_via_hooks(
     *handled = true;
     return res_fmt;
   }
+  
   if (vtype(res_fmt) != kTypeUndefined) js_set(js, ctx, "format", res_fmt);
-
   ant_value_t res_attrs = js_get(js, resolved, "importAttributes");
+  
   if (is_err(res_attrs)) {
     *handled = true;
     return res_attrs;
   }
+  
   if (is_object_type(res_attrs)) js_set(js, ctx, "importAttributes", res_attrs);
 
   const char *url = js_getstr(js, url_val, NULL);
   char *fs_path = esm_file_url_to_path(js, url);
+  
   const char *cache_key = fs_path
-    ? ((strchr(url, '?') || strchr(url, '#')) ? url : fs_path)
-    : url;
+    ? ((strchr(url, '?') || strchr(url, '#')) ? url : fs_path) : url;
 
   esm_module_t *cached = esm_find_module(js, cache_key);
+  ant_value_t claimed = cached ? esm_import_required_module(js, cached) : Ant_Value_Undefined;
+  
+  if (is_err(claimed)) {
+    *handled = true;
+    free(fs_path);
+    return claimed;
+  }
+
   if (cached && cached->status != ESM_MODULE_UNLOADED) {
     *handled = true;
     ant_value_t cached_ns = cached->namespace_obj;
