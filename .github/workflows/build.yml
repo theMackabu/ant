@@ -104,10 +104,11 @@ jobs:
           AR: ${{ steps.llvm.outputs.ar }}
           RANLIB: ${{ steps.llvm.outputs.ranlib }}
           CC_LD: ${{ steps.llvm.outputs.ld }}
+          CXX_LD: ${{ steps.llvm.outputs.ld }}
         run: |
           meson setup build-debug -Ddebug=true -Doptimization=1 -Db_lto=false \
             -Dpgo=disabled -Dnative_tuning=disabled -Dsandbox=disabled \
-            -Dsqlite=bundled -Druntime_binary=disabled
+            -Druntime_binary=disabled
           meson compile -C build-debug ant:executable
 
       - name: Test
@@ -116,6 +117,7 @@ jobs:
           CXX: ${{ steps.llvm.outputs.cxx }}
           AR: ${{ steps.llvm.outputs.ar }}
           CC_LD: ${{ steps.llvm.outputs.ld }}
+          CXX_LD: ${{ steps.llvm.outputs.ld }}
         run: |
           meson test -C build-debug embed native-module napi-shutdown isolate-host-loop --print-errorlogs
           for test in stack_foreign_frames sqlite_api dns_resolver wasm_reentrant_calls; do

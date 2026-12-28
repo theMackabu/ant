@@ -42,11 +42,11 @@ ARG BUILD_TIMESTAMP
 ARG BUILD_GIT_HASH
 ARG SANDBOX=auto
 
-ENV CC=clang CXX=clang++ CC_LD=lld AR=llvm-ar RANLIB=llvm-ranlib CMAKE_AR=llvm-ar CMAKE_RANLIB=llvm-ranlib
+ENV CC=clang CXX=clang++ CC_LD=lld CXX_LD=lld AR=llvm-ar RANLIB=llvm-ranlib CMAKE_AR=llvm-ar CMAKE_RANLIB=llvm-ranlib
 RUN --mount=type=cache,id=ant-musl-build-${TARGETARCH}-${SANDBOX},target=/work/build,sharing=locked \
     --mount=type=cache,id=ant-musl-rust-${TARGETARCH},target=/work/.cache/rust,sharing=locked <<EOF
 set -eux
-stamp="$CC $CXX $CC_LD $(clang --version | head -n1)"
+stamp="$CC $CXX $CC_LD $CXX_LD $(clang --version | head -n1)"
 [ "$(cat build/.toolchain 2>/dev/null)" = "$stamp" ] || find build -mindepth 1 -delete
 meson setup build                          \
   -Db_lto=true                             \

@@ -139,6 +139,7 @@ runs:
         fi
         if [[ -n "${{ inputs.ld }}" ]]; then
           export CC_LD="${{ inputs.ld }}"
+          export CXX_LD="${{ inputs.ld }}"
         fi
 
         MESON_ARGS=(

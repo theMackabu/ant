@@ -192,7 +192,7 @@ libant_dep = declare_dependency(
 
 icf_link_args = []
 if host_machine.system() == 'linux'
-  icf_link_args = meson.get_compiler('c').get_supported_link_arguments('-Wl,--icf=safe')
+  icf_link_args = meson.get_compiler('cpp').get_supported_link_arguments('-Wl,--icf=safe')
 endif
 
 link_args = []
