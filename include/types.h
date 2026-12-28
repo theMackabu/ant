@@ -70,7 +70,7 @@ typedef struct fs_request_s     fs_request_t;
 typedef struct fetch_request_s  fetch_request_t;
 typedef struct rl_interface_s   rl_interface_t;
 typedef struct sandbox_state    sandbox_state_t;
-typedef struct ant_napi_env__   ant_napi_env_t;
+typedef struct ant_napi_state   ant_napi_state_t;
 typedef struct ant_port_binding ant_port_binding_t;
 typedef struct broadcast_member broadcast_member_t;
 typedef struct ant_worker       ant_worker_t;

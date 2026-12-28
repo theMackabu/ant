@@ -25,14 +25,14 @@ static void AsyncWork_Release(napi_async_work work) {
   free(work);
 }
 
-void Ant_Napi_CancelAsyncWork(napi_env env) {
-  for (napi_async_work work = env->work_handles; work; work = work->next)
+void Ant_Napi_CancelAsyncWork(ant_napi_state_t *state) {
+  for (napi_async_work work = state->work_handles; work; work = work->next)
     if (work->queued) uv_cancel((uv_req_t *)&work->req);
 }
 
-void Ant_Napi_FreeAsyncWork(napi_env env) {
-  while (env->work_handles) {
-    napi_async_work work = env->work_handles;
+void Ant_Napi_FreeAsyncWork(ant_napi_state_t *state) {
+  while (state->work_handles) {
+    napi_async_work work = state->work_handles;
     Ant_List_Remove(work);
     free(work);
   }
@@ -46,11 +46,11 @@ static void AsyncWork_Complete(uv_work_t *req, int status) {
   ant_t *js = work->env->js;
   ant_async_scope_t scope;
   Ant_AsyncContext_EnterHost(js, &scope, js->async_context);
-  if (work->complete) NAPI_CALL_ADDON(work->env, work->complete, work->env, status == UV_ECANCELED ? napi_cancelled : napi_ok, work->data);
+  if (work->complete) NAPI_CALL_ADDON(js, work->env, work->complete, work->env, status == UV_ECANCELED ? napi_cancelled : napi_ok, work->data);
   Napi_SettleCallback(work->env);
   Ant_AsyncContext_LeaveHost(js, &scope);
 
-  work->env->pending_work--;
+  work->env->state->pending_work--;
   work->completing--;
   AsyncWork_Release(work);
 }
@@ -61,7 +61,7 @@ napi_create_async_work(
   napi_async_execute_callback execute, napi_async_complete_callback complete, void *data,
   napi_async_work *result
 ) {
-  if (!env || !env->js || !execute || !result) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !execute || !result) return Napi_InvalidArg(env);
   if (env->js->destroying) return Napi_Closing(env);
 
   napi_async_work work = calloc(1, sizeof(*work));
@@ -72,7 +72,7 @@ napi_create_async_work(
   work->complete = complete;
   work->data = data;
   work->req.data = work;
-  Ant_List_Insert(&env->work_handles, work);
+  Ant_List_Insert(&env->state->work_handles, work);
 
   *result = work;
   return Napi_Ok(env);
@@ -80,7 +80,7 @@ napi_create_async_work(
 
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_delete_async_work(napi_env env, napi_async_work work) {
-  if (!env || !work || work->env != env || work->deleted) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !work || work->env != env || work->deleted) return Napi_InvalidArg(env);
 
   work->deleted = true;
   AsyncWork_Release(work);
@@ -90,14 +90,14 @@ napi_delete_async_work(napi_env env, napi_async_work work) {
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_queue_async_work(node_api_basic_env env, napi_async_work work) {
   if (!env || !work || work->env != env || work->deleted) return Napi_InvalidArg(env);
-  if (env->js->destroying) return Napi_Closing(env);
+  if (env->state->js->destroying) return Napi_Closing(env);
   if (work->queued) return Ant_Napi_SetLastError(env, napi_invalid_arg, "already queued");
 
-  if (uv_queue_work(env->js->loop, &work->req, AsyncWork_Execute, AsyncWork_Complete) != 0)
+  if (uv_queue_work(env->state->js->loop, &work->req, AsyncWork_Execute, AsyncWork_Complete) != 0)
     return Ant_Napi_SetLastError(env, napi_generic_failure, "uv_queue_work failed");
 
   work->queued = true;
-  env->pending_work++;
+  env->state->pending_work++;
   return Napi_Ok(env);
 }
 
@@ -115,7 +115,7 @@ napi_async_init(
   napi_env env, napi_value async_resource, napi_value async_resource_name,
   napi_async_context *result
 ) {
-  if (!env || !result) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result) return Napi_InvalidArg(env);
 
   napi_async_context context = calloc(1, sizeof(*context));
   if (!context) return Napi_OutOfMemory(env);
@@ -127,7 +127,7 @@ napi_async_init(
 
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_async_destroy(napi_env env, napi_async_context async_context) {
-  if (!async_context) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !async_context) return Napi_InvalidArg(env);
   free(async_context);
   return Napi_Ok(env);
 }
@@ -137,7 +137,7 @@ napi_open_callback_scope(
   napi_env env, napi_value resource_object, napi_async_context context,
   napi_callback_scope *result
 ) {
-  if (!env || !result) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result) return Napi_InvalidArg(env);
 
   napi_callback_scope scope = calloc(1, sizeof(*scope));
   if (!scope) return Napi_OutOfMemory(env);
@@ -150,7 +150,7 @@ napi_open_callback_scope(
 
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_close_callback_scope(napi_env env, napi_callback_scope scope) {
-  if (!scope) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !scope) return Napi_InvalidArg(env);
   scope->env->js->async_scopes--;
   Ant_AsyncContext_Settle(scope->env->js);
   free(scope);
@@ -167,7 +167,7 @@ napi_make_callback(
 
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_get_uv_event_loop(node_api_basic_env env, struct uv_loop_s **loop) {
-  if (!env || !env->js || !loop) return Napi_InvalidArg(env);
-  *loop = env->js->loop;
+  if (!env || !loop) return Napi_InvalidArg(env);
+  *loop = env->state->js->loop;
   return Napi_Ok(env);
 }

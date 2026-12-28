@@ -1,3 +1,4 @@
+#include <signal.h>
 #include "napi_internal.h"
 
 static napi_status Exception_Report(napi_env env) {
@@ -10,7 +11,7 @@ static bool Exception_IsPending(napi_env env) {
 }
 
 napi_status Ant_Napi_CapturePending(napi_env env, ant_value_t result) {
-  if (!env || !env->js) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env)) return Napi_InvalidArg(env);
   if (!is_err(result) && !Ant_Exception_Pending(env->js)) return Napi_Ok(env);
 
   env->exception = is_err(result) ? result : Ant_Exception_Current(env->js);
@@ -18,7 +19,7 @@ napi_status Ant_Napi_CapturePending(napi_env env, ant_value_t result) {
 }
 
 napi_status Ant_Napi_CheckPending(napi_env env) {
-  if (!env || !env->js) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env)) return Napi_InvalidArg(env);
   if (is_err(env->exception)) return Exception_Report(env);
   return Ant_Napi_CapturePending(env, Ant_Value_Undefined);
 }
@@ -44,7 +45,7 @@ static napi_status Error_Create(
 }
 
 napi_status Ant_Napi_ThrowMessage(napi_env env, js_err_type_t type, const char *code, const char *message) {
-  if (!env || !env->js) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env)) return Napi_InvalidArg(env);
   if (Exception_IsPending(env)) return Exception_Report(env);
 
   ant_t *js = env->js;
@@ -62,7 +63,7 @@ static napi_status Error_CreateFromValues(
   napi_env env, js_err_type_t type,
   napi_value code, napi_value message, napi_value *result
 ) {
-  if (!env || !env->js || !result) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result) return Napi_InvalidArg(env);
   if (vtype(Napi_Decode(message)) != kTypeString)
     return Ant_Napi_SetLastError(env, napi_string_expected, "error message must be a string");
 
@@ -77,9 +78,19 @@ static napi_status Error_CreateFromValues(
   return Napi_Ok(env);
 }
 
+void Ant_Napi_RejectGcCall(void) {
+  fputs(
+    "FATAL ERROR: Finalizer is calling a function that may affect GC state.\n"
+    "This addon was built with NAPI_EXPERIMENTAL, so its finalizers run during GC.\n"
+    "Use `node_api_post_finalizer` inside the finalizer to do this work later.\n", stderr
+  );
+  signal(SIGABRT, SIG_DFL);
+  abort();
+}
+
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_throw(napi_env env, napi_value error) {
-  if (!env || !env->js) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env)) return Napi_InvalidArg(env);
   if (Exception_IsPending(env)) return Exception_Report(env);
 
   env->exception = js_throw(env->js, Napi_Decode(error));
@@ -128,7 +139,7 @@ node_api_create_syntax_error(napi_env env, napi_value code, napi_value msg, napi
 
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_is_error(napi_env env, napi_value value, bool *result) {
-  if (!env || !env->js || !result) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result) return Napi_InvalidArg(env);
 
   ant_value_t object = Napi_Decode(value);
   *result = is_object_type(object) && js_get_slot(object, SLOT_ERROR_BRAND) == Ant_Value_True;
@@ -137,14 +148,14 @@ napi_is_error(napi_env env, napi_value value, bool *result) {
 
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_is_exception_pending(napi_env env, bool *result) {
-  if (!env || !env->js || !result) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result) return Napi_InvalidArg(env);
   *result = Exception_IsPending(env);
   return Napi_Ok(env);
 }
 
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_get_and_clear_last_exception(napi_env env, napi_value *result) {
-  if (!env || !env->js || !result) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result) return Napi_InvalidArg(env);
 
   ant_value_t exception = is_err(env->exception)
     ? env->exception

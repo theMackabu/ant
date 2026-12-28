@@ -328,16 +328,27 @@ the JIT can call a native function directly, so its entry point owns this rule.
   Basic and no-environment finalizers cannot enter JS. Collect unreachable
   wrapper and external finalizers without entering addons during GC, then
   dispatch them on the isolate thread through the shared idle watcher.
+  Addons built with `NAPI_EXPERIMENTAL` are the exception: their wrapper and
+  external finalizers run inside the collection. `env->js` is null for that
+  call, and every function that takes a full `napi_env` must check it with
+  `Napi_EnvMissing`, which aborts. Functions that take a `node_api_basic_env`
+  reach the isolate through `env->state->js` and must not touch the JS heap.
   On minor collections, inspect only wrappers and externals registered since
   the previous collection. Teardown dispatches remaining finalizers after the
   loop has drained and while the VM exists, first wrappers and externals, then
   external buffers, then instance data. Reachable external buffers are detached
-  before their finalizer runs, so later JS cannot read released memory. Finalizers can enter JS and delete other references and wraps.
+  before their finalizer runs, so later JS cannot read released memory.
+  Finalizers can enter JS and delete other references and wraps.
   Async work executors run on a worker thread and must leave the isolate's
   frame list alone. The C++ entry template, host loader dispatch and FFI
   invocation provide their own scopes.
-- Each N-API environment owns its posted finalizers. During normal dispatch,
-  a finalizer that posts more work schedules it for the next loop turn.
+- Each loaded addon has its own `napi_env` with its instance data, last error,
+  pending exception and file name. Wraps, externals, handles, queues and hooks
+  live in the isolate's shared `ant_napi_state_t`. Every shared entry records
+  the environment that created it and passes that one to its callback.
+  Instance data is finalized newest addon first.
+- During normal dispatch, a finalizer that posts more work schedules it for
+  the next loop turn.
   Once `Ant_Destroy` starts, reject new posts, work, cleanup hooks and
   thread-safe functions with `napi_closing`. Run accepted posts before
   addon cleanup hooks and VM teardown.
@@ -350,11 +361,13 @@ the JIT can call a native function directly, so its entry point owns this rule.
 - Only workers may wait for space in a thread-safe function's queue.
   The owner must remain free to drain it. Abort thread-safe functions before
   waiting for workers, but close them only once async work has completed. The
-  work can still use the function, and its finalizer can free their context. Wake blocked producers and return undelivered payloads
-  to the addon with a null environment and callback. After the loop handle
-  closes, producers can acknowledge shutdown without touching the
-  environment. See the
-  [N-API shutdown tests](../../tests/test_napi_shutdown.c).
+  work can still use the function, and its finalizer can free their context.
+  Wake blocked producers and return undelivered payloads to the addon with a
+  null environment and callback. After the loop handle closes, producers can
+  acknowledge shutdown without touching the environment. Never read `env->js`
+  off the isolate thread, because it is null while a finalizer runs in a
+  collection. See the [N-API shutdown tests](../../tests/test_napi_shutdown.c)
+  and [environment tests](../../tests/test_napi_env.cjs).
 - Same-thread isolates share a native stack. Register the suspended isolate
   at each handoff in [current.c](../../src/modules/isolate/current.c), including
   calls from guest to host. Each walker sees only its own isolate's list.

@@ -75,7 +75,7 @@ static int Descriptor_Flags(napi_property_attributes attributes) {
 }
 
 static bool Property_CanRead(napi_env env, napi_value object) {
-  if (!env || !env->js || Napi_IsEmpty(object)) return false;
+  if (Napi_EnvMissing(env) || Napi_IsEmpty(object)) return false;
   ant_value_t value = Napi_Decode(object);
   return is_object_type(value) || vtype(value) == kTypeBuiltin || is_boxable_primitive_type(vtype(value));
 }
@@ -124,7 +124,7 @@ static napi_status Property_Delete(napi_env env, napi_value object, ant_value_t 
 }
 
 static bool Property_ArgsValid(napi_env env, napi_value object) {
-  return env && env->js && is_object_type(Napi_Decode(object));
+  return !Napi_EnvMissing(env) && is_object_type(Napi_Decode(object));
 }
 
 static napi_status Property_DefineAccessor(
@@ -191,21 +191,21 @@ static napi_status Property_DefineData(
 
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_create_object(napi_env env, napi_value *result) {
-  if (!env || !env->js || !result) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result) return Napi_InvalidArg(env);
   *result = Ant_Napi_Pin(env, Ant_Object_Create(env->js));
   return Napi_Ok(env);
 }
 
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_create_array(napi_env env, napi_value *result) {
-  if (!env || !env->js || !result) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result) return Napi_InvalidArg(env);
   *result = Ant_Napi_Pin(env, Ant_Array_Create(env->js));
   return Napi_Ok(env);
 }
 
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_create_array_with_length(napi_env env, size_t length, napi_value *result) {
-  if (!env || !env->js || !result) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result) return Napi_InvalidArg(env);
 
   ant_t *js = env->js;
   ant_value_t array = Ant_Array_Create(js);
@@ -218,7 +218,7 @@ napi_create_array_with_length(napi_env env, size_t length, napi_value *result) {
 
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_get_array_length(napi_env env, napi_value value, uint32_t *result) {
-  if (!env || !env->js || !result) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result) return Napi_InvalidArg(env);
 
   ant_value_t array = Napi_Decode(value);
   if (!js_is_array(array)) return Ant_Napi_SetLastError(env, napi_array_expected, NULL);
@@ -232,7 +232,7 @@ node_api_create_object_with_properties(
   napi_env env, napi_value prototype_or_null, const napi_value *property_names,
   const napi_value *property_values, size_t property_count, napi_value *result
 ) {
-  if (!env || !env->js || !result || (property_count > 0 && (!property_names || !property_values)))
+  if (Napi_EnvMissing(env) || !result || (property_count > 0 && (!property_names || !property_values)))
     return Napi_InvalidArg(env);
 
   ant_t *js = env->js;
@@ -263,7 +263,7 @@ node_api_create_object_with_properties(
 
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_get_prototype(napi_env env, napi_value object, napi_value *result) {
-  if (!env || !env->js || !result) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result) return Napi_InvalidArg(env);
 
   ant_value_t proto = js_get_proto(env->js, Napi_Decode(object));
   if (Napi_Failed(env, proto)) return Ant_Napi_CapturePending(env, proto);
@@ -276,7 +276,7 @@ static napi_status Object_CallBuiltin(
   napi_env env, ant_value_t (*builtin)(ant_params_t),
   ant_value_t *args, int nargs
 ) {
-  if (!env || !env->js) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env)) return Napi_InvalidArg(env);
   if (!is_object_type(args[0])) return Napi_ObjectExpected(env);
 
   ant_value_t out = builtin(env->js, args, nargs, Ant_Value_Undefined, Ant_Value_Undefined, Ant_Value_Undefined);
@@ -297,6 +297,8 @@ napi_object_seal(napi_env env, napi_value object) {
 
 NAPI_EXTERN napi_status NAPI_CDECL
 node_api_set_prototype(napi_env env, napi_value object, napi_value value) {
+  if (Napi_EnvMissing(env)) return Napi_InvalidArg(env);
+
   ant_value_t args[] = { Napi_Decode(object), Napi_Decode(value) };
   if (!is_object_type(args[1]) && !is_null(args[1]))
     return Ant_Napi_SetLastError(env, napi_invalid_arg, "prototype must be an object or null");

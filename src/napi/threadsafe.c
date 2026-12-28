@@ -27,14 +27,14 @@ static bool ThreadsafeFunction_ReleaseLocked(napi_threadsafe_function tsfn) {
 static void ThreadsafeFunction_Dispatch(napi_threadsafe_function tsfn, void *data, bool aborted) {
   ant_t *js = tsfn->env->js;
   if (aborted) {
-    if (tsfn->call_js_cb) NAPI_CALL_ADDON(tsfn->env, tsfn->call_js_cb, NULL, (napi_value){0}, tsfn->context, data);
+    if (tsfn->call_js_cb) NAPI_CALL_ADDON(js, tsfn->env, tsfn->call_js_cb, NULL, (napi_value){0}, tsfn->context, data);
     return;
   }
 
   ant_value_t callback = tsfn->func_val;
   ant_async_scope_t scope;
   Ant_AsyncContext_EnterHost(js, &scope, js->async_context);
-  if (tsfn->call_js_cb) NAPI_CALL_ADDON(tsfn->env, tsfn->call_js_cb, tsfn->env, Napi_Encode(callback), tsfn->context, data);
+  if (tsfn->call_js_cb) NAPI_CALL_ADDON(js, tsfn->env, tsfn->call_js_cb, tsfn->env, Napi_Encode(callback), tsfn->context, data);
   else if (is_callable(callback)) sv_vm_call(js->vm, js, callback, Ant_Value_Undefined, NULL, 0, NULL, Ant_Value_Undefined);
   Napi_SettleCallback(tsfn->env);
   Ant_AsyncContext_LeaveHost(js, &scope);
@@ -90,16 +90,16 @@ static void ThreadsafeFunction_OnAsync(uv_async_t *handle) {
   tsfn->dispatching = false;
 }
 
-void Ant_Napi_AbortThreadsafeFunctions(napi_env env) {
-  for (napi_threadsafe_function tsfn = env->tsfns; tsfn; tsfn = tsfn->next) {
+void Ant_Napi_AbortThreadsafeFunctions(ant_napi_state_t *state) {
+  for (napi_threadsafe_function tsfn = state->tsfns; tsfn; tsfn = tsfn->next) {
     uv_mutex_lock(&tsfn->mutex);
     ThreadsafeFunction_AbortLocked(tsfn);
     uv_mutex_unlock(&tsfn->mutex);
   }
 }
 
-void Ant_Napi_CloseThreadsafeFunctions(napi_env env) {
-  for (napi_threadsafe_function tsfn = env->tsfns; tsfn; tsfn = tsfn->next) {
+void Ant_Napi_CloseThreadsafeFunctions(ant_napi_state_t *state) {
+  for (napi_threadsafe_function tsfn = state->tsfns; tsfn; tsfn = tsfn->next) {
     uv_mutex_lock(&tsfn->mutex);
     ThreadsafeFunction_CloseLocked(tsfn);
     uv_mutex_unlock(&tsfn->mutex);
@@ -113,7 +113,7 @@ napi_create_threadsafe_function(
   napi_finalize thread_finalize_cb, void *context, napi_threadsafe_function_call_js call_js_cb,
   napi_threadsafe_function *result
 ) {
-  if (!env || !env->js || !result || initial_thread_count == 0) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result || initial_thread_count == 0) return Napi_InvalidArg(env);
   if (Napi_IsEmpty(func) && !call_js_cb) return Napi_InvalidArg(env);
   if (env->js->destroying) return Napi_Closing(env);
 
@@ -144,7 +144,7 @@ napi_create_threadsafe_function(
   tsfn->context = context;
   tsfn->thread_count = initial_thread_count;
 
-  Ant_List_Insert(&env->tsfns, tsfn);
+  Ant_List_Insert(&env->state->tsfns, tsfn);
 
   *result = tsfn;
   return Napi_Ok(env);

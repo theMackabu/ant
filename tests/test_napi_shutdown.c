@@ -154,7 +154,7 @@ static void test_cleanup_on_workers(uv_loop_t *host) {
   assert(js && ant_bootstrap_bare(js));
   uv_thread_t workers[4];
   for (size_t i = 0; i < 4; i++)
-    assert(napi_add_async_cleanup_hook(Ant_Napi_GetEnv(js), worker_cleanup, &workers[i], NULL) == napi_ok);
+    assert(napi_add_async_cleanup_hook(Ant_Napi_CreateEnv(js), worker_cleanup, &workers[i], NULL) == napi_ok);
   Ant_Destroy(js);
   for (size_t i = 0; i < 4; i++) assert(uv_thread_join(&workers[i]) == 0);
   assert(!host->data && !uv_loop_alive(host));
@@ -166,7 +166,7 @@ static void test_cleanup_before_poll(uv_loop_t *host) {
   uv_prepare_t prepare;
   assert(uv_prepare_init(host, &prepare) == 0);
   uv_unref((uv_handle_t *)&prepare);
-  assert(napi_add_async_cleanup_hook(Ant_Napi_GetEnv(js), prepare_cleanup, &prepare, NULL) == napi_ok);
+  assert(napi_add_async_cleanup_hook(Ant_Napi_CreateEnv(js), prepare_cleanup, &prepare, NULL) == napi_ok);
   // Nothing else is scheduled to wake the host after the prepare callback.
   Ant_Destroy(js);
   assert(!prepare.data && !uv_is_active((uv_handle_t *)&prepare));
@@ -177,7 +177,7 @@ static void test_cleanup_before_poll(uv_loop_t *host) {
 static void test_async_shutdown(uv_loop_t *host, bool with_work) {
   ant_t *js = Ant_Create(&(ant_isolate_options_t){ .loop = host, .stack_base = __builtin_frame_address(0) });
   assert(js && ant_bootstrap_bare(js));
-  napi_env env = Ant_Napi_GetEnv(js);
+  napi_env env = Ant_Napi_CreateEnv(js);
   shutdown_t state = { .env = env };
   assert(napi_get_uv_event_loop(env, &state.loop) == napi_ok);
   assert(napi_add_async_cleanup_hook(env, async_cleanup, &state, NULL) == napi_ok);
@@ -256,7 +256,7 @@ static void finalized(napi_env env, void *data, void *context) {
 static void test_threadsafe_shutdown(uv_loop_t *host) {
   ant_t *js = Ant_Create(&(ant_isolate_options_t){ .loop = host, .stack_base = __builtin_frame_address(0) });
   assert(js && ant_bootstrap_bare(js));
-  napi_env env = Ant_Napi_GetEnv(js);
+  napi_env env = Ant_Napi_CreateEnv(js);
   queue_t normal = {0}, aborted = {0}, late = { .destroying = true };
   queue_t *queues[] = { &normal, &aborted, &late };
   for (size_t i = 0; i < 3; i++) {
@@ -333,7 +333,7 @@ static void test_reentrant_finalizers(void) {
   ant_t *js = Ant_Create(NULL);
   assert(js && ant_bootstrap_bare(js));
   js_setstackbase(js, NULL);
-  napi_env env = Ant_Napi_GetEnv(js);
+  napi_env env = Ant_Napi_CreateEnv(js);
   finalizer_state_t state = { .js = js };
   assert(napi_create_object(env, &state.other) == napi_ok);
   napi_handle_scope scope;
@@ -399,7 +399,7 @@ static void stop_late_user(void *data) {
 static void test_late_user_shutdown(void) {
   ant_t *js = Ant_Create(NULL);
   assert(js && ant_bootstrap_bare(js));
-  napi_env env = Ant_Napi_GetEnv(js);
+  napi_env env = Ant_Napi_CreateEnv(js);
   late_user_t user = {0};
   napi_async_work work;
   assert(uv_sem_init(&user.started, 0) == 0 && uv_sem_init(&user.stop, 0) == 0);
@@ -443,7 +443,7 @@ static void test_external_buffer_teardown(void) {
   static unsigned char bytes[2][64];
   ant_t *js = Ant_Create(NULL);
   assert(js && ant_bootstrap_bare(js));
-  napi_env env = Ant_Napi_GetEnv(js);
+  napi_env env = Ant_Napi_CreateEnv(js);
   teardown_t state = { .js = js };
   napi_value global, buffer, script, result;
   assert(napi_set_instance_data(env, &state, finish_instance, NULL) == napi_ok);
@@ -488,7 +488,7 @@ static void test_throwing_callbacks(void) {
   assert(js && ant_bootstrap_bare(js));
   js->uncaught_hook = on_uncaught;
   uncaught = 0;
-  napi_env env = Ant_Napi_GetEnv(js);
+  napi_env env = Ant_Napi_CreateEnv(js);
   int calls = 0, quiet = 0;
   napi_threadsafe_function func;
   assert(napi_create_threadsafe_function(env, empty, empty, empty, 0, 1, NULL, NULL, &calls, throwing_dispatch, &func) == napi_ok);
@@ -510,7 +510,7 @@ static void test_throwing_finalizers(void) {
   js_setstackbase(js, NULL);
   js->uncaught_hook = on_uncaught;
   uncaught = 0;
-  napi_env env = Ant_Napi_GetEnv(js);
+  napi_env env = Ant_Napi_CreateEnv(js);
   int calls = 0;
   napi_value object;
   napi_handle_scope scope;
@@ -539,7 +539,7 @@ static void test_native_finalizers(void) {
   ant_t *js = Ant_Create(NULL);
   assert(js && ant_bootstrap_bare(js));
   js_setstackbase(js, NULL);
-  napi_env env = Ant_Napi_GetEnv(js);
+  napi_env env = Ant_Napi_CreateEnv(js);
   uv_loop_t *loop;
   assert(napi_get_uv_event_loop(env, &loop) == napi_ok);
   int temporary = 0;

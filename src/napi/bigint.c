@@ -8,7 +8,7 @@ static napi_status BigInt_Store(napi_env env, ant_value_t value, napi_value *res
 }
 
 static bool BigInt_Check(napi_env env, napi_value value, napi_status *status) {
-  if (!env || !env->js) *status = Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env)) *status = Napi_InvalidArg(env);
   else if (vtype(Napi_Decode(value)) != kTypeBigInt) *status = Ant_Napi_SetLastError(env, napi_bigint_expected, NULL);
   else return true;
   return false;
@@ -16,13 +16,13 @@ static bool BigInt_Check(napi_env env, napi_value value, napi_status *status) {
 
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_create_bigint_int64(napi_env env, int64_t value, napi_value *result) {
-  if (!env || !env->js || !result) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result) return Napi_InvalidArg(env);
   return BigInt_Store(env, bigint_from_int64(env->js, value), result);
 }
 
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_create_bigint_uint64(napi_env env, uint64_t value, napi_value *result) {
-  if (!env || !env->js || !result) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result) return Napi_InvalidArg(env);
   return BigInt_Store(env, bigint_from_uint64(env->js, value), result);
 }
 
@@ -30,7 +30,7 @@ NAPI_EXTERN napi_status NAPI_CDECL
 napi_create_bigint_words(
   napi_env env, int sign_bit, size_t word_count, const uint64_t *words, napi_value *result
 ) {
-  if (!env || !env->js || !result || (word_count > 0 && !words)) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result || (word_count > 0 && !words)) return Napi_InvalidArg(env);
   if (word_count > INT_MAX) return Ant_Napi_SetLastError(env, napi_invalid_arg, "word count overflow");
 
   size_t limb_count = word_count * 2;

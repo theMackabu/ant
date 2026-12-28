@@ -95,11 +95,12 @@ static napi_status External_Create(
     return Ant_Napi_CapturePending(env, object);
   }
 
+  entry->env = env;
   entry->bytes = bytes;
   entry->finalizer = finalizer;
   entry->finalize_hint = finalize_hint;
-  entry->next = env->external_buffers;
-  env->external_buffers = entry;
+  entry->next = env->state->external_buffers;
+  env->state->external_buffers = entry;
 
   Ant_Napi_Pin(env, object);
   *buffer_out = buffer;
@@ -107,18 +108,18 @@ static napi_status External_Create(
   return napi_ok;
 }
 
-static void External_Finalize(napi_env env, const napi_external_buffer_t *entry) {
+static void External_Finalize(const napi_external_buffer_t *entry) {
   if (entry->storage.is_shared) {
     if (entry->finalizer.without_env) entry->finalizer.without_env(entry->bytes, entry->finalize_hint);
-  } else Napi_CallFinalizer(env, entry->finalizer.with_env, entry->bytes, entry->finalize_hint);
+  } else Napi_CallFinalizer(entry->env, entry->finalizer.with_env, entry->bytes, entry->finalize_hint);
 }
 
 static bool External_IsReleased(const napi_external_buffer_t *entry) {
   return atomic_load(&entry->storage.ref_count) == 1;
 }
 
-void Ant_Napi_SweepExternalBuffers(napi_env env) {
-  napi_external_buffer_t **link = &env->external_buffers, *released = NULL;
+void Ant_Napi_SweepExternalBuffers(ant_napi_state_t *state) {
+  napi_external_buffer_t **link = &state->external_buffers, *released = NULL;
 
   while (*link) {
     napi_external_buffer_t *entry = *link;
@@ -135,36 +136,36 @@ void Ant_Napi_SweepExternalBuffers(napi_env env) {
   while (released) {
     napi_external_buffer_t *entry = released;
     released = entry->next;
-    External_Finalize(env, entry);
-    free_array_buffer_data(env->js, &entry->storage);
+    External_Finalize(entry);
+    free_array_buffer_data(state->js, &entry->storage);
   }
 }
 
-void Ant_Napi_FinalizeExternalBuffers(napi_env env) {
-  ant_t *js = env->js;
+void Ant_Napi_FinalizeExternalBuffers(ant_napi_state_t *state) {
+  ant_t *js = state->js;
   js->buffers.external_released = NULL;
   for (uint32_t i = 0; i < js->buffers.count; i++) {
     ArrayBufferData *data = js->buffers.entries[i];
     if (data->owner && data->owner->storage == ARRAY_BUFFER_STORAGE_EXTERNAL) buffer_detach(js, data);
   }
-  Ant_Napi_SweepExternalBuffers(env);
+  Ant_Napi_SweepExternalBuffers(state);
 }
 
-void Ant_Napi_FreeExternalBuffers(napi_env env) {
-  while (env->external_buffers) {
-    napi_external_buffer_t *entry = env->external_buffers;
-    env->external_buffers = entry->next;
-    if (entry->storage.is_shared && External_IsReleased(entry)) External_Finalize(env, entry);
-    free_array_buffer_data(env->js, &entry->storage);
+void Ant_Napi_FreeExternalBuffers(ant_napi_state_t *state) {
+  while (state->external_buffers) {
+    napi_external_buffer_t *entry = state->external_buffers;
+    state->external_buffers = entry->next;
+    if (entry->storage.is_shared && External_IsReleased(entry)) External_Finalize(entry);
+    free_array_buffer_data(state->js, &entry->storage);
   }
 }
 
-void Ant_Napi_PostReleasedBuffers(napi_env env) {
-  ant_t *js = env->js;
-  if (env->external_sweep_posted || (js->gc.minor && !js->buffers.external_dirty)) return;
+void Ant_Napi_PostReleasedBuffers(ant_napi_state_t *state) {
+  ant_t *js = state->js;
+  if (state->external_sweep_posted || (js->gc.minor && !js->buffers.external_dirty)) return;
   js->buffers.external_dirty = false;
 
-  for (napi_external_buffer_t *entry = env->external_buffers; entry; entry = entry->next) {
+  for (napi_external_buffer_t *entry = state->external_buffers; entry; entry = entry->next) {
     if (!External_IsReleased(entry)) continue;
     Ant_Napi_ExternalBufferReleased(js);
     return;
@@ -173,7 +174,7 @@ void Ant_Napi_PostReleasedBuffers(napi_env env) {
 
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_create_arraybuffer(napi_env env, size_t byte_length, void **data, napi_value *result) {
-  if (!env || !env->js || !result) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result) return Napi_InvalidArg(env);
 
   ant_value_t arraybuffer = create_arraybuffer_copy(env->js, NULL, byte_length);
   if (Napi_Failed(env, arraybuffer)) return Ant_Napi_CapturePending(env, arraybuffer);
@@ -188,7 +189,7 @@ napi_create_external_arraybuffer(
   napi_env env, void *external_data, size_t byte_length, node_api_basic_finalize finalize_cb,
   void *finalize_hint, napi_value *result
 ) {
-  if (!env || !env->js || !result || (!external_data && byte_length != 0)) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result || (!external_data && byte_length != 0)) return Napi_InvalidArg(env);
 
   ArrayBufferData *buffer = NULL;
   ant_value_t arraybuffer = Ant_Value_Undefined;
@@ -206,7 +207,7 @@ napi_create_external_arraybuffer(
 
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_get_arraybuffer_info(napi_env env, napi_value arraybuffer, void **data, size_t *byte_length) {
-  if (!env || !env->js) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env)) return Napi_InvalidArg(env);
 
   ArrayBufferData *buffer = Napi_ArrayBufferData(arraybuffer);
   if (!buffer) return Ant_Napi_SetLastError(env, napi_arraybuffer_expected, NULL);
@@ -218,7 +219,7 @@ napi_get_arraybuffer_info(napi_env env, napi_value arraybuffer, void **data, siz
 
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_is_arraybuffer(napi_env env, napi_value value, bool *result) {
-  if (!env || !env->js || !result) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result) return Napi_InvalidArg(env);
 
   ArrayBufferData *buffer = Napi_ArrayBufferData(value);
   *result = buffer && !buffer->is_shared;
@@ -227,7 +228,7 @@ napi_is_arraybuffer(napi_env env, napi_value value, bool *result) {
 
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_detach_arraybuffer(napi_env env, napi_value arraybuffer) {
-  if (!env || !env->js) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env)) return Napi_InvalidArg(env);
 
   ArrayBufferData *buffer = Napi_ArrayBufferData(arraybuffer);
   if (!buffer || buffer->is_shared) return Ant_Napi_SetLastError(env, napi_arraybuffer_expected, NULL);
@@ -240,7 +241,7 @@ napi_detach_arraybuffer(napi_env env, napi_value arraybuffer) {
 
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_is_detached_arraybuffer(napi_env env, napi_value value, bool *result) {
-  if (!env || !env->js || !result) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result) return Napi_InvalidArg(env);
 
   ArrayBufferData *buffer = Napi_ArrayBufferData(value);
   *result = buffer && buffer->is_detached;
@@ -249,7 +250,7 @@ napi_is_detached_arraybuffer(napi_env env, napi_value value, bool *result) {
 
 NAPI_EXTERN napi_status NAPI_CDECL
 node_api_create_sharedarraybuffer(napi_env env, size_t byte_length, void **data, napi_value *result) {
-  if (!env || !env->js || !result) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result) return Napi_InvalidArg(env);
 
   ant_value_t shared = create_shared_arraybuffer_copy(env->js, NULL, byte_length);
   if (Napi_Failed(env, shared)) return Ant_Napi_CapturePending(env, shared);
@@ -264,7 +265,7 @@ node_api_create_external_sharedarraybuffer(
   napi_env env, void *external_data, size_t byte_length, node_api_noenv_finalize finalize_cb,
   void *finalize_hint, napi_value *result
 ) {
-  if (!env || !env->js || !result || (!external_data && byte_length != 0)) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result || (!external_data && byte_length != 0)) return Napi_InvalidArg(env);
 
   ArrayBufferData *buffer = NULL;
   ant_value_t shared = Ant_Value_Undefined;
@@ -282,7 +283,7 @@ node_api_create_external_sharedarraybuffer(
 
 NAPI_EXTERN napi_status NAPI_CDECL
 node_api_is_sharedarraybuffer(napi_env env, napi_value value, bool *result) {
-  if (!env || !env->js || !result) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result) return Napi_InvalidArg(env);
 
   ArrayBufferData *buffer = Napi_ArrayBufferData(value);
   *result = buffer && buffer->is_shared;
@@ -291,7 +292,7 @@ node_api_is_sharedarraybuffer(napi_env env, napi_value value, bool *result) {
 
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_create_buffer(napi_env env, size_t length, void **data, napi_value *result) {
-  if (!env || !env->js || !result) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result) return Napi_InvalidArg(env);
 
   ArrayBufferData *buffer = create_array_buffer_data(env->js, length);
   if (!buffer) return Napi_OutOfMemory(env);
@@ -317,7 +318,7 @@ napi_create_external_buffer(
   napi_env env, size_t length, void *data, node_api_basic_finalize finalize_cb,
   void *finalize_hint, napi_value *result
 ) {
-  if (!env || !env->js || !result || (!data && length != 0)) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result || (!data && length != 0)) return Napi_InvalidArg(env);
 
   ArrayBufferData *buffer = NULL;
   ant_value_t arraybuffer = Ant_Value_Undefined;
@@ -334,7 +335,7 @@ node_api_create_buffer_from_arraybuffer(
   napi_env env, napi_value arraybuffer, size_t byte_offset, size_t byte_length,
   napi_value *result
 ) {
-  if (!env || !env->js || !result) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result) return Napi_InvalidArg(env);
 
   ArrayBufferData *buffer = Napi_ArrayBufferData(arraybuffer);
   if (!buffer || buffer->is_detached) return Ant_Napi_SetLastError(env, napi_arraybuffer_expected, NULL);
@@ -346,7 +347,7 @@ node_api_create_buffer_from_arraybuffer(
 
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_get_buffer_info(napi_env env, napi_value value, void **data, size_t *length) {
-  if (!env || !env->js) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env)) return Napi_InvalidArg(env);
 
   TypedArrayData *view = TypedArray_Data(value);
   if (!view) return Ant_Napi_SetLastError(env, napi_invalid_arg, "not a buffer");
@@ -361,7 +362,7 @@ napi_get_buffer_info(napi_env env, napi_value value, void **data, size_t *length
 
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_is_buffer(napi_env env, napi_value value, bool *result) {
-  if (!env || !env->js || !result) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result) return Napi_InvalidArg(env);
 
   ant_value_t buffer_proto = env->js->builtins.buffer_proto;
   *result = TypedArray_Data(value)
@@ -375,7 +376,7 @@ napi_create_typedarray(
   napi_env env, napi_typedarray_type type, size_t length, napi_value arraybuffer,
   size_t byte_offset, napi_value *result
 ) {
-  if (!env || !env->js || !result) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result) return Napi_InvalidArg(env);
   if ((unsigned)type >= TYPEDARRAY_KIND_COUNT) return Ant_Napi_SetLastError(env, napi_invalid_arg, "invalid typedarray type");
 
   ArrayBufferData *buffer = Napi_ArrayBufferData(arraybuffer);
@@ -402,7 +403,7 @@ napi_get_typedarray_info(
   napi_env env, napi_value typedarray, napi_typedarray_type *type, size_t *length, void **data,
   napi_value *arraybuffer, size_t *byte_offset
 ) {
-  if (!env || !env->js) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env)) return Napi_InvalidArg(env);
 
   TypedArrayData *view = TypedArray_Data(typedarray);
   if (!view) return Ant_Napi_SetLastError(env, napi_invalid_arg, "typedarray expected");
@@ -425,7 +426,7 @@ napi_get_typedarray_info(
 
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_is_typedarray(napi_env env, napi_value value, bool *result) {
-  if (!env || !env->js || !result) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result) return Napi_InvalidArg(env);
   *result = TypedArray_Data(value) != NULL;
   return Napi_Ok(env);
 }
@@ -434,7 +435,7 @@ NAPI_EXTERN napi_status NAPI_CDECL
 napi_create_dataview(
   napi_env env, size_t length, napi_value arraybuffer, size_t byte_offset, napi_value *result
 ) {
-  if (!env || !env->js || !result) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result) return Napi_InvalidArg(env);
 
   ArrayBufferData *buffer = Napi_ArrayBufferData(arraybuffer);
   if (!buffer || buffer->is_detached) return Ant_Napi_SetLastError(env, napi_arraybuffer_expected, NULL);
@@ -453,7 +454,7 @@ napi_get_dataview_info(
   napi_env env, napi_value dataview, size_t *bytelength, void **data, napi_value *arraybuffer,
   size_t *byte_offset
 ) {
-  if (!env || !env->js) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env)) return Napi_InvalidArg(env);
 
   DataViewData *view = DataView_Data(dataview);
   if (!view) return Ant_Napi_SetLastError(env, napi_invalid_arg, "dataview expected");
@@ -470,7 +471,7 @@ napi_get_dataview_info(
 
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_is_dataview(napi_env env, napi_value value, bool *result) {
-  if (!env || !env->js || !result) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result) return Napi_InvalidArg(env);
   *result = DataView_Data(value) != NULL;
   return Napi_Ok(env);
 }

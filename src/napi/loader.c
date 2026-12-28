@@ -67,9 +67,6 @@ static const napi_anchor_t napi_anchors[] = {
 };
 
 static ant_value_t napi_dlopen_common(ant_t *js, ant_value_t module_obj, const char *filename, int flags) {
-  napi_env env = Ant_Napi_GetEnv(js);
-  if (!env) return js_mkerr(js, "napi env allocation failed");
-
   if (!is_object_type(module_obj)) return js_mkerr(js, "process.dlopen module must be an object");
   if (!filename || !filename[0]) return js_mkerr(js, "process.dlopen filename must be a non-empty string");
 
@@ -92,15 +89,21 @@ static ant_value_t napi_dlopen_common(ant_t *js, ant_value_t module_obj, const c
   napi_module *module = lib ? lib->module : g_pending_napi_module;
   ant_mutex_unlock(&g_napi_native_libs_lock);
 
-  ant_value_t file_url = js_esm_make_file_url(js, filename);
-  size_t file_url_len = 0;
-
-  const char *file_url_str = vtype(file_url) == kTypeString ? js_getstr(js, file_url, &file_url_len) : NULL;
-  if (file_url_str) (env)->module_file_name = intern_string(js, file_url_str, file_url_len);
-
   napi_addon_register_func reg_fn = (napi_addon_register_func)NAPI_DLSYM(handle, "napi_register_module_v1");
   if (!reg_fn && module) reg_fn = module->nm_register_func;
   if (!reg_fn) return js_mkerr(js, "No N-API registration entrypoint found in '%s'", filename);
+
+  napi_env env = Ant_Napi_CreateEnv(js);
+  if (!env) return js_mkerr(js, "napi env allocation failed");
+
+  typedef int32_t (*api_version_fn)(void);
+  api_version_fn api_version = (api_version_fn)NAPI_DLSYM(handle, "node_api_module_get_api_version_v1");
+  env->finalizes_in_gc = api_version && api_version() == NAPI_VERSION_EXPERIMENTAL;
+
+  ant_value_t file_url = js_esm_make_file_url(js, filename);
+  size_t file_url_len = 0;
+  const char *file_url_str = vtype(file_url) == kTypeString ? js_getstr(js, file_url, &file_url_len) : NULL;
+  if (file_url_str) env->module_file_name = intern_string(js, file_url_str, file_url_len);
 
   ant_value_t exports = js_get(js, module_obj, "exports");
 
@@ -109,7 +112,7 @@ static ant_value_t napi_dlopen_common(ant_t *js, ant_value_t module_obj, const c
     js_set(js, module_obj, "exports", exports);
   }
 
-  ant_value_t ret = Napi_Decode(NAPI_CALL_ADDON(env, reg_fn, env, Napi_Encode(exports)));
+  ant_value_t ret = Napi_Decode(NAPI_CALL_ADDON(js, env, reg_fn, env, Napi_Encode(exports)));
 
   if (is_err(env->exception) || Ant_Exception_Pending(js)) {
     ant_value_t ex = is_err(env->exception)

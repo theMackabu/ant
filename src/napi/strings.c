@@ -27,7 +27,7 @@ static napi_status String_Decode(
 }
 
 static napi_status String_FromUtf8(napi_env env, const char *str, size_t length, napi_value *result) {
-  if (!env || !env->js || !result || (!str && length != 0)) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result || (!str && length != 0)) return Napi_InvalidArg(env);
   if (length == NAPI_AUTO_LENGTH) length = strlen(str);
 
   ant_value_t out = js_mkstr(env->js, str ? str : "", length);
@@ -38,20 +38,20 @@ static napi_status String_FromUtf8(napi_env env, const char *str, size_t length,
 }
 
 static napi_status String_FromLatin1(napi_env env, const char *str, size_t length, napi_value *result) {
-  if (!env || !env->js || !result || (!str && length != 0)) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result || (!str && length != 0)) return Napi_InvalidArg(env);
   if (length == NAPI_AUTO_LENGTH) length = strlen(str);
   return String_Decode(env, str, length, ENC_LATIN1, result);
 }
 
 static napi_status String_FromUtf16(napi_env env, const char16_t *str, size_t length, napi_value *result) {
-  if (!env || !env->js || !result || (!str && length != 0)) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !result || (!str && length != 0)) return Napi_InvalidArg(env);
   if (length == NAPI_AUTO_LENGTH) length = Utf16_Length(str);
   if (length > SIZE_MAX / sizeof(char16_t)) return Ant_Napi_SetLastError(env, napi_invalid_arg, "string too long");
   return String_Decode(env, str, length * sizeof(char16_t), ENC_UCS2, result);
 }
 
 static napi_status String_Read(napi_env env, napi_value value, const char **str, size_t *length) {
-  if (!env || !env->js) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env)) return Napi_InvalidArg(env);
   if (vtype(Napi_Decode(value)) != kTypeString) return Ant_Napi_SetLastError(env, napi_string_expected, NULL);
 
   *str = js_getstr(env->js, Napi_Decode(value), length);

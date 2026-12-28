@@ -195,7 +195,7 @@ typedef struct napi_module {
   void* reserved[4];
 } napi_module;
 
-napi_env Ant_Napi_GetEnv(ant_t *js);
+napi_env Ant_Napi_CreateEnv(ant_t *js);
 ant_value_t napi_process_dlopen_js(ant_params_t);
 ant_value_t napi_load_native_module(ant_t *js, const char *module_path, ant_value_t ns, ant_value_t module);
 

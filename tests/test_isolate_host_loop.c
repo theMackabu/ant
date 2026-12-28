@@ -34,7 +34,7 @@ static void check_posts_before_cleanup(void *data) {
 static void test_finalizer_shutdown(uv_loop_t *host) {
   ant_t *js = Ant_Create(&(ant_isolate_options_t){ .loop = host, .stack_base = __builtin_frame_address(0) });
   assert(js && ant_bootstrap_bare(js));
-  napi_env env = Ant_Napi_GetEnv(js);
+  napi_env env = Ant_Napi_CreateEnv(js);
   int turns = 0;
   assert(node_api_post_finalizer(env, post_next_turn, NULL, &turns) == napi_ok);
   uv_run(host, UV_RUN_NOWAIT);
@@ -86,7 +86,7 @@ static void on_posted_finalize(napi_env env, void *data, void *hint) {
 }
 
 static ant_value_t poll_host_once(ant_params_t) {
-  assert(node_api_post_finalizer(Ant_Napi_GetEnv(js), on_posted_finalize, js, NULL) == napi_ok);
+  assert(node_api_post_finalizer(Ant_Napi_CreateEnv(js), on_posted_finalize, js, NULL) == napi_ok);
   // An embedder can drive its own loop without ant_uv_run's outer record.
   uv_run(js->loop, UV_RUN_NOWAIT);
   return Ant_Value_Undefined;

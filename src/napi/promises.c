@@ -1,10 +1,10 @@
 #include "napi_internal.h"
 
 static napi_status Deferred_Settle(napi_env env, napi_deferred deferred, napi_value value, bool fulfilled) {
-  if (!env || !env->js || !deferred) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !deferred) return Napi_InvalidArg(env);
 
   if (deferred->prev) deferred->prev->next = deferred->next;
-  else env->deferreds = deferred->next;
+  else env->state->deferreds = deferred->next;
   if (deferred->next) deferred->next->prev = deferred->prev;
 
   ant_value_t promise = deferred->promise_val;
@@ -18,16 +18,16 @@ static napi_status Deferred_Settle(napi_env env, napi_deferred deferred, napi_va
 
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_create_promise(napi_env env, napi_deferred *deferred, napi_value *promise) {
-  if (!env || !env->js || !deferred || !promise) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !deferred || !promise) return Napi_InvalidArg(env);
 
   napi_deferred created = calloc(1, sizeof(*created));
   if (!created) return Napi_OutOfMemory(env);
 
   created->env = env;
   created->promise_val = js_mkpromise(env->js);
-  created->next = env->deferreds;
+  created->next = env->state->deferreds;
   if (created->next) created->next->prev = created;
-  env->deferreds = created;
+  env->state->deferreds = created;
 
   *deferred = created;
   *promise = Ant_Napi_Pin(env, created->promise_val);
@@ -46,7 +46,7 @@ napi_reject_deferred(napi_env env, napi_deferred deferred, napi_value rejection)
 
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_is_promise(napi_env env, napi_value value, bool *is_promise) {
-  if (!env || !is_promise) return Napi_InvalidArg(env);
+  if (Napi_EnvMissing(env) || !is_promise) return Napi_InvalidArg(env);
   *is_promise = vtype(Napi_Decode(value)) == kTypePromise;
   return Napi_Ok(env);
 }
