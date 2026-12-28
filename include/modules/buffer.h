@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "types.h"
+#include "value.h"
 #include "native_tag.h"
 
 typedef enum {
@@ -130,6 +131,8 @@ bool buffer_fast_length_getter(ant_value_t getter, ant_value_t obj, double *out)
 bool buffer_typedarray_length_fast(ant_t *js, ant_object_t *ptr, double *out);
 bool buffer_source_get_bytes(ant_t *js, ant_value_t value, const uint8_t **out, size_t *len);
 bool buffer_typedarray_data_read_index(ant_t *js, const TypedArrayData *ta_data, size_t index, ant_value_t *out);
+bool js_iter_is_typedarray_values(ant_t *js, ant_value_t source, ant_value_t method);
+ant_value_t js_typedarray_iterator_finish(ant_t *js, TypedArrayData *view, size_t idx, ant_value_t *out, bool *done);
 bool buffer_typedarray_get_index(ant_t *js, ant_value_t obj, uint32_t index, ant_value_t *out);
 bool buffer_typedarray_set_index(ant_t *js, ant_value_t obj, uint32_t index, ant_value_t value, ant_value_t *result);
 
@@ -178,3 +181,14 @@ static inline bool Ant_Buffer_StoragePinned(const ArrayBufferData *buffer) {
   *(len) = _ant_bytes_live ? _ant_bytes_view->byte_length : 0;     \
   _ant_bytes_live;                                                 \
 })
+
+static inline ant_value_t js_typedarray_iterator_read(
+  ant_t *js, TypedArrayData *view, size_t idx, ant_value_t *out, bool *done
+) {
+  *done = false;
+  if (Ant_Buffer_ViewIsLive(view) 
+    && idx < view->length 
+    && buffer_typedarray_data_read_index(js, view, idx, out)
+  ) return Ant_Value_Undefined;
+  return js_typedarray_iterator_finish(js, view, idx, out, done);
+}

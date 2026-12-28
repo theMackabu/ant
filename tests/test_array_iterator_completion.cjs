@@ -7,6 +7,22 @@ for (const wrong of [undefined, null, 1, 'a', {}, [], new Uint8Array(2), new Map
 }
 assert.deepStrictEqual(strings.next(), { value: 'a', done: false });
 
+for (const make of [() => [1, 2].values().map((value) => value), () => [1, 2].values().take(2), () => Iterator.concat([1])]) {
+  const helper = make();
+  assert.throws(() => next.call(helper), TypeError);
+  assert.deepStrictEqual(helper.next(), { value: 1, done: false });
+}
+
+const shortened = (function () { return arguments; })(1, 2, 3), walk = shortened[Symbol.iterator]();
+walk.next();
+shortened.length = 1;
+assert.deepStrictEqual(walk.next(), { value: undefined, done: true });
+
+let nested, inner;
+const reading = { length: 3, get 0() { inner = nested.next().value; return 'a'; }, 1: 'b', 2: 'c' };
+nested = Array.prototype.values.call(reading);
+assert.deepStrictEqual([nested.next().value, inner, nested.next().value, nested.next().done], ['a', 'b', 'c', true]);
+
 const list = [1];
 for (const make of ['values', 'keys', 'entries']) {
   const iterator = list[make]();

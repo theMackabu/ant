@@ -23,6 +23,10 @@
 #include "modules/symbol.h"
 
 static constexpr uint32_t STRING_ITERATOR_NATIVE_TAG = Ant_NativeTag("STRI");
+static constexpr uint32_t ARRAY_ITERATOR_NATIVE_TAG = Ant_NativeTag("ARRI");
+
+static constexpr uintptr_t ARRAY_ITERATOR_KIND_MASK = 3;
+static constexpr uintptr_t ARRAY_ITERATOR_STEP = 4;
 
 ant_value_t Ant_Iterator_CreateResult(ant_t *js, ant_value_t value, bool done) {
   GC_ROOT_SCOPE(mark, js);
@@ -69,37 +73,49 @@ static ant_value_t get_iterator_prototype(ant_t *js) {
   return js->sym.iterator_proto;
 }
 
-static inline bool iter_read_element(ant_t *js, ant_value_t obj, TypedArrayData *view, uint32_t idx, ant_value_t *out) {
-  if (view) return buffer_typedarray_data_read_index(js, view, idx, out);
-  *out = array_method_get_index(js, obj, idx);
+static bool array_iterator_read(ant_t *js, ant_value_t iter, ant_value_t array, uintptr_t state, ant_value_t *out) {
+  uint32_t kind = state & ARRAY_ITERATOR_KIND_MASK;
+  size_t idx = state / ARRAY_ITERATOR_STEP;
+  
+  const ant_object_t *ptr = vtype(array) == kTypeArray ? vptr(array) : NULL;
+  TypedArrayData *view = ptr ? NULL : buffer_get_typedarray_data(array);
+  bool dense = ant_object_is_array(ptr) && array_dense_read(ptr, idx, out);
+  
+  ant_offset_t len;
+  if (!dense && !view && (is_err(array_like_length_checked(js, array, &len)) || idx >= len)) return false;
+  js_set_native(iter, (void *)(state + ARRAY_ITERATOR_STEP), ARRAY_ITERATOR_NATIVE_TAG);
+  
+  if (dense) return true;
+  if (view && !(kind == ARR_ITER_KEYS && Ant_Buffer_ViewIsLive(view) && idx < view->length)) {
+    bool done;
+    js_typedarray_iterator_read(js, view, idx, out, &done);
+    return !done;
+  }
+
+  if (kind != ARR_ITER_KEYS) *out = array_method_get_index(js, array, idx);
   return !Ant_Exception_Pending(js);
 }
 
 static bool advance_array(ant_t *js, iterator_t *it, ant_value_t *out) {
   ant_value_t iter = it->iterator;
-  ant_value_t array = js_get_slot(iter, SLOT_DATA);
-  ant_value_t state_v = js_get_slot(iter, SLOT_ITER_STATE);
-
-  uint32_t state = (vtype(state_v) == kTypeNumber) 
-    ? (uint32_t)Ant_Value_AsNumberUnchecked(state_v) : 0;
-  
-  uint32_t kind = iter_state_kind(state);
-  uint32_t idx = iter_state_index(state);
-  
-  TypedArrayData *view = vtype(array) == kTypeArray ? NULL : buffer_get_typedarray_data(array);
-  if (view) {
-    if (!Ant_Buffer_ViewIsLive(view) || idx >= view->length) return false;
-  } else {
-    ant_offset_t len;
-    if (is_err(array_like_length_checked(js, array, &len)) || idx >= len) return false;
+  if (!js_check_native_tag(iter, ARRAY_ITERATOR_NATIVE_TAG)) {
+    js_mkerr_typed(js, JS_ERR_TYPE, "Array Iterator next called on incompatible receiver");
+    return false;
   }
 
-  if (kind == ARR_ITER_KEYS) *out = Ant_Value_FromNumber((double)idx);
-  else if (!iter_read_element(js, array, view, idx, out)) return false;
+  ant_value_t array = js_obj_ptr(iter)->u.data.value;
+  if (is_undefined(array)) return false;
 
+  uintptr_t state = (uintptr_t)js_get_native(iter, ARRAY_ITERATOR_NATIVE_TAG);
+  if (!array_iterator_read(js, iter, array, state, out)) {
+    js_set_slot(iter, SLOT_DATA, Ant_Value_Undefined);
+    return false;
+  }
+
+  uint32_t kind = state & ARRAY_ITERATOR_KIND_MASK;
+  size_t idx = state / ARRAY_ITERATOR_STEP;
+  if (kind == ARR_ITER_KEYS) *out = Ant_Value_FromNumber((double)idx);
   if (kind == ARR_ITER_ENTRIES) *out = collections_entry_pair(js, Ant_Value_FromNumber((double)idx), *out);
-  js_set_slot(iter, SLOT_ITER_STATE, Ant_Value_FromNumber((double)iter_state_pack(kind, idx + 1)));
-  
   return true;
 }
 
@@ -131,12 +147,12 @@ static ant_value_t arr_iter_next(ant_params_t) {
   return js_iter_next_result(js, call_this, advance_array);
 }
 
-// TODO: cleanup
 bool js_iter_is_array_values(ant_value_t iterator, ant_value_t next, ant_value_t source) {
-  return vtype(source) == kTypeArray && vtype(iterator) == kTypeObject &&
-    vtype(next) == kTypeBuiltin && js_as_cfunc(next) == arr_iter_next &&
-    js_get_slot(iterator, SLOT_DATA) == source &&
-    js_get_slot(iterator, SLOT_ITER_STATE) == Ant_Value_FromNumber(iter_state_pack(ARR_ITER_VALUES, 0));
+  if (vtype(source) != kTypeArray || !js_check_native_tag(iterator, ARRAY_ITERATOR_NATIVE_TAG)) return false;
+  if (vtype(next) != kTypeBuiltin || js_as_cfunc(next) != arr_iter_next) return false;
+
+  bool untouched = js_get_native(iterator, ARRAY_ITERATOR_NATIVE_TAG) == (void *)(uintptr_t)ARR_ITER_VALUES;
+  return untouched && js_get_slot(iterator, SLOT_DATA) == source;
 }
 
 static ant_value_t get_array_iterator_prototype(ant_t *js) {
@@ -160,8 +176,8 @@ static ant_value_t get_array_iterator_prototype(ant_t *js) {
 ant_value_t make_array_iterator(ant_t *js, ant_value_t array, array_iter_kind_t kind) {
   ant_value_t iter = Ant_Object_CreateBare(js);
   
+  js_set_native(iter, (void *)(uintptr_t)kind, ARRAY_ITERATOR_NATIVE_TAG);
   js_set_slot_wb(js, iter, SLOT_DATA, array);
-  js_set_slot(iter, SLOT_ITER_STATE, Ant_Value_FromNumber((double)iter_state_pack(kind, 0)));
   js_set_proto_init(iter, get_array_iterator_prototype(js));
   
   return iter;
@@ -172,7 +188,7 @@ ant_value_t js_array_iterator_at(ant_t *js, ant_value_t array, uint32_t index) {
   GC_ROOT_PIN(js, array);
   
   ant_value_t iter = make_array_iterator(js, array, ARR_ITER_VALUES);
-  if (!is_err(iter)) js_set_slot(iter, SLOT_ITER_STATE, Ant_Value_FromNumber((double)iter_state_pack(ARR_ITER_VALUES, index)));
+  if (!is_err(iter)) js_set_native(iter, (void *)(index * ARRAY_ITERATOR_STEP + ARR_ITER_VALUES), ARRAY_ITERATOR_NATIVE_TAG);
   
   return iter;
 }
