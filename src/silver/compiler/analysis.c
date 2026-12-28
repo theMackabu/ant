@@ -190,7 +190,7 @@ static const sv_write_count_t *local_write_count(sv_compiler_t *c, int local) {
   static const sv_write_count_t none = {0};
   if (!c->write_scan_node || local < 0 || local >= c->local_count) return NULL;
   const sv_local_t *loc = &c->locals[local];
-  if (!loc->name || !loc->name_len || loc->binding.import_kind || loc->binding.exports) return NULL;
+  if (!loc->name || !loc->name_len || loc->binding.import_kind) return NULL;
 
   if (!c->write_counts_known) {
     c->write_counts_known = true;

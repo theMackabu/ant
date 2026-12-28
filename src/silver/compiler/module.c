@@ -86,19 +86,28 @@ void compile_import_decl(sv_compiler_t *c, sv_ast_t *node) {
   }
 }
 
-void compile_export_emit(sv_compiler_t *c, const char *name, uint32_t len) {
-  mark_export_binding(c, name, len);
+static void compile_export_emit_as(sv_compiler_t *c, const char *name, uint32_t len, const char *exported, uint32_t exported_len) {
   int local = resolve_local(c, name, len);
   const sv_export_name_t *exports =
     (local >= 0) ? c->locals[local].binding.exports : NULL;
 
   emit_get_var(c, name, len);
   if (!exports) {
-    emit_atom_op(c, OP_EXPORT, name, len);
+    emit_atom_op(c, OP_EXPORT, exported, exported_len);
     return;
   }
 
   emit_export_writes_from_stack(c, exports);
+}
+
+void compile_export_emit(sv_compiler_t *c, const char *name, uint32_t len) {
+  mark_export_binding(c, name, len);
+  compile_export_emit_as(c, name, len, name, len);
+}
+
+static bool export_is_named_default_function(const sv_ast_t *node) {
+  const sv_ast_t *decl = ast_left(node);
+  return decl && decl->type == N_FUNC && ast_str(decl) && !(decl->flags & (FN_ARROW | FN_PAREN));
 }
 
 static void defer_export(sv_compiler_t *c, const char *name, uint32_t len) {
@@ -143,7 +152,11 @@ void compile_export_decl(sv_compiler_t *c, sv_ast_t *node) {
   if (!node) return;
 
   if (node->flags & EX_DEFAULT) {
-    if (ast_left(node)) compile_expr(c, ast_left(node));
+    if (export_is_named_default_function(node)) {
+      compile_export_emit_as(c, ast_str(ast_left(node)), ast_len(ast_left(node)), "default", 7);
+      return;
+    }
+    if (ast_left(node)) compile_expr_with_inferred_name(c, ast_left(node), "default", 7);
     else emit_op(c, OP_UNDEF);
     emit_atom_op(c, OP_EXPORT, "default", 7);
     return;
