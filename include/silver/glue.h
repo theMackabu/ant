@@ -36,7 +36,8 @@ ant_value_t jit_helper_interrupt(sv_vm_t *vm, ant_t *js, ant_value_t unused);
 ant_value_t jit_helper_throw(sv_vm_t *vm, ant_t *js, ant_value_t val);
 ant_value_t jit_helper_native_finish(ant_t *js, ant_value_t result);
 ant_value_t jit_helper_get_elem_inline(ant_t *js, ant_value_t obj, ant_value_t key);
-ant_value_t jit_helper_import_named(ant_t *js, ant_value_t ns, const char *str, uint32_t len);
+ant_value_t jit_helper_import_named(ant_t *js, ant_value_t ns, sv_atom_t *atom, sv_func_t *func, int32_t bc_off);
+ant_value_t jit_helper_import_atom(ant_t *js, ant_value_t ns, const sv_atom_t *atom);
 
 ant_value_t jit_helper_lt(sv_vm_t *vm, ant_t *js, ant_value_t l, ant_value_t r);
 ant_value_t jit_helper_le(sv_vm_t *vm, ant_t *js, ant_value_t l, ant_value_t r);

@@ -27,6 +27,7 @@
 #include "ops/arithmetic.h"
 #include "ops/bitwise.h"
 #include "ops/coercion.h"
+#include "ops/imports.h"
 #include "ops/private.h"
 #include "ops/objects.h"
 
@@ -1013,8 +1014,12 @@ ant_value_t jit_helper_import_default(ant_t *js, ant_value_t ns) {
   return sv_import_default_value(ns);
 }
 
-ant_value_t jit_helper_import_named(ant_t *js, ant_value_t ns, const char *str, uint32_t len) {
-  return sv_import_named_value(js, ns, str, len);
+ant_value_t jit_helper_import_named(ant_t *js, ant_value_t ns, sv_atom_t *atom, sv_func_t *func, int32_t bc_off) {
+  return sv_import_named_ic(js, ns, atom, func, func->code + bc_off);
+}
+
+ant_value_t jit_helper_import_atom(ant_t *js, ant_value_t ns, const sv_atom_t *atom) {
+  return sv_import_named_atom(js, ns, atom);
 }
 
 ant_value_t jit_helper_export(
