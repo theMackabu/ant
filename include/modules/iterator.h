@@ -1,6 +1,7 @@
 #pragma once
 
 #include "types.h"
+#include "arrays.h"
 #include "internal.h"
 
 typedef enum: uint32_t {
@@ -59,10 +60,17 @@ ant_value_t Ant_Iterator_ToList(ant_t *js, ant_value_t iterable, const char *not
 ant_value_t iter_foreach(ant_t *js, ant_value_t iterable, iter_callback_t cb, void *ctx);
 ant_value_t iter_foreach_method(ant_t *js, ant_value_t iterable, ant_value_t iter_method, iter_callback_t cb, void *ctx);
 ant_value_t make_array_iterator(ant_t *js, ant_value_t array, array_iter_kind_t kind);
+ant_value_t iter_read_entry_slow(ant_t *js, ant_value_t entry, const char *name, ant_value_t pair[2]);
 
 static inline ant_value_t js_iter_next_result(ant_t *js, ant_value_t call_this, js_iter_advance_fn advance) {
   iterator_t it = { .iterator = call_this };
   ant_value_t value = Ant_Value_Undefined;
   bool has_value = advance(js, &it, &value);
   return js_iter_result(js, has_value, value);
+}
+
+static inline ant_value_t iter_read_entry(ant_t *js, ant_value_t entry, const char *name, ant_value_t pair[2]) {
+  const ant_object_t *ptr = vtype(entry) == kTypeArray ? js_obj_ptr(entry) : NULL;
+  if (array_dense_read(ptr, 0, &pair[0]) && array_dense_read(ptr, 1, &pair[1])) return Ant_Value_Undefined;
+  return iter_read_entry_slow(js, entry, name, pair);
 }

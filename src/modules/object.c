@@ -761,20 +761,21 @@ static iter_action_t object_from_entries_iter_cb(ant_t *js, ant_value_t entry, v
   GC_ROOT_PIN(js, *result);
   GC_ROOT_PIN(js, entry);
 
-  if (vtype(entry) != kTypeArray && vtype(entry) != kTypeObject) {
-    *out = js_mkerr(js, "Object.fromEntries iterable values must be entry objects");
+  ant_value_t pair[2] = {Ant_Value_Undefined, Ant_Value_Undefined};
+  GC_ROOT_PIN(js, pair[0]);
+  GC_ROOT_PIN(js, pair[1]);
+  
+  ant_value_t read = iter_read_entry(js, entry, "Object.fromEntries", pair);
+  if (is_err(read)) {
+    *out = read;
     return ITER_ERROR;
   }
 
-  ant_value_t key = arr_get(js, entry, 0);
-  GC_ROOT_PIN(js, key);
-  ant_value_t val = arr_get(js, entry, 1);
-  GC_ROOT_PIN(js, val);
-
   char key_stack[128];
   property_key_view_t key_view;
+  
   ant_value_t error = property_key_view_init(
-    js, key, &key_view, 
+    js, pair[0], &key_view, 
     key_stack, sizeof(key_stack)
   );
   
@@ -788,12 +789,14 @@ static iter_action_t object_from_entries_iter_cb(ant_t *js, ant_value_t entry, v
 
   ant_value_t added;
   if (key_view.is_symbol) added = mkprop_symbol_attrs_impl(
-    js, *result, key_view.js_key, val, 0, MKPROP_USE_DEFAULT_ATTRS | MKPROP_KEYED_STORE
+    js, *result, key_view.js_key, pair[1], 0, 
+    MKPROP_USE_DEFAULT_ATTRS | MKPROP_KEYED_STORE
   );
+  
   else {
     const char *interned = intern_string(js, key_view.bytes, key_view.length);
     added = interned
-      ? mkprop_interned_keyed(js, *result, interned, val)
+      ? mkprop_interned_keyed(js, *result, interned, pair[1])
       : js_mkerr(js, "oom");
   }
     
@@ -804,7 +807,6 @@ static iter_action_t object_from_entries_iter_cb(ant_t *js, ant_value_t entry, v
   }
 
   *out = *result;
-
   return ITER_CONTINUE;
 }
 
@@ -819,15 +821,7 @@ static ant_value_t builtin_object_fromEntries(ant_params_t) {
   GC_ROOT_PIN(js, result);
 
   ant_value_t iter_result = iter_foreach(js, iterable, object_from_entries_iter_cb, &result);
-  if (is_err(iter_result)) {
-    if (vtype(iterable) == kTypeArray || vtype(iterable) == kTypeObject || vtype(iterable) == kTypeFunction) {
-      return iter_result;
-    }
-    ant_value_t err = js_mkerr(js, "Object.fromEntries requires an iterable");
-    return err;
-  }
-
-  return result;
+  return is_err(iter_result) ? iter_result : result;
 }
 
 static ant_value_t object_get_own_property_descriptor_keyed(

@@ -2324,6 +2324,22 @@ ant_value_t iter_foreach_method(ant_t *js, ant_value_t iterable, ant_value_t ite
   return out;
 }
 
+ant_value_t iter_read_entry_slow(ant_t *js, ant_value_t entry, const char *name, ant_value_t pair[2]) {
+  if (!is_object_type(entry) && vtype(entry) != kTypeBuiltin)
+    return js_mkerr_typed(js, JS_ERR_TYPE, "%s iterable values must be entry objects", name);
+
+  bool is_array = vtype(entry) == kTypeArray;
+  pair[0] = is_array ? js_arr_get(js, entry, 0) : js_get(js, entry, "0");
+  if (is_err(pair[0])) return pair[0];
+  if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
+
+  pair[1] = is_array ? js_arr_get(js, entry, 1) : js_get(js, entry, "1");
+  if (is_err(pair[1])) return pair[1];
+  if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
+
+  return Ant_Value_Undefined;
+}
+
 ant_value_t iter_foreach(ant_t *js, ant_value_t iterable, iter_callback_t cb, void *ctx) {
   if (vtype(js->sym.iterator_sym) != kTypeSymbol) return js_mkerr_typed(js, JS_ERR_TYPE, "not iterable");
   ant_value_t iter_method = vtype(iterable) == kTypeArray && js_array_iteration_default(js, iterable)

@@ -2172,30 +2172,6 @@ static bool is_original_collection_adder(ant_value_t adder, ant_cfunc_t fn) {
   return vtype(adder) == kTypeBuiltin && js_cfunc_same_entrypoint(adder, fn);
 }
 
-static __attribute__((noinline)) ant_value_t collection_entry_pair_slow(
-  ant_t *js, ant_value_t entry, const char *name, ant_value_t pair[2]
-) {
-  if (!is_object_type(entry) && vtype(entry) != kTypeBuiltin)
-    return js_mkerr_typed(js, JS_ERR_TYPE, "%s iterable entries must be objects", name);
-
-  bool is_array = vtype(entry) == kTypeArray;
-  pair[0] = is_array ? js_arr_get(js, entry, 0) : js_get(js, entry, "0");
-  if (is_err(pair[0])) return pair[0];
-  if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
-
-  pair[1] = is_array ? js_arr_get(js, entry, 1) : js_get(js, entry, "1");
-  if (is_err(pair[1])) return pair[1];
-  if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
-
-  return Ant_Value_Undefined;
-}
-
-static inline ant_value_t collection_entry_pair(ant_t *js, ant_value_t entry, const char *name, ant_value_t pair[2]) {
-  const ant_object_t *ptr = vtype(entry) == kTypeArray ? js_obj_ptr(entry) : NULL;
-  if (array_dense_read(ptr, 0, &pair[0]) && array_dense_read(ptr, 1, &pair[1])) return Ant_Value_Undefined;
-  return collection_entry_pair_slow(js, entry, name, pair);
-}
-
 static ant_value_t map_init_from_iterable(ant_t *js, ant_value_t map_obj, collection_table_t *map, ant_value_t iterable) {
   ant_value_t adder = js_getprop_fallback(js, map_obj, "set");
   if (is_err(adder)) return adder;
@@ -2215,7 +2191,7 @@ static ant_value_t map_init_from_iterable(ant_t *js, ant_value_t map_obj, collec
   
   while (js_iter_next(js, &it, &entry)) {
     ant_value_t pair[2];
-    result = collection_entry_pair(js, entry, "Map", pair);
+    result = iter_read_entry(js, entry, "Map", pair);
     if (is_err(result)) goto close_iter;
     
     if (use_fast_path) {
@@ -2296,7 +2272,7 @@ static ant_value_t weakmap_init_from_iterable(
   
   while (js_iter_next(js, &it, &entry)) {
     ant_value_t pair[2];
-    result = collection_entry_pair(js, entry, "WeakMap", pair);
+    result = iter_read_entry(js, entry, "WeakMap", pair);
     if (is_err(result)) goto close_iter;
     
     if (!use_fast_path) {
