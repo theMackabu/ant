@@ -753,21 +753,29 @@ static ant_value_t builtin_object_isSealed(ant_params_t) {
   return object_test_integrity(js, obj, js_obj_ptr(as_obj), false);
 }
 
+static ant_value_t entry_part(ant_t *js, ant_value_t entry, uint32_t index) {
+  return vtype(entry) == kTypeArray ? js_arr_get(js, entry, index) : js_get(js, entry, index ? "1" : "0");
+}
+
 static iter_action_t object_from_entries_iter_cb(ant_t *js, ant_value_t entry, void *ctx, ant_value_t *out) {
   ant_value_t *result = ctx;
   GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, *result);
   GC_ROOT_PIN(js, entry);
 
-  if (vtype(entry) != kTypeArray && vtype(entry) != kTypeObject) {
-    *out = js_mkerr(js, "Object.fromEntries iterable values must be entry objects");
+  if (!is_object_type(entry)) {
+    *out = js_mkerr_typed(js, JS_ERR_TYPE, "Object.fromEntries iterable values must be entry objects");
     return ITER_ERROR;
   }
 
-  ant_value_t key = arr_get(js, entry, 0);
+  ant_value_t key = entry_part(js, entry, 0);
   GC_ROOT_PIN(js, key);
-  ant_value_t val = arr_get(js, entry, 1);
+  ant_value_t val = is_err(key) ? key : entry_part(js, entry, 1);
   GC_ROOT_PIN(js, val);
+  if (is_err(val)) {
+    *out = val;
+    return ITER_ERROR;
+  }
 
   char key_stack[128];
   property_key_view_t key_view;
