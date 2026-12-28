@@ -122,7 +122,7 @@ ant_value_t crypto_get_curves(ant_params_t);
 ant_value_t crypto_get_hashes(ant_params_t);
 
 static inline bool crypto_is_callback(ant_value_t value) {
-  return vtype(value) == kTypeFunction || vtype(value) == kTypeBuiltin;
+  return is_callable(value);
 }
 
 static inline bool crypto_input_intact(ant_t *js, ant_value_t value, const crypto_input_t *input) {

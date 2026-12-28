@@ -156,7 +156,7 @@ static bool instanceof_via_has_instance(ant_t *js, ant_value_t l, ant_value_t r,
   uint8_t hit = vtype(has_instance);
   
   if (is_err(has_instance)) *out = has_instance;
-  else if (hit == kTypeFunction || hit == kTypeBuiltin) {
+  else if (is_callable(has_instance)) {
     ant_value_t args[1] = { l };
     ant_value_t result = sv_vm_call(js->vm, js, has_instance, r, args, 1, NULL, Ant_Value_Undefined);
     *out = is_err(result) ? result : Ant_Value_FromBool(js_truthy(js, result));

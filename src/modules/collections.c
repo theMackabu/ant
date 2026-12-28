@@ -1988,7 +1988,7 @@ static ant_value_t finreg_cell_target(ant_value_t cell) {
 static ant_value_t builtin_FinalizationRegistry(ant_params_t) {
   if (vtype(call_new_target) == kTypeUndefined)
     return js_mkerr_typed(js, JS_ERR_TYPE, "FinalizationRegistry constructor requires 'new'");
-  if (nargs < 1 || (vtype(args[0]) != kTypeFunction && vtype(args[0]) != kTypeBuiltin))
+  if (nargs < 1 || !is_callable(args[0]))
     return js_mkerr_typed(js, JS_ERR_TYPE, "FinalizationRegistry callback must be a function");
   
   GC_ROOT_SCOPE(mark, js);

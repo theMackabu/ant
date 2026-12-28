@@ -906,8 +906,7 @@ static ant_value_t js_headers_for_each(ant_params_t) {
   if (nargs < 1) return js_mkerr_typed(js, JS_ERR_TYPE, "Headers.forEach requires 1 argument");
 
   ant_value_t cb = args[0];
-  uint8_t cbt = vtype(cb);
-  if (cbt != kTypeFunction && cbt != kTypeBuiltin)
+  if (!is_callable(cb))
     return js_mkerr_typed(js, JS_ERR_TYPE, "Headers.forEach callback must be callable");
 
   hdr_list_t *l = headers_get_data(call_this);
@@ -1021,7 +1020,7 @@ static ant_value_t js_headers_ctor(ant_params_t) {
 
     ant_value_t iter_fn = js_get_sym(js, init, js->sym.iterator_sym);
     if (is_err(iter_fn)) { headers_data_destroy(l); return iter_fn; }
-    bool has_iter = (vtype(iter_fn) == kTypeFunction || vtype(iter_fn) == kTypeBuiltin);
+    bool has_iter = is_callable(iter_fn);
 
     ant_value_t r;
     if (t == kTypeArray || has_iter) r = init_from_sequence(js, l, init);

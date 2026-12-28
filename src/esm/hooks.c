@@ -201,7 +201,7 @@ static ant_value_t esm_run_resolve_chain(ant_t *js, const esm_chain_t *chain, in
 
     ant_value_t fn = js_get(js, hook, "resolve");
     if (is_err(fn)) return fn;
-    if (vtype(fn) != kTypeFunction && vtype(fn) != kTypeBuiltin) continue;
+    if (!is_callable(fn)) continue;
 
     ant_value_t next = esm_hook_make_next(js, Ant_Function_Create(builtin_esm_next_resolve), chain, level - 1);
     return esm_run_hook_level(js, fn, next, spec, chain->ctx, "resolve");
@@ -298,7 +298,7 @@ static ant_value_t esm_run_load_chain(ant_t *js, const esm_chain_t *chain, int l
 
     ant_value_t fn = js_get(js, hook, "load");
     if (is_err(fn)) return fn;
-    if (vtype(fn) != kTypeFunction && vtype(fn) != kTypeBuiltin) continue;
+    if (!is_callable(fn)) continue;
 
     ant_value_t next = esm_hook_make_next(js, Ant_Function_Create(builtin_esm_next_load), chain, level - 1);
     return esm_run_hook_level(js, fn, next, url, chain->ctx, "load");

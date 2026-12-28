@@ -168,7 +168,7 @@ ant_value_t regexp_literal_replace_call(
   ant_t *js, ant_value_t str, ant_value_t pattern, ant_value_t flags, ant_value_t replacement
 ) {
   bool direct = vtype(str) == kTypeString && regexp_literal_replace_builtin_guard(js);
-  bool func_replace = vtype(replacement) == kTypeFunction || vtype(replacement) == kTypeBuiltin;
+  bool func_replace = is_callable(replacement);
   compiled_regex_cache_entry_t *compiled;
   if (
     direct && (func_replace || vtype(replacement) == kTypeString) &&

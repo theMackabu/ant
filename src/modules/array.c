@@ -2312,9 +2312,8 @@ static ant_value_t builtin_array_sort(ant_params_t) {
   if (array_string_wrapper_length(js, arr, &string_len) && string_len > 1) return array_string_wrapper_write_error(js, "0");
   
   if (nargs >= 1) {
-    uint8_t t = vtype(args[0]);
-    if (t == kTypeFunction || t == kTypeBuiltin) compareFn = args[0];
-    else if (t != kTypeUndefined) return js_mkerr_typed(js, JS_ERR_TYPE, "compareFn must be a function or undefined");
+    if (is_callable(args[0])) compareFn = args[0];
+    else if (vtype(args[0]) != kTypeUndefined) return js_mkerr_typed(js, JS_ERR_TYPE, "compareFn must be a function or undefined");
   }
 
   gc_temp_root_scope_begin(js, &temp_scope);

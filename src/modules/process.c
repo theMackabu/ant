@@ -2517,7 +2517,7 @@ static ant_value_t process_next_tick(ant_params_t) {
   if (nargs < 1) return js_mkerr_typed(js, JS_ERR_TYPE, "process.nextTick requires a callback");
     
   ant_value_t cb = args[0];
-  if (vtype(cb) != kTypeFunction && vtype(cb) != kTypeBuiltin)
+  if (!is_callable(cb))
     return js_mkerr_typed(js, JS_ERR_TYPE, "process.nextTick callback is not a function");
     
   if (nargs <= 1) queue_next_tick(js, cb);

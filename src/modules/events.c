@@ -1291,11 +1291,8 @@ bool eventemitter_add_listener_val(
 ) {
   EventType *evt = NULL;
   EventListenerEntry entry = {0};
-  uint8_t t = 0;
 
-  if (!is_object_type(target) || !key) return false;
-  t = vtype(listener);
-  if (t != kTypeFunction && t != kTypeBuiltin) return false;
+  if (!is_object_type(target) || !key || !is_callable(listener)) return false;
 
   evt = find_or_create_emitter_event_type(js, target, key);
   if (!evt) return false;
@@ -1351,11 +1348,8 @@ static bool eventemitter_remove_listener_impl(
   ant_value_t listener
 ) {
   EventType *evt = NULL;
-  uint8_t t = 0;
 
-  if (!is_object_type(target) || !key) return false;
-  t = vtype(listener);
-  if (t != kTypeFunction && t != kTypeBuiltin) return false;
+  if (!is_object_type(target) || !key || !is_callable(listener)) return false;
 
   evt = find_emitter_event_type(js, target, key);
   if (!evt) return false;
@@ -1425,7 +1419,7 @@ bool eventemitter_dispatch(ant_t *js, ant_value_t target, EventType *evt, ant_ar
       }
     }
 
-    if (vtype(cb) != kTypeFunction && vtype(cb) != kTypeBuiltin) continue;
+    if (vtype(cb) != kTypeFunction && !is_callable(cb)) continue;
     ant_value_t result = eventemitter_call_listener(js, cb, target, args, nargs);
     invoked = true;
 

@@ -103,7 +103,7 @@ static ant_value_t builtin_module_deregisterHooks(ant_params_t) {
 }
 
 static bool hook_member_invalid(ant_value_t fn) {
-  return vtype(fn) != kTypeUndefined && vtype(fn) != kTypeFunction && vtype(fn) != kTypeBuiltin;
+  return vtype(fn) != kTypeUndefined && !is_callable(fn);
 }
 
 static ant_value_t builtin_module_registerHooks(ant_params_t) {

@@ -86,7 +86,7 @@ ant_value_t regexp_species_ctor(ant_t *js, ant_value_t rx, const char *method) {
     if (vtype(species) != kTypeUndefined && vtype(species) != kTypeNull) C = species;
   }
 
-  if (vtype(C) != kTypeFunction && vtype(C) != kTypeBuiltin)
+  if (!js_is_constructor(C))
     return js_mkerr_typed(js, JS_ERR_TYPE, "RegExp species is not a constructor");
   return C;
 }

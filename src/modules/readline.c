@@ -892,8 +892,7 @@ static ant_value_t rl_interface_question_callback(ant_params_t) {
   char *query = js_getstr(js, args[0], &query_len);
   if (!query) return js_mkerr(js, "query must be a string");
   
-  int t = vtype(args[1]);
-  if (t != kTypeFunction && t != kTypeBuiltin) {
+  if (!is_callable(args[1])) {
     return js_mkerr(js, "callback must be a function");
   }
   
@@ -1314,8 +1313,7 @@ static ant_value_t rl_create_interface(ant_params_t) {
   if (iface->tab_size < 1) iface->tab_size = 1;
   
   ant_value_t completer_val = js_get(js, options, "completer");
-  int ctype = vtype(completer_val);
-  iface->completer = (ctype == kTypeFunction || ctype == kTypeBuiltin) ? completer_val : Ant_Value_Undefined;
+  iface->completer = is_callable(completer_val) ? completer_val : Ant_Value_Undefined;
   
   ant_value_t history_val = js_get(js, options, "history");
   if (is_special_object(history_val)) {

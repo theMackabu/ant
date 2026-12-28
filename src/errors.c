@@ -585,7 +585,7 @@ static ant_value_t builtin_error_captureStackTrace(ant_params_t) {
   if (vtype(error_ctor) == kTypeFunction || vtype(error_ctor) == kTypeBuiltin)
     prep = lkp_val(js, js_func_obj(error_ctor), "prepareStackTrace", 17);
 
-  if (vtype(prep) == kTypeFunction || vtype(prep) == kTypeBuiltin) {
+  if (is_callable(prep)) {
     ant_value_t callsites = js_build_callsite_array(js, call_func, above);
     ant_value_t prep_args[2] = { target, callsites };
     

@@ -139,9 +139,7 @@ ant_value_t js_report_error(ant_params_t) {
 
   js_dispatch_global_event(js, event);
   ant_value_t handler = js_get(js, global, "onerror");
-  
-  uint8_t ht = vtype(handler);
-  if (ht == kTypeFunction || ht == kTypeBuiltin) {
+  if (is_callable(handler)) {
     ant_value_t msg_str  = js_mkstr(js, msg, strlen(msg));
     ant_value_t file_str = js_mkstr(js, filename, strlen(filename));
     ant_value_t call_args[5] = { msg_str, file_str, Ant_Value_FromNumber(lineno), Ant_Value_FromNumber(colno), error };
@@ -170,9 +168,7 @@ static ant_value_t globals_rejection_event(
 bool js_fire_unhandled_rejection(ant_t *js, ant_value_t promise_val, ant_value_t reason) {
   ant_value_t global  = js_glob(js);
   ant_value_t handler = js_get(js, global, "onunhandledrejection");
-  
-  uint8_t ht = vtype(handler);
-  if (ht != kTypeFunction && ht != kTypeBuiltin) return false;
+  if (!is_callable(handler)) return false;
 
   ant_value_t event = globals_rejection_event(js, Ant_String_FromLiteral(js, "unhandledrejection"), promise_val, reason, true);
   if (is_err(event)) return false;
@@ -186,9 +182,7 @@ bool js_fire_unhandled_rejection(ant_t *js, ant_value_t promise_val, ant_value_t
 void js_fire_rejection_handled(ant_t *js, ant_value_t promise_val, ant_value_t reason) {
   ant_value_t global  = js_glob(js);
   ant_value_t handler = js_get(js, global, "onrejectionhandled");
-  
-  uint8_t ht = vtype(handler);
-  if (ht != kTypeFunction && ht != kTypeBuiltin) return;
+  if (!is_callable(handler)) return;
 
   ant_value_t event = globals_rejection_event(js, Ant_String_FromLiteral(js, "rejectionhandled"), promise_val, reason, false);
   if (is_err(event)) return;

@@ -748,7 +748,7 @@ static size_t regexp_units_to_bytes(ant_t *js, ant_value_t str, double units) {
 ant_value_t regexp_symbol_replace_impl(
   ant_t *js, ant_value_t rx, ant_value_t str, ant_value_t replace_value, const regexp_fast_t *known
 ) {
-  bool func_replace = (vtype(replace_value) == kTypeFunction || vtype(replace_value) == kTypeBuiltin);
+  bool func_replace = is_callable(replace_value);
   ant_value_t replace_str = Ant_Value_Undefined;
   if (!func_replace) {
     if (vtype(replace_value) != kTypeString) known = NULL;

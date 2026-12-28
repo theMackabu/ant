@@ -1207,15 +1207,14 @@ static ant_value_t date_to_primitive_number(ant_t *js, ant_value_t obj) {
   ant_value_t to_primitive_sym = js->sym.toPrimitive_sym;
   if (vtype(to_primitive_sym) == kTypeSymbol) {
     ant_value_t ex = js_get_sym(js, obj, to_primitive_sym);
-    uint8_t et = vtype(ex);
-    if (et == kTypeFunction || et == kTypeBuiltin) {
+    if (is_callable(ex)) {
       ant_value_t hint = js_mkstr(js, "number", 6);
       ant_value_t result = sv_vm_call(js->vm, js, ex, obj, &hint, 1, NULL, Ant_Value_Undefined);
       if (is_err(result)) return result;
       if (date_is_primitive(result)) return result;
       return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot convert object to primitive value");
     }
-    if (et != kTypeUndefined) {
+    if (vtype(ex) != kTypeUndefined) {
       return js_mkerr_typed(js, JS_ERR_TYPE, "Symbol.toPrimitive is not a function");
     }
   }
@@ -1223,8 +1222,7 @@ static ant_value_t date_to_primitive_number(ant_t *js, ant_value_t obj) {
   const char *methods[2] = {"valueOf", "toString"};
   for (int i = 0; i < 2; i++) {
     ant_value_t method = js_getprop_fallback(js, obj, methods[i]);
-    uint8_t mt = vtype(method);
-    if (mt == kTypeFunction || mt == kTypeBuiltin) {
+    if (is_callable(method)) {
       ant_value_t result = sv_vm_call(js->vm, js, method, obj, NULL, 0, NULL, Ant_Value_Undefined);
       if (is_err(result)) return result;
       if (date_is_primitive(result)) return result;
@@ -1247,8 +1245,7 @@ static ant_value_t builtin_Date_toJSON(ant_params_t) {
   }
 
   ant_value_t method = js_getprop_fallback(js, call_this, "toISOString");
-  uint8_t mt = vtype(method);
-  if (mt != kTypeFunction && mt != kTypeBuiltin) {
+  if (!is_callable(method)) {
     return js_mkerr_typed(js, JS_ERR_TYPE, "object needs toISOString method");
   }
 
@@ -1284,8 +1281,7 @@ static ant_value_t date_toPrimitive(ant_params_t) {
 
   for (int i = 0; i < 2; i++) {
     ant_value_t method = js_getprop_fallback(js, call_this, methods[i]);
-    uint8_t mt = vtype(method);
-    if (mt == kTypeFunction || mt == kTypeBuiltin) {
+    if (is_callable(method)) {
       ant_value_t result = sv_vm_call(js->vm, js, method, call_this, NULL, 0, NULL, Ant_Value_Undefined);
       if (is_err(result)) return result;
       if (date_is_primitive(result)) return result;
