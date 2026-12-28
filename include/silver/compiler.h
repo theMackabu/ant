@@ -248,6 +248,13 @@ typedef struct {
   sv_eval_scope_flags_t flags;
 } sv_eval_scope_builder_t;
 
+typedef struct {
+  const char *name;
+  uint32_t used;
+  bool descends;
+  bool stacks;
+} sv_class_slots_t;
+
 typedef struct sv_compiler {
   ant_t *js;
   const char *filename;
@@ -505,6 +512,11 @@ typedef struct sv_compiler {
   uint32_t *literal_keys;
   int literal_key_count;
   int literal_key_cap;
+  
+  sv_class_slots_t *class_slots;
+  int class_slot_count;
+  int class_slot_cap;
+  uint32_t stacked_slots;
 } sv_compiler_t;
 
 #define SV_PARAM(name_literal) ((sv_param_t){ (name_literal), sizeof(name_literal) - 1 })
