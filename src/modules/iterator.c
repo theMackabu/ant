@@ -2353,6 +2353,72 @@ ant_value_t iter_read_entry_slow(ant_t *js, ant_value_t entry, const char *name,
   return Ant_Value_Undefined;
 }
 
+static ant_value_t iter_read_pair(ant_t *js, ant_value_t pair, ant_value_t items[2]) {
+  const ant_object_t *ptr = vtype(pair) == kTypeArray ? js_obj_ptr(pair) : NULL;
+  if (
+    ptr && ant_object_proto(ptr) == js->sym.array_proto && ptr->u.array.len == 2 &&
+    ant_protector_intact(js, ANT_PROTECTOR_ARRAY_ITERATION) &&
+    array_dense_read(ptr, 0, &items[0]) && array_dense_read(ptr, 1, &items[1])
+  ) return Ant_Value_True;
+
+  if (ptr && js_array_iteration_default(js, pair)) {
+    if (js_arr_len(js, pair) != 2) return Ant_Value_False;
+    items[0] = js_arr_get(js, pair, 0);
+    if (is_err(items[0])) return items[0];
+    items[1] = js_arr_get(js, pair, 1);
+    return is_err(items[1]) ? items[1] : Ant_Value_True;
+  }
+
+  iterator_t it;
+  if (!is_object_type(pair) && !is_callable(pair)) return Ant_Value_False;
+  if (!js_iter_open(js, pair, &it)) return Ant_Exception_Pending(js) ? Ant_Exception_Current(js) : Ant_Value_False;
+
+  GC_ROOT_SCOPE(root_mark, js);
+  GC_ROOT_PIN(js, it.iterator);
+  GC_ROOT_PIN(js, it.next_fn);
+
+  size_t count = 0;
+  ant_value_t value = Ant_Value_Undefined;
+  for (; js_iter_next(js, &it, &value); count++) if (count < 2) {
+    items[count] = value;
+    GC_ROOT_PIN(js, items[count]);
+  }
+
+  if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
+  return Ant_Value_FromBool(count == 2);
+}
+
+static ant_value_t iter_visit_pair(ant_t *js, ant_value_t pair, iter_pair_fn visit, void *ctx) {
+  ant_value_t items[2] = { Ant_Value_Undefined, Ant_Value_Undefined };
+  ant_value_t status = iter_read_pair(js, pair, items);
+  return status == Ant_Value_True ? visit(js, ctx, items[0], items[1]) : status;
+}
+
+ant_value_t Ant_Iterator_ForEachPair(ant_t *js, ant_value_t iterable, ant_value_t iter_fn, iter_pair_fn visit, void *ctx) {
+  ant_value_t status = Ant_Value_Undefined;
+  if (vtype(iterable) == kTypeArray && js_array_iteration_default(js, iterable)) {
+    for (ant_offset_t i = 0; i < js_arr_len(js, iterable) && is_undefined(status); i++)
+      status = iter_visit_pair(js, js_arr_get(js, iterable, i), visit, ctx);
+    return status;
+  }
+
+  iterator_t it;
+  if (!js_iter_open_method(js, iterable, iter_fn, &it)) return Ant_Exception_Pending(js)
+    ? Ant_Exception_Current(js)
+    : js_mkerr_typed(js, JS_ERR_TYPE, "iterator method did not return an object");
+
+  GC_ROOT_SCOPE(root_mark, js);
+  GC_ROOT_PIN(js, it.iterator);
+  GC_ROOT_PIN(js, it.next_fn);
+
+  ant_value_t pair = Ant_Value_Undefined;
+  while (is_undefined(status) && js_iter_next(js, &it, &pair)) status = iter_visit_pair(js, pair, visit, ctx);
+  if (is_undefined(status)) return Ant_Exception_Pending(js) ? Ant_Exception_Current(js) : status;
+
+  js_iter_close(js, &it);
+  return status;
+}
+
 ant_value_t iter_foreach(ant_t *js, ant_value_t iterable, iter_callback_t cb, void *ctx) {
   if (vtype(js->sym.iterator_sym) != kTypeSymbol) return js_mkerr_typed(js, JS_ERR_TYPE, "not iterable");
   ant_value_t iter_method = vtype(iterable) == kTypeArray && js_array_iteration_default(js, iterable)

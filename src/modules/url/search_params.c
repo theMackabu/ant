@@ -12,7 +12,7 @@
 #include "descriptors.h"
 #include "gc/roots.h"
 
-#include "silver/call.h"
+#include "silver/vm.h"
 #include "modules/url.h"
 #include "modules/iterator.h"
 #include "url_internal.h"
@@ -498,53 +498,14 @@ static ant_value_t usp_not_iterable(ant_t *js) {
   return js_mkerr_code(js, JS_ERR_TYPE, "ERR_ARG_NOT_ITERABLE", "Query pairs must be iterable");
 }
 
-static ant_value_t usp_pair_items_from_iterable(ant_t *js, ant_value_t pair, ant_value_t items[2]) {
-  iterator_t it;
-  if (!js_iter_open(js, pair, &it))
-    return Ant_Exception_Pending(js) ? Ant_Exception_Current(js) : usp_invalid_tuple(js);
+static ant_value_t usp_add_pair(ant_t *js, void *entries, ant_value_t name, ant_value_t value) {
+  name = url_string_value(js, name);
+  if (is_err(name)) return name;
 
-  GC_ROOT_SAVE(root_mark, js);
-  GC_ROOT_PIN(js, it.iterator);
-  GC_ROOT_PIN(js, it.next_fn);
-
-  size_t count = 0;
-  ant_value_t value = Ant_Value_Undefined;
-  while (js_iter_next(js, &it, &value)) {
-    if (count < 2) {
-      items[count] = value;
-      GC_ROOT_PIN(js, items[count]);
-    }
-    count++;
-  }
-
-  GC_ROOT_RESTORE(js, root_mark);
-  if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
-  return count == 2 ? Ant_Value_Undefined : usp_invalid_tuple(js);
-}
-
-static ant_value_t usp_pair_items(ant_t *js, ant_value_t pair, ant_value_t items[2]) {
-  if (vtype(pair) != kTypeArray || is_proxy(pair)) return usp_pair_items_from_iterable(js, pair, items);
-  if (js_arr_len(js, pair) != 2) return usp_invalid_tuple(js);
-
-  items[0] = js_arr_get(js, pair, 0);
-  items[1] = js_arr_get(js, pair, 1);
-  return Ant_Value_Undefined;
-}
-
-static ant_value_t usp_add_pair(ant_t *js, ant_value_t entries, ant_value_t pair) {
-  if (!is_object_type(pair) && !is_callable(pair)) return usp_invalid_tuple(js);
-
-  ant_value_t items[2] = { Ant_Value_Undefined, Ant_Value_Undefined };
-  ant_value_t status = usp_pair_items(js, pair, items);
-  if (is_err(status)) return status;
-
-  ant_value_t key = url_string_value(js, items[0]);
-  if (is_err(key)) return key;
-
-  ant_value_t value = url_string_value(js, items[1]);
+  value = url_string_value(js, value);
   if (is_err(value)) return value;
 
-  js_arr_push(js, entries, usp_make_entry(js, key, value));
+  js_arr_push(js, *(ant_value_t *)entries, usp_make_entry(js, name, value));
   return Ant_Value_Undefined;
 }
 
@@ -568,47 +529,14 @@ static ant_value_t usp_init_from_usp(ant_t *js, ant_value_t obj, ant_value_t ent
   return obj;
 }
 
-static ant_value_t usp_add_array_pairs(ant_t *js, ant_value_t entries, ant_value_t init) {
-  ant_offset_t len = js_arr_len(js, init);
-  for (ant_offset_t i = 0; i < len; i++) {
-    ant_value_t status = usp_add_pair(js, entries, js_arr_get(js, init, i));
-    if (is_err(status)) return status;
-  }
-  return Ant_Value_Undefined;
-}
-
-static ant_value_t usp_add_iterated_pairs(ant_t *js, ant_value_t entries, ant_value_t init) {
-  iterator_t it;
-  if (!js_iter_open(js, init, &it))
-    return Ant_Exception_Pending(js) ? Ant_Exception_Current(js) : usp_not_iterable(js);
-
-  GC_ROOT_SAVE(root_mark, js);
-  GC_ROOT_PIN(js, it.iterator);
-  GC_ROOT_PIN(js, it.next_fn);
-
-  ant_value_t status = Ant_Value_Undefined;
-  ant_value_t pair = Ant_Value_Undefined;
-  while (js_iter_next(js, &it, &pair)) {
-    status = usp_add_pair(js, entries, pair);
-    if (!is_err(status)) continue;
-    js_iter_close(js, &it);
-    break;
-  }
-
-  GC_ROOT_RESTORE(js, root_mark);
-  if (!is_err(status) && Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
-  return status;
-}
-
-static ant_value_t usp_init_from_iterable(ant_t *js, ant_value_t obj, ant_value_t entries, ant_value_t init) {
+static ant_value_t usp_init_from_iterable(ant_t *js, ant_value_t obj, ant_value_t entries, ant_value_t init, ant_value_t iter_fn) {
   GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, obj);
   GC_ROOT_PIN(js, entries);
 
-  ant_value_t status = vtype(init) == kTypeArray && !is_proxy(init)
-    ? usp_add_array_pairs(js, entries, init)
-    : usp_add_iterated_pairs(js, entries, init);
-
+  ant_value_t status = Ant_Iterator_ForEachPair(js, init, iter_fn, usp_add_pair, &entries);
+  if (status == Ant_Value_False) return usp_invalid_tuple(js);
+  
   return is_err(status) ? status : obj;
 }
 
@@ -668,7 +596,7 @@ static ant_value_t js_URLSearchParams(ant_params_t) {
   if (is_undefined(iter_fn) || is_null(iter_fn)) return usp_init_from_record(js, obj, entries, init);
   if (!is_callable(iter_fn)) return usp_not_iterable(js);
 
-  return usp_init_from_iterable(js, obj, entries, init);
+  return usp_init_from_iterable(js, obj, entries, init, iter_fn);
 }
 
 void url_init_search_params(ant_t *js) {

@@ -8,11 +8,11 @@
 #include "ascii.h"
 #include "builder.h"
 #include "ptr.h"
+#include "utf8.h"
 #include "errors.h"
 #include "internal.h"
 #include "descriptors.h"
-#include "utf8.h"
-#include "silver/call.h"
+#include "silver/vm.h"
 
 #include "modules/headers.h"
 #include "modules/http.h"
@@ -284,18 +284,23 @@ static bool list_append_raw(hdr_list_t *l, const char *lower_name, const char *v
     false);
 }
 
+static bool list_append_all(hdr_list_t *l, const hdr_list_t *src) {
+  for (const hdr_entry_t *e = src ? src->head : NULL; e; e = e->next)
+    if (!list_append_raw(l, e->name, e->value)) return false;
+  return true;
+}
+
 headers_data_t *headers_data_copy(const headers_data_t *src) {
   headers_data_t *dst = NULL;
   if (!src) return NULL;
 
   dst = headers_data_create();
   if (!dst) return NULL;
-  for (const hdr_entry_t *e = src->head; e; e = e->next) {
-    if (!list_append_raw(dst, e->name, e->value)) {
-      headers_data_destroy(dst);
-      return NULL;
-    }
+  if (!list_append_all(dst, src)) {
+    headers_data_destroy(dst);
+    return NULL;
   }
+  
   return dst;
 }
 
@@ -512,11 +517,10 @@ static ant_value_t headers_append_name_value(
 }
 
 static ant_value_t headers_append_record_value(
-  ant_t *js, hdr_list_t *l,
-  const char *name, size_t name_len, ant_value_t value_v
+  ant_t *js, hdr_list_t *l, const char *name, size_t name_len, ant_value_t value_v
 ) {
   if (vtype(value_v) != kTypeString) {
-    value_v = js_tostring_val(js, value_v);
+    value_v = js_template_to_string(js, value_v);
     if (is_err(value_v)) return value_v;
   }
 
@@ -525,7 +529,7 @@ static ant_value_t headers_append_record_value(
   return headers_append_name_value_js_n(js, l, name, name_len, value, value_len);
 }
 
-static ant_value_t headers_append_pair(ant_t *js, hdr_list_t *l, ant_value_t name_v, ant_value_t value_v) {
+static ant_value_t headers_append_pair(ant_t *js, void *list, ant_value_t name_v, ant_value_t value_v) {
   const char *name = NULL;
   const char *value = NULL;
   
@@ -533,19 +537,19 @@ static ant_value_t headers_append_pair(ant_t *js, hdr_list_t *l, ant_value_t nam
   size_t value_len = 0;
   
   if (vtype(name_v) != kTypeString) {
-    name_v = js_tostring_val(js, name_v);
+    name_v = js_template_to_string(js, name_v);
     if (is_err(name_v)) return name_v;
   }
   
   if (vtype(value_v) != kTypeString) {
-    value_v = js_tostring_val(js, value_v);
+    value_v = js_template_to_string(js, value_v);
     if (is_err(value_v)) return value_v;
   }
 
   name = js_getstr(js, name_v, &name_len);
   value = js_getstr(js, value_v, &value_len);
   
-  return headers_append_name_value_js_n(js, l, name, name_len, value, value_len);
+  return headers_append_name_value_js_n(js, list, name, name_len, value, value_len);
 }
 
 ant_value_t headers_append_literal(ant_t *js, ant_value_t hdrs, const char *name, const char *value) {
@@ -557,33 +561,6 @@ ant_value_t headers_append_literal(ant_t *js, ant_value_t hdrs, const char *name
   
   if (is_err(r)) return r;
   return Ant_Value_Undefined;
-}
-
-static ant_value_t init_from_sequence(ant_t *js, hdr_list_t *l, ant_value_t seq) {
-  iterator_t it;
-
-  if (!js_iter_open(js, seq, &it)) return Ant_Exception_Pending(js)
-    ? Ant_Exception_Current(js)
-    : js_mkerr_typed(js, JS_ERR_TYPE, "Headers init is not iterable");
-
-  ant_value_t pair;
-  while (js_iter_next(js, &it, &pair)) {
-    uint8_t pt = vtype(pair);
-    if (pt != kTypeArray && pt != kTypeObject) {
-      js_iter_close(js, &it);
-      return js_mkerr_typed(js, JS_ERR_TYPE, "Each header init pair must be a sequence");
-    }
-    
-    if (js_arr_len(js, pair) != 2) {
-      js_iter_close(js, &it);
-      return js_mkerr_typed(js, JS_ERR_TYPE, "Each header init pair must have exactly 2 elements");
-    }
-    
-    ant_value_t r = headers_append_pair(js, l, js_arr_get(js, pair, 0), js_arr_get(js, pair, 1));
-    if (is_err(r)) { js_iter_close(js, &it); return r; }
-  }
-  
-  return Ant_Exception_Pending(js) ? Ant_Exception_Current(js) : Ant_Value_Undefined;
 }
 
 static const ant_shape_prop_t *plain_data_prop(const ant_object_t *obj, uint32_t slot) {
@@ -846,7 +823,7 @@ static ant_value_t js_headers_has(ant_params_t) {
 
   ant_value_t name_v = args[0];
   if (vtype(name_v) != kTypeString) { 
-    name_v = js_tostring_val(js, name_v); 
+    name_v = js_template_to_string(js, name_v); 
     if (is_err(name_v)) return name_v; 
   }
   
@@ -1008,24 +985,11 @@ static ant_value_t js_headers_ctor(ant_params_t) {
   if (!l) return Ant_Error_CreateOutOfMemory(js);
 
   ant_value_t init = (nargs >= 1) ? args[0] : Ant_Value_Undefined;
-
-  if (vtype(init) != kTypeUndefined) {
-    uint8_t t = vtype(init);
-
-    if (t == kTypeNull || (t != kTypeObject && t != kTypeArray && t != kTypeFunction && t != kTypeBuiltin)) {
-      headers_data_destroy(l);
-      return js_mkerr_typed(js, JS_ERR_TYPE,
-        "Failed to construct 'Headers': The provided value is not of type 'HeadersInit'");
-    }
-
-    ant_value_t iter_fn = js_get_sym(js, init, js->sym.iterator_sym);
-    if (is_err(iter_fn)) { headers_data_destroy(l); return iter_fn; }
-    bool has_iter = is_callable(iter_fn);
-
-    ant_value_t r;
-    if (t == kTypeArray || has_iter) r = init_from_sequence(js, l, init);
-    else r = init_from_record(js, l, init);
-    if (is_err(r)) { headers_data_destroy(l); return r; }
+  ant_value_t filled = headers_data_init_from(js, l, init);
+  
+  if (is_err(filled)) {
+    headers_data_destroy(l);
+    return filled;
   }
 
   ant_value_t obj = Ant_Object_CreateBare(js);
@@ -1060,15 +1024,8 @@ ant_value_t headers_create_from_data(ant_t *js, headers_data_t *data) {
 }
 
 bool headers_copy_from(ant_value_t dst, ant_value_t src) {
-  hdr_list_t *src_list = headers_get_data(src);
-  hdr_list_t *dst_list = headers_get_data(dst);
-  
-  if (!dst_list) return false;
-  if (!src_list) return true;
-  
-  for (hdr_entry_t *e = src_list->head; e; e = e->next)
-    if (!list_append_raw(dst_list, e->name, e->value)) return false;
-  return true;
+  hdr_list_t *list = headers_get_data(dst);
+  return list && list_append_all(list, headers_get_data(src));
 }
 
 size_t headers_data_find_literal(
@@ -1154,34 +1111,24 @@ bool headers_data_set_literal(
 }
 
 ant_value_t headers_data_init_from(ant_t *js, headers_data_t *data, ant_value_t init) {
-  uint8_t ht = vtype(init);
-
   if (!data) return js_mkerr(js, "Invalid Headers object");
-  if (ht == kTypeUndefined) return Ant_Value_Undefined;
+  if (is_undefined(init)) return Ant_Value_Undefined;
 
-  if (headers_is_headers(init)) {
-    hdr_list_t *src = headers_get_data(init);
-    if (src) for (hdr_entry_t *e = src->head; e; e = e->next)
-      if (!list_append_raw(data, e->name, e->value))
-        return Ant_Error_CreateOutOfMemory(js);
-    return Ant_Value_Undefined;
-  }
+  if (!is_object_type(init) && !is_callable(init)) return js_mkerr_typed(
+    js, JS_ERR_TYPE,
+    "Failed to construct 'Headers': The provided value is not of type 'HeadersInit'"
+  );
 
-  if (ht == kTypeArray) {
-    ant_offset_t len = js_arr_len(js, init);
-    for (ant_offset_t i = 0; i < len; i++) {
-      ant_value_t pair = js_arr_get(js, init, i);
-      ant_value_t r = 0;
-      if (js_arr_len(js, pair) < 2) continue;
-      r = headers_append_pair(js, data, js_arr_get(js, pair, 0), js_arr_get(js, pair, 1));
-      if (is_err(r)) return r;
-    }
-    return Ant_Value_Undefined;
-  }
+  ant_value_t iter_fn = js_get_sym(js, init, js->sym.iterator_sym);
+  if (is_err(iter_fn)) return iter_fn;
+  if (is_undefined(iter_fn) || is_null(iter_fn)) return init_from_record(js, data, init);
 
-  if (ht == kTypeObject) return init_from_record(js, data, init);
+  if (headers_is_headers(init))
+    return list_append_all(data, headers_get_data(init)) ? Ant_Value_Undefined : Ant_Error_CreateOutOfMemory(js);
 
-  return Ant_Value_Undefined;
+  ant_value_t filled = Ant_Iterator_ForEachPair(js, init, iter_fn, headers_append_pair, data);
+  return filled == Ant_Value_False
+    ? js_mkerr_typed(js, JS_ERR_TYPE, "Each header init pair must be iterable and have exactly 2 elements") : filled;
 }
 
 ant_value_t headers_create_from_init(ant_t *js, ant_value_t init) {

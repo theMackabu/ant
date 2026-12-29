@@ -10,11 +10,8 @@ typedef enum: uint32_t {
   ARR_ITER_ENTRIES = 2
 } array_iter_kind_t;
 
-typedef bool (*js_iter_advance_fn)(
-  ant_t *js,
-  iterator_t *it,
-  ant_value_t *out
-);
+typedef bool (*js_iter_advance_fn)(ant_t *js, iterator_t *it, ant_value_t *out);
+typedef ant_value_t (*iter_pair_fn)(ant_t *js, void *ctx, ant_value_t name, ant_value_t value);
 
 struct iterator {
   ant_value_t iterator;
@@ -42,6 +39,7 @@ static inline uint32_t iter_state_index(uint32_t state) {
 
 __attribute__((cold, minsize)) 
 void init_iterator_module(ant_t *js);
+
 void cleanup_iterator_module(ant_t *js);
 void js_iter_close(ant_t *js, iterator_t *it);
 void js_iter_register_advance(ant_t *js, ant_value_t proto, js_iter_advance_fn fn);
@@ -63,6 +61,7 @@ ant_value_t Ant_Iterator_ToList(ant_t *js, ant_value_t iterable, const char *not
 ant_value_t iter_foreach(ant_t *js, ant_value_t iterable, iter_callback_t cb, void *ctx);
 ant_value_t iter_foreach_method(ant_t *js, ant_value_t iterable, ant_value_t iter_method, iter_callback_t cb, void *ctx);
 ant_value_t make_array_iterator(ant_t *js, ant_value_t array, array_iter_kind_t kind);
+ant_value_t Ant_Iterator_ForEachPair(ant_t *js, ant_value_t iterable, ant_value_t iter_fn, iter_pair_fn visit, void *ctx);
 ant_value_t iter_read_entry_slow(ant_t *js, ant_value_t entry, const char *name, ant_value_t pair[2]);
 
 static inline ant_value_t js_iter_next_result(ant_t *js, ant_value_t call_this, js_iter_advance_fn advance) {
