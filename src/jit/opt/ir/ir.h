@@ -411,6 +411,7 @@ typedef struct {
   ir_locations_t writes;
   bool runs_code;
   bool allocates;
+  bool idempotent;
 } ir_node_properties_t;
 
 ir_node_properties_t ir_op_properties(const ir_op_t *op);
@@ -526,6 +527,7 @@ typedef struct {
   ir_node_vec_t slow_paths_initializing_frame;
   OPT_VEC(ir_exit_site_t) exit_sites;
   ir_node_vec_t speculatively_hoisted;
+  bool resolves_strings;
   OPT_VEC(uint64_t) retained;
   OPT_VEC(sv_func_t *) retained_funcs;
   OPT_VEC(opt_dependency_t) dependencies;

@@ -105,7 +105,7 @@ static void pass_find_loops(const ir_graph_t *graph, const pass_dominators_t *do
   }
 }
 
-void pass_licm(ir_graph_t *graph) {
+static void pass_move_invariants(ir_graph_t *graph, bool late) {
   bool has_loops = false;
   for (ir_block_id_t block = 0; block < ir_block_count(graph) && !has_loops; block++) {
     const ir_block_vec_t *predecessors = &ir_block(graph, block)->predecessors;
@@ -162,11 +162,12 @@ void pass_licm(ir_graph_t *graph) {
           invariant_inputs = input_block == IR_NONE || !opt_bitset_contains(&loop->blocks, input_block);
         }
         bool movable = data->op.code != IR_OP_REFINE && !(properties.is_call && is_cold) && !properties.can_lazy_exit
-          && !properties.allocates && properties.writes == IR_LOC_NONE && !properties.runs_code
+          && (!properties.allocates || (properties.idempotent && runs_every_iteration && !is_cold)) && properties.writes == IR_LOC_NONE && !properties.runs_code
           && !ir_locations_intersect(properties.reads, writes);
         if (!invariant_inputs || !movable) continue;
         opt_exit_kind_t kind;
         if (ir_op_exit_kind(&data->op, &kind)) {
+          if (late) continue;
           sv_func_t *header_func = ir_block(graph, loop->header)->func;
           bool speculative = !runs_every_iteration || ir_node_vec_contains(&graph->speculatively_hoisted, node);
           bool exited = header_pc != IR_NONE && ir_exit_sites_contain(graph, header_func, header_pc, kind);
@@ -193,4 +194,12 @@ void pass_licm(ir_graph_t *graph) {
     for (uint32_t i = 0; i < hoisted.len; i++) opt_vec_push(&graph->arena, &ir_block(graph, loop->preheader)->body, hoisted.items[i]);
   }
   opt_arena_free(&scratch);
+}
+
+void pass_licm(ir_graph_t *graph) {
+  pass_move_invariants(graph, false);
+}
+
+void pass_late_licm(ir_graph_t *graph) {
+  if (graph->resolves_strings) pass_move_invariants(graph, true);
 }

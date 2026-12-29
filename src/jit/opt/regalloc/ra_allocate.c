@@ -22,6 +22,7 @@ bool ra_saves_only_gprs(const ir_op_t *op) {
     case IR_OP_ALLOCATE_ARRAY:
     case IR_OP_ALLOCATE_FUNCTION:
     case IR_OP_ALLOCATE_ENVIRONMENT:
+    case IR_OP_RESOLVE_STRING:
     case IR_OP_CONCATENATE_STRINGS: return true;
     default: return false;
   }
@@ -114,7 +115,8 @@ static ra_constraints_t ra_constraints(const ir_node_t *node, const opt_register
     case IR_OP_CONCATENATE_STRINGS: constraints.temps = 5; break;
     case IR_OP_STRINGS_EQUAL: constraints.temps = 1; break;
     case IR_OP_CHECK_SHAPE: if (op->shapes.len > 1) constraints.temps = 2; break;
-    case IR_OP_STRING_ADDRESS: constraints.temps = 1; break;
+    case IR_OP_STRING_ADDRESS:
+    case IR_OP_RESOLVE_STRING: constraints.temps = 1; break;
     case IR_OP_INITIALIZE_FRAME:
     case IR_OP_ENSURE_FRAME_INITIALIZED: constraints.temps = 2; break;
     case IR_OP_STORE_SLOT: constraints.temps = 1; break;

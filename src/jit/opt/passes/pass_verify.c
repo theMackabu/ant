@@ -202,6 +202,7 @@ static uint32_t pass_expected_input_reprs(const ir_node_t *node, opt_repr_t *rep
     case IR_OP_UNBOX_DOUBLE:
     case IR_OP_CHECK_NUMBER:
     case IR_OP_STRING_ADDRESS:
+    case IR_OP_RESOLVE_STRING:
     case IR_OP_PRIMITIVE_TO_STRING: return pass_reprs(reprs, 1, T);
     case IR_OP_STRING_LENGTH: return pass_reprs(reprs, 1, P);
     case IR_OP_BOX_FLOAT64:

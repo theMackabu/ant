@@ -2,7 +2,7 @@
 
 static bool pass_is_numbered(const ir_op_t *op) {
   ir_node_properties_t properties = ir_op_properties(op);
-  return properties.reads == IR_LOC_NONE && properties.writes == IR_LOC_NONE && !properties.allocates
+  return properties.reads == IR_LOC_NONE && properties.writes == IR_LOC_NONE && (!properties.allocates || properties.idempotent)
     && !properties.runs_code && !properties.can_lazy_exit
     && op->code != IR_OP_CONSTANT && op->code != IR_OP_PHI && !ir_op_is_control(op);
 }

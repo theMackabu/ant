@@ -119,12 +119,40 @@ static void pass_thread_boolean_phis(ir_graph_t *graph, const uint32_t *uses, ui
   ir_reorder_blocks(graph, order.items, order.len);
 }
 
+static bool pass_remove_repeated_branches(ir_graph_t *graph) {
+  bool changed = false;
+  for (ir_block_id_t block = 0; block < ir_block_count(graph); block++) {
+    ir_node_id_t control = ir_control_id(graph, block);
+    ir_op_t op = ir_node(graph, control)->op;
+    if (op.code != IR_OP_BRANCH || op.branch.condition.kind != IR_COND_BOOL) continue;
+    
+    ir_block_id_t from = block, to = block;
+    while (ir_block(graph, from)->predecessors.len == 1 && (from == block || ir_control(graph, from)->op.code == IR_OP_JUMP)) {
+      to = from;
+      from = ir_block(graph, from)->predecessors.items[0];
+      if (from == block) break;
+    }
+    
+    const ir_node_t *earlier = ir_control(graph, from);
+    if (from == block || earlier->op.code != IR_OP_BRANCH || !ir_condition_equal(earlier->op.branch.condition, op.branch.condition)) continue;
+    if (earlier->inputs.items[0] != ir_node(graph, control)->inputs.items[0] || earlier->op.branch.if_true == earlier->op.branch.if_false) continue;
+    
+    bool holds = earlier->op.branch.if_true == to;
+    pass_remove_predecessor(graph, holds ? op.branch.if_false : op.branch.if_true, block);
+    pass_make_jump(graph, control, holds ? op.branch.if_true : op.branch.if_false);
+    changed = true;
+  }
+  if (changed) pass_remove_unreachable_blocks(graph);
+  return changed;
+}
+
 void pass_branch_fusion(ir_graph_t *graph) {
   opt_arena_t scratch;
   opt_arena_init(&scratch);
   uint32_t use_count = ir_node_count(graph);
   uint32_t *uses = pass_count_all_uses(graph, &scratch);
   pass_thread_boolean_phis(graph, uses, use_count, &scratch);
+  if (pass_remove_repeated_branches(graph)) uses = pass_count_all_uses(graph, &scratch);
   opt_bitset_t removed = opt_bitset_new(&scratch, ir_node_count(graph));
   for (ir_block_id_t block = 0; block < ir_block_count(graph); block++) {
     ir_node_id_t control = ir_control_id(graph, block);

@@ -319,7 +319,8 @@ static void opt_cg_lay_out_frame(opt_cg_t *cg) {
     }
   }
   cg->saved_gprs = gprs & ~MASM_SCRATCH_GPRS & ~asm_regset_with(0, MASM_STACK_POINTER);
-  cg->gpr_dump_bytes = cg->saved_gprs ? (8u * (asm_regset_last(cg->saved_gprs) + 1u) + 15u) & ~15u : 0;
+  asm_regset_t dumped = cg->saved_gprs & MASM_CALLER_SAVED_GPRS;
+  cg->gpr_dump_bytes = dumped ? (8u * (asm_regset_last(dumped) + 1u) + 15u) & ~15u : 0;
   cg->saved_fprs = fprs & ~MASM_SCRATCH_FPRS;
   gprs = asm_regset_with(asm_regset_with(asm_regset_with(gprs, cg->pinned.vm), cg->pinned.frame), cg->pinned.scratch);
   if (cg->pinned.cage != OPT_NO_PINNED) gprs = asm_regset_with(gprs, cg->pinned.cage);
@@ -887,16 +888,16 @@ static void opt_cg_restore_caller_saved_gprs(opt_cg_t *cg) {
   masm_add64_imm(m, MASM_STACK_POINTER, MASM_STACK_POINTER, cg->gpr_dump_bytes);
 }
 
-static void opt_cg_slow_argument(opt_cg_t *cg, asm_gpr_t dst, ir_node_id_t node, uint32_t index) {
+static void opt_cg_load_dumped_gpr(opt_cg_t *cg, asm_gpr_t dst, asm_gpr_t reg) {
   masm_t *m = &cg->masm;
-  uint64_t bits;
-  if (opt_cg_input_constant(cg, node, index, &bits)) {
-    masm_move_imm64(m, dst, bits);
-    return;
-  }
-  asm_gpr_t reg = opt_cg_input(cg, node, index);
   if (asm_regset_contains(cg->saved_gprs & MASM_CALLER_SAVED_GPRS, (uint8_t)reg)) masm_load64(m, dst, asm_addr(MASM_STACK_POINTER, (int32_t)(8 * reg)));
   else masm_move64(m, dst, reg);
+}
+
+static void opt_cg_slow_argument(opt_cg_t *cg, asm_gpr_t dst, ir_node_id_t node, uint32_t index) {
+  uint64_t bits;
+  if (opt_cg_input_constant(cg, node, index, &bits)) masm_move_imm64(&cg->masm, dst, bits);
+  else opt_cg_load_dumped_gpr(cg, dst, opt_cg_input(cg, node, index));
 }
 
 static inline asm_address_t opt_cg_dump_slot(uint32_t index) {
@@ -1096,9 +1097,6 @@ static void opt_cg_branch(opt_cg_t *cg, ir_node_id_t node, ir_condition_t condit
       masm_load64(m, scratch, asm_addr(string, (int32_t)offsetof(ant_flat_string_t, meta)));
       masm_and64_imm(m, scratch, scratch, (int64_t)STR_META_ASCII_MASK);
       masm_branch64_imm(m, ASM_COND_NOT_EQUAL, scratch, (int64_t)((uint64_t)STR_ASCII_YES << STR_META_ASCII_SHIFT), no);
-      masm_load64(m, scratch, asm_addr(cg->pinned.vm, (int32_t)offsetof(sv_vm_t, js)));
-      masm_load32(m, scratch, asm_addr(scratch, (int32_t)offsetof(ant_t, vm_exec_depth)));
-      masm_branch32_imm(m, ASM_COND_EQUAL, scratch, 0, no);
       opt_cg_jump_to(cg, if_true);
       return;
     }
@@ -3028,17 +3026,27 @@ static void opt_cg_emit_allocations(opt_cg_t *cg) {
       opt_cg_slow_argument(cg, a[2], allocation->node, 1);
       masm_move_imm64(m, a[5], op->count & (IR_CONCAT_INT32_LHS | IR_CONCAT_INT32_RHS));
       masm_call_absolute(m, (uint64_t)(uintptr_t)opt_rt_concat);
+    } else if (op->code == IR_OP_RESOLVE_STRING) {
+      opt_cg_load_dumped_gpr(cg, a[1], output);
+      masm_call_absolute(m, (uint64_t)(uintptr_t)opt_rt_resolve_string);
     } else {
       opt_cg_slow_argument(cg, a[2], allocation->node, 0);
       masm_move_imm64(m, a[1], op->allocate_object.shape);
       masm_move_imm64(m, a[3], op->allocate_object.property_count);
       masm_call_absolute(m, (uint64_t)(uintptr_t)opt_rt_allocate_object);
     }
-    masm_store64(m, asm_addr(MASM_STACK_POINTER, (int32_t)(8 * output)), MASM_RETURN_GPRS[0]);
+    if (asm_regset_contains(cg->saved_gprs & MASM_CALLER_SAVED_GPRS, (uint8_t)output)) masm_store64(m, asm_addr(MASM_STACK_POINTER, (int32_t)(8 * output)), MASM_RETURN_GPRS[0]);
     masm_move64(m, output, MASM_RETURN_GPRS[0]);
     opt_cg_restore_caller_saved_gprs(cg);
     masm_shr64_imm(m, cg->pinned.scratch, output, NANBOX_TYPE_SHIFT);
-    masm_branch64_imm(m, ASM_COND_NOT_EQUAL, cg->pinned.scratch, (int64_t)OPT_ERROR_TAG, allocation->resume);
+    if (op->code == IR_OP_RESOLVE_STRING) {
+      asm_label_t failed = masm_new_label(m);
+      masm_branch64_imm(m, ASM_COND_EQUAL, cg->pinned.scratch, (int64_t)OPT_ERROR_TAG, failed);
+      masm_and64_imm(m, output, output, NANBOX_DATA_MASK);
+      opt_cg_add_cage(cg, output, output);
+      masm_jump(m, allocation->resume);
+      masm_bind(m, failed);
+    } else masm_branch64_imm(m, ASM_COND_NOT_EQUAL, cg->pinned.scratch, (int64_t)OPT_ERROR_TAG, allocation->resume);
     masm_move64(m, MASM_RETURN_GPRS[0], output);
     masm_jump(m, cg->throw_label);
   }
@@ -3941,17 +3949,24 @@ static bool opt_cg_string_code(opt_cg_t *cg, ir_node_id_t node_id, const ir_node
       masm_add64(m, scratch, scratch, opt_cg_input(cg, node_id, 0));
       masm_load8(m, opt_cg_output(cg, node_id), asm_addr(scratch, (int32_t)offsetof(ant_flat_string_t, bytes)));
       break;
-    case IR_OP_STRING_ADDRESS: {
+    case IR_OP_STRING_ADDRESS:
+    case IR_OP_RESOLVE_STRING: {
       asm_gpr_t output = opt_cg_output(cg, node_id), cached = opt_cg_temp(cg, node_id, 0);
       asm_label_t done = masm_new_label(m);
       masm_and64_imm(m, output, opt_cg_input(cg, node_id, 0), NANBOX_DATA_MASK);
       opt_cg_add_cage(cg, output, output);
       masm_and64_imm(m, scratch, output, (int64_t)STR_HEAP_TAG_MASK);
       masm_branch64_imm(m, ASM_COND_NOT_EQUAL, scratch, (int64_t)STR_HEAP_TAG_ROPE, done);
+      asm_label_t unresolved = done;
+      if (node->op.code == IR_OP_RESOLVE_STRING) {
+        opt_cg_allocation_t resolve = {.label = masm_new_label(m), .resume = done, .node = node_id};
+        opt_vec_push(&cg->arena, &cg->allocations, resolve);
+        unresolved = resolve.label;
+      }
       masm_load64(m, cached, asm_addr(output, (int32_t)(offsetof(ant_rope_heap_t, cached) - STR_HEAP_TAG_ROPE)));
       masm_shr64_imm(m, scratch, cached, NANBOX_TYPE_SHIFT);
-      masm_branch64_imm(m, ASM_COND_NOT_EQUAL, scratch, (int64_t)((NANBOX_PREFIX >> NANBOX_TYPE_SHIFT) | kTypeString), done);
-      masm_branch_test64(m, ASM_COND_NON_ZERO, cached, (int64_t)STR_HEAP_TAG_MASK, done);
+      masm_branch64_imm(m, ASM_COND_NOT_EQUAL, scratch, (int64_t)((NANBOX_PREFIX >> NANBOX_TYPE_SHIFT) | kTypeString), unresolved);
+      masm_branch_test64(m, ASM_COND_NON_ZERO, cached, (int64_t)STR_HEAP_TAG_MASK, unresolved);
       masm_and64_imm(m, output, cached, NANBOX_DATA_MASK);
       opt_cg_add_cage(cg, output, output);
       masm_bind(m, done);

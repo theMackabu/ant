@@ -1141,19 +1141,28 @@ bool js_try_char_code_at(
   if (vtype(func) != kTypeBuiltin || js_as_cfunc(func) != builtin_string_charCodeAt) return false;
   if (vtype(receiver) != kTypeString) return false;
   if (argc > 0 && vtype(args[0]) != kTypeNumber) return false;
-  if (str_is_heap_rope(receiver)) receiver = rope_cached_flat(receiver);
-  if (vtype(receiver) != kTypeString) return false;
-  if (str_is_heap_rope(receiver) || str_is_heap_builder(receiver)) return false;
+
+  if (str_is_heap_rope(receiver)) {
+    ant_value_t cached = rope_cached_flat(receiver);
+    if (vtype(cached) == kTypeString) receiver = cached;
+  }
+  
+  if ((vdata(receiver) & STR_HEAP_TAG_MASK) != STR_HEAP_TAG_FLAT) {
+    receiver = str_materialize(js, receiver);
+    *result = receiver;
+    if (is_err(receiver)) return true;
+  }
 
   ant_offset_t length;
   const char *bytes = (const char *)(uintptr_t)vstr(js, receiver, &length);
-  
-  if (!str_is_ascii(bytes)) return false;
   double index = argc ? Ant_Value_AsNumberUnchecked(args[0]) : 0;
-  
   index = isnan(index) ? 0 : trunc(index);
-  *result = index < 0 || index >= (double)length
-    ? Ant_Value_FromNumber(ANT_NAN) : Ant_Value_FromNumber((double)(unsigned char)bytes[(size_t)index]);
+  
+  bool inside = index >= 0 && index < (double)length;
+  if (inside && !str_is_ascii(bytes)) {
+    uint32_t unit = utf16_code_unit_at(bytes, length, (size_t)index);
+    *result = Ant_Value_FromNumber(unit == UINT32_MAX ? ANT_NAN : (double)unit);
+  } else *result = Ant_Value_FromNumber(inside ? (double)(unsigned char)bytes[(size_t)index] : ANT_NAN);
   
   return true;
 }

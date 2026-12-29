@@ -24,6 +24,7 @@ static const pass_t pass_list[] = {
   {"allocation sinking", pass_allocation_sinking},
   {"dead code elimination", pass_dce},
   {"branch fusion", pass_branch_fusion},
+  {"late loop invariant code motion", pass_late_licm},
 };
 
 static void pass_check(const ir_graph_t *graph, const ir_frame_layout_t *layout, bool verify, const char *after) {

@@ -4065,7 +4065,8 @@ static opt_flow_t opt_build_char_code_at(opt_builder_t *b, const uint8_t *ip) {
   }
   opt_branch_off(b, ir_cond(IR_COND_STRING), &receiver, 1, false, &slow[count++]);
   ir_node_id_t string = opt_refine(b, ir_cond(IR_COND_STRING), &receiver, 1);
-  ir_node_id_t address = opt_emit1(b, IR_OP_STRING_ADDRESS, string, OPT_REPR_POINTER);
+  ir_node_id_t address = opt_emit1(b, IR_OP_RESOLVE_STRING, string, OPT_REPR_POINTER);
+  b->graph->resolves_strings = true;
   opt_branch_off(b, ir_cond(IR_COND_RESOLVED_STRING), &address, 1, false, &slow[count++]);
   ir_node_id_t length = opt_emit1(b, IR_OP_STRING_LENGTH, address, OPT_REPR_INT32);
   opt_branch_off(b, ir_cond(IR_COND_INDEX_IN_BOUNDS), (ir_node_id_t[]){index, length}, 2, false, &slow[count++]);

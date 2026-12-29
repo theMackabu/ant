@@ -265,6 +265,7 @@ ant_value_t opt_rt_call_call(sv_vm_t *vm, ant_value_t callee, ant_value_t arg, a
 ant_value_t opt_rt_to_string(sv_vm_t *vm, ant_value_t value, ant_value_t unused, ant_value_t *args, int64_t argc, int64_t defer_number);
 ant_value_t opt_rt_regexp(sv_vm_t *vm, ant_value_t pattern, ant_value_t flags, ant_value_t *args, int64_t argc, int64_t kind);
 
+ant_value_t opt_rt_resolve_string(sv_vm_t *vm, uintptr_t tagged_rope);
 ant_value_t opt_rt_concat(sv_vm_t *vm, ant_value_t lhs, ant_value_t rhs, ant_value_t *args, int64_t argc, int64_t kind);
 uint64_t opt_rt_string_length(sv_vm_t *vm, ant_value_t string, ant_value_t unused, ant_value_t *args, int64_t argc, int64_t kind);
 

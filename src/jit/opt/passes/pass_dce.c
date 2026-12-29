@@ -5,7 +5,7 @@ static bool pass_is_removable(const ir_op_t *op) {
   if (op->code == IR_OP_PHI || op->code == IR_OP_INT32_BINARY || op->code == IR_OP_LOAD_NAMED_STORAGE) return true;
   ir_node_properties_t properties = ir_op_properties(op);
   return !ir_op_is_control(op) && !ir_op_can_eager_exit(op) && !properties.can_lazy_exit
-    && !properties.allocates && properties.writes == IR_LOC_NONE && !properties.runs_code;
+    && (!properties.allocates || properties.idempotent) && properties.writes == IR_LOC_NONE && !properties.runs_code;
 }
 
 static void pass_count_uses(const ir_graph_t *graph, uint32_t node, uint32_t *uses, int delta, opt_arena_t *scratch, ir_node_vec_t *values) {
