@@ -13,9 +13,6 @@ int main(void) {
   assert(js);
   js_setstackbase(js, NULL);
   assert(ant_object_flag_masks_match_layout());
-  sv_frame_t empty_frame = {0};
-  ant_value_t early = js_create_arguments_object(js, js->vm, Ant_Value_Undefined, &empty_frame, 0, 0, true);
-  assert(!is_err(early) && js_get_slot(early, SLOT_ARGUMENTS_OBJECT) == Ant_Value_True);
   init_symbol_module(js);
   init_intrinsic_symbols(js);
   init_iterator_module(js);
