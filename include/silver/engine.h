@@ -15,7 +15,9 @@
 #include "silver/eval_scope_flags.h"
 
 static constexpr int SV_JIT_ARGS_BUF_CAP = 16;
-static constexpr unsigned SV_KEYED_PUT_ENTRIES = 256;
+static constexpr unsigned SV_KEYED_PUT_SETS = 256;
+static constexpr unsigned SV_KEYED_PUT_WAYS = 2;
+static constexpr unsigned SV_KEYED_PUT_ENTRIES = SV_KEYED_PUT_SETS * SV_KEYED_PUT_WAYS;
 
 static constexpr uint8_t SV_MAP_TEMPLATE_MAX_SUBSTITUTIONS = 3;
 static constexpr uint32_t SV_MAP_TEMPLATE_TABLE_MAGIC = UINT32_C(0x4d54504c);
@@ -446,6 +448,8 @@ typedef struct sv_keyed_put_cache {
   const char *keys[SV_KEYED_PUT_ENTRIES];
   const ant_shape_t *seen_shapes[SV_KEYED_PUT_ENTRIES];
   const char *seen_keys[SV_KEYED_PUT_ENTRIES];
+  uint8_t next[SV_KEYED_PUT_SETS];
+  uint8_t next_seen[SV_KEYED_PUT_SETS];
 } sv_keyed_put_cache_t;
 
 sv_ic_entry_t *sv_keyed_put_entry(ant_t *js, const ant_shape_t *shape, const char *key);

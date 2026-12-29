@@ -103,6 +103,15 @@ static void sv_keyed_put_reset(ant_t *js, sv_ic_entry_t *ic) {
   *ic = (sv_ic_entry_t){.shape_ref_mask = SV_IC_UNIT_OWNED};
 }
 
+static inline int sv_keyed_put_find(
+  const ant_shape_t *const *shapes, const char *const *keys,
+  unsigned first, const ant_shape_t *shape, const char *key
+) {
+  for (unsigned i = first; i < first + SV_KEYED_PUT_WAYS; i++)
+    if (shapes[i] == shape && keys[i] == key) return (int)i;
+  return -1;
+}
+
 sv_ic_entry_t *sv_keyed_put_entry(ant_t *js, const ant_shape_t *shape, const char *key) {
   sv_keyed_put_cache_t *cache = js->ic.keyed_put;
   if (!cache) {
@@ -112,22 +121,25 @@ sv_ic_entry_t *sv_keyed_put_entry(ant_t *js, const ant_shape_t *shape, const cha
   }
   
   uintptr_t h = ((uintptr_t)shape >> 5) ^ ((uintptr_t)key >> 3);
-  unsigned index = (unsigned)((h ^ (h >> 9)) & (SV_KEYED_PUT_ENTRIES - 1));
+  unsigned set = (unsigned)((h ^ (h >> 9)) & (SV_KEYED_PUT_SETS - 1));
+  unsigned first = set * SV_KEYED_PUT_WAYS;
   
-  sv_ic_entry_t *ic = &cache->entries[index];
-  if (cache->shapes[index] == shape && cache->keys[index] == key) return ic;
+  int found = sv_keyed_put_find(cache->shapes, cache->keys, first, shape, key);
+  if (found >= 0) return &cache->entries[found];
   
-  if (cache->seen_shapes[index] != shape || cache->seen_keys[index] != key) {
-    cache->seen_shapes[index] = shape;
-    cache->seen_keys[index] = key;
+  if (sv_keyed_put_find(cache->seen_shapes, cache->seen_keys, first, shape, key) < 0) {
+    unsigned seen = first + cache->next_seen[set]++ % SV_KEYED_PUT_WAYS;
+    cache->seen_shapes[seen] = shape;
+    cache->seen_keys[seen] = key;
     return NULL;
   }
   
-  sv_keyed_put_reset(js, ic);
+  unsigned index = first + cache->next[set]++ % SV_KEYED_PUT_WAYS;
+  sv_keyed_put_reset(js, &cache->entries[index]);
   cache->shapes[index] = shape;
   cache->keys[index] = key;
   
-  return ic;
+  return &cache->entries[index];
 }
 
 void sv_keyed_put_clear(ant_t *js) {
