@@ -41,6 +41,7 @@ enum {
   WIRE_MAP = 'M',
   WIRE_SET = 'E',
   WIRE_ERROR = 'Z',
+  WIRE_DOM_EXCEPTION = 'G',
   WIRE_ARRAY_BUFFER = 'Y',
   WIRE_SHARED_BUFFER = 'Q',
   WIRE_MOVED_BUFFER = 'W',
@@ -502,6 +503,19 @@ static ant_value_t wire_write_port(wire_writer_t *w, ant_value_t value) {
   return ok && wire_remember(w, value) ? Ant_Value_Undefined : wire_oom(w->js);
 }
 
+static ant_value_t wire_write_dom_exception(wire_writer_t *w, ant_value_t value) {
+  static const char *const keys[] = { "message", "name", "stack" };
+  if (!put_u8(w, WIRE_DOM_EXCEPTION) || !wire_remember(w, value)) return wire_oom(w->js);
+
+  for (int i = 0; i < 3; i++) {
+    ant_value_t field = js_get(w->js, value, keys[i]);
+    if (is_err(field)) return field;
+    ant_value_t r = wire_write_primitive(w, vtype(field) == kTypeString ? field : Ant_Value_Undefined);
+    if (is_err(r)) return r;
+  }
+  return Ant_Value_Undefined;
+}
+
 static ant_value_t wire_write_object(wire_writer_t *w, ant_value_t value) {
   ant_t *js = w->js;
   uint32_t id = 0;
@@ -516,6 +530,7 @@ static ant_value_t wire_write_object(wire_writer_t *w, ant_value_t value) {
     case CLONE_DATE:        return wire_write_date(w, value);
     case CLONE_REGEXP:      return wire_write_regexp(w, value);
     case CLONE_ERROR:       return wire_write_error(w, value);
+    case CLONE_DOM_EXCEPTION: return wire_write_dom_exception(w, value);
     case CLONE_MAP:         return wire_write_collection(w, value, WIRE_MAP, get_map_from_obj(value));
     case CLONE_SET:         return wire_write_collection(w, value, WIRE_SET, get_set_from_obj(value));
     case CLONE_ARRAY:       return wire_write_array(w, value);
@@ -885,6 +900,18 @@ static ant_value_t wire_read_wasm_module(wire_reader_t *r) {
   return wire_track(r, Ant_Wasm_CreateModule(r->js, (const uint8_t *)bytes, len));
 }
 
+static ant_value_t wire_read_dom_exception(wire_reader_t *r) {
+  ant_value_t fields[3];
+  GC_ROOT_SCOPE(mark, r->js);
+
+  for (int i = 0; i < 3; i++) {
+    fields[i] = wire_read(r);
+    if (is_err(fields[i])) return fields[i];
+    GC_ROOT_PIN(r->js, fields[i]);
+  }
+  return wire_track(r, Ant_DOMException_Create(r->js, fields[0], fields[1], fields[2]));
+}
+
 static ant_value_t wire_read_view(wire_reader_t *r) {
   ant_t *js = r->js;
   uint8_t kind, tracking;
@@ -990,6 +1017,7 @@ static ant_value_t wire_read_object(wire_reader_t *r, uint8_t tag) {
     }
 
     case WIRE_ERROR: return wire_read_error(r);
+    case WIRE_DOM_EXCEPTION: return wire_read_dom_exception(r);
 
     case WIRE_ARRAY_BUFFER: {
       uint64_t len;

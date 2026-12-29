@@ -3,8 +3,11 @@
 #include <stdbool.h>
 #include "types.h"
 #include "cfunc.h"
+#include "native_tag.h"
 
 static constexpr uint8_t EVENTS_DEFAULT_MAX_LISTENERS = 10;
+static constexpr uint32_t EVENT_NATIVE_TAG = Ant_NativeTag("EVNT");
+static constexpr uint32_t EVENT_EMITTER_NATIVE_TAG = Ant_NativeTag("EEMT");
 
 typedef struct {
   const void *list;
@@ -78,6 +81,7 @@ ant_value_t Ant_Event_Create(
   ant_value_t type, unsigned int flags
 );
 
+ant_event_kind_t Ant_Event_KindOf(ant_value_t event);
 ant_value_t Ant_GlobalEvents_GetHandler(ant_t *js, const char *type, size_t len);
 ant_value_t Ant_Event_CreateTrusted(ant_t *js, ant_value_t proto, ant_event_kind_t kind, const char *type);
 ant_value_t Ant_EventTarget_CreateEvent(ant_t *js, ant_value_t target, ant_value_t proto, ant_event_kind_t kind, const char *type);

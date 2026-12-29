@@ -22,6 +22,7 @@
 #include "modules/buffer.h"
 #include "modules/collections.h"
 #include "modules/domexception.h"
+#include "modules/events.h"
 #include "modules/iterator.h"
 #include "modules/structured-clone.h"
 #include "modules/message_port.h"
@@ -31,6 +32,15 @@ static bool clone_is_opaque(const ant_object_t *ptr) {
   if (!ptr->extra_slots) return false;
   for (size_t i = 0; i < sizeof(slots); i++) if (ant_object_extra_slot(ptr, slots[i])) return true;
   return false;
+}
+
+static clone_kind_t clone_event_kind(ant_value_t event) {
+  switch (Ant_Event_KindOf(event)) {
+    case ANT_EVENT_CLOSE:
+    case ANT_EVENT_ERROR:
+    case ANT_EVENT_MESSAGE: return CLONE_UNSUPPORTED;
+    default:                return CLONE_OBJECT;
+  }
 }
 
 clone_kind_t Ant_Clone_KindOf(ant_value_t value) {
@@ -52,6 +62,7 @@ clone_kind_t Ant_Clone_KindOf(ant_value_t value) {
     case WEAKREF_NATIVE_TAG: return CLONE_NONE;
     case URL_NATIVE_TAG: return CLONE_UNSUPPORTED;
     case MESSAGE_PORT_NATIVE_TAG: return CLONE_PORT;
+    case EVENT_NATIVE_TAG: return clone_event_kind(value);
     default: break;
   }
 
@@ -73,6 +84,7 @@ clone_kind_t Ant_Clone_KindOf(ant_value_t value) {
     case BRAND_DATE:     return CLONE_DATE;
     case BRAND_DATAVIEW: return CLONE_DATAVIEW;
     case BRAND_WASM_MODULE: return CLONE_WASM_MODULE;
+    case BRAND_DOMEXCEPTION: return CLONE_DOM_EXCEPTION;
     case BRAND_HEADERS:
     case BRAND_FORMDATA:
     case BRAND_URLSEARCHPARAMS:
@@ -398,6 +410,19 @@ static ant_value_t sc_clone_error_object(ant_t *js, ant_value_t val, sc_t *sc) {
   return clone;
 }
 
+static ant_value_t sc_clone_dom_exception(ant_t *js, ant_value_t val, sc_t *sc) {
+  static const char *const keys[] = { "message", "name", "stack" };
+  ant_value_t fields[3];
+  GC_ROOT_SCOPE(mark, js);
+
+  for (int i = 0; i < 3; i++) {
+    fields[i] = js_get(js, val, keys[i]);
+    if (is_err(fields[i])) return fields[i];
+    GC_ROOT_PIN(js, fields[i]);
+  }
+  return sc_remember(js, sc, val, Ant_DOMException_Create(js, fields[0], fields[1], fields[2]));
+}
+
 static ant_value_t sc_clone_date(ant_t *js, ant_value_t val, sc_t *sc) {
   ant_value_t clone = Ant_Object_CreateBare(js);
   ant_value_t date_proto = js->builtins.date_proto;
@@ -549,6 +574,7 @@ static ant_value_t sc_clone_special(ant_t *js, ant_value_t val, ant_object_t *pt
     case CLONE_BOXED:       return sc_remember(js, sc, val, js_normalize_sloppy_this(js, js_get_slot(val, SLOT_PRIMITIVE)));
     case CLONE_DATE:        return sc_clone_date(js, val, sc);
     case CLONE_ERROR:       return sc_clone_error_object(js, val, sc);
+    case CLONE_DOM_EXCEPTION: return sc_clone_dom_exception(js, val, sc);
     case CLONE_MAP:         return sc_clone_map(js, val, sc);
     case CLONE_SET:         return sc_clone_set(js, val, sc);
     case CLONE_REGEXP:      return sc_remember(js, sc, val, regexp_create_literal(js, js_get_slot(val, SLOT_DATA), regexp_flags_value(js, val)));

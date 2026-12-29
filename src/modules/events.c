@@ -41,11 +41,13 @@ typedef struct {
   ant_value_t fields[];
 } event_data_t;
 
-static constexpr uint32_t EVENT_NATIVE_TAG = Ant_NativeTag("EVNT");
-static constexpr uint32_t EVENT_EMITTER_NATIVE_TAG = Ant_NativeTag("EEMT");
-
 static event_data_t *get_event_data(ant_value_t obj) {
   return (event_data_t *)js_get_native(obj, EVENT_NATIVE_TAG);
+}
+
+ant_event_kind_t Ant_Event_KindOf(ant_value_t event) {
+  event_data_t *data = get_event_data(event);
+  return data ? data->kind : ANT_EVENT_BASE;
 }
 
 static double get_timestamp_ms(void) {

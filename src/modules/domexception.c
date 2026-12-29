@@ -3,6 +3,7 @@
 #include "ant.h"
 #include "cfunc.h"
 #include "common.h"
+#include "gc/roots.h"
 #include "errors.h"
 #include "internal.h"
 #include "modules/domexception.h"
@@ -77,56 +78,58 @@ static void set_constants(ant_t *js, ant_value_t obj) {
   );
 }
 
+static void domexception_init(ant_t *js, ant_value_t obj, ant_value_t message, ant_value_t name) {
+  js_reserve_slots(obj, 5);
+  js_set(js, obj, "message", message);
+  js_set(js, obj, "name", name);
+  js_set(js, obj, "code", Ant_Value_FromNumber(name_to_code(js_getstr(js, name, NULL))));
+  js_set_slot(obj, SLOT_BRAND, Ant_Value_FromNumber(BRAND_DOMEXCEPTION));
+  js_set_slot(obj, SLOT_ERROR_BRAND, Ant_Value_True);
+}
+
 // new DOMException(message?, name?)
 static ant_value_t domexception_ctor(ant_params_t) {
   if (vtype(call_new_target) == kTypeUndefined)
     return js_mkerr_typed(js, JS_ERR_TYPE, "DOMException constructor requires 'new'");
 
-  const char *msg;
-  if (nargs < 1 || vtype(args[0]) == kTypeUndefined) {
-    msg = "";
-  } else if (vtype(args[0]) == kTypeString) {
-    msg = js_getstr(js, args[0], NULL);
-    if (!msg) msg = "";
-  } else {
-    ant_value_t str_val = js_tostring_val(js, args[0]);
-    msg = (vtype(str_val) == kTypeString) ? js_getstr(js, str_val, NULL) : "";
-    if (!msg) msg = "";
-  }
+  GC_ROOT_SCOPE(mark, js);
+  ant_value_t message = nargs > 0 && !is_undefined(args[0]) ? js_tostring_val(js, args[0]) : js_mkstr(js, "", 0);
+  if (is_err(message)) return message;
+  GC_ROOT_PIN(js, message);
 
-  const char *name = (nargs >= 2 && vtype(args[1]) == kTypeString) ? js_getstr(js, args[1], NULL) : "Error";
-  if (!name) name = "Error";
-
-  int code = name_to_code(name);
-  size_t msg_len  = strlen(msg);
-  size_t name_len = strlen(name);
-
-  js_set(js, call_this, "message", js_mkstr(js, msg,  msg_len));
-  js_set(js, call_this, "name",    js_mkstr(js, name, name_len));
-  js_set(js, call_this, "code",    Ant_Value_FromNumber(code));
-
-  js_set_slot(call_this, SLOT_ERROR_BRAND, Ant_Value_True);
+  ant_value_t name = nargs > 1 && vtype(args[1]) == kTypeString ? args[1] : Ant_String_FromLiteral(js, "Error");
+  GC_ROOT_PIN(js, name);
+  domexception_init(js, call_this, message, name);
   js_capture_stack_above(js, call_func, call_this, call_new_target);
   
   return Ant_Value_Undefined;
 }
 
-ant_value_t make_dom_exception(ant_t *js, const char *message, const char *name) {
-  size_t msg_len  = strlen(message);
-  size_t name_len = strlen(name);
-  int code = name_to_code(name);
+ant_value_t Ant_DOMException_Create(ant_t *js, ant_value_t message, ant_value_t name, ant_value_t stack) {
+  GC_ROOT_SCOPE(mark, js);
+  if (vtype(message) != kTypeString) message = js_mkstr(js, "", 0);
+  
+  GC_ROOT_PIN(js, message);
+  if (vtype(name) != kTypeString) name = Ant_String_FromLiteral(js, "Error");
+  
+  GC_ROOT_PIN(js, name);
+  GC_ROOT_PIN(js, stack);
 
   ant_value_t obj = Ant_Object_CreateBare(js);
+  GC_ROOT_PIN(js, obj);
   if (is_object_type(js->builtins.domexception_proto)) js_set_proto_init(obj, js->builtins.domexception_proto);
 
-  js_set(js, obj, "message", js_mkstr(js, message, msg_len));
-  js_set(js, obj, "name",    js_mkstr(js, name,    name_len));
-  js_set(js, obj, "code",    Ant_Value_FromNumber(code));
+  domexception_init(js, obj, message, name);
+  if (vtype(stack) == kTypeString) js_error_define_stack(js, obj, Ant_Value_Undefined, stack);
   
-  js_set_tostringtag(js, obj, js_mkstr(js, "DOMException", 12));
-  js_set_slot(obj, SLOT_ERROR_BRAND, Ant_Value_True);
-
   return obj;
+}
+
+ant_value_t make_dom_exception(ant_t *js, const char *message, const char *name) {
+  GC_ROOT_SCOPE(mark, js);
+  ant_value_t text = js_mkstr(js, message, strlen(message));
+  GC_ROOT_PIN(js, text);
+  return Ant_DOMException_Create(js, text, js_mkstr(js, name, strlen(name)), Ant_Value_Undefined);
 }
 
 void init_domexception_module(ant_t *js) {

@@ -482,7 +482,8 @@ static ant_value_t ser_object(ser_t *s, ant_value_t value) {
     case CLONE_BOXED:  return ser_boxed(s, value, js_get_slot(value, SLOT_PRIMITIVE));
     case CLONE_DATE:   return ser_date(s, value);
     case CLONE_REGEXP: return ser_regexp(s, value);
-    case CLONE_ERROR:  return ser_error(s, value);
+    case CLONE_ERROR:
+    case CLONE_DOM_EXCEPTION: return ser_error(s, value);
     case CLONE_MAP:    return ser_map(s, value);
     case CLONE_SET:    return ser_set(s, value);
     case CLONE_ARRAY:  return ser_array(s, value);
