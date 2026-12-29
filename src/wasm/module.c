@@ -139,50 +139,58 @@ static bool wasm_read_leb_u32(const uint8_t *bytes, size_t len, size_t *offset, 
   return false;
 }
 
-ant_value_t js_wasm_module_custom_sections(ant_params_t) {
-  wasm_module_handle_t *handle;
-  ant_value_t name_val, result;
-  const char *wanted;
-  size_t wanted_len = 0;
-  size_t offset = 8;
+typedef struct {
+  const uint8_t *name, *data;
+  size_t name_len, data_len;
+} wasm_custom_section_t;
 
+static bool wasm_next_custom_section(const wasm_module_handle_t *handle, size_t *offset, wasm_custom_section_t *out) {
+  const uint8_t *bytes = handle->bytes;
+
+  while (*offset < handle->bytes_len) {
+    uint8_t id = bytes[(*offset)++];
+    uint32_t size, name_len;
+    if (!wasm_read_leb_u32(bytes, handle->bytes_len, offset, &size)) return false;
+    if (size > handle->bytes_len - *offset) return false;
+
+    size_t start = *offset, end = start + size;
+    *offset = end;
+    if (id != 0) continue;
+    if (!wasm_read_leb_u32(bytes, end, &start, &name_len)) return false;
+    if (name_len > end - start) continue;
+
+    size_t data = start + name_len;
+    *out = (wasm_custom_section_t){ .name = bytes + start, .name_len = name_len, .data = bytes + data, .data_len = end - data };
+    return true;
+  }
+  return false;
+}
+
+ant_value_t js_wasm_module_custom_sections(ant_params_t) {
   if (nargs < 2)
     return js_mkerr_typed(js, JS_ERR_TYPE, "WebAssembly.Module.customSections requires 2 arguments");
-  handle = wasm_module_handle(args[0]);
+
+  wasm_module_handle_t *handle = wasm_module_handle(args[0]);
   if (!handle)
     return js_mkerr_typed(js, JS_ERR_TYPE, "Expected a WebAssembly.Module");
 
-  name_val = js_tostring_val(js, args[1]);
-  if (is_err(name_val)) return name_val;
-  wanted = js_getstr(js, name_val, &wanted_len);
-  result = Ant_Array_Create(js);
+  ant_value_t name = js_tostring_val(js, args[1]);
+  if (is_err(name)) return name;
 
-  // TODO: reduce nesting
-  if (!handle->bytes || handle->bytes_len < 8) return result;
-  while (offset < handle->bytes_len) {
-    uint8_t section_id = handle->bytes[offset++];
-    uint32_t section_size, name_len;
-    size_t section_start, section_end, name_start, data_start;
+  GC_ROOT_SCOPE(mark, js);
+  GC_ROOT_PIN(js, name);
+  ant_value_t result = Ant_Array_Create(js);
+  GC_ROOT_PIN(js, result);
 
-    if (!wasm_read_leb_u32(handle->bytes, handle->bytes_len, &offset, &section_size)) break;
-    section_start = offset;
-    section_end = section_start + section_size;
-    if (section_end < section_start || section_end > handle->bytes_len) break;
+  size_t name_len = 0, offset = 8;
+  const char *wanted = js_getstr(js, name, &name_len);
 
-    if (section_id == 0) {
-      offset = section_start;
-      if (!wasm_read_leb_u32(handle->bytes, section_end, &offset, &name_len)) break;
-      name_start = offset;
-      data_start = name_start + name_len;
-      if (data_start <= section_end && name_len == wanted_len
-          && memcmp(handle->bytes + name_start, wanted, wanted_len) == 0) {
-        ant_value_t section = create_arraybuffer_copy(js, handle->bytes + data_start, section_end - data_start);
-        if (is_err(section)) return section;
-        js_arr_push(js, result, section);
-      }
-    }
-
-    offset = section_end;
+  wasm_custom_section_t section;
+  while (wasm_next_custom_section(handle, &offset, &section)) {
+    if (section.name_len != name_len || memcmp(section.name, wanted, name_len) != 0) continue;
+    ant_value_t copy = create_arraybuffer_copy(js, section.data, section.data_len);
+    if (is_err(copy)) return copy;
+    js_arr_push(js, result, copy);
   }
 
   return result;
