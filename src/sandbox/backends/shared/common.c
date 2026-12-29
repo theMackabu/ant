@@ -9,11 +9,11 @@ bool ant_hvf_vm_verbose(const ant_hvf_vm_t *vm) {
 }
 
 void ant_hvf_vm_set_vsock_wake(ant_hvf_vm_t *vm, bool pending) {
-  atomic_store_explicit(&vm->vsock_wake_pending, pending, memory_order_release);
+  atomic_store_explicit(&vm->vsock_wake_pending, pending, memory_order_seq_cst);
 }
 
 void ant_hvf_vm_kick_if_running(ant_hvf_vm_t *vm) {
-  if (atomic_load_explicit(&vm->vcpu_running, memory_order_acquire)) ant_hvf_wake_vcpu(vm);
+  if (atomic_load_explicit(&vm->vcpu_running, memory_order_seq_cst)) ant_hvf_wake_vcpu(vm);
 }
 
 bool ant_hvf_vm_frame_handler(ant_hvf_vm_t *vm, uint8_t type, const unsigned char *payload, uint32_t len) {

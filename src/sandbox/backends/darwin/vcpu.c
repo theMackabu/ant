@@ -54,10 +54,10 @@ static void ant_hvf_idle_wait(ant_hvf_vm_t *vm, uint64_t ns) {
     .tv_nsec = (long)(ns % 1000000000ull),
   };
   
-  atomic_store_explicit(&vm->vcpu_running, true, memory_order_release);
+  atomic_store_explicit(&vm->vcpu_running, true, memory_order_seq_cst);
   pthread_mutex_lock(&vm->idle_lock);
   
-  if (!vm->idle_kicked && !atomic_load_explicit(&vm->vsock_wake_pending, memory_order_acquire))
+  if (!vm->idle_kicked && !atomic_load_explicit(&vm->vsock_wake_pending, memory_order_seq_cst))
     pthread_cond_timedwait_relative_np(&vm->idle_cond, &vm->idle_lock, &ts);
   
   vm->idle_kicked = false;
