@@ -784,9 +784,11 @@ static sv_jit_func_t jit_compile_tier(ant_t *js, sv_func_t *func, sv_closure_t *
   if (c->needs_promote) jit_emit_resume_tramp(c, &c->promote_ctx, c->imp_promote_resume, "promote_res");
   jit_call_tagging = NULL;
 
-  if (hot_ctx) jit_unroll_numeric_loops(c);
+  if (c->ok) {
+    if (hot_ctx) jit_unroll_numeric_loops(c);
+    jit_sink_cold_blocks(c, body_tail);
+  }
   
-  jit_sink_cold_blocks(c, body_tail);
   MIR_finish_func(c->ctx);
   MIR_finish_module(c->ctx);
   
