@@ -83,7 +83,7 @@ void init_queuing_strategies_module(ant_t *js) {
   ant_value_t g = js_glob(js);
 
   js->builtins.count_qs_proto = Ant_Object_CreateBare(js);
-  js_set_slot(js->builtins.count_qs_proto, SLOT_DATA, make_size_fn(js, js_count_size, 0));
+  js_set_slot_wb(js, js->builtins.count_qs_proto, SLOT_DATA, make_size_fn(js, js_count_size, 0));
   js_set_getter_desc(js, js->builtins.count_qs_proto, "highWaterMark", 13, Ant_Function_Create(js_qs_get_highwatermark), JS_DESC_C);
   js_set_getter_desc(js, js->builtins.count_qs_proto, "size", 4, Ant_Function_Create(js_qs_get_size), JS_DESC_C);
   js_set_tostringtag(js, js->builtins.count_qs_proto, js_mkstr(js, "CountQueuingStrategy", 20));
@@ -93,7 +93,7 @@ void init_queuing_strategies_module(ant_t *js) {
   js_set_descriptor(js, g, "CountQueuingStrategy", 20, JS_DESC_W | JS_DESC_C);
 
   js->builtins.bytelength_qs_proto = Ant_Object_CreateBare(js);
-  js_set_slot(js->builtins.bytelength_qs_proto, SLOT_DATA, make_size_fn(js, js_bytelength_size, 1));
+  js_set_slot_wb(js, js->builtins.bytelength_qs_proto, SLOT_DATA, make_size_fn(js, js_bytelength_size, 1));
   js_set_getter_desc(js, js->builtins.bytelength_qs_proto, "highWaterMark", 13, Ant_Function_Create(js_qs_get_highwatermark), JS_DESC_C);
   js_set_getter_desc(js, js->builtins.bytelength_qs_proto, "size", 4, Ant_Function_Create(js_qs_get_size), JS_DESC_C);
   js_set_tostringtag(js, js->builtins.bytelength_qs_proto, js_mkstr(js, "ByteLengthQueuingStrategy", 25));

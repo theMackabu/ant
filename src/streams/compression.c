@@ -232,7 +232,7 @@ static ant_value_t js_cs_ctor(ant_params_t) {
     return ts_obj;
   }
   
-  js_set_slot(obj, SLOT_ENTRIES, ts_obj);
+  js_set_slot_wb(js, obj, SLOT_ENTRIES, ts_obj);
   js_set_slot_wb(js, transform_fn, SLOT_ENTRIES, obj);
   js_set_slot_wb(js, flush_fn, SLOT_ENTRIES, obj);
 
@@ -354,9 +354,10 @@ static ant_value_t js_ds_ctor(ant_params_t) {
     return ts_obj;
   }
 
-  js_set_slot(obj, SLOT_ENTRIES, ts_obj);
+  js_set_slot_wb(js, obj, SLOT_ENTRIES, ts_obj);
   js_set_slot_wb(js, transform_fn, SLOT_ENTRIES, obj);
   js_set_slot_wb(js, flush_fn, SLOT_ENTRIES, obj);
+  
   return obj;
 }
 
