@@ -512,6 +512,7 @@ bool sv_vm_reserve(sv_vm_t *vm, int slots) {
 static inline void sv_suspend_clear(sv_vm_t *vm) {
   vm->suspend.active = false;
   vm->suspend.pending = false;
+  vm->suspend.placed = false;
   vm->suspend.is_error = false;
   vm->suspend.kind = SV_RESUME_NEXT;
   vm->suspend.value = Ant_Value_Undefined;
@@ -1950,7 +1951,7 @@ __attribute__((noinline))
 ant_value_t sv_execute_frame(sv_vm_t *vm, sv_func_t *func, ant_value_t this, ant_value_t super_val, ant_value_t *args, int argc) {
   ant_t *js = vm->js;
   
-  bool resuming = vm->suspend.active && vm->suspend.pending;
+  bool resuming = vm->suspend.active && vm->suspend.pending, placed = false;
   uint8_t *ip = resuming ? NULL : func->code;
   
   int entry_fp = resuming 
@@ -2017,8 +2018,10 @@ ant_value_t sv_execute_frame(sv_vm_t *vm, sv_func_t *func, ant_value_t this, ant
     ip = frame->ip;
     suspended_resume_value = vm->suspend.value;
     suspended_resume_kind = vm->suspend.kind;
+    placed = vm->suspend.placed;
     vm->suspend.active = false;
     vm->suspend.pending = false;
+    vm->suspend.placed = false;
     vm->suspend.is_error = false;
     vm->suspend.kind = SV_RESUME_NEXT;
     vm->suspend.value = Ant_Value_Undefined;
@@ -2091,7 +2094,7 @@ ant_value_t sv_execute_frame(sv_vm_t *vm, sv_func_t *func, ant_value_t this, ant
   ant_value_t  tc_this = Ant_Value_Undefined;
   uint16_t tc_argc = 0;
   
-  if (resuming) {
+  if (resuming && !placed) {
     bool yield_star_resume = ip && (
       *ip == OP_YIELD_STAR_NEXT       ||
       *ip == OP_YIELD_STAR_ASYNC_CALL ||
@@ -2112,7 +2115,7 @@ ant_value_t sv_execute_frame(sv_vm_t *vm, sv_func_t *func, ant_value_t this, ant
     
     vm->stack[vm->sp++] = suspended_resume_value;
     if (__builtin_expect(func->jit_await_park, 0) && func->jit_code && vm->fp == entry_fp) {
-      ant_value_t osr_r = sv_jit_await_resume(vm, js, frame, func, (int)(ip - func->code));
+      ant_value_t osr_r = sv_jit_await_resume(vm, js, frame, func, (int)(ip - func->code), SV_JIT_FROM_INTERP);
       if (osr_r == SV_JIT_AWAIT_PARKED) ip = frame->ip;
       else if (osr_r != SV_JIT_RETRY_INTERP) {
         if (is_err(osr_r)) VM_THROW(osr_r);
@@ -2205,6 +2208,79 @@ ant_value_t sv_execute_frame(sv_vm_t *vm, sv_func_t *func, ant_value_t this, ant
 #undef JIT_OSR_FINISH
 #undef JIT_OSR_BACK_EDGE
 
+static inline void sv_leave_resumed(sv_vm_t *vm, ant_t *js, int entry_fp, ant_value_t result) {
+  GC_ROOT_SCOPE(root_mark, js);
+  GC_ROOT_PIN(js, result);
+
+  for (; vm->fp >= entry_fp; vm->fp--) {
+    sv_frame_t *frame = &vm->frames[vm->fp];
+    if (vm->open_upvalues && frame->bp) sv_close_upvalues_from_slot(vm, frame->bp);
+    sv_drop_frame_runtime_state(js, frame);
+    vm->sp = frame->prev_sp;
+    vm->handler_depth = frame->handler_base;
+  }
+}
+
+static inline bool sv_resumes_in_jit(const sv_vm_t *vm, const sv_func_t *func) {
+  return func && func->jit_await_park && func->jit_code && func->realm == vm->js->realm &&
+    vm->suspend.kind == SV_RESUME_NEXT && !vm->suspend.placed && vm->suspend.entry_fp == vm->fp;
+}
+
+static ant_value_t sv_resume_in_interpreter(sv_vm_t *vm, int entry_fp) {
+  vm->suspend.active = true;
+  vm->suspend.pending = true;
+  vm->suspend.placed = true;
+  vm->suspend.entry_fp = entry_fp;
+  vm->suspend.saved_fp = entry_fp - 1;
+  return sv_resume_suspended(vm);
+}
+
+static __attribute__((noinline)) ant_value_t sv_resume_in_jit(sv_vm_t *vm, sv_frame_t *frame) {
+  ant_t *js = vm->js;
+  sv_func_t *func = frame->func;
+  int entry_fp = vm->fp;
+
+  sv_await_result_t awaited = { .value = vm->suspend.value };
+  sv_suspend_clear(vm);
+  js->vm_exec_depth++;
+
+  ant_value_t result;
+  do {
+    vm->stack[vm->sp++] = awaited.value;
+    result = sv_jit_await_resume(vm, js, frame, func, (int)(frame->ip - func->code), SV_JIT_FROM_C);
+    if (result == SV_JIT_RETRY_INTERP || (result == SV_JIT_AWAIT_PARKED && *frame->ip != OP_AWAIT)) {
+      js->vm_exec_depth--;
+      return sv_resume_in_interpreter(vm, entry_fp);
+    }
+    if (result != SV_JIT_AWAIT_PARKED) break;
+
+    frame->ip += sv_op_size[OP_AWAIT];
+    bool deferred = vm->async_inline.deferred;
+    vm->async_inline.deferred = false;
+    coroutine_t *coro = NULL;
+    awaited = sv_await_register(js, vm->stack[--vm->sp], &coro, deferred);
+    if (awaited.state == SV_AWAIT_SUSPENDED && sv_await_capture(vm, js, coro, entry_fp, &awaited)) {
+      js->vm_exec_depth--;
+      return Ant_Value_Undefined;
+    }
+    result = awaited.value;
+  } while (awaited.state == SV_AWAIT_READY);
+
+  if (is_err(result)) {
+    uint8_t *catch_ip = sv_vm_throw(vm, result, entry_fp);
+    if (catch_ip) {
+      frame->ip = catch_ip;
+      js->vm_exec_depth--;
+      return sv_resume_in_interpreter(vm, entry_fp);
+    }
+  }
+
+  if (__builtin_expect(vm->async_inline.len != 0, 0)) sv_async_inline_discard(vm, js, entry_fp);
+  sv_leave_resumed(vm, js, entry_fp, result);
+  js->vm_exec_depth--;
+  return result;
+}
+
 ant_value_t sv_resume_suspended(sv_vm_t *vm) {
   if (!vm || !vm->suspend.active || !vm->suspend.pending || vm->fp < 0)
     return vm && vm->js
@@ -2222,6 +2298,7 @@ ant_value_t sv_resume_suspended(sv_vm_t *vm) {
 
   int saved_fp = vm->suspend.saved_fp;
   sv_frame_t *frame = &vm->frames[vm->fp];
+  if (sv_resumes_in_jit(vm, frame->func)) return sv_resume_in_jit(vm, frame);
   
   if (!vm->js || !frame->func || !frame->ip) {
     sv_suspend_clear(vm);

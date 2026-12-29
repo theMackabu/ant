@@ -550,7 +550,7 @@ __attribute__((noinline)) ant_value_t sv_jit_try_catch_entry(
 
 __attribute__((noinline)) ant_value_t sv_jit_await_resume(
   sv_vm_t *vm, ant_t *js, sv_frame_t *frame,
-  sv_func_t *func, int resume_off
+  sv_func_t *func, int resume_off, sv_jit_entry_t from
 ) {
   sv_jit_await_map_t *map = sv_func_jit_await_map(func);
   
@@ -567,7 +567,7 @@ __attribute__((noinline)) ant_value_t sv_jit_await_resume(
   sv_jit_osr_mark_t osr_mark = { vm->jit.osr_marks, frame, NULL };
   vm->jit.osr_marks = &osr_mark;
   
-  ant_value_t result = sv_jit_invoke(js, SV_JIT_FROM_INTERP, func->jit_code, vm, &(sv_call_ctx_t){
+  ant_value_t result = sv_jit_invoke(js, from, func->jit_code, vm, &(sv_call_ctx_t){
     .this_val = frame->this_val,
     .new_target = frame->new_target,
     .super_val = frame->super_val,

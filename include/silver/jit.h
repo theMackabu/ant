@@ -57,6 +57,11 @@ sv_jit_func_t sv_jit_compile_tier(
   sv_closure_t *hint_closure, sv_jit_tier_t tier
 );
 
+typedef enum {
+  SV_JIT_FROM_INTERP,
+  SV_JIT_FROM_C,
+} sv_jit_entry_t;
+
 ant_value_t sv_jit_try_osr(
   sv_vm_t *vm, ant_t *js,
   sv_frame_t *frame, sv_func_t *func,
@@ -65,7 +70,7 @@ ant_value_t sv_jit_try_osr(
 
 ant_value_t sv_jit_await_resume(
   sv_vm_t *vm, ant_t *js, sv_frame_t *frame,
-  sv_func_t *func, int resume_off
+  sv_func_t *func, int resume_off, sv_jit_entry_t from
 );
 
 ant_value_t sv_jit_try_catch_entry(

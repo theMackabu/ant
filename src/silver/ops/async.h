@@ -241,7 +241,24 @@ static inline sv_await_result_t sv_await_register(
   return out;
 }
 
-static inline sv_await_result_t sv_await_value(sv_vm_t *vm, ant_t *js, ant_value_t value, bool deferred) {
+static inline bool sv_await_capture(sv_vm_t *vm, ant_t *js, coroutine_t *coro, int entry_fp, sv_await_result_t *out) {
+  sv_activation_t *act = sv_activation_capture(vm, entry_fp, coro->act);
+  if (!act) {
+    coroutine_clear_await_registration(coro);
+    out->state = SV_AWAIT_ERROR;
+    out->value = js_mkerr(js, "out of memory capturing async activation");
+    return false;
+  }
+
+  coro->act = act;
+  
+  // minor collections reach a suspended coroutine only through this set; the
+  // promise it waits on may be old, and old handlers are not rescanned
+  gc_remember_coroutine(js, coro);
+  return true;
+}
+
+static inline __attribute__((always_inline)) sv_await_result_t sv_await_value(sv_vm_t *vm, ant_t *js, ant_value_t value, bool deferred) {
   coroutine_t *coro = NULL;
   sv_await_result_t out = sv_await_register(js, value, &coro, deferred);
   
@@ -255,19 +272,7 @@ static inline sv_await_result_t sv_await_value(sv_vm_t *vm, ant_t *js, ant_value
     return out;
   }
 
-  sv_activation_t *act = sv_activation_capture(vm, entry_fp, coro->act);
-  if (!act) {
-    coroutine_clear_await_registration(coro);
-    out.state = SV_AWAIT_ERROR;
-    out.value = js_mkerr(js, "out of memory capturing async activation");
-    return out;
-  }
-
-  coro->act = act;
-  
-  // minor collections reach a suspended coroutine only through this set; the
-  // promise it waits on may be old, and old handlers are not rescanned
-  gc_remember_coroutine(js, coro);
+  sv_await_capture(vm, js, coro, entry_fp, &out);
   return out;
 }
 

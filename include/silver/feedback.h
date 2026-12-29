@@ -2,6 +2,7 @@
 
 #include "debug.h"
 #include "silver/engine.h"
+#include "silver/jit.h"
 #include "jit/entry_stub.h"
 #include "modules/buffer.h"
 
@@ -61,11 +62,6 @@ static_assert(
   SV_JIT_THRESHOLD - SV_JIT_RECOMPILE_DELAY >= SV_JIT_WARM_CALLS,
   "a bailout must leave the function warm"
 );
-
-typedef enum {
-  SV_JIT_FROM_INTERP,
-  SV_JIT_FROM_C,
-} sv_jit_entry_t;
 
 static inline bool sv_is_jit_bailout(ant_value_t v) {
   return v == SV_JIT_BAILOUT;

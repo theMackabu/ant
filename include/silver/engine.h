@@ -1431,6 +1431,7 @@ struct sv_vm {
   struct {
     bool active;
     bool pending;
+    bool placed;
     bool is_error;
     sv_resume_kind_t kind;
     int entry_fp;
