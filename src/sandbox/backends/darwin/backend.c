@@ -191,8 +191,8 @@ int ant_hvf_run(ant_hvf_vm_t *vm, unsigned int timeout_ms, bool timeout_until_re
     rc = ant_hvf_virtio_net_drain_rx_if_wake(vm);
     if (rc != 0) return rc;
 
-    atomic_store_explicit(&vm->vcpu_running, true, memory_order_release);
-    if (atomic_exchange_explicit(&vm->vsock_wake_pending, false, memory_order_acq_rel)) {
+    atomic_store_explicit(&vm->vcpu_running, true, memory_order_seq_cst);
+    if (atomic_exchange_explicit(&vm->vsock_wake_pending, false, memory_order_seq_cst)) {
       atomic_store_explicit(&vm->vcpu_running, false, memory_order_release);
       continue;
     }
