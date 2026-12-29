@@ -10,23 +10,32 @@ static void wasm_module_finalize(ant_t *js, ant_object_t *obj) {
   wasm_module_handle_t *handle = js_get_native(value, WASM_MODULE_NATIVE_TAG);
   if (!handle) return;
 
+  js_clear_native(value, WASM_MODULE_NATIVE_TAG);
+  if (--handle->refs > 0) return;
+  
   sf_module_free(handle->module);
   free(handle);
-  js_clear_native(value, WASM_MODULE_NATIVE_TAG);
 }
 
-ant_value_t wasm_module_from_bytes(ant_t *js, ant_value_t value, ant_value_t *out_module, const char *api) {
-  *out_module = Ant_Value_Undefined;
+static ant_value_t wasm_module_object(ant_t *js, wasm_module_handle_t *handle) {
+  ant_value_t obj = Ant_Object_CreateBare(js);
+  
+  js_set_proto_init(obj, js->builtins.wasm_module_proto);
+  js_set_slot(obj, SLOT_BRAND, Ant_Value_FromNumber(BRAND_WASM_MODULE));
+  js_set_native(obj, handle, WASM_MODULE_NATIVE_TAG);
+  js_set_finalizer(obj, wasm_module_finalize);
+  
+  handle->refs++;
+  return obj;
+}
+
+static ant_value_t wasm_module_compile(ant_t *js, const uint8_t *bytes, size_t len, const char *api, ant_value_t *out_module) {
   if (js->codegen_blocked & ANT_CODEGEN_NO_WASM)
     return wasm_make_compile_error(js, "Wasm code generation disallowed by embedder");
 
-  const uint8_t *bytes;
-  size_t len;
-  if (!buffer_source_get_bytes(js, value, &bytes, &len))
-    return js_mkerr_typed(js, JS_ERR_TYPE, "Expected a BufferSource");
-
   sf_error_t error = {0};
   sf_module_t *module = sf_compile(bytes, len, &error);
+  
   if (!module) {
     char message[320];
     snprintf(message, sizeof(message), "%s: %s", api, error.message);
@@ -39,18 +48,36 @@ ant_value_t wasm_module_from_bytes(ant_t *js, ant_value_t value, ant_value_t *ou
     return Ant_Error_CreateOutOfMemory(js);
   }
 
-  handle->module = module;
-  handle->bytes = sf_bytes(module);
-  handle->bytes_len = len;
-
-  ant_value_t obj = Ant_Object_CreateBare(js);
-  js_set_proto_init(obj, js->builtins.wasm_module_proto);
-  js_set_slot(obj, SLOT_BRAND, Ant_Value_FromNumber(BRAND_WASM_MODULE));
-  js_set_native(obj, handle, WASM_MODULE_NATIVE_TAG);
-  js_set_finalizer(obj, wasm_module_finalize);
-
-  *out_module = obj;
+  *handle = (wasm_module_handle_t){ .module = module, .bytes = sf_bytes(module), .bytes_len = len };
+  *out_module = wasm_module_object(js, handle);
   return Ant_Value_Undefined;
+}
+
+const uint8_t *Ant_Wasm_ModuleBytes(ant_value_t module, size_t *len) {
+  wasm_module_handle_t *handle = wasm_module_handle(module);
+  *len = handle->bytes_len;
+  return handle->bytes;
+}
+
+ant_value_t Ant_Wasm_CloneModule(ant_t *js, ant_value_t module) {
+  return wasm_module_object(js, wasm_module_handle(module));
+}
+
+ant_value_t Ant_Wasm_CreateModule(ant_t *js, const uint8_t *bytes, size_t len) {
+  ant_value_t module = Ant_Value_Undefined;
+  ant_value_t err = wasm_module_compile(js, bytes, len, "WebAssembly.Module()", &module);
+  return is_undefined(err) ? module : js_throw(js, err);
+}
+
+ant_value_t wasm_module_from_bytes(ant_t *js, ant_value_t value, ant_value_t *out_module, const char *api) {
+  *out_module = Ant_Value_Undefined;
+  const uint8_t *bytes;
+  size_t len;
+  
+  if (!buffer_source_get_bytes(js, value, &bytes, &len))
+    return js_mkerr_typed(js, JS_ERR_TYPE, "Expected a BufferSource");
+
+  return wasm_module_compile(js, bytes, len, api, out_module);
 }
 
 ant_value_t js_wasm_module_ctor(ant_params_t) {
@@ -130,6 +157,7 @@ ant_value_t js_wasm_module_custom_sections(ant_params_t) {
   wanted = js_getstr(js, name_val, &wanted_len);
   result = Ant_Array_Create(js);
 
+  // TODO: reduce nesting
   if (!handle->bytes || handle->bytes_len < 8) return result;
   while (offset < handle->bytes_len) {
     uint8_t section_id = handle->bytes[offset++];

@@ -7,13 +7,15 @@
 #include "errors.h"
 #include "internal.h"
 #include "keys.h"
+#include "arrays.h"
 #include "gc/roots.h"
 #include "gc/objects.h"
 #include "gc/strings.h"
 #include "descriptors.h"
 #include "silver/call.h"
-#include "arrays.h"
+#include "wasm/wasm.h"
 
+#include "modules/url.h"
 #include "modules/blob.h"
 #include "modules/wire.h"
 #include "modules/regex.h"
@@ -22,6 +24,7 @@
 #include "modules/domexception.h"
 #include "modules/iterator.h"
 #include "modules/structured-clone.h"
+#include "modules/message_port.h"
 
 static bool clone_is_opaque(const ant_object_t *ptr) {
   static constexpr uint8_t slots[] = { SLOT_ITER_STATE, SLOT_MATCHALL_STATE, SLOT_MAP };
@@ -47,6 +50,8 @@ clone_kind_t Ant_Clone_KindOf(ant_value_t value) {
     case MAP_ITER_NATIVE_TAG:
     case SET_ITER_NATIVE_TAG:
     case WEAKREF_NATIVE_TAG: return CLONE_NONE;
+    case URL_NATIVE_TAG: return CLONE_UNSUPPORTED;
+    case MESSAGE_PORT_NATIVE_TAG: return CLONE_PORT;
     default: break;
   }
 
@@ -67,10 +72,19 @@ clone_kind_t Ant_Clone_KindOf(ant_value_t value) {
   switch (js_brand_id(value)) {
     case BRAND_DATE:     return CLONE_DATE;
     case BRAND_DATAVIEW: return CLONE_DATAVIEW;
+    case BRAND_WASM_MODULE: return CLONE_WASM_MODULE;
+    case BRAND_HEADERS:
+    case BRAND_FORMDATA:
+    case BRAND_URLSEARCHPARAMS:
+    case BRAND_REQUEST:
+    case BRAND_RESPONSE: return CLONE_UNSUPPORTED;
+    case BRAND_READABLE_STREAM:
+    case BRAND_WRITABLE_STREAM:
+    case BRAND_TRANSFORM_STREAM: return CLONE_STREAM;
     case BRAND_MODULE_NAMESPACE:
     case BRAND_DISPOSABLE_STACK:
     case BRAND_ASYNC_DISPOSABLE_STACK:
-    case BRAND_WASM_MODULE ... BRAND_WASM_EXCEPTION:
+    case BRAND_WASM_INSTANCE ... BRAND_WASM_EXCEPTION:
     case BRAND_INTL_LISTFORMAT ... BRAND_INTL_DURATIONFORMAT: return CLONE_NONE;
     default: break;
   }
@@ -82,10 +96,10 @@ clone_kind_t Ant_Clone_KindOf(ant_value_t value) {
   return clone_is_opaque(ptr) ? CLONE_NONE : CLONE_OBJECT;
 }
 
-bool Ant_Clone_IsMarked(ant_t *js, ant_value_t value, clone_kind_t kind) {
-  return
-    js->uncloneable_marked && (kind == CLONE_OBJECT || kind == CLONE_ERROR) &&
-    js_get_slot(value, SLOT_UNCLONEABLE) == Ant_Value_True;
+clone_kind_t Ant_Clone_CheckedKindOf(ant_t *js, ant_value_t value) {
+  clone_kind_t kind = Ant_Clone_KindOf(value);
+  if (!js->uncloneable_marked || (kind != CLONE_OBJECT && kind != CLONE_ERROR)) return kind;
+  return js_get_slot(value, SLOT_UNCLONEABLE) == Ant_Value_True ? CLONE_UNSUPPORTED : kind;
 }
 
 ant_value_t Ant_Clone_DescribeFailure(ant_t *js, ant_value_t value) {
@@ -108,7 +122,11 @@ static ant_value_t sc_clone_error(ant_t *js, const char *message) {
   return js_throw(js, make_dom_exception(js, message, "DataCloneError"));
 }
 
-ant_value_t Ant_Clone_ThrowFailure(ant_t *js, ant_value_t value) {
+ant_value_t Ant_Clone_ThrowFailure(ant_t *js, ant_value_t value, clone_kind_t kind) {
+  if (kind == CLONE_UNSUPPORTED) return sc_clone_error(js, "Cannot clone object of unsupported type.");
+  if (kind == CLONE_STREAM || kind == CLONE_PORT)
+    return sc_clone_error(js, "Object that needs transfer was found in message but not listed in transferList");
+
   GC_ROOT_SCOPE(mark, js);
   ant_value_t text = Ant_Clone_DescribeFailure(js, value);
   GC_ROOT_PIN(js, text);
@@ -519,11 +537,9 @@ static ant_value_t sc_clone_host_object(ant_t *js, ant_value_t val, sc_t *sc) {
 }
 
 static ant_value_t sc_clone_special(ant_t *js, ant_value_t val, ant_object_t *ptr, sc_t *sc) {
-  clone_kind_t kind = Ant_Clone_KindOf(val);
-  if (Ant_Clone_IsMarked(js, val, kind)) return sc_clone_error(js, "Cannot clone object of unsupported type.");
+  clone_kind_t kind = Ant_Clone_CheckedKindOf(js, val);
 
   switch (kind) {
-    case CLONE_NONE:        return Ant_Clone_ThrowFailure(js, val);
     case CLONE_OBJECT:      return sc_clone_object(js, val, ptr, sc);
     case CLONE_HOST_OBJECT: return sc_clone_host_object(js, val, sc);
     case CLONE_ARRAY:       return sc_clone_array(js, val, sc);
@@ -536,14 +552,15 @@ static ant_value_t sc_clone_special(ant_t *js, ant_value_t val, ant_object_t *pt
     case CLONE_MAP:         return sc_clone_map(js, val, sc);
     case CLONE_SET:         return sc_clone_set(js, val, sc);
     case CLONE_REGEXP:      return sc_remember(js, sc, val, regexp_create_literal(js, js_get_slot(val, SLOT_DATA), regexp_flags_value(js, val)));
+    case CLONE_WASM_MODULE: return sc_remember(js, sc, val, Ant_Wasm_CloneModule(js, val));
+    default:                return Ant_Clone_ThrowFailure(js, val, kind);
   }
-  return Ant_Clone_ThrowFailure(js, val);
 }
 
 static ant_value_t sc_clone_rec(ant_t *js, ant_value_t val, sc_t *sc) {
   if (is_clone_identity(val)) return val;
 
-  if (!is_object_type(val) && vtype(val) != kTypeTypedArray) return Ant_Clone_ThrowFailure(js, val);
+  if (!is_object_type(val) && vtype(val) != kTypeTypedArray) return Ant_Clone_ThrowFailure(js, val, CLONE_NONE);
   if (sv_check_c_stack_overflow(js)) return js_mkerr_typed(js, JS_ERR_RANGE, "Maximum call stack size exceeded");
   
   uintptr_t frame = ant_stack_address();

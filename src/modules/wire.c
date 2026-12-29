@@ -18,6 +18,7 @@
 #include "modules/iterator.h"
 #include "modules/message_port.h"
 #include "modules/structured-clone.h"
+#include "wasm/wasm.h"
 #include "modules/async_context.h"
 
 enum {
@@ -31,6 +32,7 @@ enum {
   WIRE_REF = 'R',
   WIRE_OBJECT = 'O',
   WIRE_ARRAY = 'A',
+  WIRE_HOLES = 'H',
   WIRE_PROP = 'k',
   WIRE_END = '}',
   WIRE_BOXED = 'b',
@@ -46,6 +48,7 @@ enum {
   WIRE_VIEW = 'V',
   WIRE_BLOB = 'L',
   WIRE_PORT = 'P',
+  WIRE_WASM_MODULE = 'C',
 };
 
 static constexpr uint8_t WIRE_VIEW_DATAVIEW = 0xff;
@@ -248,7 +251,7 @@ static ant_value_t wire_write_primitive(wire_writer_t *w, ant_value_t value) {
     case kTypeNumber: return put_u8(w, WIRE_NUMBER) && put_f64(w, Ant_Value_AsNumberUnchecked(value)) ? Ant_Value_Undefined : wire_oom(w->js);
     case kTypeBigInt: return wire_write_bigint(w, value);
     case kTypeString: return wire_write_string(w, WIRE_STRING, value);
-    default: return Ant_Clone_ThrowFailure(w->js, value);
+    default: return is_err(value) ? value : Ant_Clone_ThrowFailure(w->js, value, CLONE_NONE);
   }
 }
 
@@ -449,10 +452,19 @@ static ant_value_t wire_write_collection(wire_writer_t *w, ant_value_t value, ui
 }
 
 static ant_value_t wire_write_array(wire_writer_t *w, ant_value_t value) {
-  ant_offset_t len = js_arr_len(w->js, value);
-  if (!put_u8(w, WIRE_ARRAY) || !put_varint(w, len) || !wire_remember(w, value)) return wire_oom(w->js);
+  ant_t *js = w->js;
+  const ant_object_t *elems = js_obj_ptr(value);
+  ant_offset_t len = js_arr_len(js, value), holes = 0;
+  if (!put_u8(w, WIRE_ARRAY) || !put_varint(w, len) || !wire_remember(w, value)) return wire_oom(js);
+
   for (ant_offset_t i = 0; i < len; i++) {
-    ant_value_t r = wire_write(w, js_arr_get(w->js, value, i));
+    ant_value_t item = Ant_Value_Undefined;
+    bool present = js_arr_get_own(js, value, elems, i, &item);
+    if (!present && ++holes && i + 1 < len) continue;
+    if (holes && (!put_u8(w, WIRE_HOLES) || !put_varint(w, holes))) return wire_oom(js);
+    holes = 0;
+
+    ant_value_t r = present ? wire_write(w, item) : item;
     if (is_err(r)) return r;
   }
   return wire_write_props(w, value, len ? len : 1);
@@ -477,23 +489,26 @@ static ant_value_t wire_write_host_object(wire_writer_t *w, ant_value_t value) {
   return wire_write_props(w, copy, 0);
 }
 
+static ant_value_t wire_write_wasm_module(wire_writer_t *w, ant_value_t value) {
+  size_t len = 0;
+  const char *bytes = (const char *)Ant_Wasm_ModuleBytes(value, &len);
+  return put_u8(w, WIRE_WASM_MODULE) && put_str(w, bytes, len) && wire_remember(w, value) ? Ant_Value_Undefined : wire_oom(w->js);
+}
+
+static ant_value_t wire_write_port(wire_writer_t *w, ant_value_t value) {
+  int index = wire_port_index(w, value);
+  if (index < 0) return Ant_Clone_ThrowFailure(w->js, value, CLONE_PORT);
+  bool ok = put_u8(w, WIRE_PORT) && put_varint(w, (uint64_t)index);
+  return ok && wire_remember(w, value) ? Ant_Value_Undefined : wire_oom(w->js);
+}
+
 static ant_value_t wire_write_object(wire_writer_t *w, ant_value_t value) {
   ant_t *js = w->js;
   uint32_t id = 0;
   if (wire_lookup(w, value, &id)) return put_u8(w, WIRE_REF) && put_varint(w, id) ? Ant_Value_Undefined : wire_oom(js);
 
-  if (ant_message_port_is(value)) {
-    int index = wire_port_index(w, value);
-    if (index < 0) return wire_clone_error(js, "Object that needs transfer was found in message but not listed in transferList");
-    if (!put_u8(w, WIRE_PORT) || !put_varint(w, (uint64_t)index)) return wire_oom(js);
-    return wire_remember(w, value) ? Ant_Value_Undefined : wire_oom(js);
-  }
-
-  clone_kind_t kind = Ant_Clone_KindOf(value);
-  if (Ant_Clone_IsMarked(js, value, kind)) return wire_clone_error(js, "Cannot clone object of unsupported type.");
-
+  clone_kind_t kind = Ant_Clone_CheckedKindOf(js, value);
   switch (kind) {
-    case CLONE_NONE:        return Ant_Clone_ThrowFailure(w->js, value);
     case CLONE_TYPED_ARRAY: return wire_write_typed_array(w, value);
     case CLONE_DATAVIEW:    return wire_write_dataview(w, value);
     case CLONE_BUFFER:      return wire_write_buffer(w, value, buffer_get_arraybuffer_data(value));
@@ -506,8 +521,10 @@ static ant_value_t wire_write_object(wire_writer_t *w, ant_value_t value) {
     case CLONE_ARRAY:       return wire_write_array(w, value);
     case CLONE_OBJECT:      return wire_write_plain(w, value);
     case CLONE_HOST_OBJECT: return wire_write_host_object(w, value);
+    case CLONE_WASM_MODULE: return wire_write_wasm_module(w, value);
+    case CLONE_PORT:        return wire_write_port(w, value);
+    default:                return Ant_Clone_ThrowFailure(js, value, kind);
   }
-  return Ant_Clone_ThrowFailure(w->js, value);
 }
 
 static ant_value_t wire_write(wire_writer_t *w, ant_value_t value) {
@@ -836,6 +853,38 @@ static ant_value_t wire_read_error(wire_reader_t *r) {
   return wire_read_props(r, err);
 }
 
+static ant_value_t wire_read_array(wire_reader_t *r) {
+  ant_t *js = r->js;
+  uint64_t len, at = 0, holes = 0;
+  if (!get_varint(r, &len)) return wire_corrupt(js);
+  
+  ant_value_t arr = wire_track(r, Ant_Array_Create(js));
+  if (is_err(arr)) return arr;
+
+  for (; at < len; at += holes ? holes : 1) {
+    holes = 0;
+    if (r->p < r->end && *r->p == WIRE_HOLES) {
+      r->p++;
+      if (!get_varint(r, &holes) || !holes || holes > len - at) return wire_corrupt(js);
+      ant_value_t grown = js_setprop(js, arr, js->length_str, Ant_Value_FromNumber((double)(at + holes)));
+      if (is_err(grown)) return grown;
+      continue;
+    }
+
+    ant_value_t item = wire_read(r);
+    if (is_err(item)) return item;
+    js_arr_push(js, arr, item);
+  }
+  return wire_read_props(r, arr);
+}
+
+static ant_value_t wire_read_wasm_module(wire_reader_t *r) {
+  const char *bytes;
+  size_t len;
+  if (!get_str(r, &bytes, &len)) return wire_corrupt(r->js);
+  return wire_track(r, Ant_Wasm_CreateModule(r->js, (const uint8_t *)bytes, len));
+}
+
 static ant_value_t wire_read_view(wire_reader_t *r) {
   ant_t *js = r->js;
   uint8_t kind, tracking;
@@ -874,18 +923,8 @@ static ant_value_t wire_read_object(wire_reader_t *r, uint8_t tag) {
       return is_err(obj) ? obj : wire_read_props(r, obj);
     }
 
-    case WIRE_ARRAY: {
-      uint64_t len;
-      if (!get_varint(r, &len)) return wire_corrupt(js);
-      ant_value_t arr = wire_track(r, Ant_Array_Create(js));
-      if (is_err(arr)) return arr;
-      for (uint64_t i = 0; i < len; i++) {
-        ant_value_t item = wire_read(r);
-        if (is_err(item)) return item;
-        js_arr_push(js, arr, item);
-      }
-      return wire_read_props(r, arr);
-    }
+    case WIRE_ARRAY: return wire_read_array(r);
+    case WIRE_WASM_MODULE: return wire_read_wasm_module(r);
 
     case WIRE_BOXED: {
       uint8_t inner;

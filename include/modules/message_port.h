@@ -3,6 +3,10 @@
 #include <stdbool.h>
 #include "types.h"
 #include "modules/wire.h"
+#include "native_tag.h"
+
+static constexpr uint32_t BROADCAST_NATIVE_TAG = Ant_NativeTag("BCST");
+static constexpr uint32_t MESSAGE_PORT_NATIVE_TAG = Ant_NativeTag("MSGP");
 
 typedef void (*ant_port_message_fn)(
   ant_t *js,

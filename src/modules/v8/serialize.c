@@ -206,23 +206,15 @@ static ant_value_t ser_props(ser_t *s, ant_value_t obj, bool array, uint32_t *co
   return result;
 }
 
-static bool array_element(ant_t *js, ant_value_t arr, ant_object_t *ptr, ant_offset_t index, ant_value_t *out) {
-  if (array_dense_read(ptr, index, out)) return true;
-  if (array_dense_storage(ptr)) return false;
-  if (Ant_Object_HasOwn(js, arr, Ant_Value_FromNumber((double)index)) != Ant_Value_True) return false;
-  *out = js_arr_get(js, arr, index);
-  return true;
-}
-
 static ant_value_t ser_array(ser_t *s, ant_value_t value) {
   ant_t *js = s->js;
-  ant_object_t *ptr = array_obj_ptr(value);
+  const ant_object_t *elems = array_obj_ptr(value);
   ant_offset_t len = js_arr_len(js, value);
   ant_value_t item, r;
 
   bool dense = true;
   if (array_may_have_holes(value)) {
-    for (ant_offset_t i = 0; i < len && dense; i++) dense = array_element(js, value, ptr, i, &item);
+    for (ant_offset_t i = 0; i < len && dense; i++) dense = js_arr_get_own(js, value, elems, i, &item);
   }
 
   uint32_t count = 0;
@@ -230,7 +222,7 @@ static ant_value_t ser_array(ser_t *s, ant_value_t value) {
   put_varint(s, len);
 
   for (ant_offset_t i = 0; i < len; i++) {
-    bool present = array_element(js, value, ptr, i, &item);
+    bool present = js_arr_get_own(js, value, elems, i, &item);
     if (!present && !dense) continue;
     if (!dense) {
       put_number(s, (double)i);
@@ -494,13 +486,16 @@ static ant_value_t ser_object(ser_t *s, ant_value_t value) {
     case CLONE_MAP:    return ser_map(s, value);
     case CLONE_SET:    return ser_set(s, value);
     case CLONE_ARRAY:  return ser_array(s, value);
-    case CLONE_OBJECT: return ser_plain(s, value);
+    case CLONE_OBJECT:
+    case CLONE_STREAM:
+    case CLONE_UNSUPPORTED: return ser_plain(s, value);
     default:           return ser_uncloneable(s, value);
   }
 }
 
 ant_value_t ser_value(ser_t *s, ant_value_t value) {
   if (ser_primitive(s, value)) return Ant_Value_Undefined;
+  if (is_err(value)) return value;
   if (!is_object_type(value) && vtype(value) != kTypeTypedArray) return ser_uncloneable(s, value);
   if (sv_check_c_stack_overflow(s->js)) return js_mkerr_typed(s->js, JS_ERR_RANGE, "Maximum call stack size exceeded");
   return ser_object(s, value);

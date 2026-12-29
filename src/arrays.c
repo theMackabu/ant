@@ -807,6 +807,14 @@ ant_value_t js_arr_get(ant_t *js, ant_value_t arr, ant_offset_t idx) {
   return arr_get(js, arr, idx);
 }
 
+bool js_arr_get_own_slow(ant_t *js, ant_value_t arr, ant_offset_t idx, ant_value_t *out) {
+  ant_object_t *ptr = array_obj_ptr(arr);
+  if (array_dense_storage(ptr) && !ant_shape_may_have_index_keys(ptr->shape)) return false;
+  if (Ant_Object_HasOwn(js, arr, Ant_Value_FromNumber((double)idx)) != Ant_Value_True) return false;
+  *out = js_arr_get(js, arr, idx);
+  return true;
+}
+
 static ant_value_t array_constructor_from_receiver(ant_t *js, ant_value_t receiver) {
   if (!is_object_type(receiver)) return Ant_Value_Undefined;
   ant_object_t *plain = real_array_obj_ptr(receiver);

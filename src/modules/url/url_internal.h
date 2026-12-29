@@ -5,8 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ada_c.h>
+
 #include "types.h"
-#include "native_tag.h"
 #include "modules/url.h"
 
 typedef struct {
@@ -15,7 +15,6 @@ typedef struct {
   size_t cap;
 } url_fmt_buf_t;
 
-static constexpr uint32_t URL_NATIVE_TAG = Ant_NativeTag("URLS");
 typedef bool (*ada_url_setter_t)(ada_url, const char *, size_t);
 
 ant_value_t url_invalid_url_error(ant_t *js, ant_value_t input, ant_value_t base);

@@ -14,11 +14,11 @@
 #include "silver/vm.h"
 #include "gc/modules.h"
 
-#include "modules/async_context.h"
 #include "modules/events.h"
 #include "modules/wire.h"
 #include "modules/domexception.h"
 #include "modules/message_port.h"
+#include "modules/async_context.h"
 
 typedef struct ant_port_message {
   struct ant_port_message *next;
@@ -85,9 +85,6 @@ struct broadcast_member {
   broadcast_member_t *next;
   broadcast_member_t **pprev;
 };
-
-static constexpr uint32_t MESSAGE_PORT_NATIVE_TAG = Ant_NativeTag("MSGP");
-static constexpr uint32_t BROADCAST_NATIVE_TAG = Ant_NativeTag("BCST");
 
 static ant_mutex_t broadcast_lock = ANT_MUTEX_INIT;
 static broadcast_group_t *broadcast_groups = NULL;

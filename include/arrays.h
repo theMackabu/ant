@@ -136,6 +136,7 @@ bool arr_fill_dense_values(ant_value_t arr, ant_offset_t doff, ant_offset_t len)
 ant_value_t proxy_read_target(ant_t *js, ant_value_t obj);
 ant_value_t proxy_aware_length_slow(ant_t *js, ant_value_t obj, ant_offset_t *out_len);
 
+bool js_arr_get_own_slow(ant_t *js, ant_value_t arr, ant_offset_t idx, ant_value_t *out);
 bool array_method_dense_element(ant_value_t arr, ant_offset_t idx, ant_value_t *out);
 ant_object_t *array_method_elements(ant_value_t arr);
 
@@ -172,6 +173,12 @@ static inline bool array_dense_read(const ant_object_t *ptr, ant_offset_t idx, a
   if (is_empty_slot(value)) return false;
   *out = value;
   return true;
+}
+
+static inline bool js_arr_get_own(
+  ant_t *js, ant_value_t arr, const ant_object_t *elems, ant_offset_t idx, ant_value_t *out
+) {
+  return array_dense_read(elems, idx, out) || js_arr_get_own_slow(js, arr, idx, out);
 }
 
 static inline ant_value_t array_method_element(

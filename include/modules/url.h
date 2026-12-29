@@ -2,6 +2,9 @@
 
 #include <stddef.h>
 #include "types.h"
+#include "native_tag.h"
+
+static constexpr uint32_t URL_NATIVE_TAG = Ant_NativeTag("URLS");
 
 typedef struct {
   char *href;

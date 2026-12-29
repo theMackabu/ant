@@ -29,6 +29,7 @@ typedef struct {
   sf_module_t *module;
   const uint8_t *bytes;
   size_t bytes_len;
+  uint32_t refs;
 } wasm_module_handle_t;
 
 typedef struct {
