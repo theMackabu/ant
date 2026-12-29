@@ -440,10 +440,7 @@ static sv_jit_func_t jit_compile_tier(ant_t *js, sv_func_t *func, sv_closure_t *
     return NULL;
   }
   
-  if (c->func->has_try) {
-    c->try_at = sv_func_try_map(c->func);
-    if (!c->try_at) c->ok = false;
-  }
+  if (c->func->has_try && !c->try_at) c->ok = false;
 
   while (c->ip < c->end) {
     c->bc_off = (int)(c->ip - c->func->code);

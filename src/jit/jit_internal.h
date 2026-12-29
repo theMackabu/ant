@@ -674,7 +674,7 @@ static inline bool jit_op_exits_to_interpreter(sv_op_t op) {
   }
 }
 
-sv_jit_await_map_t *jit_await_map_build(const sv_func_t *func, const int *depth);
+sv_jit_await_map_t *jit_await_map_build(const sv_func_t *func, const int *depth, const int *try_at);
 bool jit_numeric_param_use(sv_func_t *func, uint8_t *ip, uint8_t *end);
 bool jit_has_immediate_numeric_local_init(sv_func_t *func, uint8_t *ip, uint8_t *end, uint16_t local_idx);
 void jit_emit_inline_body(

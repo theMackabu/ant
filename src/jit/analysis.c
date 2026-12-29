@@ -121,22 +121,22 @@ bool jit_loop_has_await(const sv_func_t *func, int head) {
   return found;
 }
 
-static int jit_await_map_scan(const sv_func_t *func, const int *depth, sv_jit_await_map_t *map) {
-  uint32_t open[SV_TRY_MAX];
-  int sites = 0, open_count = 0;
+static int jit_enclosing_try(const sv_func_t *func, const int *try_at, int state) {
+  while (state >= 0 && func->code[state] == OP_FINALLY) state = try_at[func->code_len + state];
+  return state;
+}
+
+static int jit_await_map_scan(const sv_func_t *func, const int *depth, const int *try_at, sv_jit_await_map_t *map) {
+  int sites = 0;
   for (int off = 0; off < func->code_len;) {
     sv_op_t op = (sv_op_t)func->code[off];
     int sz = sv_op_size[op];
     if (sz == 0) break;
-    if ((op == OP_TRY_PUSH || op == OP_TRY_PUSH_FINALLY) && open_count < SV_TRY_MAX)
-      open[open_count++] = (uint32_t)(off + sz + sv_get_i32(func->code + off + 1));
-    else if (op == OP_TRY_POP && open_count > 0) open_count--;
-    else if ((op == OP_AWAIT || op == OP_AWAIT_RETURN) && depth[off] >= 0) {
-      bool in_try = false;
+    if ((op == OP_AWAIT || op == OP_AWAIT_RETURN) && depth[off] >= 0) {
       bool iter_step = off + sz < func->code_len && func->code[off + sz] == OP_AWAIT_ITER_RESULT;
-      for (int i = 0; i < open_count && !in_try; i++) in_try = open[i] > (uint32_t)off;
       if (map) map->sites[sites] = (sv_jit_await_site_t){
-        .bc_off = (uint32_t)off, .resumable = op == OP_AWAIT && !iter_step, .in_try = in_try,
+        .bc_off = (uint32_t)off, .resumable = op == OP_AWAIT && !iter_step,
+        .in_try = try_at && jit_enclosing_try(func, try_at, try_at[off]) >= 0,
       };
       sites++;
     }
@@ -197,7 +197,18 @@ static int64_t jit_live_branch_target(const sv_func_t *func, int off, sv_op_t op
   return -1;
 }
 
-static uint64_t *jit_await_liveness(const sv_func_t *func, const sv_jit_await_map_t *map, int words) {
+static void jit_live_when_thrown(
+  const sv_func_t *func, const int *try_at, int state,
+  const int *block_of, const uint64_t *in, uint64_t *live, int words
+) {
+  for (state = jit_enclosing_try(func, try_at, state); state >= 0;) {
+    int handler = block_of[jit_live_branch_target(func, state, (sv_op_t)func->code[state], sv_op_size[func->code[state]])];
+    for (int w = 0; w < words; w++) live[w] |= in[(size_t)handler * words + w];
+    state = jit_enclosing_try(func, try_at, try_at[func->code_len + state]);
+  }
+}
+
+static uint64_t *jit_await_liveness(const sv_func_t *func, const sv_jit_await_map_t *map, const int *try_at, int words) {
   int len = func->code_len;
   uint8_t *leader = calloc((size_t)len + 1, 1);
   int *block_of = malloc((size_t)(len + 1) * sizeof(int));
@@ -231,12 +242,9 @@ static uint64_t *jit_await_liveness(const sv_func_t *func, const sv_jit_await_ma
   uint64_t *in = calloc((size_t)nblocks * (size_t)words, sizeof(uint64_t));
   uint64_t *out = calloc((size_t)nblocks * (size_t)words, sizeof(uint64_t));
   uint64_t *tmp = calloc((size_t)words, sizeof(uint64_t));
-  int region_cap = 0;
-  for (int off = 0; off < len; off += sv_op_size[func->code[off]])
-    if (func->code[off] == OP_TRY_PUSH || func->code[off] == OP_TRY_PUSH_FINALLY) region_cap++;
-  struct { int try_off, pop_off, catch_block; } *regions = region_cap ? malloc((size_t)region_cap * sizeof(*regions)) : NULL;
-  defer { free(start); free(succ); free(gen); free(kill); free(in); free(out); free(tmp); free(regions); }
-  bool ok = start && succ && gen && kill && in && out && tmp && (!region_cap || regions);
+  uint64_t *thrown = calloc((size_t)words, sizeof(uint64_t));
+  defer { free(start); free(succ); free(gen); free(kill); free(in); free(out); free(tmp); free(thrown); }
+  bool ok = start && succ && gen && kill && in && out && tmp && thrown;
 
   for (int off = 0, b = 0; ok && off < len; off++) if (leader[off]) start[b++] = off;
 
@@ -263,17 +271,6 @@ static uint64_t *jit_await_liveness(const sv_func_t *func, const sv_jit_await_ma
     }
   }
 
-  int region_count = 0, open[SV_TRY_MAX], open_count = 0;
-  for (int off = 0; ok && off < len; off += sv_op_size[func->code[off]]) {
-    sv_op_t op = (sv_op_t)func->code[off];
-    if (op == OP_TRY_PUSH || op == OP_TRY_PUSH_FINALLY) {
-      int catch_off = (int)jit_live_branch_target(func, off, op, sv_op_size[op]);
-      if (open_count == SV_TRY_MAX || catch_off < 0 || catch_off >= len) { ok = false; break; }
-      regions[region_count] = (typeof(*regions)){ .try_off = off, .pop_off = len, .catch_block = block_of[catch_off] };
-      open[open_count++] = region_count++;
-    } else if (op == OP_TRY_POP && open_count > 0) regions[open[--open_count]].pop_off = off;
-  }
-
   for (bool changed = ok; changed;) {
     changed = false;
     for (int b = nblocks - 1; b >= 0; b--) {
@@ -285,14 +282,16 @@ static uint64_t *jit_await_liveness(const sv_func_t *func, const sv_jit_await_ma
         for (int w = 0; w < words; w++) tmp[w] |= in[(size_t)s * words + w];
       }
       int b_end = b + 1 < nblocks ? start[b + 1] : len;
-      for (int r = 0; r < region_count; r++) {
-        if (regions[r].try_off >= b_end || regions[r].pop_off < start[b]) continue;
-        int s = regions[r].catch_block;
-        for (int w = 0; w < words; w++) tmp[w] |= in[(size_t)s * words + w];
+      memset(thrown, 0, (size_t)words * sizeof(uint64_t));
+      for (int off = start[b], last = -1; try_at && off < b_end; off += sv_op_size[func->code[off]]) {
+        if (try_at[off] == last) continue;
+        last = try_at[off];
+        jit_live_when_thrown(func, try_at, last, block_of, in, thrown, words);
       }
+      for (int w = 0; w < words; w++) tmp[w] |= thrown[w];
       memcpy(o, tmp, (size_t)words * sizeof(uint64_t));
       for (int w = 0; w < words; w++) {
-        uint64_t v = gen[(size_t)b * words + w] | (o[w] & ~kill[(size_t)b * words + w]);
+        uint64_t v = gen[(size_t)b * words + w] | (o[w] & ~kill[(size_t)b * words + w]) | thrown[w];
         if (v != in[(size_t)b * words + w]) { in[(size_t)b * words + w] = v; changed = true; }
       }
     }
@@ -308,6 +307,7 @@ static uint64_t *jit_await_liveness(const sv_func_t *func, const sv_jit_await_ma
     for (int off = site_off; off < end && n < 256; off += sv_op_size[func->code[off]]) offs[n++] = off;
     if (n == 256) { memset(live, 0xff, (size_t)words * sizeof(uint64_t)); continue; }
     for (int k = n - 1; k >= 0; k--) jit_live_apply(func, offs[k], live, words);
+    if (try_at) jit_live_when_thrown(func, try_at, try_at[site_off], block_of, in, live, words);
   }
 
   if (!ok) return NULL;
@@ -317,17 +317,19 @@ static uint64_t *jit_await_liveness(const sv_func_t *func, const sv_jit_await_ma
   return live_sets;
 }
 
-sv_jit_await_map_t *jit_await_map_build(const sv_func_t *func, const int *depth) {
-  int sites = jit_await_map_scan(func, depth, NULL);
+sv_jit_await_map_t *jit_await_map_build(const sv_func_t *func, const int *depth, const int *try_at) {
+  if (func->has_try && !try_at) return NULL;
+
+  int sites = jit_await_map_scan(func, depth, try_at, NULL);
   sv_jit_await_map_t probe = { .site_count = sites };
   probe.sites = sites ? malloc((size_t)sites * sizeof(sv_jit_await_site_t)) : NULL;
   
   if (sites && !probe.sites) return NULL;
-  jit_await_map_scan(func, depth, &probe);
+  jit_await_map_scan(func, depth, try_at, &probe);
 
   int n_locals = func->max_locals;
   int words = (n_locals + 63) / 64;
-  uint64_t *bits = sites && n_locals ? jit_await_liveness(func, &probe, words) : NULL;
+  uint64_t *bits = sites && n_locals ? jit_await_liveness(func, &probe, try_at, words) : NULL;
   int live_total = 0;
   for (int i = 0; i < sites; i++) for (int l = 0; l < n_locals; l++)
     if (!bits || (bits[(size_t)i * words + (l >> 6)] & (1ull << (l & 63)))) live_total++;
