@@ -92,11 +92,18 @@ ant_value_t child_builtin_exec(ant_params_t) {
   
   size_t cmd_len;
   char *cmd = js_getstr(js, args[0], &cmd_len);
-  if (cmd && memchr(cmd, '\0', cmd_len))
-    return js_mkerr_typed(js, JS_ERR_TYPE, "Child process command cannot contain NUL bytes");
-  char *cmd_str = strndup(cmd, cmd_len);
   
+  if (cmd && memchr(cmd, '\0', cmd_len)) 
+    return js_mkerr_typed(js, JS_ERR_TYPE, "Child process command cannot contain NUL bytes");
+  
+  char *cmd_str = strndup(cmd, cmd_len);
   char *cwd = NULL;
+  
+  char **env = child_parse_env(
+    js, nargs >= 2 && is_special_object(args[1]) 
+    ? js_get(js, args[1], "env") : Ant_Value_Undefined
+  );
+  
   if (nargs >= 2 && is_special_object(args[1])) {
     ant_value_t cwd_val = js_get(js, args[1], "cwd");
     if (vtype(cwd_val) == kTypeString) {
@@ -106,11 +113,13 @@ ant_value_t child_builtin_exec(ant_params_t) {
     }
   }
   
-  child_process_t *cp = calloc(1, sizeof(child_process_t));
+  bool threw = Ant_Exception_Pending(js);
+  child_process_t *cp = threw ? NULL : calloc(1, sizeof(child_process_t));
   if (!cp) {
     free(cmd_str);
-    if (cwd) free(cwd);
-    return Ant_Error_CreateOutOfMemory(js);
+    free(cwd);
+    child_free_env(env);
+    return threw ? Ant_Exception_Current(js) : Ant_Error_CreateOutOfMemory(js);
   }
   
   cp->js = js;
@@ -157,6 +166,7 @@ ant_value_t child_builtin_exec(ant_params_t) {
     .loop = js->loop,
     .file = "/bin/sh",
     .args = shell_args,
+    .env = env,
     .cwd = cwd,
     .stdio = stdio,
     .stdio_count = 3,
@@ -168,6 +178,7 @@ ant_value_t child_builtin_exec(ant_params_t) {
   cp->spawnargs = child_spawnargs_value(js, shell_args);
   int r = ant_process_stage_spawn(&cp->process, &spec);
   free(cmd_str);
+  child_free_env(env);
   
   if (r < 0) {
     cp->spawn_error = r;
