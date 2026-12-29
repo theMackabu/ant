@@ -509,14 +509,69 @@ bool sv_vm_reserve(sv_vm_t *vm, int slots) {
   return true;
 }
 
-sv_activation_t *sv_activation_capture(sv_vm_t *vm, int entry_fp, sv_activation_t *reuse) {
-  if (!vm || vm->fp < 0 || entry_fp < 0 || entry_fp > vm->fp) return NULL;
+static inline void sv_suspend_clear(sv_vm_t *vm) {
+  vm->suspend.active = false;
+  vm->suspend.pending = false;
+  vm->suspend.is_error = false;
+  vm->suspend.kind = SV_RESUME_NEXT;
+  vm->suspend.value = Ant_Value_Undefined;
+  vm->suspend.entry_fp = -1;
+  vm->suspend.saved_fp = -1;
+}
 
-  sv_frame_t *entry_frame = &vm->frames[entry_fp];
+static inline void sv_slots_copy(ant_value_t *restrict dst, const ant_value_t *restrict src, int count) {
+  if (count > 16) memcpy(dst, src, sizeof(ant_value_t) * (size_t)count);
+  else for (int i = 0; i < count; i++) {
+    dst[i] = src[i];
+    __asm__ volatile("");
+  }
+}
+
+static inline bool sv_frames_move(
+  sv_frame_t *restrict dst, const sv_frame_t *restrict src, int count,
+  ptrdiff_t slots, int stack_base, int handler_base
+) {
+  bool has_arguments = false;
+  for (int i = 0; i < count; i++, dst++, src++) {
+    *dst = *src;
+    dst->prev_sp = src->prev_sp + stack_base;
+    dst->handler_base = (uint16_t)(src->handler_base + handler_base);
+    dst->handler_top = (uint16_t)(src->handler_top + handler_base);
+    if (src->bp) dst->bp = (ant_value_t *)((char *)src->bp + slots);
+    if (src->lp) dst->lp = (ant_value_t *)((char *)src->lp + slots);
+    has_arguments |= src->arguments_obj != Ant_Value_Undefined;
+  }
+  return has_arguments;
+}
+
+static __attribute__((noinline)) void sv_activation_take_upvalues(sv_vm_t *vm, sv_activation_t *act, const ant_value_t *base) {
+  sv_upvalue_t **src = &vm->open_upvalues;
+  sv_upvalue_t **dst = &act->open_upvalues;
+
+  while (*src && (uintptr_t)(*src)->location >= (uintptr_t)base) {
+    sv_upvalue_t *uv = *src;
+    if (!sv_slot_in_range(base, (size_t)act->stack_count, uv->location)) {
+      src = &uv->next;
+      continue;
+    }
+
+    *src = uv->next;
+    uv->location = act->slots + (uv->location - base);
+    gc_upvalue_capture_barrier(vm->js, uv);
+    uv->next = NULL;
+    *dst = uv;
+    dst = &uv->next;
+  }
+}
+
+sv_activation_t *sv_activation_capture(sv_vm_t *vm, int entry_fp, sv_activation_t *reuse) {
+  if (!vm || entry_fp < 0 || entry_fp > vm->fp) return NULL;
+
+  sv_frame_t *frames = &vm->frames[entry_fp];
   int frame_count = vm->fp - entry_fp + 1;
-  int stack_base = entry_frame->prev_sp;
+  int stack_base = frames->prev_sp;
   int stack_count = vm->sp - stack_base;
-  int handler_base = entry_frame->handler_base;
+  int handler_base = frames->handler_base;
   int handler_count = vm->handler_depth - handler_base;
 
   if (stack_count < 0 || handler_count < 0) return NULL;
@@ -544,65 +599,33 @@ sv_activation_t *sv_activation_capture(sv_vm_t *vm, int entry_fp, sv_activation_
   act->frame_count = frame_count;
   act->stack_count = stack_count;
   act->handler_count = handler_count;
+  act->open_upvalues = NULL;
 
-  ant_value_t *src_base = &vm->stack[stack_base];
-  if (stack_count > 0)
-    memcpy(act->slots, src_base, sizeof(ant_value_t) * (size_t)stack_count);
+  ant_value_t *slots = &vm->stack[stack_base];
+  sv_slots_copy(act->slots, slots, stack_count);
 
-  for (int i = 0; i < frame_count; i++) {
-    sv_frame_t *src = &vm->frames[entry_fp + i];
-    sv_frame_t *dst = &act->frames[i];
-    *dst = *src;
-
-    dst->prev_sp = src->prev_sp - stack_base;
-    dst->handler_base = (uint16_t)(src->handler_base - handler_base);
-    dst->handler_top = (uint16_t)(src->handler_top - handler_base);
-
-    if (src->bp) dst->bp = act->slots + (src->bp - src_base);
-    if (src->lp) dst->lp = act->slots + (src->lp - src_base);
-
-    if (vtype(dst->arguments_obj) != kTypeUndefined) {
-      js_arguments_bind_direct(vm->js, dst->arguments_obj, dst);
-      src->arguments_obj = Ant_Value_Undefined;
-    }
+  bool has_arguments = sv_frames_move(
+    act->frames, frames, frame_count,
+    (char *)act->slots - (char *)slots, -stack_base, -handler_base
+  );
+  
+  if (has_arguments) for (int i = 0; i < frame_count; i++) {
+    js_arguments_bind_direct(vm->js, frames[i].arguments_obj, &act->frames[i]);
+    frames[i].arguments_obj = Ant_Value_Undefined;
   }
 
   for (int i = 0; i < handler_count; i++) {
-    sv_handler_t h = vm->handler_stack[handler_base + i];
-    h.saved_sp -= stack_base;
-    act->handlers[i] = h;
+    act->handlers[i] = vm->handler_stack[handler_base + i];
+    act->handlers[i].saved_sp -= stack_base;
   }
 
-  act->open_upvalues = NULL;
-  sv_upvalue_t **src_pp = &vm->open_upvalues;
-  sv_upvalue_t **dst_pp = &act->open_upvalues;
-  
-  while (*src_pp) {
-    sv_upvalue_t *uv = *src_pp;
-    if (stack_count <= 0 || !sv_slot_in_range(src_base, (size_t)stack_count, uv->location)) {
-      src_pp = &uv->next;
-      continue;
-    }
-
-    ptrdiff_t slot = uv->location - src_base;
-    *src_pp = uv->next;
-    uv->location = &act->slots[slot];
-    gc_upvalue_capture_barrier(vm->js, uv);
-    uv->next = NULL;
-    *dst_pp = uv;
-    dst_pp = &uv->next;
-  }
+  if (vm->open_upvalues && (uintptr_t)vm->open_upvalues->location >= (uintptr_t)slots)
+    sv_activation_take_upvalues(vm, act, slots);
 
   vm->fp = entry_fp - 1;
   vm->sp = stack_base;
   vm->handler_depth = handler_base;
-  vm->suspend.active = false;
-  vm->suspend.pending = false;
-  vm->suspend.is_error = false;
-  vm->suspend.kind = SV_RESUME_NEXT;
-  vm->suspend.value = Ant_Value_Undefined;
-  vm->suspend.entry_fp = -1;
-  vm->suspend.saved_fp = -1;
+  sv_suspend_clear(vm);
 
   return act;
 }
@@ -614,42 +637,32 @@ bool sv_activation_install(sv_vm_t *vm, sv_activation_t *act) {
     if (!sv_vm_grow_stack(vm)) return false;
   while (vm->fp + act->frame_count >= vm->max_frames)
     if (!sv_vm_grow_frames(vm)) return false;
-  
-  if (!sv_vm_reserve_handlers(vm, act->handler_count)) return false;
+  if (act->handler_count && !sv_vm_reserve_handlers(vm, act->handler_count)) return false;
 
   int entry_fp = vm->fp + 1;
   int stack_base = vm->sp;
   int handler_base = vm->handler_depth;
-  ant_value_t *dst_base = &vm->stack[stack_base];
+  
+  ant_value_t *slots = &vm->stack[stack_base];
+  sv_slots_copy(slots, act->slots, act->stack_count);
 
-  if (act->stack_count > 0)
-    memcpy(dst_base, act->slots, sizeof(ant_value_t) * (size_t)act->stack_count);
-
-  for (int i = 0; i < act->frame_count; i++) {
-    sv_frame_t *src = &act->frames[i];
-    sv_frame_t *dst = &vm->frames[entry_fp + i];
-    *dst = *src;
-
-    dst->prev_sp = src->prev_sp + stack_base;
-    dst->handler_base = (uint16_t)(src->handler_base + handler_base);
-    dst->handler_top = (uint16_t)(src->handler_top + handler_base);
-
-    if (src->bp) dst->bp = dst_base + (src->bp - act->slots);
-    if (src->lp) dst->lp = dst_base + (src->lp - act->slots);
-
-    if (vtype(dst->arguments_obj) != kTypeUndefined)
-      js_arguments_rebind_frame(vm->js, dst->arguments_obj, entry_fp + i);
-  }
+  bool has_arguments = sv_frames_move(
+    &vm->frames[entry_fp], act->frames, act->frame_count,
+    (char *)slots - (char *)act->slots, stack_base, handler_base
+  );
+  
+  if (has_arguments) for (int i = 0; i < act->frame_count; i++)
+    js_arguments_rebind_frame(vm->js, act->frames[i].arguments_obj, entry_fp + i);
 
   for (int i = 0; i < act->handler_count; i++) {
-    sv_handler_t h = act->handlers[i];
-    h.saved_sp += stack_base;
-    vm->handler_stack[handler_base + i] = h;
+    sv_handler_t *handler = &vm->handler_stack[handler_base + i];
+    *handler = act->handlers[i];
+    handler->saved_sp += stack_base;
   }
 
   if (act->open_upvalues) {
     for (sv_upvalue_t *uv = act->open_upvalues; uv; uv = uv->next)
-      uv->location = dst_base + (uv->location - act->slots);
+      uv->location = slots + (uv->location - act->slots);
     sv_merge_open_upvalues(&vm->open_upvalues, act->open_upvalues);
     act->open_upvalues = NULL;
   }
@@ -2200,13 +2213,7 @@ ant_value_t sv_resume_suspended(sv_vm_t *vm) {
 
   // crash-resistance for missing frames 
   if (vm->suspend.entry_fp < 0 || vm->suspend.entry_fp > vm->fp) {
-    vm->suspend.active = false;
-    vm->suspend.pending = false;
-    vm->suspend.is_error = false;
-    vm->suspend.kind = SV_RESUME_NEXT;
-    vm->suspend.value = Ant_Value_Undefined;
-    vm->suspend.entry_fp = -1;
-    vm->suspend.saved_fp = -1;
+    sv_suspend_clear(vm);
     
     return vm->js
       ? js_mkerr(vm->js, "invalid suspended entry frame")
@@ -2217,13 +2224,7 @@ ant_value_t sv_resume_suspended(sv_vm_t *vm) {
   sv_frame_t *frame = &vm->frames[vm->fp];
   
   if (!vm->js || !frame->func || !frame->ip) {
-    vm->suspend.active = false;
-    vm->suspend.pending = false;
-    vm->suspend.is_error = false;
-    vm->suspend.kind = SV_RESUME_NEXT;
-    vm->suspend.value = Ant_Value_Undefined;
-    vm->suspend.entry_fp = -1;
-    vm->suspend.saved_fp = -1;
+    sv_suspend_clear(vm);
     
     return vm->js
       ? js_mkerr(vm->js, "invalid suspended frame state")
