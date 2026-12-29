@@ -341,6 +341,7 @@ static ant_value_t wire_write_error(wire_writer_t *w, ant_value_t value) {
   if (is_err(r)) { GC_ROOT_RESTORE(js, mark); return r; }
   GC_ROOT_PIN(js, r);
   r = wire_error_field(js, value, "stack", &stack, &stack_len);
+  if (w->error_props) r = Ant_Error_ConsumeMarker(js, r);
   if (is_err(r)) { GC_ROOT_RESTORE(js, mark); return r; }
   GC_ROOT_PIN(js, r);
 

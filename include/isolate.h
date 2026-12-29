@@ -294,6 +294,7 @@ struct ant_isolate_t {
   
   bool interrupts_armed;
   bool uncloneable_marked;
+  bool preparing_stack;
   bool terminating;
   bool quiet_errors;
   bool web_realms;
@@ -352,6 +353,7 @@ struct ant_isolate_t {
     const char *name;
     const char *message;
     const char *stack_trace_limit;
+    const char *prepare_stack_trace;
     const char *done;
     const char *value;
     const char *get;

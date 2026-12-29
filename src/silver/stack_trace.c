@@ -1,16 +1,17 @@
-#include "silver/stack_trace.h"
-#include "silver/engine.h"
-#include "silver/call.h"
+#include <stdlib.h>
+#include <string.h>
+#include <limits.h>
+
+#include "ptr.h"
 #include "cfunc.h"
 #include "errors.h"
 #include "error_render.h"
 #include "gc/roots.h"
 #include "gc/modules.h"
-#include "ptr.h"
 
-#include <stdlib.h>
-#include <string.h>
-#include <limits.h>
+#include "silver/stack_trace.h"
+#include "silver/engine.h"
+#include "silver/vm.h"
 
 js_error_site_t js_error_site_from_source(
   const char *src, ant_offset_t src_len, const char *filename,
@@ -808,6 +809,7 @@ static ant_value_t callsite_getFunctionName(ant_params_t) { return callsite_fiel
 static ant_value_t callsite_isConstructor(ant_params_t)   { return Ant_Value_FromBool(js_truthy(js, callsite_field(js, call_this, CS_CONSTRUCT))); }
 
 static ant_value_t callsite_null(ant_params_t)      { return Ant_Value_Null; }
+static ant_value_t callsite_true(ant_params_t)      { return Ant_Value_True; }
 static ant_value_t callsite_false(ant_params_t)     { return Ant_Value_False; }
 static ant_value_t callsite_undefined(ant_params_t) { return Ant_Value_Undefined; }
 
@@ -828,7 +830,10 @@ static ant_value_t callsite_toString(ant_params_t) {
 
   errbuf_t eb;
   if (!errbuf_init(&eb, 256)) return Ant_Error_CreateOutOfMemory(js);
-  size_t len = errbuf_appendf(&eb, 0, "%s%.*s (%.*s:%d:%d)", construct ? "new " : "", (int)n_len, n, (int)f_len, f, l, c);
+  
+  size_t len = n_len > 0
+    ? errbuf_appendf(&eb, 0, "%s%.*s (%.*s:%d:%d)", construct ? "new " : "", (int)n_len, n, (int)f_len, f, l, c)
+    : errbuf_appendf(&eb, 0, "%.*s:%d:%d", (int)f_len, f, l, c);
   
   return errbuf_take_string(js, &eb, len);
 }
@@ -841,11 +846,16 @@ static const ant_cfunc_meta_t callsite_methods[] = {
   { callsite_null, "getTypeName", 0, 0 },
   { callsite_getFunctionName, "getMethodName", 0, 0 },
   { callsite_false, "isNative", 0, 0 },
-  { callsite_false, "isToplevel", 0, 0 },
+  { callsite_true, "isToplevel", 0, 0 },
   { callsite_false, "isEval", 0, 0 },
   { callsite_isConstructor, "isConstructor", 0, 0 },
   { callsite_undefined, "getEvalOrigin", 0, 0 },
   { callsite_undefined, "getThis", 0, 0 },
+  { callsite_undefined, "getFunction", 0, 0 },
+  { callsite_getFileName, "getScriptNameOrSourceURL", 0, 0 },
+  { callsite_false, "isAsync", 0, 0 },
+  { callsite_false, "isPromiseAll", 0, 0 },
+  { callsite_null, "getPromiseIndex", 0, 0 },
   { callsite_toString, "toString", 0, 0 },
 };
 
@@ -861,36 +871,41 @@ static ant_value_t callsite_proto(ant_t *js) {
   return proto;
 }
 
-ant_value_t js_build_callsite_array(ant_t *js, ant_value_t call_func, ant_value_t above) {
+static ant_value_t callsite_text(ant_t *js, const char *text) {
+  bool unnamed = strcmp(text, "<anonymous>") == 0 || strcmp(text, "<function>") == 0;
+  return unnamed ? Ant_Value_Null : js_mkstr(js, text, strlen(text));
+}
+
+ant_value_t js_error_record_callsites(ant_t *js, ant_value_t record) {
   GC_ROOT_SCOPE(root_mark, js);
+  GC_ROOT_PIN(js, record);
+  
   ant_value_t proto = callsite_proto(js);
   ant_value_t arr = Ant_Array_Create(js);
   GC_ROOT_PIN(js, arr);
-
-  error_frame_t local[ERROR_FRAMES_INLINE], *frames;
-  int count = error_collect_frames(js, error_stack_trace_limit(js), error_above_of(call_func, above), true, local, &frames);
-  const char *file = js->filename ? js->filename : "<eval>";
 
   ant_value_t data = Ant_Value_Undefined, site = Ant_Value_Undefined;
   GC_ROOT_PIN(js, data);
   GC_ROOT_PIN(js, site);
 
-  for (int i = 0; i < count; i++) {
-    error_frame_view_t view = error_frame_view(js, &frames[i], file);
+  error_render_t r;
+  error_render_begin(js, error_record_of(record), &r);
+
+  for (int i = 0; i < r.n; i++) {
+    error_frame_view_t view = error_frame_view(js, &r.frames[i], r.file);
     data = Ant_Array_Create(js);
     js_arr_push(js, data, js_mkstr(js, view.file, strlen(view.file)));
     js_arr_push(js, data, Ant_Value_FromNumber((double)view.line));
     js_arr_push(js, data, Ant_Value_FromNumber((double)view.col));
-    js_arr_push(js, data, js_mkstr(js, view.name, strlen(view.name)));
+    js_arr_push(js, data, callsite_text(js, view.name));
     js_arr_push(js, data, Ant_Value_FromBool(view.construct));
 
     site = Ant_Object_CreateBare(js);
     js_set_proto_init(site, proto);
-    js_set_slot(site, SLOT_DATA, data);
+    js_set_slot_wb(js, site, SLOT_DATA, data);
     js_arr_push(js, arr, site);
   }
   
-  if (frames != local) free(frames);
-  
+  error_render_end(&r);
   return arr;
 }

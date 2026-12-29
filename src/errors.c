@@ -48,7 +48,7 @@ void print_error_value(ant_t *js, ant_value_t value, ant_value_t fallback_stack,
   if (is_real_error) {
     ant_value_t err_type = js_get_slot(obj, SLOT_ERR_TYPE);
     no_stack = vtype(err_type) == kTypeNumber && ((int)Ant_Value_AsNumberUnchecked(err_type) & JS_ERR_NO_STACK);
-    if (!no_stack) stack = js_getprop_fallback_len(js, obj, "stack", 5);
+    if (!no_stack) stack = Ant_Error_ConsumeMarker(js, js_getprop_fallback_len(js, obj, "stack", 5));
   }
   
   if (!no_stack && vtype(stack) != kTypeString) stack = fallback_stack;
@@ -168,6 +168,30 @@ ant_value_t js_error_header_text(ant_t *js, ant_value_t obj) {
   return text;
 }
 
+static ant_value_t error_prepare_stack(ant_t *js, ant_value_t obj, ant_value_t record, bool *prepared) {
+  ant_value_t ctor = js->builtins.error_ctor;
+  if (js->preparing_stack || vtype(ctor) != kTypeFunction) return Ant_Value_Undefined;
+
+  ant_prop_loc_t own = lkp_interned(js_func_obj(ctor), js->intern.prepare_stack_trace);
+  ant_value_t prepare = own.obj ? js_prop_load_from(js, ctor, own) : Ant_Value_Undefined;
+  *prepared = is_err(prepare) || is_callable(prepare);
+  if (is_err(prepare) || !*prepared) return prepare;
+
+  GC_ROOT_SCOPE(root_mark, js);
+  GC_ROOT_PIN(js, prepare);
+  ant_value_t args[2] = { obj, js_error_record_callsites(js, record) };
+  GC_ROOT_PIN(js, args[1]);
+
+  js->preparing_stack = true;
+  ant_value_t stack = sv_vm_call(js->vm, js, prepare, ctor, args, 2, NULL, Ant_Value_Undefined);
+  js->preparing_stack = false;
+  if (is_err(stack)) return stack;
+
+  js_set_slot(obj, SLOT_ERROR_STACK, Ant_Value_Undefined);
+  js_set_slot_wb(js, obj, SLOT_ERROR_STACK_TEXT, stack);
+  return stack;
+}
+
 ant_value_t js_error_stack_value(ant_t *js, ant_value_t obj) {
   ant_value_t text = Ant_Value_Undefined, rec = Ant_Value_Undefined;
   
@@ -184,8 +208,12 @@ ant_value_t js_error_stack_value(ant_t *js, ant_value_t obj) {
   GC_ROOT_PIN(js, obj);
   GC_ROOT_PIN(js, rec);
   
+  bool prepared = false;
+  ant_value_t stack = error_prepare_stack(js, obj, rec, &prepared);
+  if (prepared) return stack;
+
   js_set_slot(obj, SLOT_ERROR_STACK_TEXT, js_mkstr(js, "", 0));
-  ant_value_t stack = js_error_header_text(js, obj);
+  stack = js_error_header_text(js, obj);
   
   if (!is_err(stack)) stack = js_error_record_stack_text(js, stack, rec);
   js_set_slot_wb(js, obj, SLOT_ERROR_STACK_TEXT, is_err(stack) ? Ant_Value_Undefined : stack);
@@ -579,22 +607,7 @@ static ant_value_t builtin_error_captureStackTrace(ant_params_t) {
     return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot redefine property: stack");
   
   if (vtype(above) == kTypeBuiltin && js_as_cfunc(above) == builtin_error_captureStackTrace) above = Ant_Value_Undefined;
-  ant_value_t error_ctor = lkp_val(js, js_glob(js), "Error", 5);
-  ant_value_t prep = Ant_Value_Undefined;
-
-  if (vtype(error_ctor) == kTypeFunction || vtype(error_ctor) == kTypeBuiltin)
-    prep = lkp_val(js, js_func_obj(error_ctor), "prepareStackTrace", 17);
-
-  if (is_callable(prep)) {
-    ant_value_t callsites = js_build_callsite_array(js, call_func, above);
-    ant_value_t prep_args[2] = { target, callsites };
-    
-    ant_value_t result = sv_vm_call(js->vm, js, prep, Ant_Value_Undefined, prep_args, 2, NULL, Ant_Value_Undefined);
-    if (Ant_Exception_Pending(js)) return Ant_Value_Undefined;
-    
-    js_error_define_stack(js, target, Ant_Value_Undefined, result);
-  } else js_capture_stack_above(js, call_func, target, above);
-
+  js_capture_stack_above(js, call_func, target, above);
   return Ant_Value_Undefined;
 }
 

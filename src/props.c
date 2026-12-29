@@ -45,6 +45,7 @@ void js_init_intern_cache(ant_t *js) {
   js->intern.name = intern_string(js, "name", 4);
   js->intern.message = intern_string(js, "message", 7);
   js->intern.stack_trace_limit = intern_string(js, "stackTraceLimit", 15);
+  js->intern.prepare_stack_trace = intern_string(js, "prepareStackTrace", 17);
   js->intern.done = intern_string(js, "done", 4);
   js->intern.value = intern_string(js, "value", 5);
   js->intern.get = intern_string(js, "get", 3);
