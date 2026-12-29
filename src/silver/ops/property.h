@@ -1982,7 +1982,7 @@ void sv_gf_mega_store_in(
   ant_t *js, sv_gf_mega_cache_t *cache, ant_object_t *receiver, 
   const char *key, ant_object_t *holder, uint32_t index, bool accessor
 ) {
-  if (!cache || !receiver->shape) return;
+  if (!cache || !receiver->shape || !ant_shape_worth_holding(receiver->shape)) return;
   
   sv_get_field_ic_kind_t kind = sv_gf_kind_for(receiver, holder, accessor);
   uint32_t proto_id = sv_gf_proto_id_for(js, receiver, kind);

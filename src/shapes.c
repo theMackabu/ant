@@ -34,6 +34,7 @@ static constexpr uint64_t SHAPE_IDX_EMPTY = 0;
 static constexpr uint64_t SHAPE_IDX_TOMB = UINT64_MAX;
 
 static constexpr uint32_t SHAPE_IDX_MIN_CAP = 8;
+static constexpr uint32_t SHAPE_COPIED_PROPS_PER_READ = 64;
 static constexpr uint32_t SHAPE_COMPACT_MIN_TOMBSTONES = 32;
 static constexpr uint32_t SHAPE_TRANSITION_MAX_PROPS = 1024;
 static constexpr uint32_t SHAPE_KEYED_TRANSITION_MAX_PROPS = 32;
@@ -117,7 +118,10 @@ struct ant_shape {
   shape_child_entry_t *children;
   
   ant_shape_t *parent;
-  uint64_t parent_key;
+  union {
+    uint64_t parent_key;
+    uint32_t reads;
+  };
   
   ant_shape_t *descriptor_prev;
   ant_shape_t *descriptor_next;
@@ -938,6 +942,11 @@ void ant_shape_mark_dictionary(ant_shape_t *shape) {
 
 void ant_shape_mark_epoch_guarded(ant_shape_t *shape) {
   shape->epoch_guarded = true;
+}
+
+bool ant_shape_worth_holding(ant_shape_t *shape) {
+  if (!shape->dictionary || shape->parent || shape->ref_count > 1) return true;
+  return ++shape->reads >= shape->count / SHAPE_COPIED_PROPS_PER_READ;
 }
 
 bool ant_shape_is_dictionary(const ant_shape_t *shape) {
