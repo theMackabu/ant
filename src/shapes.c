@@ -108,7 +108,7 @@ struct ant_shape {
   uint32_t index_mask;
   
   bool jit_snapshot;
-  bool may_have_index_keys;
+  uint8_t index_keys;
   bool superseded: 1;
   bool dictionary: 1;
   bool may_have_then;
@@ -444,7 +444,8 @@ static bool shape_add_key(
     shape->descriptors->may_have_gc_refs = true;
   } else {
     prop->key.interned = interned;
-    if (interned[0] >= '0' && interned[0] <= '9') shape->may_have_index_keys = true;
+    if (interned[0] >= '0' && interned[0] <= '9') shape->index_keys |= ANT_SHAPE_INDEX_NAMES;
+    if (attrs & ANT_PROP_ATTR_STRING_LENGTH) shape->index_keys |= ANT_SHAPE_INDEX_CHARS;
     if (js && interned == js->intern.then) shape->may_have_then = true;
   }
 
@@ -527,7 +528,7 @@ static ant_shape_t *shape_copy_for_transition(const ant_shape_t *shape) {
   copy->inobj_limit = shape->inobj_limit;
   copy->exotic = shape->exotic;
   copy->exotic_ops = shape->exotic_ops;
-  copy->may_have_index_keys = shape->may_have_index_keys;
+  copy->index_keys = shape->index_keys;
   copy->may_have_then = shape->may_have_then;
   copy->proto = shape->proto;
   
@@ -866,7 +867,7 @@ ant_shape_t *shape_clone_reserve(const ant_shape_t *shape, uint32_t extra) {
   copy->dictionary = shape->dictionary;
   copy->exotic = shape->exotic;
   copy->exotic_ops = shape->exotic_ops;
-  copy->may_have_index_keys = shape->may_have_index_keys;
+  copy->index_keys = shape->index_keys;
   copy->may_have_then = shape->may_have_then;
   copy->proto = shape->proto;
 
@@ -968,8 +969,8 @@ static_assert(
 );
 
 static_assert(
-  offsetof(struct ant_shape, may_have_index_keys) == ANT_SHAPE_INDEX_KEYS_OFFSET,
-  "ant_shape_may_have_index_keys reads the flag at this offset"
+  offsetof(struct ant_shape, index_keys) == ANT_SHAPE_INDEX_KEYS_OFFSET,
+  "ant_shape_index_keys reads the flags at this offset"
 );
 
 static_assert(

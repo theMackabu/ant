@@ -40,7 +40,7 @@ const char *index_key_get_or_intern(ant_t *js, uint32_t idx) {
 bool index_keys_absent_from_protos(const ant_object_t *ptr) {
   for (ant_value_t proto = ant_object_proto(ptr); is_object_type(proto);) {
     const ant_object_t *p = js_obj_ptr(proto);
-    if (!p || p->flags.is_exotic || p->type_tag == kTypeArray || ant_shape_may_have_index_keys(p->shape)) return false;
+    if (!p || p->flags.is_exotic || p->type_tag == kTypeArray || ant_shape_index_keys(p->shape)) return false;
     proto = ant_object_proto(p);
   }
   return true;
@@ -546,7 +546,7 @@ ant_value_t js_getprop_fallback_len(ant_t *js, ant_value_t obj, const char *name
       ant_prop_loc_t off = interned ? lkp_interned(cur_obj, interned) : ANT_PROP_LOC_NONE;
       if (off.obj) return js_prop_load_from(js, obj, off);
       ant_value_t element;
-      if (array_own_value(js, cur_obj, name, key_len, &element)) return element;
+      if (own_element_value(js, cur_obj, name, key_len, &element)) return element;
       ant_value_t exotic = exotic_own_get(js, cur_obj, (const ant_object_t *)vptr(cur_obj), name, key_len);
       if (vtype(exotic) != kTypeUndefined) return exotic == T_EMPTY ? Ant_Value_Undefined : exotic;
     } else if (t == kTypeBuiltin) {
@@ -608,10 +608,7 @@ ant_value_t js_getprop_super(ant_t *js, ant_value_t super_obj, ant_value_t recei
     }
 
     ant_value_t element;
-    if (!handled && array_own_value(js, cur_obj, name, key_len, &element)) return element;
-    
-    bool string_own_key = !handled && cur_ptr && cur_ptr->extra_slots && (name[0] == 'l' || (name[0] >= '0' && name[0] <= '9'));
-    if (string_own_key && js_try_get_string_own_exotic(js, cur_obj, name, key_len, &element, NULL)) return element;
+    if (!handled && own_element_value(js, cur_obj, name, key_len, &element)) return element;
 
     if (!handled && cur_ptr && cur_ptr->flags.is_exotic) {
       if (is_proxy(cur_obj)) return proxy_get_with_receiver(js, cur_obj, name, key_len, receiver);

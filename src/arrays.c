@@ -425,6 +425,7 @@ static __attribute__((noinline)) ant_value_t arr_get_slow(ant_t *js, ant_value_t
   
   char idxstr[16];
   size_t idxlen = uint_to_str(idxstr, sizeof(idxstr), (unsigned)idx);
+  const char *interned = intern_find(js, idxstr, idxlen);
 
   for (int depth = 0; is_object_type(cur) && depth < MAX_PROTO_CHAIN_DEPTH; depth++) {
     ant_value_t cur_obj = js_as_obj(cur);
@@ -433,6 +434,8 @@ static __attribute__((noinline)) ant_value_t arr_get_slow(ant_t *js, ant_value_t
 
     if (!array_obj_ptr(cur_obj)) {
       if (__builtin_expect(is_proxy(cur_obj), 0)) return proxy_get_with_receiver(js, cur_obj, idxstr, idxlen, arr);
+      ant_value_t element;
+      if (js_has_string_elements(cur_obj) && own_element_value(js, cur_obj, idxstr, idxlen, &element)) return element;
       goto shape_lookup;
     }
 
@@ -446,7 +449,7 @@ static __attribute__((noinline)) ant_value_t arr_get_slow(ant_t *js, ant_value_t
     if (!is_empty_slot(v)) return v;
 
 shape_lookup:;
-    ant_prop_loc_t off = lkp(js, cur_obj, idxstr, idxlen);
+    ant_prop_loc_t off = interned ? lkp_interned(cur_obj, interned) : ANT_PROP_LOC_NONE;
     if (off.obj) {
       const ant_shape_prop_t *prop_meta = prop_shape_meta(off);
       if (prop_meta && prop_meta->has_getter) {
@@ -535,11 +538,15 @@ bool arr_has(ant_t *js, ant_value_t arr, ant_offset_t idx) {
   
   char idxstr[16];
   size_t idxlen = uint_to_str(idxstr, sizeof(idxstr), (unsigned)idx);
+  const char *interned = intern_find(js, idxstr, idxlen);
 
   ant_value_t cur = arr;
   for (int depth = 0; is_object_type(cur) && depth < MAX_PROTO_CHAIN_DEPTH; depth++) {
     ant_value_t cur_obj = js_as_obj(cur);
-    if (!array_obj_ptr(cur_obj)) goto shape_has;
+    if (!array_obj_ptr(cur_obj)) {
+      if (js_has_string_elements(cur_obj) && string_wrapper_owns_key(js, cur_obj, idxstr, idxlen)) return true;
+      goto shape_has;
+    }
 
     ant_offset_t cur_doff = get_dense_buf(cur_obj);
     if (!cur_doff) goto shape_has;
@@ -549,7 +556,7 @@ bool arr_has(ant_t *js, ant_value_t arr, ant_offset_t idx) {
     if (!is_empty_slot(dense_get(cur_doff, idx))) return true;
 
 shape_has:;
-    if (lkp(js, cur_obj, idxstr, idxlen).obj) return true;
+    if (interned && lkp_interned(cur_obj, interned).obj) return true;
 
     ant_value_t proto = get_proto(js, cur_obj);
     if (!is_object_type(proto)) break;
@@ -1050,6 +1057,8 @@ static proto_index_property_t proto_index_property(ant_t *js, ant_value_t proto,
 
   char key[24];
   size_t klen = uint_to_str(key, sizeof(key), idx);
+  if (string_wrapper_owns_key(js, proto_obj, key, klen)) return PROTO_INDEX_INTERCEPTS;
+  
   const char *interned = intern_find(js, key, klen);
   int32_t slot = interned && ptr->shape ? ant_shape_lookup_interned(ptr->shape, interned) : -1;
   if (slot >= 0) {
@@ -1070,7 +1079,7 @@ __attribute__((noinline)) bool array_store_reaches_proto_slow(ant_t *js, ant_val
   for (int depth = 0; is_object_type(cur); depth++) {
     ant_object_t *ptr = js_obj_ptr(js_as_obj(cur));
     if (!ptr || depth >= MAX_PROTO_CHAIN_DEPTH) return true;
-    if (ptr->flags.is_exotic || ant_shape_may_have_index_keys(ptr->shape)) {
+    if (ptr->flags.is_exotic || ant_shape_index_keys(ptr->shape)) {
       proto_index_property_t found = proto_index_property(js, cur, idx);
       if (found != PROTO_INDEX_ABSENT) return found == PROTO_INDEX_INTERCEPTS;
     }
@@ -1598,8 +1607,7 @@ static bool array_like_index_keys_absent(ant_value_t obj) {
     if (vtype(cur) != kTypeObject) return false;
     ant_object_t *ptr = js_obj_ptr(cur);
     if (!ptr || !ptr->shape || ptr->flags.is_exotic || ptr->type_tag == kTypeArray) return false;
-    if (ant_shape_may_have_index_keys(ptr->shape) || ant_object_exotic_ops(ptr)) return false;
-    if (vtype(js_string_wrapper_value(cur)) == kTypeString) return false;
+    if (ant_shape_index_keys(ptr->shape) || ant_object_exotic_ops(ptr)) return false;
     cur = ant_object_proto(ptr);
     if (vtype(cur) == kTypeNull) return true;
   }

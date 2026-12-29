@@ -535,6 +535,10 @@ static inline bool is_length_key(const char *key, size_t len) {
   return len == 6 && !memcmp(key, "length", 6);
 }
 
+static inline bool js_has_string_elements(ant_value_t obj) {
+  return ant_shape_has_index_chars(((const ant_object_t *)vptr(obj))->shape);
+}
+
 static inline ant_value_t js_string_wrapper_value(ant_value_t obj) {
   if (vtype(obj) != kTypeObject) return Ant_Value_Undefined;
   ant_extra_slot_t *entry = ant_object_extra_slot((ant_object_t *)vptr(obj), SLOT_PRIMITIVE);

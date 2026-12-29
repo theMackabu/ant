@@ -72,7 +72,7 @@ ant_value_t object_has_own_key(ant_t *js, ant_value_t obj, property_key_view_t *
 bool descriptor_has_own_key(ant_t *js, ant_value_t desc, const char *key, size_t key_len);
 bool descriptor_bool_value(ant_t *js, ant_value_t desc, const char *key, size_t key_len, bool default_value);
 bool string_wrapper_owns_key(ant_t *js, ant_value_t obj, const char *key, size_t key_len);
-bool array_own_value(ant_t *js, ant_value_t obj, const char *key, size_t len, ant_value_t *out);
+bool own_element_value(ant_t *js, ant_value_t obj, const char *key, size_t len, ant_value_t *out);
 
 ant_value_t exotic_own_get(ant_t *js, ant_value_t obj, const ant_object_t *ptr, const char *key, size_t len);
 ant_value_t setprop_impl(ant_t *js, ant_value_t obj, ant_value_t k, ant_value_t v, bool keyed, bool *declined);

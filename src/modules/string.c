@@ -51,8 +51,9 @@ ant_value_t js_string_wrapper_define_length(ant_t *js, ant_value_t wrapper, ant_
   
   ant_object_t *object = vptr(wrapper);
   uint32_t slot;
+  uint8_t attrs = units ? ANT_PROP_ATTR_STRING_LENGTH : 0;
 
-  if (ant_shape_is_empty(object->shape) && ant_shape_add_interned_tr(js, &object->shape, js->intern.length, 0, &slot)) {
+  if (ant_shape_is_empty(object->shape) && ant_shape_add_interned_tr(js, &object->shape, js->intern.length, attrs, &slot)) {
     object->prop_count = slot + 1;
     ant_object_prop_set_unchecked(object, slot, length);
     return wrapper;
@@ -61,7 +62,7 @@ ant_value_t js_string_wrapper_define_length(ant_t *js, ant_value_t wrapper, ant_
   GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, wrapper);
   
-  ant_value_t defined = mkprop_exact_attrs(js, wrapper, js->length_str, length, 0);
+  ant_value_t defined = mkprop_exact_attrs(js, wrapper, js->length_str, length, attrs);
   return is_err(defined) ? defined : wrapper;
 }
 

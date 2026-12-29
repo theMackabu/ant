@@ -20,9 +20,10 @@ typedef struct ant_shape_heap {
 #define ANT_INOBJ_LARGE_SLOTS 16u
 #define ANT_INOBJ_MAX_SLOTS ANT_INOBJ_LARGE_SLOTS
 
-static constexpr unsigned ANT_PROP_ATTR_WRITABLE     = 1u << 0;
-static constexpr unsigned ANT_PROP_ATTR_ENUMERABLE   = 1u << 1;
-static constexpr unsigned ANT_PROP_ATTR_CONFIGURABLE = 1u << 2;
+static constexpr unsigned ANT_PROP_ATTR_WRITABLE      = 1u << 0;
+static constexpr unsigned ANT_PROP_ATTR_ENUMERABLE    = 1u << 1;
+static constexpr unsigned ANT_PROP_ATTR_CONFIGURABLE  = 1u << 2;
+static constexpr unsigned ANT_PROP_ATTR_STRING_LENGTH = 1u << 3;
 
 static constexpr unsigned ANT_PROP_ATTR_DEFAULT = 
   ANT_PROP_ATTR_WRITABLE   | 
@@ -66,8 +67,19 @@ static constexpr size_t ANT_SHAPE_PROTO_OFFSET = 88;
 static constexpr size_t ANT_SHAPE_EXOTIC_OPS_OFFSET = 96;
 #endif
 
+static constexpr uint8_t ANT_SHAPE_INDEX_NAMES = 1u << 0;
+static constexpr uint8_t ANT_SHAPE_INDEX_CHARS = 1u << 1;
+
+static inline uint8_t ant_shape_index_keys(const ant_shape_t *shape) {
+  return shape ? *(const uint8_t *)((const char *)shape + ANT_SHAPE_INDEX_KEYS_OFFSET) : 0;
+}
+
 static inline bool ant_shape_may_have_index_keys(const ant_shape_t *shape) {
-  return shape && *(const bool *)((const char *)shape + ANT_SHAPE_INDEX_KEYS_OFFSET);
+  return (ant_shape_index_keys(shape) & ANT_SHAPE_INDEX_NAMES) != 0;
+}
+
+static inline bool ant_shape_has_index_chars(const ant_shape_t *shape) {
+  return (ant_shape_index_keys(shape) & ANT_SHAPE_INDEX_CHARS) != 0;
 }
 
 static inline bool ant_shape_may_have_then(const ant_shape_t *shape) {

@@ -643,7 +643,7 @@ ant_prop_loc_t lkp_proto(ant_t *js, ant_value_t obj, const char *key, size_t len
       const ant_object_t *ptr = (const ant_object_t *)vptr(as_obj);
       ant_value_t element;
       if (cur != obj && (vtype(exotic_own_get(js, as_obj, ptr, key, len)) != kTypeUndefined ||
-                         array_own_value(js, as_obj, key, len, &element))) break;
+                         own_element_value(js, as_obj, key, len, &element))) break;
     } else if (t == kTypeBuiltin) {
       ant_value_t func_proto = js->sym.function_proto;
       uint8_t ft = vtype(func_proto);
@@ -1148,7 +1148,8 @@ bool js_is_own_enumerable_prop(
 
 __attribute__((noinline)) 
 static ant_value_t missing_property_is_enumerable(ant_t *js, ant_value_t obj, property_key_view_t *key) {
-  if (!is_proxy(obj)) return mkval(kTypeBool, 0);
+  if (!((const ant_object_t *)vptr(obj))->flags.is_exotic) return Ant_Value_False;
+  if (!is_proxy(obj)) return Ant_Value_FromBool(!key->is_symbol && typed_array_has_index(obj, key->bytes, key->length));
   ant_value_t name = key->js_key;
 
   if (!key->is_symbol && vtype(name) != kTypeString) {
@@ -1188,11 +1189,7 @@ static ant_value_t object_property_is_enumerable_key(
   size_t key_len = key->length;
   
   if (real_array_obj_ptr(as_obj) && is_length_key(key_str, key_len)) return mkval(kTypeBool, 0);
-  if (is_arr_obj) {
-    unsigned long idx;
-    if (parse_array_index(key_str, key_len, get_array_length(js, as_obj), &idx))
-      return mkval(kTypeBool, arr_has(js, as_obj, (ant_offset_t)idx) ? 1 : 0);
-  }
+  if (is_arr_obj && arr_own_dense_element(js, as_obj, key_str, key_len, NULL)) return Ant_Value_True;
 
   if (t == kTypeObject && js_try_get_string_own_exotic(js, obj, key_str, key_len, &string_exotic, &string_length))
     return mkval(kTypeBool, string_length ? 0 : 1);

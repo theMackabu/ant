@@ -1031,8 +1031,9 @@ static bool array_includes_object_may_have_indexed_props(
 
   ant_value_t as_obj = (vtype(obj) == kTypeFunction) ? js_func_obj(obj) : obj;
   ant_object_t *ptr = js_obj_ptr(as_obj);
+  
   if (!ptr) return false;
-  if (ptr->flags.is_exotic) return true;
+  if (ptr->flags.is_exotic || ant_shape_has_index_chars(ptr->shape)) return true;
 
   if (include_dense && vtype(as_obj) == kTypeArray) {
     ant_offset_t doff = get_dense_buf(as_obj);

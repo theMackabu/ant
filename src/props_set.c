@@ -133,8 +133,10 @@ ant_value_t exotic_own_get(ant_t *js, ant_value_t obj, const ant_object_t *ptr, 
   return exotic_has_getter(ptr) ? ant_object_exotic_ops(ptr)->getter(js, obj, key, len) : Ant_Value_Undefined;
 }
 
-bool array_own_value(ant_t *js, ant_value_t obj, const char *key, size_t len, ant_value_t *out) {
-  if (!array_obj_ptr(obj)) return false;
+bool own_element_value(ant_t *js, ant_value_t obj, const char *key, size_t len, ant_value_t *out) {
+  if (js_has_string_elements(obj)) return js_try_get_string_own_exotic(js, obj, key, len, out, NULL);
+  if (((const ant_object_t *)vptr(obj))->type_tag != kTypeArray) return false;
+
   if (real_array_obj_ptr(obj) && is_length_key(key, len)) {
     *out = Ant_Value_FromNumber((double)get_array_length(js, obj));
     return true;
@@ -457,6 +459,11 @@ static setprop_desc_t setprop_own_desc(
   }
 
   if (!on_receiver) {
+    if (js_has_string_elements(cur_obj) && string_wrapper_owns_key(js, cur_obj, key, (size_t)klen)) {
+      *meta = (prop_meta_t){0};
+      return SETPROP_DESC_HIT;
+    }
+    
     ant_value_t exotic = exotic_own_get(js, cur_obj, cur_ptr, key, klen);
     if (exotic == T_EMPTY) return SETPROP_DESC_DONE;
     
