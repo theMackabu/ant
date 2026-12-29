@@ -462,14 +462,14 @@ sv_ast_t *parse_primary(sv_parser_t *p) {
   l_import_expr: {
     uint32_t import_off = (uint32_t)p->lx.st.toff;
     p->lx.st.consumed = 1;
-    if (sv_lexer_next(&p->lx) == TOK_DOT && p->goal == SV_PARSE_DETECT) {
-      p->wants_module = true;
-      sv_parse_stop(p);
-      return mk(N_EMPTY);
-    }
-    if (p->lx.st.tok == TOK_DOT) {
+    if (sv_lexer_next(&p->lx) == TOK_DOT) {
       p->lx.st.consumed = 1;
       bool meta = sv_lexer_next(&p->lx) == TOK_IDENTIFIER && p->lx.st.tlen == 4 && memcmp(tok_str(p), "meta", 4) == 0;
+      if (meta && p->goal == SV_PARSE_DETECT) {
+        p->wants_module = true;
+        sv_parse_stop(p);
+        return mk(N_EMPTY);
+      }
       bool source = !meta && p->lx.st.tok == TOK_IDENTIFIER && p->lx.st.tlen == 6 && memcmp(tok_str(p), "source", 6) == 0;
       if (source) {
         p->lx.st.consumed = 1;
