@@ -145,170 +145,41 @@ static void sync_run_exited(ant_process_stage_t *stage, int64_t exit_status, int
   sync_run_close_timer(run);
 }
 
-static void free_sync_exec_args(char **exec_args, bool use_shell) {
-  if (!exec_args) return;
-  if (use_shell) {
-    free(exec_args[0]);
-    free(exec_args[1]);
-    free(exec_args[2]);
-  }
-  free(exec_args);
-}
-
-
-typedef struct {
-  char *command;
-  char **args;
-  int arg_count;
-  char *cwd;
-  char **env;
-  char *shell;
-  char **argv;
-  bool argv_owned;
-} sync_res_t;
-
-static void sync_res_free(sync_res_t *res) {
-  free_sync_exec_args(res->argv, res->argv_owned);
-  free(res->command);
-  free(res->cwd);
-  free(res->shell);
-  child_free_env(res->env);
-  child_free_args(res->args, res->arg_count);
-  *res = (sync_res_t){0};
-}
-
 typedef struct {
   const char *input;
   size_t input_len;
-  bool use_shell;
   char encoding[SYNC_ENCODING_CAP];
-  int timeout_ms;
-  int kill_signal;
-  size_t max_buffer;
+  child_options_t run;
   stdio_spec_t stdio;
   bool stdio_specified;
   char label[128];
 } sync_opts_t;
 
-static const size_t SYNC_MAX_BUFFER_DEFAULT = 1024 * 1024;
-
-static int sync_parse_kill_signal(ant_t *js, ant_value_t value, int fallback) {
-  if (vtype(value) == kTypeNumber) {
-    int resolved = (int)Ant_Value_AsNumberUnchecked(value);
-    return resolved > 0 ? resolved : fallback;
-  }
-  if (vtype(value) != kTypeString) return fallback;
-
-  size_t len = 0;
-  char *name = js_getstr(js, value, &len);
-
-  char buf[32];
-  if (!name || len >= sizeof(buf)) return fallback;
-
-  memcpy(buf, name, len);
-  buf[len] = '\0';
-
-  int resolved = process_signal_number(buf);
-  return resolved > 0 ? resolved : fallback;
-}
-
-static ant_value_t sync_parse_options(
-  ant_t *js, ant_value_t options, bool force_shell, sync_opts_t *opts, sync_res_t *res
-) {
-  *opts = (sync_opts_t){
-    .use_shell = force_shell,
-    .kill_signal = SIGTERM,
-    .max_buffer = SYNC_MAX_BUFFER_DEFAULT,
-  };
-  
+static ant_value_t sync_parse_options(ant_t *js, ant_value_t options, child_call_t call, sync_opts_t *opts) {
+  *opts = (sync_opts_t){0};
   child_stdio_spec_init(&opts->stdio);
-  if (!is_special_object(options)) return Ant_Value_Undefined;
-
-  ant_value_t cwd_val = js_get(js, options, "cwd");
-  if (vtype(cwd_val) == kTypeString) {
-    size_t cwd_len = 0;
-    char *cwd = js_getstr(js, cwd_val, &cwd_len);
-    if (cwd) res->cwd = strndup(cwd, cwd_len);
-  }
+  
+  ant_value_t parsed = child_parse_options(js, options, call, &opts->run);
+  if (is_err(parsed) || !is_special_object(options)) return parsed;
 
   child_sync_value_bytes(js, js_get(js, options, "input"), &opts->input, &opts->input_len);
+  child_sync_output_encoding(js, options, opts->encoding);
+  
   ant_value_t stdio_val = js_get(js, options, "stdio");
   opts->stdio_specified = !is_undefined(stdio_val);
-  
-  ant_value_t stdio_result = child_parse_stdio_option(js, stdio_val, &opts->stdio, false);
-  if (is_err(stdio_result)) return stdio_result;
-  res->env = child_parse_env(js, js_get(js, options, "env"));
-
-  ant_value_t shell_val = js_get(js, options, "shell");
-  if (vtype(shell_val) == kTypeString) {
-    size_t shell_len = 0;
-    char *shell = js_getstr(js, shell_val, &shell_len);
-    if (shell && shell_len > 0) {
-      res->shell = strndup(shell, shell_len);
-      opts->use_shell = true;
-    }
-  } 
-  
-  else if (!opts->use_shell) opts->use_shell = js_truthy(js, shell_val);
-  child_sync_output_encoding(js, options, opts->encoding);
-
-  ant_value_t timeout_val = js_get(js, options, "timeout");
-  if (vtype(timeout_val) == kTypeNumber) {
-    double ms = Ant_Value_AsNumberUnchecked(timeout_val);
-    if (ms > 0 && ms < (double)INT_MAX) opts->timeout_ms = (int)ms;
-  }
-
-  ant_value_t max_buffer_val = js_get(js, options, "maxBuffer");
-  if (vtype(max_buffer_val) == kTypeNumber) {
-    double bytes = Ant_Value_AsNumberUnchecked(max_buffer_val);
-    if (bytes >= 0) opts->max_buffer = bytes >= (double)SIZE_MAX ? SIZE_MAX : (size_t)bytes;
-  }
-
-  opts->kill_signal = sync_parse_kill_signal(js, js_get(js, options, "killSignal"), SIGTERM);
-  return Ant_Value_Undefined;
-}
-
-static bool sync_build_argv(sync_res_t *res, bool use_shell, size_t command_len) {
-  int count = use_shell ? 3 : res->arg_count + 1;
-  res->argv = calloc((size_t)count + 1, sizeof(char *));
-  if (!res->argv) return false;
-
-  if (!use_shell) {
-    res->argv[0] = res->command;
-    for (int i = 0; i < res->arg_count; i++) res->argv[i + 1] = res->args[i];
-    return true;
-  }
-
-  size_t len = command_len + 1;
-  for (int i = 0; i < res->arg_count; i++) len += strlen(res->args[i]) + 2;
-
-  char *line = malloc(len);
-  if (!line) return false;
-
-  res->argv_owned = true;
-  strcpy(line, res->command);
-  for (int i = 0; i < res->arg_count; i++) {
-    strcat(line, " ");
-    strcat(line, res->args[i]);
-  }
-
-  res->argv[0] = strdup(res->shell ? res->shell : "/bin/sh");
-  res->argv[1] = strdup("-c");
-  res->argv[2] = line;
-
-  return res->argv[0] && res->argv[1];
+  return child_parse_stdio_option(js, stdio_val, &opts->stdio, false);
 }
 
 static ant_value_t sync_build_spawn_error(
-  ant_t *js, int uv_code, const sync_opts_t *opts, const sync_res_t *res, sync_outcome_t *outcome
+  ant_t *js, int uv_code, const sync_opts_t *opts, char *const *argv, sync_outcome_t *outcome
 ) {
   char syscall[224];
   snprintf(syscall, sizeof(syscall), "spawnSync %s", opts->label);
 
-  ant_value_t error = child_syscall_error(js, uv_code, syscall, res->argv[0]);
+  ant_value_t error = child_syscall_error(js, uv_code, syscall, opts->run.shell ? opts->run.shell : opts->label);
   if (is_object_type(error)) {
     ant_value_t spawnargs = Ant_Array_Create(js);
-    for (int i = 1; res->argv[i]; i++) js_arr_push(js, spawnargs, js_mkstr(js, res->argv[i], strlen(res->argv[i])));
+    for (int i = 1; argv[i]; i++) js_arr_push(js, spawnargs, js_mkstr(js, argv[i], strlen(argv[i])));
     js_set(js, error, "spawnargs", spawnargs);
   }
 
@@ -347,7 +218,7 @@ static ant_value_t sync_build_result(
 
   return child_sync_finish_outputs(js, outcome, stdout_val, stderr_val, opts->stdio.count);
 }
-ant_value_t child_spawn_sync(ant_native_params_t, bool force_shell, sync_outcome_t *outcome) {
+ant_value_t child_spawn_sync(ant_native_params_t, child_call_t call, sync_outcome_t *outcome) {
   child_sync_outcome_init(outcome);
   if (nargs < 1) return js_mkerr(js, "spawnSync() requires a command");
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "Command must be a string");
@@ -358,47 +229,35 @@ ant_value_t child_spawn_sync(ant_native_params_t, bool force_shell, sync_outcome
   if (memchr(command, '\0', command_len))
     return js_mkerr_typed(js, JS_ERR_TYPE, "Child process command cannot contain NUL bytes");
 
-  sync_res_t res = {0};
-  res.command = strndup(command, command_len);
-  if (!res.command) return Ant_Error_CreateOutOfMemory(js);
-
-  if (nargs >= 2 && js_is_array(args[1]))
-    res.args = child_parse_args(js, args[1], &res.arg_count);
-  if (res.arg_count < 0) {
-    free(res.command);
-    return Ant_Exception_Current(js);
-  }
+  int arg_count = 0;
+  char **spawn_args = nargs >= 2 && js_is_array(args[1]) ? child_parse_args(js, args[1], &arg_count) : NULL;
+  if (arg_count < 0) return Ant_Exception_Current(js);
+  defer child_free_args(spawn_args, arg_count);
 
   sync_opts_t opts;
-  ant_value_t parsed = sync_parse_options(js, child_process_options_arg(args, nargs), force_shell, &opts, &res);
+  ant_value_t parsed = sync_parse_options(js, child_process_options_arg(args, nargs), call, &opts);
   defer child_stdio_spec_free(&opts.stdio);
-
-  if (is_err(parsed)) {
-    sync_res_free(&res);
-    return parsed;
-  }
+  defer child_options_free(&opts.run);
+  if (is_err(parsed)) return parsed;
 
   outcome->stdio_specified = opts.stdio_specified;
-  if (opts.use_shell) snprintf(opts.label, sizeof(opts.label), "%s", res.shell ? res.shell : "/bin/sh");
-  else snprintf(opts.label, sizeof(opts.label), "%.*s", (int)(command_len < 120 ? command_len : 120), command);
+  char *file = opts.run.shell ? strdup(opts.run.shell) : strndup(command, command_len);
+  defer free(file);
 
+  char **argv = child_build_argv(&opts.run, command, command_len, spawn_args, arg_count);
+  defer child_free_env(argv);
   uv_stdio_container_t *stdio = calloc((size_t)opts.stdio.count, sizeof(*stdio));
   defer free(stdio);
 
-  if (!stdio || !sync_build_argv(&res, opts.use_shell, command_len)) {
-    sync_res_free(&res);
-    return Ant_Error_CreateOutOfMemory(js);
-  }
+  if (!stdio || !argv || !file) return Ant_Error_CreateOutOfMemory(js);
+  snprintf(opts.label, sizeof(opts.label), "%s", file);
 
   sync_run_t run = {
-    .max_buffer = opts.max_buffer,
-    .kill_signal = opts.kill_signal,
+    .max_buffer = opts.run.max_buffer,
+    .kill_signal = opts.run.kill_signal,
   };
 
-  if (uv_loop_init(&run.loop) != 0) {
-    sync_res_free(&res);
-    return js_mkerr(js, "Failed to create pipes");
-  }
+  if (uv_loop_init(&run.loop) != 0) return js_mkerr(js, "Failed to create pipes");
 
   for (int i = 0; i < opts.stdio.count; i++) {
     int source_fd = child_stdio_source_fd(&opts.stdio, i);
@@ -422,10 +281,13 @@ ant_value_t child_spawn_sync(ant_native_params_t, bool force_shell, sync_outcome
   ant_process_stage_init(&run.process, &run, sync_run_exited, NULL);
   ant_process_spawn_spec_t spec = {
     .loop = &run.loop,
-    .file = res.argv[0],
-    .args = res.argv,
-    .env = res.env,
-    .cwd = res.cwd,
+    .file = file,
+    .args = argv,
+    .env = opts.run.env,
+    .cwd = opts.run.cwd,
+    .flags = opts.run.flags,
+    .uid = opts.run.uid,
+    .gid = opts.run.gid,
     .stdio = stdio,
     .stdio_count = opts.stdio.count,
   };
@@ -446,11 +308,11 @@ ant_value_t child_spawn_sync(ant_native_params_t, bool force_shell, sync_outcome
         sync_reader_close(reader);
     }
 
-    if (opts.timeout_ms > 0) {
+    if (opts.run.timeout > 0) {
       uv_timer_init(&run.loop, &run.timer);
       run.timer.data = &run;
       run.timer_open = true;
-      uv_timer_start(&run.timer, sync_run_timeout, (uint64_t)opts.timeout_ms, 0);
+      uv_timer_start(&run.timer, sync_run_timeout, opts.run.timeout, 0);
     }
   }
 
@@ -458,11 +320,10 @@ ant_value_t child_spawn_sync(ant_native_params_t, bool force_shell, sync_outcome
   uv_loop_close(&run.loop);
 
   ant_value_t result;
-  if (spawned < 0) result = sync_build_spawn_error(js, spawned, &opts, &res, outcome);
+  if (spawned < 0) result = sync_build_spawn_error(js, spawned, &opts, argv, outcome);
   else if (run.read_failed) result = js_mkerr(js, "Failed to read process output");
   else result = sync_build_result(js, &run, &opts, outcome);
 
-  sync_res_free(&res);
   free(run.readers[0].block);
   free(run.readers[1].block);
 

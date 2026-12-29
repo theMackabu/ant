@@ -116,7 +116,7 @@ ant_value_t child_sync_finish_outputs(
 
 ant_value_t child_builtin_spawnSync(ant_params_t) {
   sync_outcome_t outcome;
-  return child_spawn_sync(js, args, nargs, false, &outcome);
+  return child_spawn_sync(js, args, nargs, CHILD_CALL_SPAWN_SYNC, &outcome);
 }
 
 static ant_value_t sync_result_error(
@@ -186,7 +186,7 @@ ant_value_t child_builtin_execSync(ant_params_t) {
   spawn_args[2] = nargs >= 2 ? args[1] : Ant_Value_Undefined;
 
   sync_outcome_t outcome;
-  ant_value_t result = child_spawn_sync(js, spawn_args, 3, true, &outcome);
+  ant_value_t result = child_spawn_sync(js, spawn_args, 3, CHILD_CALL_EXEC_SYNC, &outcome);
   if (vtype(result) != kTypeObject) return result;
 
   sync_echo_stderr(js, &outcome);
@@ -217,7 +217,7 @@ ant_value_t child_builtin_execFileSync(ant_params_t) {
   spawn_args[2] = options;
 
   sync_outcome_t outcome;
-  ant_value_t result = child_spawn_sync(js, spawn_args, 3, false, &outcome);
+  ant_value_t result = child_spawn_sync(js, spawn_args, 3, CHILD_CALL_SPAWN_SYNC, &outcome);
   if (vtype(result) != kTypeObject) return result;
   sync_echo_stderr(js, &outcome);
 

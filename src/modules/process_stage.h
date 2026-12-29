@@ -21,6 +21,8 @@ typedef struct {
   char **env;
   const char *cwd;
   unsigned int flags;
+  uv_uid_t uid;
+  uv_gid_t gid;
   uv_stdio_container_t *stdio;
   int stdio_count;
 } ant_process_spawn_spec_t;

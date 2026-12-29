@@ -46,6 +46,29 @@ typedef struct {
   int ipc;
 } stdio_spec_t;
 
+typedef enum: uint8_t {
+  CHILD_CALL_SPAWN,
+  CHILD_CALL_FORK,
+  CHILD_CALL_EXEC_FILE,
+  CHILD_CALL_EXEC,
+  CHILD_CALL_SPAWN_SYNC,
+  CHILD_CALL_EXEC_SYNC,
+} child_call_t;
+
+typedef struct {
+  char *cwd;
+  char *shell;
+  char *argv0;
+  char **env;
+  ant_value_t signal;
+  uint64_t timeout;
+  size_t max_buffer;
+  int kill_signal;
+  unsigned int flags;
+  uv_uid_t uid;
+  uv_gid_t gid;
+} child_options_t;
+
 typedef struct {
   ant_value_t error;
   ant_value_t status;
@@ -82,6 +105,7 @@ struct child_process_s {
   uv_pipe_t stdin_pipe;
   uv_pipe_t stdout_pipe;
   uv_pipe_t stderr_pipe;
+  uv_timer_t timer;
   
   ant_value_t child_obj;
   ant_value_t stdin_obj;
@@ -92,6 +116,8 @@ struct child_process_s {
   ant_value_t exec_command;
   ant_value_t exec_spawn_error;
   ant_value_t spawnargs;
+  ant_value_t abort_signal;
+  ant_value_t abort_listener;
   
   child_stream_ctx_t *stdin_ctx;
   child_stream_ctx_t *stdout_ctx;
@@ -106,17 +132,18 @@ struct child_process_s {
   char *stdout_buf;
   char *stderr_buf;
   char *spawn_file;
-  char *cwd;
   
   size_t stdout_len;
   size_t stdout_cap;
   size_t stderr_len;
   size_t stderr_cap;
+  size_t max_buffer;
   int64_t exit_code;
   
   int term_signal;
   int pending_closes;
   int spawn_error;
+  int kill_signal;
   
   char output_encoding[SYNC_ENCODING_CAP];
   stdio_mode_t stdio_modes[3];
@@ -128,7 +155,7 @@ struct child_process_s {
   bool collect_output: 1;
   bool stdout_read_paused: 1;
   bool stderr_read_paused: 1;
-  bool use_shell: 1;
+  bool timer_open: 1;
   bool close_emitted: 1;
   bool close_after_handles: 1;
   bool keep_alive: 1;
@@ -148,6 +175,7 @@ static inline child_stream_ctx_t *get_child_stream_ctx(ant_value_t obj) {
 }
 
 void child_free_env(char **env);
+void child_options_free(child_options_t *options);
 void child_free_args(char **args, int count);
 void child_stdio_spec_init(stdio_spec_t *spec);
 void child_stdio_spec_free(stdio_spec_t *spec);
@@ -157,7 +185,29 @@ void try_free_child(child_process_t *cp);
 void close_child_pipe(child_process_t *cp, child_stream_kind_t kind, bool stop_read);
 void child_env_set(char ***env, const char *key, const char *value);
 
+ant_value_t child_parse_options(ant_t *js, ant_value_t options, child_call_t call, child_options_t *out);
+ant_value_t child_parse_signal(ant_t *js, ant_value_t value, const char *name, int *out);
+
+int child_signal(child_process_t *cp, int signal);
+bool child_limit_output(child_process_t *cp, child_stream_kind_t kind, size_t added);
+void child_limits_start(child_process_t *cp, const child_options_t *options);
+void child_timer_stop(child_process_t *cp);
+void child_abort_stop(child_process_t *cp);
+void child_discard(child_process_t *cp);
+
+typedef struct {
+  child_call_t call;
+  ant_value_t stdio;
+  const char *run_entry;
+} child_spawn_request_t;
+
+ant_value_t child_spawn(
+  ant_t *js, ant_value_t command, ant_value_t argv,
+  ant_value_t options, const child_spawn_request_t *request
+);
+
 char **child_parse_env(ant_t *js, ant_value_t env_obj);
+char **child_build_argv(const child_options_t *options, const char *command, size_t command_len, char *const *args, int count);
 char **child_parse_args(ant_t *js, ant_value_t arr, int *count);
 
 stdio_slot_t *child_stdio_slot(stdio_spec_t *spec, int index);
@@ -174,7 +224,7 @@ ant_value_t child_sync_make_output(ant_t *js, const char *bytes, size_t len, con
 ant_value_t child_sync_take_output(ant_t *js, ArrayBufferData **block, size_t len, const char *encoding);
 ant_value_t child_sync_error_result(ant_t *js, ant_value_t error, sync_outcome_t *o);
 ant_value_t child_syscall_error(ant_t *js, int uv_code, const char *syscall, const char *path);
-ant_value_t child_spawn_sync(ant_native_params_t, bool force_shell, sync_outcome_t *outcome);
+ant_value_t child_spawn_sync(ant_native_params_t, child_call_t call, sync_outcome_t *outcome);
 ant_value_t child_sync_finish_outputs(ant_t *js, sync_outcome_t *o, ant_value_t stdout_val, ant_value_t stderr_val, int stdio_count);
 ant_value_t child_create_object(ant_t *js, child_process_t *cp);
 ant_value_t child_stream_create_object(ant_t *js, child_process_t *cp, child_stream_kind_t kind);

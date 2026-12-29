@@ -36,7 +36,6 @@ static void free_child_process(child_process_t *cp) {
   
   if (cp->stdout_buf) free(cp->stdout_buf);
   if (cp->stderr_buf) free(cp->stderr_buf);
-  if (cp->cwd) free(cp->cwd);
   if (cp->spawn_file) free(cp->spawn_file);
   if (cp->stdin_ctx) free(cp->stdin_ctx);
   if (cp->stdout_ctx) free(cp->stdout_ctx);
@@ -73,6 +72,7 @@ static ant_value_t child_exit_code_value(child_process_t *cp) {
 void child_check_completion(child_process_t *cp) {
   if (cp->exited && cp->stdout_closed && cp->stderr_closed && !cp->ipc && !cp->close_emitted) {
     cp->close_emitted = true;
+    child_timer_stop(cp);
     
     ant_value_t exit_code_val = child_exit_code_value(cp);
     ant_value_t signal_val = child_signal_value(cp->js, cp->term_signal);
@@ -93,7 +93,8 @@ void child_check_completion(child_process_t *cp) {
       js_set(cp->js, result, "exitCode", exit_code_val);
       js_set(cp->js, result, "signalCode", signal_val);
       
-      if (cp->exit_code != 0 || cp->term_signal != 0) {
+      if (is_object_type(cp->exec_spawn_error)) js_reject_promise(cp->js, cp->promise, cp->exec_spawn_error);
+      else if (cp->exit_code != 0 || cp->term_signal != 0) {
         char err_msg[256];
 
         if (cp->term_signal != 0) {
@@ -167,6 +168,9 @@ void child_on_process_exit(
   Ant_IPC_Sent_Release(cp->ipc_sent);
   cp->ipc_sent = NULL;
 
+  child_abort_stop(cp);
+  if (!cp->collect_output) child_timer_stop(cp);
+
   ant_value_t exit_code_val = child_exit_code_value(cp);
   ant_value_t signal_val = child_signal_value(cp->js, term_signal);
   js_set(cp->js, cp->child_obj, "exitCode", exit_code_val);
@@ -186,29 +190,14 @@ void child_on_process_close(ant_process_stage_t *process) {
 }
 
 static ant_value_t child_kill(ant_params_t) {
-  
+  int signal = SIGTERM;
+  if (nargs > 0 && !is_undefined(args[0]) && args[0] != Ant_Value_FromNumber(0)) {
+    ant_value_t parsed = child_parse_signal(js, args[0], NULL, &signal);
+    if (is_err(parsed)) return parsed;
+  } else if (nargs > 0 && !is_undefined(args[0])) signal = 0;
+
   child_process_t *cp = get_child_process(call_this);
-  if (!cp) return Ant_Value_False;
-  if (cp->exited) return Ant_Value_False;
-  
-  int sig = SIGTERM;
-  if (nargs > 0) {
-    if (vtype(args[0]) == kTypeNumber) {
-      sig = (int)Ant_Value_AsNumberUnchecked(args[0]);
-    } else if (vtype(args[0]) == kTypeString) {
-      size_t sig_len;
-      char *sig_str = js_getstr(js, args[0], &sig_len);
-      if (sig_len == 7 && strncmp(sig_str, "SIGTERM", 7) == 0) sig = SIGTERM;
-      else if (sig_len == 7 && strncmp(sig_str, "SIGKILL", 7) == 0) sig = SIGKILL;
-      else if (sig_len == 6 && strncmp(sig_str, "SIGINT", 6) == 0) sig = SIGINT;
-      else if (sig_len == 6 && strncmp(sig_str, "SIGHUP", 6) == 0) sig = SIGHUP;
-      else if (sig_len == 7 && strncmp(sig_str, "SIGQUIT", 7) == 0) sig = SIGQUIT;
-    }
-  }
-  
-  int result = ant_process_stage_kill(&cp->process, sig);
-  if (result == 0) js_set(js, call_this, "killed", Ant_Value_True);
-  return Ant_Value_FromBool(result == 0);
+  return Ant_Value_FromBool(cp && !cp->exited && child_signal(cp, signal) == 0);
 }
 
 static ant_value_t child_dispose(ant_params_t) {
@@ -278,7 +267,7 @@ static void child_process_init_constructor(ant_t *js) {
   js->builtins.child_process_ctor = Ant_Function_CreateConstructor(js, child_process_ctor, js->builtins.child_process_proto, "ChildProcess", 0);
 }
 
-static void abort_child_object_creation(child_process_t *cp) {
+void child_discard(child_process_t *cp) {
   cp->close_emitted = true;
   cp->promise = Ant_Value_Undefined;
 
@@ -346,7 +335,7 @@ ant_value_t child_create_object(ant_t *js, child_process_t *cp) {
     if (child_stdio_is_pipe(cp, streams[i].kind)) {
       ant_value_t stream_obj = child_stream_create_object(js, cp, streams[i].kind);
       if (is_err(stream_obj)) {
-        abort_child_object_creation(cp);
+        child_discard(cp);
         return stream_obj;
       }
       *stream_objs[i] = stream_obj;
@@ -403,6 +392,7 @@ void cleanup_child_process_module(ant_t *js) {
     cp->ipc = NULL;
     cp->exited = true;
     cp->close_emitted = true;
+    child_timer_stop(cp);
     close_child_pipe(cp, CHILD_STREAM_STDIN, true);
     close_child_pipe(cp, CHILD_STREAM_STDOUT, true);
     close_child_pipe(cp, CHILD_STREAM_STDERR, true);
@@ -428,6 +418,8 @@ void gc_mark_child_process(ant_t *js, gc_mark_fn mark) {
     mark(js, cp->exec_command);
     mark(js, cp->exec_spawn_error);
     mark(js, cp->spawnargs);
+    mark(js, cp->abort_signal);
+    mark(js, cp->abort_listener);
     for (child_write_req_t *w = cp->pending_writes; w; w = w->next) {
       mark(js, w->callback);
       mark(js, w->context);

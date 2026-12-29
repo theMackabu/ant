@@ -83,141 +83,41 @@ static void exec_attach_callback(ant_t *js, child_process_t *cp, ant_value_t cal
   );
 }
 
-ant_value_t child_builtin_exec(ant_params_t) {
-  ant_value_t callback = Ant_Value_Undefined;
+static ant_value_t exec_run(
+  ant_t *js, ant_value_t command, ant_value_t argv, ant_value_t options,
+  ant_value_t callback, const child_spawn_request_t *request
+) {
+  ant_value_t child = child_spawn(js, command, argv, options, request);
+  child_process_t *cp = vtype(child) == kTypeObject ? get_child_process(child) : NULL;
+  if (!cp) return child;
 
+  exec_capture_spawn_error(js, cp);
+  bool has_callback = is_callable(callback);
+  if (!has_callback && request->call == CHILD_CALL_EXEC_FILE) return child;
+
+  cp->collect_output = true;
+  exec_output_encoding(js, options, cp->output_encoding);
+  if (!has_callback) return cp->promise = js_mkpromise(js);
+
+  ant_value_t shown = child_process_command_value(js, command, argv);
+  exec_attach_callback(js, cp, callback, vtype(shown) == kTypeString ? shown : command);
+  return child;
+}
+
+ant_value_t child_builtin_exec(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "exec() requires a command");
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "Command must be a string");
-  if (nargs >= 2 && is_callable(args[nargs - 1])) callback = args[nargs - 1];
-  
-  size_t cmd_len;
-  char *cmd = js_getstr(js, args[0], &cmd_len);
-  
-  if (cmd && memchr(cmd, '\0', cmd_len)) 
-    return js_mkerr_typed(js, JS_ERR_TYPE, "Child process command cannot contain NUL bytes");
-  
-  char *cmd_str = strndup(cmd, cmd_len);
-  char *cwd = NULL;
-  
-  char **env = child_parse_env(
-    js, nargs >= 2 && is_special_object(args[1]) 
-    ? js_get(js, args[1], "env") : Ant_Value_Undefined
+
+  ant_value_t stdio = Ant_Array_Create(js);
+  js_arr_push(js, stdio, Ant_String_FromLiteral(js, "ignore"));
+  js_arr_push(js, stdio, Ant_String_FromLiteral(js, "pipe"));
+  js_arr_push(js, stdio, Ant_String_FromLiteral(js, "pipe"));
+
+  return exec_run(
+    js, args[0], Ant_Value_Undefined, nargs >= 2 ? args[1] : Ant_Value_Undefined,
+    nargs >= 2 ? args[nargs - 1] : Ant_Value_Undefined,
+    &(child_spawn_request_t){ .call = CHILD_CALL_EXEC, .stdio = stdio }
   );
-  
-  if (nargs >= 2 && is_special_object(args[1])) {
-    ant_value_t cwd_val = js_get(js, args[1], "cwd");
-    if (vtype(cwd_val) == kTypeString) {
-      size_t cwd_len;
-      char *cwd_s = js_getstr(js, cwd_val, &cwd_len);
-      cwd = strndup(cwd_s, cwd_len);
-    }
-  }
-  
-  bool threw = Ant_Exception_Pending(js);
-  child_process_t *cp = threw ? NULL : calloc(1, sizeof(child_process_t));
-  if (!cp) {
-    free(cmd_str);
-    free(cwd);
-    child_free_env(env);
-    return threw ? Ant_Exception_Current(js) : Ant_Error_CreateOutOfMemory(js);
-  }
-  
-  cp->js = js;
-  cp->use_shell = true;
-  cp->cwd = cwd;
-  cp->collect_output = true;
-  exec_output_encoding(js, nargs >= 2 ? args[1] : Ant_Value_Undefined, cp->output_encoding);
-  cp->promise = Ant_Value_Undefined;
-  cp->exec_callback = Ant_Value_Undefined;
-  cp->exec_command = Ant_Value_Undefined;
-  cp->exec_spawn_error = Ant_Value_Undefined;
-  cp->spawnargs = Ant_Value_Undefined;
-  cp->keep_alive = true;
-  
-  cp->stdio_modes[CHILD_STREAM_STDIN] = STDIO_IGNORE;
-  cp->stdio_modes[CHILD_STREAM_STDOUT] = STDIO_PIPE;
-  cp->stdio_modes[CHILD_STREAM_STDERR] = STDIO_PIPE;
-  
-  uv_pipe_init(js->loop, &cp->stdout_pipe, 0);
-  uv_pipe_init(js->loop, &cp->stderr_pipe, 0);
-  
-  cp->stdout_pipe.data = cp;
-  cp->stderr_pipe.data = cp;
-  
-  ant_process_stage_init(
-    &cp->process, cp, 
-    child_on_process_exit, child_on_process_close
-  );
-  
-  cp->stdin_closed = true;
-  uv_stdio_container_t stdio[3];
-  ant_process_stdio_ignore(&stdio[0]);
-  
-  ant_process_stdio_create_pipe(&stdio[1], (uv_stream_t *)&cp->stdout_pipe, false);
-  ant_process_stdio_create_pipe(&stdio[2], (uv_stream_t *)&cp->stderr_pipe, false);
-  
-  char *shell_args[4];
-  shell_args[0] = "/bin/sh";
-  shell_args[1] = "-c";
-  shell_args[2] = cmd_str;
-  shell_args[3] = NULL;
-  
-  ant_process_spawn_spec_t spec = {
-    .loop = js->loop,
-    .file = "/bin/sh",
-    .args = shell_args,
-    .env = env,
-    .cwd = cwd,
-    .stdio = stdio,
-    .stdio_count = 3,
-  };
-  
-  Ant_List_Insert(&js->active_children, cp);
-  if (!is_callable(callback)) cp->promise = js_mkpromise(js);
-  
-  cp->spawnargs = child_spawnargs_value(js, shell_args);
-  int r = ant_process_stage_spawn(&cp->process, &spec);
-  free(cmd_str);
-  child_free_env(env);
-  
-  if (r < 0) {
-    cp->spawn_error = r;
-    cp->spawn_file = strdup("/bin/sh");
-
-    for (int i = CHILD_STREAM_STDIN; i <= CHILD_STREAM_STDERR; i++) {
-      uv_pipe_t *pipe = child_pipe(cp, i);
-      child_mark_closed(cp, i);
-      if (child_stdio_is_pipe(cp, i) && pipe) child_close_handle(cp, (uv_handle_t *)pipe);
-    }
-
-    ant_value_t child_obj = child_create_object(js, cp);
-    if (is_err(child_obj)) return child_obj;
-    js_set(js, cp->child_obj, "pid", Ant_Value_Undefined);
-
-    exec_capture_spawn_error(js, cp);
-    if (is_callable(callback)) {
-      exec_attach_callback(js, cp, callback, args[0]);
-      child_schedule_spawn_result(js, cp);
-      return cp->child_obj;
-    }
-
-    child_schedule_spawn_result(js, cp);
-    return cp->promise;
-  }
-  
-  uv_read_start((uv_stream_t *)&cp->stdout_pipe, child_stream_alloc, child_stream_on_stdout_read);
-  uv_read_start((uv_stream_t *)&cp->stderr_pipe, child_stream_alloc, child_stream_on_stderr_read);
-  
-  ant_value_t child_obj = child_create_object(js, cp);
-  if (is_err(child_obj)) return child_obj;
-
-  child_schedule_spawn_result(js, cp);
-  if (is_callable(callback)) {
-    exec_attach_callback(js, cp, callback, args[0]);
-    return cp->child_obj;
-  }
-
-  return cp->promise;
 }
 
 static ant_value_t exec_spawn_error_capture(ant_params_t) {
@@ -338,12 +238,8 @@ ant_value_t child_exec_promisified_call(ant_params_t) {
   ant_value_t settled = js_get_slot(state, SLOT_SETTLED);
   bool is_settled = (vtype(settled) == kTypeBool && settled == Ant_Value_True);
   
-  if (!is_settled && (is_err(call_result) || Ant_Exception_Pending(js))) {
-    ant_value_t ex = js_take_thrown(js, call_result);
-    js_set_slot(state, SLOT_SETTLED, Ant_Value_True);
-    js_reject_promise(js, promise, ex);
-  }
-
+  if (!is_settled && is_err(call_result)) return call_result;
+  js_set(js, js_as_obj(promise), "child", call_result);
   return promise;
 }
 
@@ -351,9 +247,6 @@ ant_value_t child_builtin_execFile(ant_params_t) {
   ant_value_t argv = Ant_Value_Undefined;
   ant_value_t options = Ant_Value_Undefined;
   ant_value_t callback = Ant_Value_Undefined;
-  
-  ant_value_t spawn_args[3];
-  ant_value_t child;
 
   if (nargs < 1) return js_mkerr(js, "execFile() requires a file");
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "File must be a string");
@@ -370,23 +263,8 @@ ant_value_t child_builtin_execFile(ant_params_t) {
     } else if (is_special_object(args[1])) options = args[1];
   }
 
-  spawn_args[0] = args[0];
-  spawn_args[1] = argv;
-  spawn_args[2] = options;
-
-  child = child_builtin_spawn(js, spawn_args, 3, Ant_Value_Undefined, call_this, call_func);
-  child_process_t *spawned = vtype(child) == kTypeObject ? get_child_process(child) : NULL;
-  if (!spawned) return child;
-
-  exec_capture_spawn_error(js, spawned);
-  if (!is_callable(callback)) return child;
-
-  ant_value_t command = child_process_command_value(js, args[0], argv);
-  if (vtype(command) != kTypeString) command = args[0];
-
-  spawned->collect_output = true;
-  exec_output_encoding(js, options, spawned->output_encoding);
-  exec_attach_callback(js, spawned, callback, command);
-
-  return child;
+  return exec_run(
+    js, args[0], argv, options, callback,
+    &(child_spawn_request_t){ .call = CHILD_CALL_EXEC_FILE, .stdio = Ant_Value_Undefined }
+  );
 }

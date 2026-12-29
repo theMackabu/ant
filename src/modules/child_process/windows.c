@@ -201,7 +201,7 @@ static void win_sync_spawn_free(WCHAR *cmdline, WCHAR *cwd, WCHAR *env, char *cm
   free(cmd_str);
 }
 
-ant_value_t child_spawn_sync(ant_native_params_t, bool force_shell, sync_outcome_t *outcome) {
+ant_value_t child_spawn_sync(ant_native_params_t, child_call_t call, sync_outcome_t *outcome) {
   child_sync_outcome_init(outcome);
   if (nargs < 1) return js_mkerr(js, "spawnSync() requires a command");
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "Command must be a string");
@@ -214,7 +214,7 @@ ant_value_t child_spawn_sync(ant_native_params_t, bool force_shell, sync_outcome
   int spawn_argc = 0;
   char *input = NULL;
   size_t input_len = 0;
-  bool use_shell = force_shell;
+  bool use_shell = call == CHILD_CALL_EXEC_SYNC;
   char *cwd = NULL;
   DWORD timeout_ms = INFINITE;
   
@@ -262,6 +262,14 @@ ant_value_t child_spawn_sync(ant_native_params_t, bool force_shell, sync_outcome
   char **env = child_parse_env(
     js, is_special_object(options_arg) ? js_get(js, options_arg, "env") : Ant_Value_Undefined
   );
+
+  if (Ant_Exception_Pending(js)) {
+    free(cmd_str);
+    free(cwd);
+    child_free_args(spawn_args, spawn_argc);
+    child_free_env(env);
+    return Ant_Exception_Current(js);
+  }
 
   char syscall[224];
   snprintf(syscall, sizeof(syscall), "spawnSync %.*s", (int)(cmd_len < 120 ? cmd_len : 120), cmd_str);

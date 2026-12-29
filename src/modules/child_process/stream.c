@@ -123,6 +123,7 @@ static void on_child_read(
   }
 
   if (!in_place) free(buf->base);
+  if (nread > 0 && child_limit_output(cp, kind, (size_t)nread)) return;
 
   if (nread < 0) {
     if (nread != UV_EOF) {
