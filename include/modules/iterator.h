@@ -22,6 +22,9 @@ struct iterator {
   js_iter_advance_fn advance;
 };
 
+static constexpr uint32_t STRING_ITERATOR_NATIVE_TAG = Ant_NativeTag("STRI");
+static constexpr uint32_t ARRAY_ITERATOR_NATIVE_TAG = Ant_NativeTag("ARRI");
+
 static constexpr uint32_t ITER_STATE_KIND_SHIFT = 28;
 static constexpr uint32_t ITER_STATE_INDEX_MASK = 0x0FFFFFFFU;
 

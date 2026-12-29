@@ -17,6 +17,7 @@
 #include "modules/domexception.h"
 #include "modules/iterator.h"
 #include "modules/message_port.h"
+#include "modules/structured-clone.h"
 #include "modules/async_context.h"
 
 enum {
@@ -151,35 +152,6 @@ static ant_value_t wire_oom(ant_t *js) {
   return Ant_Error_CreateOutOfMemory(js);
 }
 
-static ant_value_t wire_uncloneable(wire_writer_t *w, ant_value_t value) {
-  ant_t *js = w->js;
-  char message[160];
-  const char *repr = "#<Object>";
-  size_t repr_len = 9;
-  char buf[96];
-
-  if (vtype(value) == kTypeSymbol || vtype(value) == kTypeFunction || vtype(value) == kTypeBuiltin) {
-    ant_value_t str = js_tostring_val(js, value);
-    if (vtype(str) == kTypeString) {
-      repr = js_getstr(js, str, &repr_len);
-      if (repr_len > 64) repr_len = 64;
-    } else if (is_err(str)) js_take_thrown(js, str);
-  } else if (is_object_type(value)) {
-    ant_value_t tag = js_get(js, value, "constructor");
-    ant_value_t name = is_object_type(tag) || vtype(tag) == kTypeFunction ? js_get(js, tag, "name") : Ant_Value_Undefined;
-    if (vtype(name) == kTypeString) {
-      size_t len = 0;
-      const char *ptr = js_getstr(js, name, &len);
-      int n = snprintf(buf, sizeof(buf), "#<%.*s>", (int)(len > 64 ? 64 : len), ptr);
-      repr = buf;
-      repr_len = n > 0 ? (size_t)n : 0;
-    }
-  }
-
-  snprintf(message, sizeof(message), "%.*s could not be cloned.", (int)repr_len, repr);
-  return wire_clone_error(js, message);
-}
-
 static int wire_port_index(wire_writer_t *w, ant_value_t port) {
   if (vtype(w->transfer) != kTypeArray) return -1;
   ant_offset_t len = js_arr_len(w->js, w->transfer);
@@ -254,16 +226,6 @@ static ant_value_t wire_write_props(wire_writer_t *w, ant_value_t obj, ant_offse
   return put_u8(w, WIRE_END) ? Ant_Value_Undefined : wire_oom(js);
 }
 
-static bool wire_boxed_value(ant_value_t obj, ant_value_t *out) {
-  if (vtype(obj) != kTypeObject) return false;
-  ant_extra_slot_t *entry = ant_object_extra_slot(js_obj_ptr(obj), SLOT_PRIMITIVE);
-  if (!entry) return false;
-  uint8_t t = vtype(entry->value);
-  if (t != kTypeNumber && t != kTypeBool && t != kTypeString && t != kTypeBigInt) return false;
-  *out = entry->value;
-  return true;
-}
-
 static ant_value_t wire_write_bigint(wire_writer_t *w, ant_value_t value) {
   ant_value_t str = js_tostring_val(w->js, value);
   if (is_err(str)) return str;
@@ -286,7 +248,7 @@ static ant_value_t wire_write_primitive(wire_writer_t *w, ant_value_t value) {
     case kTypeNumber: return put_u8(w, WIRE_NUMBER) && put_f64(w, Ant_Value_AsNumberUnchecked(value)) ? Ant_Value_Undefined : wire_oom(w->js);
     case kTypeBigInt: return wire_write_bigint(w, value);
     case kTypeString: return wire_write_string(w, WIRE_STRING, value);
-    default: return wire_uncloneable(w, value);
+    default: return Ant_Clone_ThrowFailure(w->js, value);
   }
 }
 
@@ -434,12 +396,91 @@ static ant_value_t wire_write_entries(wire_writer_t *w, collection_table_t *tabl
   return r;
 }
 
+static ant_value_t wire_write_typed_array(wire_writer_t *w, ant_value_t value) {
+  TypedArrayData *ta = buffer_get_typedarray_data(value);
+  if (!ta->buffer || !Ant_Buffer_ViewIsLive(ta)) return wire_clone_error(w->js, "An ArrayBuffer is detached and could not be cloned.");
+  return wire_write_view(w, value, (uint8_t)ta->type, ta->byte_offset, ta->length, ta->length_tracking);
+}
+
+static ant_value_t wire_write_dataview(wire_writer_t *w, ant_value_t value) {
+  DataViewData *dv = buffer_get_dataview_data(value);
+  if (!dv || !dv->buffer || !Ant_Buffer_ViewIsLive(dv)) return wire_clone_error(w->js, "An ArrayBuffer is detached and could not be cloned.");
+  return wire_write_view(w, value, WIRE_VIEW_DATAVIEW, dv->byte_offset, dv->byte_length, dv->length_tracking);
+}
+
+static ant_value_t wire_write_boxed(wire_writer_t *w, ant_value_t value) {
+  if (!put_u8(w, WIRE_BOXED)) return wire_oom(w->js);
+  ant_value_t r = wire_write_primitive(w, js_get_slot(value, SLOT_PRIMITIVE));
+  if (is_err(r)) return r;
+  return wire_remember(w, value) ? Ant_Value_Undefined : wire_oom(w->js);
+}
+
+static ant_value_t wire_write_date(wire_writer_t *w, ant_value_t value) {
+  ant_value_t time = js_get_slot(value, SLOT_DATA);
+  double ms = vtype(time) == kTypeNumber ? Ant_Value_AsNumberUnchecked(time) : 0;
+  return put_u8(w, WIRE_DATE) && put_f64(w, ms) && wire_remember(w, value) ? Ant_Value_Undefined : wire_oom(w->js);
+}
+
+static ant_value_t wire_write_regexp(wire_writer_t *w, ant_value_t value) {
+  ant_t *js = w->js;
+  ant_value_t source = js_get_slot(value, SLOT_DATA);
+  ant_value_t flags = regexp_flags_value(js, value);
+  size_t slen = 0, flen = 0;
+  const char *s = vtype(source) == kTypeString ? js_getstr(js, source, &slen) : "";
+  const char *f = vtype(flags) == kTypeString ? js_getstr(js, flags, &flen) : "";
+  return put_u8(w, WIRE_REGEXP) && put_str(w, s, slen) && put_str(w, f, flen) && wire_remember(w, value) ? Ant_Value_Undefined : wire_oom(js);
+}
+
+static ant_value_t wire_write_blob(wire_writer_t *w, ant_value_t value, blob_data_t *blob) {
+  const char *type = blob->type ? blob->type : "";
+  if (!wire_add_blob(w->wire, blob->storage)) return wire_oom(w->js);
+
+  bool ok = put_u8(w, WIRE_BLOB) && put_str(w, type, strlen(type))
+    && put_varint(w, w->wire->blob_count - 1) && put_u8(w, blob->name ? 1 : 0)
+    && (!blob->name || (put_str(w, blob->name, strlen(blob->name)) && put_f64(w, (double)blob->last_modified)));
+  return ok && wire_remember(w, value) ? Ant_Value_Undefined : wire_oom(w->js);
+}
+
+static ant_value_t wire_write_collection(wire_writer_t *w, ant_value_t value, uint8_t tag, collection_table_t *table) {
+  if (!put_u8(w, tag) || !wire_remember(w, value)) return wire_oom(w->js);
+  ant_value_t r = wire_write_entries(w, table, tag == WIRE_MAP);
+  if (is_err(r)) return r;
+  return put_u8(w, WIRE_END) ? Ant_Value_Undefined : wire_oom(w->js);
+}
+
+static ant_value_t wire_write_array(wire_writer_t *w, ant_value_t value) {
+  ant_offset_t len = js_arr_len(w->js, value);
+  if (!put_u8(w, WIRE_ARRAY) || !put_varint(w, len) || !wire_remember(w, value)) return wire_oom(w->js);
+  for (ant_offset_t i = 0; i < len; i++) {
+    ant_value_t r = wire_write(w, js_arr_get(w->js, value, i));
+    if (is_err(r)) return r;
+  }
+  return wire_write_props(w, value, len ? len : 1);
+}
+
+static ant_value_t wire_write_plain(wire_writer_t *w, ant_value_t value) {
+  blob_data_t *blob = blob_is_blob(w->js, value) ? blob_get_data(value) : NULL;
+  if (blob) return wire_write_blob(w, value, blob);
+  if (!put_u8(w, WIRE_OBJECT) || !wire_remember(w, value)) return wire_oom(w->js);
+  return wire_write_props(w, value, 0);
+}
+
+static ant_value_t wire_write_host_object(wire_writer_t *w, ant_value_t value) {
+  ant_t *js = w->js;
+  GC_ROOT_SCOPE(mark, js);
+  ant_value_t copy = Ant_Object_Create(js);
+  GC_ROOT_PIN(js, copy);
+
+  ant_value_t copied = js_copy_data_props(js, copy, value, NULL, 0);
+  if (is_err(copied)) return copied;
+  if (!put_u8(w, WIRE_OBJECT) || !wire_remember(w, value)) return wire_oom(js);
+  return wire_write_props(w, copy, 0);
+}
+
 static ant_value_t wire_write_object(wire_writer_t *w, ant_value_t value) {
   ant_t *js = w->js;
   uint32_t id = 0;
   if (wire_lookup(w, value, &id)) return put_u8(w, WIRE_REF) && put_varint(w, id) ? Ant_Value_Undefined : wire_oom(js);
-  if (ant_wire_is_uncloneable(js, value))
-    return wire_clone_error(js, "Cannot clone object of unsupported type.");
 
   if (ant_message_port_is(value)) {
     int index = wire_port_index(w, value);
@@ -448,98 +489,25 @@ static ant_value_t wire_write_object(wire_writer_t *w, ant_value_t value) {
     return wire_remember(w, value) ? Ant_Value_Undefined : wire_oom(js);
   }
 
-  TypedArrayData *ta = buffer_get_typedarray_data(value);
-  if (!ta && vtype(value) == kTypeTypedArray) ta = (TypedArrayData *)js_gettypedarray(value);
-  if (ta) {
-    if (!ta->buffer || !Ant_Buffer_ViewIsLive(ta)) return wire_clone_error(js, "An ArrayBuffer is detached and could not be cloned.");
-    return wire_write_view(w, value, (uint8_t)ta->type, ta->byte_offset, ta->length, ta->length_tracking);
+  clone_kind_t kind = Ant_Clone_KindOf(value);
+  if (Ant_Clone_IsMarked(js, value, kind)) return wire_clone_error(js, "Cannot clone object of unsupported type.");
+
+  switch (kind) {
+    case CLONE_NONE:        return Ant_Clone_ThrowFailure(w->js, value);
+    case CLONE_TYPED_ARRAY: return wire_write_typed_array(w, value);
+    case CLONE_DATAVIEW:    return wire_write_dataview(w, value);
+    case CLONE_BUFFER:      return wire_write_buffer(w, value, buffer_get_arraybuffer_data(value));
+    case CLONE_BOXED:       return wire_write_boxed(w, value);
+    case CLONE_DATE:        return wire_write_date(w, value);
+    case CLONE_REGEXP:      return wire_write_regexp(w, value);
+    case CLONE_ERROR:       return wire_write_error(w, value);
+    case CLONE_MAP:         return wire_write_collection(w, value, WIRE_MAP, get_map_from_obj(value));
+    case CLONE_SET:         return wire_write_collection(w, value, WIRE_SET, get_set_from_obj(value));
+    case CLONE_ARRAY:       return wire_write_array(w, value);
+    case CLONE_OBJECT:      return wire_write_plain(w, value);
+    case CLONE_HOST_OBJECT: return wire_write_host_object(w, value);
   }
-
-  if (buffer_is_dataview(value)) {
-    DataViewData *dv = buffer_get_dataview_data(value);
-    if (!dv || !dv->buffer || !Ant_Buffer_ViewIsLive(dv)) return wire_clone_error(js, "An ArrayBuffer is detached and could not be cloned.");
-    return wire_write_view(w, value, WIRE_VIEW_DATAVIEW, dv->byte_offset, dv->byte_length, dv->length_tracking);
-  }
-
-  ArrayBufferData *abd = buffer_get_arraybuffer_data(value);
-  if (abd) return wire_write_buffer(w, value, abd);
-
-  uint8_t t = vtype(value);
-  if (t == kTypeFunction || t == kTypeBuiltin || t == kTypePromise || t == kTypeGenerator) return wire_uncloneable(w, value);
-  if (js_is_arguments(value)) return wire_uncloneable(w, value);
-
-  ant_object_t *ptr = js_obj_ptr(value);
-  if (!ptr) return wire_uncloneable(w, value);
-  if (ptr->type_tag == kTypeWeakMap || ptr->type_tag == kTypeWeakSet) return wire_uncloneable(w, value);
-  if (js_proxy_is_host(value) || ptr->flags.is_exotic) {
-    if (t != kTypeArray) return wire_uncloneable(w, value);
-  }
-
-  ant_value_t boxed;
-  if (wire_boxed_value(value, &boxed)) {
-    if (!put_u8(w, WIRE_BOXED)) return wire_oom(js);
-    ant_value_t r = wire_write_primitive(w, boxed);
-    if (is_err(r)) return r;
-    return wire_remember(w, value) ? Ant_Value_Undefined : wire_oom(js);
-  }
-
-  if (is_date_instance(value)) {
-    ant_value_t time = js_get_slot(value, SLOT_DATA);
-    double ms = vtype(time) == kTypeNumber ? Ant_Value_AsNumberUnchecked(time) : 0;
-    if (!put_u8(w, WIRE_DATE) || !put_f64(w, ms)) return wire_oom(js);
-    return wire_remember(w, value) ? Ant_Value_Undefined : wire_oom(js);
-  }
-
-  if (ptr->flags.regexp_brand) {
-    ant_value_t source = js_get_slot(value, SLOT_DATA);
-    ant_value_t flags = regexp_flags_value(js, value);
-    size_t slen = 0, flen = 0;
-    const char *s = vtype(source) == kTypeString ? js_getstr(js, source, &slen) : "";
-    const char *f = vtype(flags) == kTypeString ? js_getstr(js, flags, &flen) : "";
-    if (!put_u8(w, WIRE_REGEXP) || !put_str(w, s, slen) || !put_str(w, f, flen)) return wire_oom(js);
-    return wire_remember(w, value) ? Ant_Value_Undefined : wire_oom(js);
-  }
-
-  if (js_get_slot(value, SLOT_ERROR_BRAND) == Ant_Value_True) return wire_write_error(w, value);
-
-  blob_data_t *blob = blob_is_blob(js, value) ? blob_get_data(value) : NULL;
-  if (blob) {
-    const char *type = blob->type ? blob->type : "";
-    if (!wire_add_blob(w->wire, blob->storage)) return wire_oom(js);
-    if (!put_u8(w, WIRE_BLOB) || !put_str(w, type, strlen(type)) || !put_varint(w, w->wire->blob_count - 1))
-      return wire_oom(js);
-    if (!put_u8(w, blob->name ? 1 : 0)) return wire_oom(js);
-    if (blob->name && (!put_str(w, blob->name, strlen(blob->name)) || !put_f64(w, (double)blob->last_modified))) return wire_oom(js);
-    return wire_remember(w, value) ? Ant_Value_Undefined : wire_oom(js);
-  }
-
-  if (ptr->type_tag == kTypeMap) {
-    if (!put_u8(w, WIRE_MAP) || !wire_remember(w, value)) return wire_oom(js);
-    ant_value_t r = wire_write_entries(w, get_map_from_obj(value), true);
-    if (is_err(r)) return r;
-    return put_u8(w, WIRE_END) ? Ant_Value_Undefined : wire_oom(js);
-  }
-
-  if (ptr->type_tag == kTypeSet) {
-    if (!put_u8(w, WIRE_SET) || !wire_remember(w, value)) return wire_oom(js);
-    ant_value_t r = wire_write_entries(w, get_set_from_obj(value), false);
-    if (is_err(r)) return r;
-    return put_u8(w, WIRE_END) ? Ant_Value_Undefined : wire_oom(js);
-  }
-
-  if (t == kTypeArray) {
-    ant_offset_t len = js_arr_len(js, value);
-    if (!put_u8(w, WIRE_ARRAY) || !put_varint(w, len) || !wire_remember(w, value)) return wire_oom(js);
-    for (ant_offset_t i = 0; i < len; i++) {
-      ant_value_t r = wire_write(w, js_arr_get(js, value, i));
-      if (is_err(r)) return r;
-    }
-    
-    return wire_write_props(w, value, len ? len : 1);
-  }
-
-  if (!put_u8(w, WIRE_OBJECT) || !wire_remember(w, value)) return wire_oom(js);
-  return wire_write_props(w, value, 0);
+  return Ant_Clone_ThrowFailure(w->js, value);
 }
 
 static ant_value_t wire_write(wire_writer_t *w, ant_value_t value) {
@@ -1165,8 +1133,4 @@ ant_value_t ant_wire_mark_uncloneable(ant_t *js, ant_value_t value) {
   js_set_slot(value, SLOT_UNCLONEABLE, Ant_Value_True);
   js->uncloneable_marked = true;
   return Ant_Value_Undefined;
-}
-
-bool ant_wire_is_uncloneable(ant_t *js, ant_value_t value) {
-  return js->uncloneable_marked && js_get_slot(value, SLOT_UNCLONEABLE) == Ant_Value_True;
 }

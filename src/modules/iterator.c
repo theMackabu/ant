@@ -22,9 +22,6 @@
 #include "modules/generator.h"
 #include "modules/symbol.h"
 
-static constexpr uint32_t STRING_ITERATOR_NATIVE_TAG = Ant_NativeTag("STRI");
-static constexpr uint32_t ARRAY_ITERATOR_NATIVE_TAG = Ant_NativeTag("ARRI");
-
 static constexpr uintptr_t ARRAY_ITERATOR_KIND_MASK = 3;
 static constexpr uintptr_t ARRAY_ITERATOR_STEP = 4;
 

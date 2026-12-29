@@ -1,5 +1,6 @@
 #include <string.h>
 #include <stdlib.h>
+#include <stddefer.h>
 
 #include "ant.h"
 #include "cfunc.h"
@@ -13,15 +14,106 @@
 #include "silver/call.h"
 #include "arrays.h"
 
-#include "modules/structured-clone.h"
 #include "modules/blob.h"
-#include "modules/date.h"
 #include "modules/wire.h"
 #include "modules/regex.h"
 #include "modules/buffer.h"
 #include "modules/collections.h"
 #include "modules/domexception.h"
 #include "modules/iterator.h"
+#include "modules/structured-clone.h"
+
+static bool clone_is_opaque(const ant_object_t *ptr) {
+  static constexpr uint8_t slots[] = { SLOT_ITER_STATE, SLOT_MATCHALL_STATE, SLOT_MAP };
+  if (!ptr->extra_slots) return false;
+  for (size_t i = 0; i < sizeof(slots); i++) if (ant_object_extra_slot(ptr, slots[i])) return true;
+  return false;
+}
+
+clone_kind_t Ant_Clone_KindOf(ant_value_t value) {
+  uint8_t type = vtype(value);
+  if (type == kTypeArray) return js_is_arguments(value) ? CLONE_NONE : CLONE_ARRAY;
+  if (type == kTypeTypedArray) return CLONE_TYPED_ARRAY;
+  if (type != kTypeObject) return CLONE_NONE;
+
+  ant_object_t *ptr = js_obj_ptr(value);
+  if (ptr->flags.regexp_brand) return CLONE_REGEXP;
+
+  switch (ptr->native_tag) {
+    case BUFFER_TYPEDARRAY_NATIVE_TAG:  return CLONE_TYPED_ARRAY;
+    case BUFFER_ARRAYBUFFER_NATIVE_TAG: return buffer_is_dataview(value) ? CLONE_DATAVIEW : CLONE_BUFFER;
+    case ARRAY_ITERATOR_NATIVE_TAG:
+    case STRING_ITERATOR_NATIVE_TAG:
+    case MAP_ITER_NATIVE_TAG:
+    case SET_ITER_NATIVE_TAG:
+    case WEAKREF_NATIVE_TAG: return CLONE_NONE;
+    default: break;
+  }
+
+  switch (ptr->type_tag) {
+    case kTypeWeakMap:
+    case kTypeWeakSet: return CLONE_NONE;
+    case kTypeMap:     return CLONE_MAP;
+    case kTypeSet:     return CLONE_SET;
+    default:           break;
+  }
+
+  if (is_proxy(value)) return js_proxy_is_host(value) ? CLONE_HOST_OBJECT : CLONE_NONE;
+  if (ant_object_sidecar(ptr)) {
+    if (js_get_native(value, BUFFER_TYPEDARRAY_NATIVE_TAG)) return CLONE_TYPED_ARRAY;
+    if (buffer_get_arraybuffer_data(value)) return CLONE_BUFFER;
+  }
+
+  switch (js_brand_id(value)) {
+    case BRAND_DATE:     return CLONE_DATE;
+    case BRAND_DATAVIEW: return CLONE_DATAVIEW;
+    case BRAND_MODULE_NAMESPACE:
+    case BRAND_DISPOSABLE_STACK:
+    case BRAND_ASYNC_DISPOSABLE_STACK:
+    case BRAND_WASM_MODULE ... BRAND_WASM_EXCEPTION:
+    case BRAND_INTL_LISTFORMAT ... BRAND_INTL_DURATIONFORMAT: return CLONE_NONE;
+    default: break;
+  }
+
+  ant_extra_slot_t *boxed = ant_object_extra_slot(ptr, SLOT_PRIMITIVE);
+  if (boxed) return vtype(boxed->value) == kTypeSymbol ? CLONE_NONE : CLONE_BOXED;
+  if (js_get_slot(value, SLOT_ERROR_BRAND) == Ant_Value_True) return CLONE_ERROR;
+
+  return clone_is_opaque(ptr) ? CLONE_NONE : CLONE_OBJECT;
+}
+
+bool Ant_Clone_IsMarked(ant_t *js, ant_value_t value, clone_kind_t kind) {
+  return
+    js->uncloneable_marked && (kind == CLONE_OBJECT || kind == CLONE_ERROR) &&
+    js_get_slot(value, SLOT_UNCLONEABLE) == Ant_Value_True;
+}
+
+ant_value_t Ant_Clone_DescribeFailure(ant_t *js, ant_value_t value) {
+  static const char suffix[] = " could not be cloned.";
+  ant_value_t text = Ant_Value_Describe(js, value);
+  if (is_err(text)) return text;
+
+  size_t len = 0;
+  const char *bytes = js_getstr(js, text, &len);
+  char *message = malloc(len + sizeof(suffix));
+  if (!message) return Ant_Error_CreateOutOfMemory(js);
+  defer free(message);
+
+  memcpy(message, bytes, len);
+  memcpy(message + len, suffix, sizeof(suffix));
+  return js_mkstr(js, message, len + sizeof(suffix) - 1);
+}
+
+static ant_value_t sc_clone_error(ant_t *js, const char *message) {
+  return js_throw(js, make_dom_exception(js, message, "DataCloneError"));
+}
+
+ant_value_t Ant_Clone_ThrowFailure(ant_t *js, ant_value_t value) {
+  GC_ROOT_SCOPE(mark, js);
+  ant_value_t text = Ant_Clone_DescribeFailure(js, value);
+  GC_ROOT_PIN(js, text);
+  return is_err(text) ? text : sc_clone_error(js, js_getstr(js, text, NULL));
+}
 
 typedef struct {
   collection_table_t *seen;
@@ -31,10 +123,6 @@ typedef struct {
 } sc_t;
 
 static ant_value_t sc_clone_rec(ant_t *js, ant_value_t val, sc_t *sc);
-
-static ant_value_t sc_clone_error(ant_t *js, const char *message) {
-  return js_throw(js, make_dom_exception(js, message, "DataCloneError"));
-}
 
 static ant_value_t sc_detached_error(ant_t *js) {
   return sc_clone_error(js, "An ArrayBuffer is detached and could not be cloned.");
@@ -120,11 +208,6 @@ static ant_value_t sc_clone_arraybuffer(ant_t *js, ant_value_t val, ArrayBufferD
   if (sc_transfer_entry(js, sc, val)) return sc_remember(js, sc, val, sc_transfer_placeholder(js, sc, val));
   if (abd->is_shared) return sc_remember(js, sc, val, create_shared_arraybuffer_obj(js, abd));
   return sc_remember(js, sc, val, buffer_clone_arraybuffer(js, abd));
-}
-
-static ant_value_t sc_clone_wrapper(ant_t *js, ant_value_t val, ant_value_t prim, sc_t *sc) {
-  if (vtype(prim) == kTypeSymbol) return sc_clone_error(js, "[object Symbol] could not be cloned.");
-  return sc_remember(js, sc, val, js_normalize_sloppy_this(js, prim));
 }
 
 static bool sc_array_is_plain_packed(ant_value_t arr, ant_offset_t len) {
@@ -414,58 +497,53 @@ static ant_value_t sc_clone_shape_props(ant_t *js, ant_value_t val, ant_object_t
 }
 
 static ant_value_t sc_clone_object(ant_t *js, ant_value_t val, ant_object_t *ptr, sc_t *sc) {
+  blob_data_t *bd = js_is_prototype_of(js, js->builtins.blob_proto, val) ? blob_get_data(val) : NULL;
+  if (bd) return sc_clone_blob(js, val, bd, sc);
+
   ant_value_t clone = sc_remember(js, sc, val, Ant_Object_Create(js));
   if (is_err(clone)) return clone;
 
-  ant_value_t status =
-    js_proxy_is_host(val) ? js_copy_data_props(js, clone, val, NULL, 0) :
-    sc_shape_walkable(ptr) ? sc_clone_shape_props(js, val, ptr, clone, sc) :
-    sc_clone_keys(js, val, clone, sc);
+  ant_value_t status = sc_shape_walkable(ptr)
+    ? sc_clone_shape_props(js, val, ptr, clone, sc)
+    : sc_clone_keys(js, val, clone, sc);
   
   return is_err(status) ? status : clone;
 }
 
+static ant_value_t sc_clone_host_object(ant_t *js, ant_value_t val, sc_t *sc) {
+  ant_value_t clone = sc_remember(js, sc, val, Ant_Object_Create(js));
+  if (is_err(clone)) return clone;
+
+  ant_value_t status = js_copy_data_props(js, clone, val, NULL, 0);
+  return is_err(status) ? status : clone;
+}
+
 static ant_value_t sc_clone_special(ant_t *js, ant_value_t val, ant_object_t *ptr, sc_t *sc) {
-  TypedArrayData *ta_data = buffer_get_typedarray_data(val);
-  if (ta_data) return sc_clone_typed_array(js, val, ta_data, sc);
+  clone_kind_t kind = Ant_Clone_KindOf(val);
+  if (Ant_Clone_IsMarked(js, val, kind)) return sc_clone_error(js, "Cannot clone object of unsupported type.");
 
-  if (ant_wire_is_uncloneable(js, val)) return sc_clone_error(js, "Cannot clone object of unsupported type.");
-
-  ArrayBufferData *abd = buffer_get_arraybuffer_data(val);
-  if (abd) return sc_clone_arraybuffer(js, val, abd, sc);
-  if (buffer_is_dataview(val)) return sc_clone_dataview(js, val, sc);
-
-  if (js_is_arguments(val)) return sc_clone_error(js, "#<Object> could not be cloned.");
-  if (vtype(val) == kTypeArray) return sc_clone_array(js, val, sc);
-
-  ant_value_t prim = js_get_slot(val, SLOT_PRIMITIVE);
-  if ((1u << vtype(prim)) & T_BOXABLE_PRIMITIVE_MASK) return sc_clone_wrapper(js, val, prim, sc);
-
-  switch (ptr->type_tag) {
-    case kTypeWeakMap:
-    case kTypeWeakSet: return sc_clone_error(js, "WeakMap/WeakSet could not be cloned");
-    case kTypeMap: return sc_clone_map(js, val, sc);
-    case kTypeSet: return sc_clone_set(js, val, sc);
-    default: break;
+  switch (kind) {
+    case CLONE_NONE:        return Ant_Clone_ThrowFailure(js, val);
+    case CLONE_OBJECT:      return sc_clone_object(js, val, ptr, sc);
+    case CLONE_HOST_OBJECT: return sc_clone_host_object(js, val, sc);
+    case CLONE_ARRAY:       return sc_clone_array(js, val, sc);
+    case CLONE_TYPED_ARRAY: return sc_clone_typed_array(js, val, buffer_get_typedarray_data(val), sc);
+    case CLONE_DATAVIEW:    return sc_clone_dataview(js, val, sc);
+    case CLONE_BUFFER:      return sc_clone_arraybuffer(js, val, js_get_native(val, BUFFER_ARRAYBUFFER_NATIVE_TAG), sc);
+    case CLONE_BOXED:       return sc_remember(js, sc, val, js_normalize_sloppy_this(js, js_get_slot(val, SLOT_PRIMITIVE)));
+    case CLONE_DATE:        return sc_clone_date(js, val, sc);
+    case CLONE_ERROR:       return sc_clone_error_object(js, val, sc);
+    case CLONE_MAP:         return sc_clone_map(js, val, sc);
+    case CLONE_SET:         return sc_clone_set(js, val, sc);
+    case CLONE_REGEXP:      return sc_remember(js, sc, val, regexp_create_literal(js, js_get_slot(val, SLOT_DATA), regexp_flags_value(js, val)));
   }
-
-  if (js_get_slot(val, SLOT_ERROR_BRAND) == Ant_Value_True) return sc_clone_error_object(js, val, sc);
-  if (is_date_instance(val)) return sc_clone_date(js, val, sc);
-  if (ptr->flags.regexp_brand) return sc_remember(js, sc, val, regexp_create_literal(js, js_get_slot(val, SLOT_DATA), regexp_flags_value(js, val)));
-
-  blob_data_t *bd = js_is_prototype_of(js, js->builtins.blob_proto, val) ? blob_get_data(val) : NULL;
-  if (bd) return sc_clone_blob(js, val, bd, sc);
-
-  return sc_clone_object(js, val, ptr, sc);
+  return Ant_Clone_ThrowFailure(js, val);
 }
 
 static ant_value_t sc_clone_rec(ant_t *js, ant_value_t val, sc_t *sc) {
   if (is_clone_identity(val)) return val;
 
-  uint8_t t = vtype(val);
-  if (t == kTypeSymbol) return sc_clone_error(js, "Symbol cannot be serialized");
-  if (t == kTypeFunction || t == kTypeBuiltin) return sc_clone_error(js, "() => {} could not be cloned");
-  if (t != kTypeObject && t != kTypeArray && t != kTypeTypedArray) return sc_clone_error(js, "Value could not be cloned");
+  if (!is_object_type(val) && vtype(val) != kTypeTypedArray) return Ant_Clone_ThrowFailure(js, val);
   if (sv_check_c_stack_overflow(js)) return js_mkerr_typed(js, JS_ERR_RANGE, "Maximum call stack size exceeded");
   
   uintptr_t frame = ant_stack_address();
@@ -477,14 +555,8 @@ static ant_value_t sc_clone_rec(ant_t *js, ant_value_t val, sc_t *sc) {
   GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, val);
 
-  ant_object_t *ptr = t == kTypeTypedArray ? NULL : js_obj_ptr(val);
-  ant_value_t clone =
-    t == kTypeTypedArray ? sc_clone_typed_array(js, val, (TypedArrayData *)js_gettypedarray(val), sc) :
-    !ptr ? sc_clone_error(js, "Value could not be cloned") :
-    sc_is_plain(js, ptr) ? sc_clone_plain(js, val, ptr, sc) :
-    sc_clone_special(js, val, ptr, sc);
-
-  return clone;
+  ant_object_t *ptr = js_obj_ptr(val);
+  return ptr && sc_is_plain(js, ptr) ? sc_clone_plain(js, val, ptr, sc) : sc_clone_special(js, val, ptr, sc);
 }
 
 static ant_value_t sc_transfer_item_error(ant_t *js, sc_t *sc, ant_value_t item) {

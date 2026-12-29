@@ -18,9 +18,9 @@
 #include "modules/v8.h"
 #include "modules/bigint.h"
 #include "modules/buffer.h"
-#include "modules/date.h"
 #include "modules/regex.h"
 #include "modules/collections.h"
+#include "modules/structured-clone.h"
 
 static void put_bytes(ser_t *s, const void *bytes, size_t n) {
   if (s->oom || n == 0) return;
@@ -135,20 +135,11 @@ static ant_value_t ser_detached(ser_t *s) {
 }
 
 static ant_value_t ser_uncloneable(ser_t *s, ant_value_t value) {
-  ant_t *js = s->js;
-  uint8_t type = vtype(value);
-  const char *text = "#<Object>";
-  size_t len = strlen(text);
-
-  if (type == kTypeSymbol || type == kTypeFunction || type == kTypeBuiltin) {
-    ant_value_t str = js_tostring_val(js, value);
-    if (is_err(str)) return str;
-    text = js_getstr(js, str, &len);
-  }
-
-  char message[160];
-  int size = snprintf(message, sizeof(message), "%.*s could not be cloned.", (int)(len > 128 ? 128 : len), text);
-  return ser_clone_error(s, message, (size_t)size);
+  GC_ROOT_SCOPE(mark, s->js);
+  ant_value_t text = Ant_Clone_DescribeFailure(s->js, value);
+  GC_ROOT_PIN(s->js, text);
+  size_t len = 0;
+  return is_err(text) ? text : ser_clone_error(s, js_getstr(s->js, text, &len), len);
 }
 
 static ser_ref_t *ser_find(ser_ref_t *table, ant_value_t value) {
@@ -371,7 +362,7 @@ static ant_value_t ser_boxed(ser_t *s, ant_value_t value, ant_value_t primitive)
   return Ant_Value_Undefined;
 }
 
-static void ser_regexp(ser_t *s, ant_value_t value) {
+static ant_value_t ser_regexp(ser_t *s, ant_value_t value) {
   ant_value_t source = js_get_slot(value, SLOT_DATA);
   ant_value_t flags = regexp_flags_value(s->js, value);
   size_t len = 0;
@@ -385,6 +376,7 @@ static void ser_regexp(ser_t *s, ant_value_t value) {
   put_u8(s, V8_TAG_REGEXP);
   put_string_value(s, source);
   put_varint(s, bits);
+  return Ant_Value_Undefined;
 }
 
 static inline bool ser_primitive(ser_t *s, ant_value_t value) {
@@ -468,45 +460,14 @@ static ant_value_t ser_set(ser_t *s, ant_value_t value) {
   return Ant_Value_Undefined;
 }
 
-static ant_value_t ser_object(ser_t *s, ant_value_t value) {
-  TypedArrayData *ta = buffer_get_typedarray_data(value);
-  if (!ta && vtype(value) == kTypeTypedArray) ta = (TypedArrayData *)js_gettypedarray(value);
-  
-  DataViewData *dv = !ta && buffer_is_dataview(value) ? buffer_get_dataview_data(value) : NULL;
-  if (ta || dv) return ser_view(s, value, ta, dv);
-  if (ser_reference(s, value)) return Ant_Value_Undefined;
+static ant_value_t ser_date(ser_t *s, ant_value_t value) {
+  ant_value_t time = js_get_slot(value, SLOT_DATA);
+  put_u8(s, V8_TAG_DATE);
+  put_double(s, vtype(time) == kTypeNumber ? Ant_Value_AsNumberUnchecked(time) : 0);
+  return Ant_Value_Undefined;
+}
 
-  ArrayBufferData *buffer = buffer_get_arraybuffer_data(value);
-  if (buffer) return ser_buffer(s, value, buffer);
-
-  uint8_t type = vtype(value);
-  ant_object_t *ptr = js_obj_ptr(value);
-  if (!ptr || type == kTypeFunction || type == kTypeBuiltin || type == kTypePromise || type == kTypeGenerator)
-    return ser_uncloneable(s, value);
-  if (js_is_arguments(value) || ptr->type_tag == kTypeWeakMap || ptr->type_tag == kTypeWeakSet)
-    return ser_uncloneable(s, value);
-  if ((js_proxy_is_host(value) || ptr->flags.is_exotic) && type != kTypeArray) return ser_uncloneable(s, value);
-
-  ant_extra_slot_t *boxed = type == kTypeObject ? ant_object_extra_slot(ptr, SLOT_PRIMITIVE) : NULL;
-  if (boxed) return ser_boxed(s, value, boxed->value);
-
-  if (is_date_instance(value)) {
-    ant_value_t time = js_get_slot(value, SLOT_DATA);
-    put_u8(s, V8_TAG_DATE);
-    put_double(s, vtype(time) == kTypeNumber ? Ant_Value_AsNumberUnchecked(time) : 0);
-    return Ant_Value_Undefined;
-  }
-
-  if (ptr->flags.regexp_brand) {
-    ser_regexp(s, value);
-    return Ant_Value_Undefined;
-  }
-
-  if (js_get_slot(value, SLOT_ERROR_BRAND) == Ant_Value_True) return ser_error(s, value);
-  if (ptr->type_tag == kTypeMap) return ser_map(s, value);
-  if (ptr->type_tag == kTypeSet) return ser_set(s, value);
-  if (type == kTypeArray) return ser_array(s, value);
-
+static ant_value_t ser_plain(ser_t *s, ant_value_t value) {
   uint32_t count = 0;
   put_u8(s, V8_TAG_BEGIN_OBJECT);
   ant_value_t r = ser_props(s, value, false, &count);
@@ -516,6 +477,26 @@ static ant_value_t ser_object(ser_t *s, ant_value_t value) {
   put_varint(s, count);
   
   return Ant_Value_Undefined;
+}
+
+static ant_value_t ser_object(ser_t *s, ant_value_t value) {
+  clone_kind_t kind = Ant_Clone_KindOf(value);
+  if (kind == CLONE_TYPED_ARRAY) return ser_view(s, value, buffer_get_typedarray_data(value), NULL);
+  if (kind == CLONE_DATAVIEW) return ser_view(s, value, NULL, buffer_get_dataview_data(value));
+  if (ser_reference(s, value)) return Ant_Value_Undefined;
+
+  switch (kind) {
+    case CLONE_BUFFER: return ser_buffer(s, value, buffer_get_arraybuffer_data(value));
+    case CLONE_BOXED:  return ser_boxed(s, value, js_get_slot(value, SLOT_PRIMITIVE));
+    case CLONE_DATE:   return ser_date(s, value);
+    case CLONE_REGEXP: return ser_regexp(s, value);
+    case CLONE_ERROR:  return ser_error(s, value);
+    case CLONE_MAP:    return ser_map(s, value);
+    case CLONE_SET:    return ser_set(s, value);
+    case CLONE_ARRAY:  return ser_array(s, value);
+    case CLONE_OBJECT: return ser_plain(s, value);
+    default:           return ser_uncloneable(s, value);
+  }
 }
 
 ant_value_t ser_value(ser_t *s, ant_value_t value) {
