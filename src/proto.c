@@ -58,7 +58,7 @@ bool proto_walk_next(ant_t *js, ant_value_t *cur, uint8_t *t, proto_walk_flags_t
       return true;
     }
     
-    if (T_FLAG_FIND(ct) & T_NEEDS_PROTO_FALLBACK) {
+    if (pt != kTypeNull && (T_FLAG_FIND(ct) & T_NEEDS_PROTO_FALLBACK)) {
       ant_value_t fallback = js_primitive_prototype(js, ct);
       uint8_t ft = vtype(fallback);
       if (ft == kTypeNull || ft == kTypeUndefined) return false;

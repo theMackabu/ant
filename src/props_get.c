@@ -390,13 +390,16 @@ ant_value_t js_get_symbol(ant_t *js, ant_value_t obj, const char *key) {
 static bool js_try_get_len(ant_t *js, ant_value_t obj, const char *key, size_t key_len, ant_value_t *out) {
   if (vtype(obj) == kTypeBuiltin) {
     ant_value_t promoted = js_cfunc_lookup_promoted(js, obj);
+    
     if (vtype(promoted) == kTypeFunction && js_try_get_len(js, promoted, key, key_len, out)) return true;
     if (js_cfunc_try_get_own(js, obj, key, key_len, out)) return true;
+    
     ant_prop_loc_t off = lkp_proto(js, obj, key, key_len);
-    if (off.obj) {
+    if (off.obj && vtype(promoted) != kTypeFunction) {
       *out = js_prop_load_from(js, obj, off);
       return true;
     }
+    
     return false;
   }
   

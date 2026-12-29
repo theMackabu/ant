@@ -1012,6 +1012,11 @@ static ant_value_t for_in_string_keys(ant_t *js, ant_value_t str) {
 
 ant_value_t js_for_in_keys(ant_t *js, ant_value_t obj);
 
+static __attribute__((noinline)) ant_value_t for_in_keys_other(ant_t *js, ant_value_t obj) {
+  if (vtype(obj) == kTypeBuiltin) return js_for_in_keys(js, js_get_proto(js, obj));
+  return js_for_in_keys(js, js_as_obj(obj));
+}
+
 static __attribute__((noinline)) ant_value_t for_in_keys_collect(ant_t *js, ant_value_t obj) {
   uint8_t t = vtype(obj);
   if (t == kTypeNull || t == kTypeUndefined) return Ant_Array_Create(js);
@@ -1019,12 +1024,13 @@ static __attribute__((noinline)) ant_value_t for_in_keys_collect(ant_t *js, ant_
 
   if (t == kTypeBuiltin) {
     ant_value_t promoted = js_cfunc_lookup_promoted(js, obj);
-    if (vtype(promoted) != kTypeFunction) return Ant_Array_Create(js);
+    if (vtype(promoted) != kTypeFunction) return for_in_keys_other(js, obj);
     obj = promoted;
     t = kTypeFunction;
   }
 
-  if (t != kTypeObject && t != kTypeArray && t != kTypeFunction) return Ant_Array_Create(js);
+  if (t != kTypeObject && t != kTypeArray && t != kTypeFunction)
+    return is_object_type(obj) ? for_in_keys_other(js, obj) : Ant_Array_Create(js);
   if (is_proxy(obj) && js_proxy_is_host(obj)) return proxy_enum(js, obj, OBJ_ENUM_KEYS);
 
   ant_value_t target;
