@@ -138,7 +138,6 @@ static void ir_condition_text(ir_condition_t condition, opt_text_t *out) {
     case IR_COND_DOUBLE: opt_text_append(out, "Double"); break;
     case IR_COND_STRING: opt_text_append(out, "String"); break;
     case IR_COND_RESOLVED_STRING: opt_text_append(out, "ResolvedString"); break;
-    case IR_COND_ASCII_STRING: opt_text_append(out, "AsciiString"); break;
     case IR_COND_BUILTIN: opt_text_appendf(out, "Builtin %u", condition.builtin); break;
     case IR_COND_PROPERTY_ITERATOR_CACHE_VALID: opt_text_append(out, "PropertyIteratorCacheValid"); break;
     case IR_COND_BINDING_MUTABLE: opt_text_appendf(out, "BindingMutable %u", condition.binding_index); break;

@@ -217,7 +217,6 @@ typedef enum : uint8_t {
   IR_COND_DOUBLE,
   IR_COND_STRING,
   IR_COND_RESOLVED_STRING,
-  IR_COND_ASCII_STRING,
   IR_COND_BUILTIN,
   IR_COND_BINDING_MUTABLE,
   IR_COND_NEXT_BINDING_OF_SHAPE,
@@ -412,6 +411,7 @@ typedef struct {
   bool runs_code;
   bool allocates;
   bool idempotent;
+  bool cheap;
 } ir_node_properties_t;
 
 ir_node_properties_t ir_op_properties(const ir_op_t *op);

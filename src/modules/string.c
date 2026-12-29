@@ -1160,7 +1160,7 @@ bool js_try_char_code_at(
   
   bool inside = index >= 0 && index < (double)length;
   if (inside && !str_is_ascii(bytes)) {
-    uint32_t unit = utf16_code_unit_at(bytes, length, (size_t)index);
+    uint32_t unit = ant_string_window_read(js, ant_str_flat_ptr(receiver), (uint32_t)index);
     *result = Ant_Value_FromNumber(unit == UINT32_MAX ? ANT_NAN : (double)unit);
   } else *result = Ant_Value_FromNumber(inside ? (double)(unsigned char)bytes[(size_t)index] : ANT_NAN);
   

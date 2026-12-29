@@ -171,6 +171,13 @@ void pass_branch_fusion(ir_graph_t *graph) {
         condition = ir_cond(IR_COND_FLOAT64);
         condition.comparison = compare->op.comparison;
         break;
+      case IR_OP_IS_RESOLVED_STRING: {
+        ir_node_id_t address = compare->inputs.items[0];
+        ir_node(graph, control)->op.branch.condition = ir_cond(IR_COND_RESOLVED_STRING);
+        ir_set_inputs(graph, control, &address, 1);
+        opt_bitset_insert(&removed, comparison);
+        continue;
+      }
       case IR_OP_TAGGED_EQUALS:
         condition = ir_cond(IR_COND_TAGGED_EQUALS);
         condition.equal = compare->op.equal;

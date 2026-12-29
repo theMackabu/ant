@@ -3,6 +3,7 @@
 #include <stdatomic.h>
 #include <errors.h>
 
+#include "string_window.h"
 #include "arena.h"
 #include "shapes.h"
 #include "pool.h"
@@ -770,7 +771,10 @@ struct ant_isolate_t {
   
   ant_value_t primordials;
   ant_value_t primordial_values[ANT_PRIMORDIAL_COUNT];
+  
   ant_intern_memo_entry_t intern_memo[INTERN_MEMO_SIZE];
+  ant_string_window_set_t string_windows[ANT_STRING_WINDOW_SETS];
+  uint32_t string_window_turn;
   
   struct ant_listen_policy *listen_policy;
   ant_value_t eval_leaf_env;

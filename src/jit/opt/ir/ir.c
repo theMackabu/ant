@@ -344,6 +344,10 @@ ir_node_properties_t ir_op_properties(const ir_op_t *op) {
     case IR_OP_STRING_ADDRESS: return IR_PURE;
     case IR_OP_STRINGS_EQUAL:
     case IR_OP_INTEGER_TO_STRING: return IR_PURE;
+    case IR_OP_STRING_WINDOW:
+    case IR_OP_IS_RESOLVED_STRING: return IR_PURE;
+    case IR_OP_COUNT_STRING_UNITS: return (ir_node_properties_t){.allocates = true, .idempotent = true, .cheap = true};
+    case IR_OP_LOAD_STRING_WINDOW_UNIT: return ir_reads(IR_LOC_ALL);
     case IR_OP_RESOLVE_STRING: return (ir_node_properties_t){.allocates = true, .idempotent = true};
     case IR_OP_CONCATENATE_STRINGS: return (ir_node_properties_t){.allocates = true};
     case IR_OP_STRING_BUILDER_APPEND: return ir_reads_writes(IR_LOC_STRING_BUILDERS);

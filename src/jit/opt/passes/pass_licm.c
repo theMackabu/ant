@@ -162,7 +162,7 @@ static void pass_move_invariants(ir_graph_t *graph, bool late) {
           invariant_inputs = input_block == IR_NONE || !opt_bitset_contains(&loop->blocks, input_block);
         }
         bool movable = data->op.code != IR_OP_REFINE && !(properties.is_call && is_cold) && !properties.can_lazy_exit
-          && (!properties.allocates || (properties.idempotent && runs_every_iteration && !is_cold)) && properties.writes == IR_LOC_NONE && !properties.runs_code
+          && (!properties.allocates || (properties.idempotent && (runs_every_iteration || properties.cheap) && !is_cold)) && properties.writes == IR_LOC_NONE && !properties.runs_code
           && !ir_locations_intersect(properties.reads, writes);
         if (!invariant_inputs || !movable) continue;
         opt_exit_kind_t kind;

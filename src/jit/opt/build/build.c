@@ -2315,37 +2315,11 @@ static opt_flow_t opt_build_array_length(opt_builder_t *b, ir_node_id_t value) {
   return OPT_FLOW_CONTINUE;
 }
 
-static void opt_string_length(opt_builder_t *b, ir_node_id_t value, ir_node_id_t *lengths, ir_block_id_t *ends) {
-  ir_block_id_t unresolved;
-  ir_node_id_t string = opt_emit1(b, IR_OP_STRING_ADDRESS, value, OPT_REPR_POINTER);
-  opt_branch_off(b, ir_cond(IR_COND_ASCII_STRING), &string, 1, false, &unresolved);
-  lengths[0] = opt_emit1(b, IR_OP_STRING_LENGTH, string, OPT_REPR_INT32);
-  ends[0] = b->block;
-  b->block = unresolved;
-  ir_block(b->graph, unresolved)->is_cold = true;
-  ir_op_t call = ir_op(IR_OP_CALL_NATIVE);
-  call.call.func = b->func;
-  call.call.bc_off = b->pc;
-  call.call.stores_operands = true;
-  call.call.helper = (uintptr_t)opt_rt_string_length;
-  call.call.computes_only = true;
-  lengths[1] = opt_emit(b, call, (ir_node_id_t[]){value, opt_constant(b, IR_VALUE_UNDEFINED)}, 2, OPT_REPR_INT32);
-  ir_node(b->graph, lengths[1])->frame_state = opt_call_position(b);
-  ends[1] = b->block;
-}
-
 static opt_flow_t opt_build_string_length(opt_builder_t *b, ir_node_id_t value) {
   value = opt_emit_checked(b, ir_op(IR_OP_CHECK_STRING), &value, 1, OPT_REPR_NONE);
-  ir_node_id_t lengths[2];
-  ir_block_id_t ends[2];
-  opt_string_length(b, value, lengths, ends);
-  for (uint32_t i = 0; i < 2; i++) {
-    b->block = ends[i];
-    lengths[i] = opt_tagged(b, lengths[i]);
-  }
-  opt_join_blocks(b, ends, 2);
+  ir_node_id_t length = opt_emit1(b, IR_OP_COUNT_STRING_UNITS, value, OPT_REPR_INT32);
   opt_drop(b, 1);
-  opt_push(b, opt_value_phi(b, b->frame.sp, lengths, 2));
+  opt_push(b, opt_tagged(b, length));
   return OPT_FLOW_CONTINUE;
 }
 
@@ -2375,27 +2349,24 @@ static opt_flow_t opt_build_length(opt_builder_t *b) {
   opt_branch_off(b, elements, &value, 1, false, &not_array);
   ir_node_id_t array = opt_refine(b, elements, &value, 1);
   ir_node_id_t address = opt_emit1(b, IR_OP_CELL_ADDRESS, array, OPT_REPR_POINTER);
-  ir_node_id_t lengths[4];
+  ir_node_id_t lengths[3];
   lengths[0] = opt_tagged(b, opt_emit1(b, IR_OP_LOAD_ELEMENTS_LENGTH, address, OPT_REPR_INT32));
-  ir_block_id_t ends[4] = {b->block};
+  ir_block_id_t ends[3] = {b->block};
   b->block = not_array;
   opt_branch_off(b, ir_cond(IR_COND_STRING), &value, 1, false, &not_string);
-  opt_string_length(b, opt_refine(b, ir_cond(IR_COND_STRING), &value, 1), lengths + 1, ends + 1);
-  for (uint32_t i = 1; i < 3; i++) {
-    b->block = ends[i];
-    lengths[i] = opt_tagged(b, lengths[i]);
-  }
+  lengths[1] = opt_tagged(b, opt_emit1(b, IR_OP_COUNT_STRING_UNITS, opt_refine(b, ir_cond(IR_COND_STRING), &value, 1), OPT_REPR_INT32));
+  ends[1] = b->block;
   b->block = not_string;
   ir_block_id_t not_typed;
   opt_branch_off(b, ir_cond(IR_COND_TYPED_ARRAY_LENGTH), &value, 1, false, &not_typed);
   ir_node_id_t typed = opt_refine(b, ir_cond(IR_COND_TYPED_ARRAY_LENGTH), &value, 1);
   ir_node_id_t typed_address = opt_emit1(b, IR_OP_CELL_ADDRESS, typed, OPT_REPR_POINTER);
-  lengths[3] = opt_tagged(b, opt_emit1(b, IR_OP_LOAD_TYPED_ARRAY_LENGTH, typed_address, OPT_REPR_INT32));
-  ends[3] = b->block;
+  lengths[2] = opt_tagged(b, opt_emit1(b, IR_OP_LOAD_TYPED_ARRAY_LENGTH, typed_address, OPT_REPR_INT32));
+  ends[2] = b->block;
   slow[0] = not_typed;
-  opt_join_blocks(b, ends, 4);
+  opt_join_blocks(b, ends, 3);
   opt_drop(b, 1);
-  opt_push(b, opt_value_phi(b, b->frame.sp, lengths, 4));
+  opt_push(b, opt_value_phi(b, b->frame.sp, lengths, 3));
   ir_block_id_t fast_end = b->block;
   opt_frame_t fast = b->frame;
   ir_block_id_t slow_end = opt_build_slow_path_or_exit(b, slow, 1, &before);
@@ -4050,7 +4021,7 @@ static opt_flow_t opt_build_char_code_at(opt_builder_t *b, const uint8_t *ip) {
   }
   ir_node_id_t index = opt_int32(b, key);
   opt_frame_t before = opt_frame_clone(b, &b->frame);
-  ir_block_id_t slow[4];
+  ir_block_id_t slow[5], wide;
   uint32_t count = 0;
   bool exits = opt_may_speculate(b, OPT_EXIT_SLOW_PATH);
   if (exits && opt_may_speculate(b, OPT_EXIT_BAD_CALL_TARGET)) {
@@ -4067,15 +4038,31 @@ static opt_flow_t opt_build_char_code_at(opt_builder_t *b, const uint8_t *ip) {
   ir_node_id_t string = opt_refine(b, ir_cond(IR_COND_STRING), &receiver, 1);
   ir_node_id_t address = opt_emit1(b, IR_OP_RESOLVE_STRING, string, OPT_REPR_POINTER);
   b->graph->resolves_strings = true;
-  opt_branch_off(b, ir_cond(IR_COND_RESOLVED_STRING), &address, 1, false, &slow[count++]);
+  ir_node_id_t resolved = opt_emit1(b, IR_OP_IS_RESOLVED_STRING, address, OPT_REPR_BOOL);
+  opt_branch_off(b, ir_cond(IR_COND_BOOL), &resolved, 1, false, exits ? &slow[count++] : &wide);
   ir_node_id_t length = opt_emit1(b, IR_OP_STRING_LENGTH, address, OPT_REPR_INT32);
   opt_branch_off(b, ir_cond(IR_COND_INDEX_IN_BOUNDS), (ir_node_id_t[]){index, length}, 2, false, &slow[count++]);
   ir_node_id_t checked = opt_refine(b, ir_cond(IR_COND_INDEX_IN_BOUNDS), (ir_node_id_t[]){index, length}, 2);
   ir_node_id_t unit = opt_emit(b, ir_op(IR_OP_LOAD_STRING_CODE_UNIT), (ir_node_id_t[]){address, checked}, 2, OPT_REPR_INT32);
   opt_drop(b, argc + 2);
   opt_push(b, unit);
-  ir_block_id_t fast_end = b->block;
-  opt_frame_t fast = b->frame;
+  ir_block_id_t fast_end = b->block, wide_end = IR_NONE;
+  opt_frame_t fast = b->frame, wide_frame;
+  if (!exits) {
+    b->block = wide;
+    ir_block(b->graph, wide)->is_cold = true;
+    b->frame = opt_frame_clone(b, &before);
+    ir_node_id_t window = opt_emit1(b, IR_OP_STRING_WINDOW, address, OPT_REPR_POINTER);
+    ir_node_id_t decoded = opt_emit(b, ir_op(IR_OP_LOAD_STRING_WINDOW_UNIT), (ir_node_id_t[]){window, address, index}, 3, OPT_REPR_INT32);
+    ir_condition_t found = ir_cond(IR_COND_INT32);
+    found.comparison = IR_CMP_GREATER_THAN_EQUALS;
+    opt_branch_off(b, found, (ir_node_id_t[]){decoded, opt_int32_constant(b, 0)}, 2, false, &slow[count++]);
+    opt_drop(b, argc + 2);
+    opt_push(b, decoded);
+    wide_end = b->block;
+    ir_block(b->graph, wide_end)->is_cold = true;
+    wide_frame = b->frame;
+  }
   ir_block_id_t slow_block = opt_join_blocks(b, slow, count);
   ir_block(b->graph, slow_block)->is_cold = true;
   b->frame = opt_frame_clone(b, &before);
@@ -4089,7 +4076,8 @@ static opt_flow_t opt_build_char_code_at(opt_builder_t *b, const uint8_t *ip) {
   ir_block_id_t slow_end = b->block;
   opt_frame_t slow_frame = b->frame;
   b->frame = fast;
-  opt_join_slow_path(b, fast_end, slow_end, &slow_frame, 1);
+  opt_join_slow_path(b, fast_end, wide_end, &wide_frame, 1);
+  opt_join_slow_path(b, b->block, slow_end, &slow_frame, 1);
   return OPT_FLOW_CONTINUE;
 }
 

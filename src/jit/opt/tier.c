@@ -917,7 +917,7 @@ ant_value_t opt_rt_resolve_string(sv_vm_t *vm, uintptr_t tagged_rope) {
   return rope_flatten(vm->js, ant_mkrope_value((ant_rope_heap_t *)(tagged_rope - STR_HEAP_TAG_ROPE)));
 }
 
-uint64_t opt_rt_string_length(sv_vm_t *vm, ant_value_t string, ant_value_t unused, ant_value_t *args, int64_t argc, int64_t kind) {
+uint64_t opt_rt_string_length(sv_vm_t *vm, ant_value_t string) {
   return (uint32_t)str_utf16_len(vm->js, string);
 }
 

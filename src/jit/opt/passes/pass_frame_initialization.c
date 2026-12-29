@@ -63,6 +63,7 @@ static pass_need_t pass_need(const ir_graph_t *graph, const ir_node_t *node, con
     case IR_OP_ALLOCATE_OBJECT:
     case IR_OP_ALLOCATE_ARRAY:
     case IR_OP_RESOLVE_STRING:
+    case IR_OP_COUNT_STRING_UNITS:
     case IR_OP_CONCATENATE_STRINGS: return PASS_NEED_NOTHING;
     case IR_OP_TO_BOOLEAN:
     case IR_OP_STRICT_EQUALS:

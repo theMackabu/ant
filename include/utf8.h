@@ -76,6 +76,8 @@ size_t wtf8_split_pairs_into(const char *str, size_t byte_len, char *out);
 uint8_t *utf8_to_latin1(const char *src, size_t len, size_t *out_len, bool *is_latin1);
 uint32_t utf16_code_unit_at(const char *str, size_t byte_len, size_t utf16_idx);
 uint32_t utf16_codepoint_at(const char *str, size_t byte_len, size_t utf16_idx);
+bool utf16_seek_units(const char *str, size_t byte_len, size_t index, size_t *byte, size_t *units);
+uint32_t utf16_decode_units(const char *str, size_t byte_len, size_t *byte, uint16_t *out, uint32_t want);
 
 int utf8_full_case_map(
   const utf8proc_uint8_t *src, utf8proc_ssize_t len, utf8proc_ssize_t pos,

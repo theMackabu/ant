@@ -396,6 +396,7 @@ void gc_strings_sweep(ant_t *js) {
   js->gc.large_string_mark_len = 0;
   
   memset(js->intern_memo, 0, sizeof(js->intern_memo));
+  ant_string_windows_clear(js);
   gc_strings_epoch_bump();
 }
 
@@ -901,19 +902,18 @@ static ant_offset_t rope_utf16_len_lazy(ant_t *js, ant_value_t root) {
 ant_offset_t str_utf16_len(ant_t *js, ant_value_t str) {
   if (vtype(str) != kTypeString) return 0;
   
-  if (str_is_heap_rope(str)) {
-    ant_rope_heap_t *rope = ant_str_rope_ptr(str);
-    if (rope->flags & ANT_ROPE_FLAG_ASCII) return rope->len;
-    
-    ant_value_t cached = rope_cached_flat(str);
-    if (vtype(cached) == kTypeNumber) return (ant_offset_t)Ant_Value_AsNumberUnchecked(cached);
-    if (vtype(cached) == kTypeString) return str_utf16_len(js, cached);
-    
-    return rope_utf16_len_lazy(js, str);
-  }
+  uintptr_t tag = vdata(str) & STR_HEAP_TAG_MASK;
+  if (tag == STR_HEAP_TAG_FLAT) return flat_utf16_len((ant_flat_string_t *)vptr(str));
+  if (tag == STR_HEAP_TAG_BUILDER) return builder_utf16_len_lazy(js, str);
   
-  if (str_is_heap_builder(str)) return builder_utf16_len_lazy(js, str);
-  return flat_utf16_len(ant_str_flat_ptr(str));
+  ant_rope_heap_t *rope = ant_str_rope_ptr(str);
+  if (rope->flags & ANT_ROPE_FLAG_ASCII) return rope->len;
+  
+  ant_value_t cached = rope_cached_flat(str);
+  if (vtype(cached) == kTypeNumber) return (ant_offset_t)Ant_Value_AsNumberUnchecked(cached);
+  if (vtype(cached) == kTypeString) return str_utf16_len(js, cached);
+  
+  return rope_utf16_len_lazy(js, str);
 }
 
 char *js_getstr(ant_t *js, ant_value_t value, size_t *len) {

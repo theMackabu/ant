@@ -248,6 +248,7 @@ void Ant_Destroy(ant_t *js) {
   
   sv_ic_shape_refs_cleanup(js);
   sv_keyed_put_destroy(js);
+  ant_string_windows_destroy(js);
   sv_code_units_destroy(js);
   sv_ic_polys_cleanup(js);
   

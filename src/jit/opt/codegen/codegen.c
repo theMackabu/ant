@@ -1026,6 +1026,19 @@ static void opt_cg_typed_array_length_guard(opt_cg_t *cg, ir_node_id_t node, asm
   masm_branch64(m, ASM_COND_ABOVE, scratch, data, no);
 }
 
+static void opt_cg_branch_unless_ascii(opt_cg_t *cg, asm_gpr_t meta, asm_label_t target) {
+  masm_t *m = &cg->masm;
+  masm_and64_imm(m, cg->pinned.scratch, meta, (int64_t)STR_META_ASCII_MASK);
+  masm_branch64_imm(m, ASM_COND_NOT_EQUAL, cg->pinned.scratch, (int64_t)((uint64_t)STR_ASCII_YES << STR_META_ASCII_SHIFT), target);
+}
+
+static void opt_cg_branch_unless_resolved(opt_cg_t *cg, asm_gpr_t string, asm_label_t target) {
+  masm_t *m = &cg->masm;
+  masm_branch_test64(m, ASM_COND_NON_ZERO, string, (int64_t)STR_HEAP_TAG_MASK, target);
+  masm_load64(m, cg->pinned.scratch, asm_addr(string, (int32_t)offsetof(ant_flat_string_t, meta)));
+  opt_cg_branch_unless_ascii(cg, cg->pinned.scratch, target);
+}
+
 static void opt_cg_branch(opt_cg_t *cg, ir_node_id_t node, ir_condition_t condition, ir_block_id_t if_true, ir_block_id_t if_false) {
   masm_t *m = &cg->masm;
   bool invert = opt_cg_next_block(cg) == cg->landing[if_true] && cg->landing[if_false] != cg->landing[if_true];
@@ -1074,32 +1087,10 @@ static void opt_cg_branch(opt_cg_t *cg, ir_node_id_t node, ir_condition_t condit
       masm_branch64_imm(m, cond, cg->pinned.scratch, OPT_ERROR_TAG_SIGNED, target);
       break;
     }
-    case IR_COND_ASCII_STRING: {
-      asm_gpr_t scratch = cg->pinned.scratch, string = opt_cg_input(cg, node, 0);
-      asm_label_t no = opt_cg_label(cg, if_false), rope = masm_new_label(m);
-      masm_branch_test64(m, ASM_COND_NON_ZERO, string, (int64_t)STR_HEAP_TAG_MASK, rope);
-      masm_load64(m, scratch, asm_addr(string, (int32_t)offsetof(ant_flat_string_t, meta)));
-      masm_and64_imm(m, scratch, scratch, (int64_t)STR_META_ASCII_MASK);
-      masm_branch64_imm(m, ASM_COND_NOT_EQUAL, scratch, (int64_t)((uint64_t)STR_ASCII_YES << STR_META_ASCII_SHIFT), no);
-      masm_jump(m, opt_cg_label(cg, if_true));
-      masm_bind(m, rope);
-      masm_and64_imm(m, scratch, string, (int64_t)STR_HEAP_TAG_MASK);
-      masm_branch64_imm(m, ASM_COND_NOT_EQUAL, scratch, (int64_t)STR_HEAP_TAG_ROPE, no);
-      masm_load16(m, scratch, asm_addr(string, (int32_t)offsetof(ant_rope_heap_t, flags) - (int32_t)STR_HEAP_TAG_ROPE));
-      masm_branch_test32(m, ASM_COND_ZERO, scratch, ANT_ROPE_FLAG_ASCII, no);
+    case IR_COND_RESOLVED_STRING:
+      opt_cg_branch_unless_resolved(cg, opt_cg_input(cg, node, 0), opt_cg_label(cg, if_false));
       opt_cg_jump_to(cg, if_true);
       return;
-    }
-    case IR_COND_RESOLVED_STRING: {
-      asm_gpr_t scratch = cg->pinned.scratch, string = opt_cg_input(cg, node, 0);
-      asm_label_t no = opt_cg_label(cg, if_false);
-      masm_branch_test64(m, ASM_COND_NON_ZERO, string, (int64_t)STR_HEAP_TAG_MASK, no);
-      masm_load64(m, scratch, asm_addr(string, (int32_t)offsetof(ant_flat_string_t, meta)));
-      masm_and64_imm(m, scratch, scratch, (int64_t)STR_META_ASCII_MASK);
-      masm_branch64_imm(m, ASM_COND_NOT_EQUAL, scratch, (int64_t)((uint64_t)STR_ASCII_YES << STR_META_ASCII_SHIFT), no);
-      opt_cg_jump_to(cg, if_true);
-      return;
-    }
     case IR_COND_ELEMENTS_KIND:
       opt_cg_elements_kind(cg, node, condition.elements, opt_cg_label(cg, if_false));
       opt_cg_jump_to(cg, if_true);
@@ -2820,6 +2811,44 @@ static void opt_cg_concat_strings(opt_cg_t *cg, const opt_cg_concat_t *c, const 
   if (rhs->number) opt_cg_concat_number(cg, c, rhs, lhs, false);
 }
 
+static void opt_cg_count_string_units(opt_cg_t *cg, ir_node_id_t node) {
+  masm_t *m = &cg->masm;
+  asm_gpr_t string = opt_cg_temp(cg, node, 0), meta = opt_cg_temp(cg, node, 1), scratch = cg->pinned.scratch;
+  asm_label_t tagged = masm_new_label(m), builder = masm_new_label(m), ascii = masm_new_label(m), wide = masm_new_label(m);
+  opt_cg_allocation_t slow = {.label = masm_new_label(m), .resume = masm_new_label(m), .node = node};
+  opt_vec_push(&cg->arena, &cg->allocations, slow);
+  
+  masm_and64_imm(m, string, opt_cg_input(cg, node, 0), NANBOX_DATA_MASK);
+  opt_cg_add_cage(cg, string, string);
+  masm_branch_test64(m, ASM_COND_NON_ZERO, string, (int64_t)STR_HEAP_TAG_MASK, tagged);
+  masm_load64(m, meta, asm_addr(string, (int32_t)offsetof(ant_flat_string_t, meta)));
+  opt_cg_branch_unless_ascii(cg, meta, wide);
+  masm_bind(m, ascii);
+  static_assert(offsetof(ant_flat_string_t, len) == 0 && offsetof(ant_rope_heap_t, len) == 0 && offsetof(ant_string_builder_t, len) == 0);
+  masm_load32(m, opt_cg_output(cg, node), asm_addr(string, 0));
+  masm_jump(m, slow.resume);
+  
+  masm_bind(m, wide);
+  masm_and64_imm(m, meta, meta, (int64_t)STR_META_UTF16_MASK);
+  masm_shr64_imm(m, scratch, meta, 31);
+  masm_branch64_imm(m, ASM_COND_NOT_EQUAL, scratch, 0, slow.label);
+  masm_move32(m, opt_cg_output(cg, node), meta);
+  masm_jump(m, slow.resume);
+  
+  masm_bind(m, tagged);
+  masm_and64_imm(m, scratch, string, (int64_t)STR_HEAP_TAG_MASK);
+  masm_sub64(m, string, string, scratch);
+  masm_branch64_imm(m, ASM_COND_EQUAL, scratch, (int64_t)STR_HEAP_TAG_BUILDER, builder);
+  masm_load16(m, scratch, asm_addr(string, (int32_t)offsetof(ant_rope_heap_t, flags)));
+  masm_branch_test32(m, ASM_COND_NON_ZERO, scratch, ANT_ROPE_FLAG_ASCII, ascii);
+  masm_jump(m, slow.label);
+  masm_bind(m, builder);
+  masm_load8(m, scratch, asm_addr(string, (int32_t)offsetof(ant_string_builder_t, ascii_state)));
+  masm_branch32_imm(m, ASM_COND_EQUAL, scratch, STR_ASCII_YES, ascii);
+  masm_jump(m, slow.label);
+  masm_bind(m, slow.resume);
+}
+
 static void opt_cg_concatenate_strings(opt_cg_t *cg, ir_node_id_t node) {
   masm_t *m = &cg->masm;
   opt_cg_allocation_t allocation = {.label = masm_new_label(m), .resume = masm_new_label(m), .node = node};
@@ -3026,6 +3055,9 @@ static void opt_cg_emit_allocations(opt_cg_t *cg) {
       opt_cg_slow_argument(cg, a[2], allocation->node, 1);
       masm_move_imm64(m, a[5], op->count & (IR_CONCAT_INT32_LHS | IR_CONCAT_INT32_RHS));
       masm_call_absolute(m, (uint64_t)(uintptr_t)opt_rt_concat);
+    } else if (op->code == IR_OP_COUNT_STRING_UNITS) {
+      opt_cg_slow_argument(cg, a[1], allocation->node, 0);
+      masm_call_absolute(m, (uint64_t)(uintptr_t)opt_rt_string_length);
     } else if (op->code == IR_OP_RESOLVE_STRING) {
       opt_cg_load_dumped_gpr(cg, a[1], output);
       masm_call_absolute(m, (uint64_t)(uintptr_t)opt_rt_resolve_string);
@@ -3944,6 +3976,55 @@ static bool opt_cg_string_code(opt_cg_t *cg, ir_node_id_t node_id, const ir_node
       masm_and64_imm(m, scratch, opt_cg_input(cg, node_id, 0), ~(int64_t)STR_HEAP_TAG_MASK);
       masm_load32(m, opt_cg_output(cg, node_id), asm_addr(scratch, 0));
       break;
+    case IR_OP_COUNT_STRING_UNITS: opt_cg_count_string_units(cg, node_id); break;
+    case IR_OP_IS_RESOLVED_STRING: {
+      asm_gpr_t output = opt_cg_output(cg, node_id);
+      asm_label_t no = masm_new_label(m), done = masm_new_label(m);
+      opt_cg_branch_unless_resolved(cg, opt_cg_input(cg, node_id, 0), no);
+      masm_move_imm32(m, output, 1);
+      masm_jump(m, done);
+      masm_bind(m, no);
+      masm_move_imm32(m, output, 0);
+      masm_bind(m, done);
+      break;
+    }
+    case IR_OP_STRING_WINDOW: {
+      static_assert(sizeof(ant_string_window_set_t) == 80);
+      asm_gpr_t set = opt_cg_temp(cg, node_id, 0), scaled = opt_cg_temp(cg, node_id, 1), address = opt_cg_input(cg, node_id, 0);
+      masm_shr64_imm(m, set, address, 4);
+      masm_shr64_imm(m, scaled, address, 9);
+      masm_xor64(m, set, set, scaled);
+      masm_and64_imm(m, set, set, ANT_STRING_WINDOW_SETS - 1);
+      masm_shl64_imm(m, scaled, set, 4);
+      masm_shl64_imm(m, set, set, 6);
+      masm_add64(m, set, set, scaled);
+      masm_load64(m, scaled, asm_addr(cg->pinned.vm, (int32_t)offsetof(sv_vm_t, js)));
+      masm_add64(m, set, set, scaled);
+      masm_add64_imm(m, opt_cg_output(cg, node_id), set, (int64_t)offsetof(ant_t, string_windows));
+      break;
+    }
+    case IR_OP_LOAD_STRING_WINDOW_UNIT: {
+      asm_gpr_t offset = opt_cg_temp(cg, node_id, 0), limit = opt_cg_temp(cg, node_id, 1), window = opt_cg_input(cg, node_id, 0);
+      asm_label_t done = masm_new_label(m), missing = masm_new_label(m);
+      for (uint32_t way = 0; way < ANT_STRING_WINDOW_WAYS; way++) {
+        int32_t at = (int32_t)(way * sizeof(ant_string_window_t));
+        asm_label_t next = way + 1 < ANT_STRING_WINDOW_WAYS ? masm_new_label(m) : missing;
+        masm_load64(m, limit, asm_addr(window, at + (int32_t)offsetof(ant_string_window_t, string)));
+        masm_branch64(m, ASM_COND_NOT_EQUAL, limit, opt_cg_input(cg, node_id, 1), next);
+        masm_load32(m, offset, asm_addr(window, at + (int32_t)offsetof(ant_string_window_t, start)));
+        masm_load32(m, limit, asm_addr(window, at + (int32_t)offsetof(ant_string_window_t, count)));
+        masm_sub32(m, offset, opt_cg_input(cg, node_id, 2), offset);
+        masm_branch32(m, ASM_COND_ABOVE_OR_EQUAL, offset, limit, missing);
+        masm_load64(m, limit, asm_addr(window, at + (int32_t)offsetof(ant_string_window_t, units)));
+        masm_load16(m, opt_cg_output(cg, node_id), asm_addr_indexed(limit, offset, ASM_SCALE_2, 0));
+        masm_jump(m, done);
+        if (next != missing) masm_bind(m, next);
+      }
+      masm_bind(m, missing);
+      masm_move_imm32(m, opt_cg_output(cg, node_id), UINT32_MAX);
+      masm_bind(m, done);
+      break;
+    }
     case IR_OP_LOAD_STRING_CODE_UNIT:
       masm_move32(m, scratch, opt_cg_input(cg, node_id, 1));
       masm_add64(m, scratch, scratch, opt_cg_input(cg, node_id, 0));

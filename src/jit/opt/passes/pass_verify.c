@@ -166,7 +166,6 @@ static uint32_t pass_branch_input_reprs(ir_condition_t condition, opt_repr_t *re
     case IR_COND_ITERATOR_RETURN_INTACT:
     case IR_COND_BUILTIN: reprs[0] = OPT_REPR_TAGGED; return 1;
     case IR_COND_RESOLVED_STRING:
-    case IR_COND_ASCII_STRING:
     case IR_COND_MAGICAL_LENGTH:
     case IR_COND_EXTENSIBLE:
     case IR_COND_NO_SIDECAR:
@@ -203,8 +202,12 @@ static uint32_t pass_expected_input_reprs(const ir_node_t *node, opt_repr_t *rep
     case IR_OP_CHECK_NUMBER:
     case IR_OP_STRING_ADDRESS:
     case IR_OP_RESOLVE_STRING:
+    case IR_OP_COUNT_STRING_UNITS:
     case IR_OP_PRIMITIVE_TO_STRING: return pass_reprs(reprs, 1, T);
-    case IR_OP_STRING_LENGTH: return pass_reprs(reprs, 1, P);
+    case IR_OP_STRING_LENGTH:
+    case IR_OP_IS_RESOLVED_STRING:
+    case IR_OP_STRING_WINDOW: return pass_reprs(reprs, 1, P);
+    case IR_OP_LOAD_STRING_WINDOW_UNIT: return pass_reprs(reprs, 3, P, P, I);
     case IR_OP_BOX_FLOAT64:
     case IR_OP_FLOAT64_UNARY:
     case IR_OP_FLOAT64_TO_INT32:

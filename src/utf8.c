@@ -1683,6 +1683,48 @@ uint32_t utf16_code_unit_at(const char *str, size_t byte_len, size_t utf16_idx) 
   return utf16_idx < byte_len ? (unsigned char)str[utf16_idx] : 0xFFFFFFFF;
 }
 
+bool utf16_seek_units(const char *str, size_t byte_len, size_t index, size_t *byte, size_t *units) {
+  if (utf16_has_truncated_tail(str, byte_len)) return false;
+  
+  *byte = *units = 0;
+  if (index == 0) return true;
+  
+  utf16_pos_t pos;
+  utf16_pos_open(&pos, str, byte_len);
+  utf16_pos_seek_to(&pos, index, true);
+  utf16_pos_store(&pos);
+  *byte = pos.byte;
+  *units = pos.units;
+  
+  return true;
+}
+
+uint32_t utf16_decode_units(const char *str, size_t byte_len, size_t *byte, uint16_t *out, uint32_t want) {
+  const unsigned char *p = (const unsigned char *)str + *byte, *end = (const unsigned char *)str + byte_len;
+  uint32_t count = 0;
+  
+  while (p < end && count < want) {
+    if (*p < 0x80) {
+      out[count++] = *p++;
+      continue;
+    }
+    
+    size_t bytes, units;
+    uint32_t cp;
+    utf16_scan_decode(p, end, &bytes, &units, &cp);
+    if (units == 2) {
+      if (count + 2 > want) break;
+      out[count++] = (uint16_t)(0xD800 + ((cp - 0x10000) >> 10));
+      cp = 0xDC00 + ((cp - 0x10000) & 0x3FF);
+    }
+    out[count++] = (uint16_t)cp;
+    p += bytes;
+  }
+  
+  *byte = (size_t)(p - (const unsigned char *)str);
+  return count;
+}
+
 utf8proc_ssize_t utf8_whatwg_decode(
   utf8_dec_t *dec, const uint8_t *src, size_t len,
   char *out, bool fatal, bool stream
