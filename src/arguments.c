@@ -186,19 +186,20 @@ static ant_value_t builtin_arguments_callee_thrower(ant_params_t) {
 }
 
 static ant_value_t arguments_throw_type_error(ant_t *js) {
-  if (vtype(js->builtins.throw_type_error) == kTypeFunction) return js->builtins.throw_type_error;
+  if (vtype(js->mutable_roots.throw_type_error) == kTypeFunction) 
+    return js->mutable_roots.throw_type_error;
+  
   ant_value_t thrower = Ant_Function_CreateWithData(js, builtin_arguments_callee_thrower, "", 0, Ant_Value_Undefined);
   if (is_err(thrower)) return thrower;
-  js->builtins.throw_type_error = thrower;
+  
+  js->mutable_roots.throw_type_error = thrower;
   ant_value_t frozen = builtin_object_freeze(js, &thrower, 1, Ant_Value_Undefined, Ant_Value_Undefined, Ant_Value_Undefined);
+  
   return is_err(frozen) ? frozen : thrower;
 }
 
-static ant_value_t arguments_template(ant_t *js, bool is_strict, bool has_iterator) {
-  ant_value_t *cached = is_strict
-    ? (has_iterator ? &js->builtins.arguments_iter_template : &js->builtins.arguments_template)
-    : (has_iterator ? &js->builtins.sloppy_arguments_iter_template : &js->builtins.sloppy_arguments_template);
-    
+static ant_value_t arguments_template(ant_t *js, bool is_strict) {
+  ant_value_t *cached = &js->mutable_roots.arguments_templates[is_strict];
   if (vtype(*cached) == kTypeObject) return *cached;
 
   GC_ROOT_SCOPE(roots, js);
@@ -220,13 +221,11 @@ static ant_value_t arguments_template(ant_t *js, bool is_strict, bool has_iterat
     js_set_descriptor(js, seed, "callee", 6, JS_DESC_W | JS_DESC_C);
   }
   
-  if (has_iterator) {
-    js_set_sym(js, seed, js->sym.iterator_sym, Ant_Value_Undefined);
-    js_set_sym_descriptor(js, seed, js->sym.iterator_sym, JS_DESC_W | JS_DESC_C);
-  }
+  js_set_sym(js, seed, js->sym.iterator_sym, Ant_Value_Undefined);
+  js_set_sym_descriptor(js, seed, js->sym.iterator_sym, JS_DESC_W | JS_DESC_C);
   
   ant_object_t *ptr = js_obj_ptr(seed);
-  if (ptr->prop_count != (has_iterator ? 3u : 2u) || ant_object_inobj_limit(ptr) < ptr->prop_count) {
+  if (ptr->prop_count != 3 || ant_object_inobj_limit(ptr) < ptr->prop_count) {
     return js_mkerr(js, "oom");
   }
   
@@ -242,28 +241,22 @@ static ant_value_t arguments_template(ant_t *js, bool is_strict, bool has_iterat
 }
 
 ant_value_t js_create_arguments_object(
-  ant_t *js, sv_vm_t *vm,
-  ant_value_t callee, sv_frame_t *frame,
-  int argc, int mapped_count, bool is_strict
+  ant_t *js, sv_vm_t *vm, ant_value_t callee, 
+  sv_frame_t *frame, int argc, int mapped_count, bool is_strict
 ) {
   GC_ROOT_SCOPE(root_mark, js);
 
   ant_value_t iter_fn = js->sym.array_values_fn;
-  bool has_iterator =
-    vtype(js->sym.iterator_sym) == kTypeSymbol &&
-    (vtype(iter_fn) == kTypeFunction || vtype(iter_fn) == kTypeBuiltin);
   GC_ROOT_PIN(js, iter_fn);
   
-  ant_value_t seed = arguments_template(js, is_strict, has_iterator);
+  ant_value_t seed = arguments_template(js, is_strict);
   if (is_err(seed)) return seed;
   
   ant_object_t *source = js_obj_ptr(seed);
   uint32_t count = frame && frame->bp && argc > 0 ? (uint32_t)argc : 0;
-  ant_value_t arr = mkarr_dense_shaped(js, source->shape, count ? frame->bp : NULL, count);
   
-  if (is_err(arr)) {
-    return arr;
-  } 
+  ant_value_t arr = mkarr_dense_shaped(js, source->shape, count ? frame->bp : NULL, count);
+  if (is_err(arr)) return arr;
   
   GC_ROOT_PIN(js, arr);
   ant_object_t *target = js_obj_ptr(arr);
@@ -275,11 +268,8 @@ ant_value_t js_create_arguments_object(
   target->inobj[ANT_ARGUMENTS_SLOT_CALLEE] = is_strict ? source->inobj[ANT_ARGUMENTS_SLOT_CALLEE] : callee;
   
   gc_write_barrier(js, target, target->inobj[ANT_ARGUMENTS_SLOT_CALLEE]);
-  
-  if (has_iterator) {
-    target->inobj[ANT_ARGUMENTS_SLOT_ITERATOR] = iter_fn;
-    gc_write_barrier(js, target, iter_fn);
-  }
+  target->inobj[ANT_ARGUMENTS_SLOT_ITERATOR] = iter_fn;
+  gc_write_barrier(js, target, iter_fn);
 
   if (!is_strict && mapped_count > 0 && frame && vm) {
     size_t cells_off = (sizeof(ant_arguments_state_t) + (size_t)mapped_count + _Alignof(sv_upvalue_t *) - 1) & ~(_Alignof(sv_upvalue_t *) - 1);

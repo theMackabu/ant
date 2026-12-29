@@ -828,14 +828,14 @@ ant_value_t Ant_Intl_DateToLocaleString(ant_t *js, double time, ant_value_t loca
   dt_value_t value = { .kind = DT_KIND_NUMBER, .ms = time };
 
   if (plain) {
-    ant_value_t cache = js->builtins.intl_default_formats;
+    ant_value_t cache = js->mutable_roots.intl_default_formats;
     ant_value_t cached = is_object_type(cache) ? js_arr_get(js, cache, (ant_offset_t)kind) : Ant_Value_Undefined;
     ant_value_t state = intl_state(cached, BRAND_INTL_DATETIMEFORMAT);
     if (is_object_type(state)) {
       ant_value_t stamp = js_arr_get(js, cache, 3);
       if (vtype(stamp) == kTypeNumber && (uint32_t)Ant_Value_AsNumberUnchecked(stamp) == process_env_generation())
         return dt_run(js, state, &value, NULL, false);
-      js->builtins.intl_default_formats = Ant_Value_Undefined;
+      js->mutable_roots.intl_default_formats = Ant_Value_Undefined;
     }
   }
 
@@ -845,13 +845,13 @@ ant_value_t Ant_Intl_DateToLocaleString(ant_t *js, double time, ant_value_t loca
   ant_value_t result = is_err(obj) ? obj : dt_init(js, obj, locales, options, required, defaults, Ant_Value_Undefined);
   if (!is_err(result)) {
     if (plain) {
-      if (!is_object_type(js->builtins.intl_default_formats)) {
+      if (!is_object_type(js->mutable_roots.intl_default_formats)) {
         ant_value_t cache = Ant_Array_Create(js);
-        js->builtins.intl_default_formats = cache;
+        js->mutable_roots.intl_default_formats = cache;
         for (int i = 0; i < 3; i++) js_arr_push(js, cache, Ant_Value_Undefined);
         js_arr_push(js, cache, Ant_Value_FromNumber((double)process_env_generation()));
       }
-      js_setprop_index(js, js->builtins.intl_default_formats, (uint32_t)kind, obj);
+      js_setprop_index(js, js->mutable_roots.intl_default_formats, (uint32_t)kind, obj);
     }
     result = dt_run(js, intl_state(obj, BRAND_INTL_DATETIMEFORMAT), &value, NULL, false);
   }

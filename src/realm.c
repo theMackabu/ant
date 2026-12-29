@@ -46,7 +46,6 @@ static void realm_save(ant_t *js, ant_realm_t *realm) {
   #include "realm/fields.h"
   
   realm->sym.eval_fn = js->sym.eval_fn;
-  realm->builtins.callsite_proto = js->builtins.callsite_proto;
 
   #define ANT_MUTABLE_ROOT(name)
   #define ANT_MUTABLE_ROOT_ARR(name, n)

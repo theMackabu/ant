@@ -275,11 +275,9 @@ static_assert(
   "only the RegExp brand may sit above the arguments flag"
 );
 
-enum {
-  ANT_ARGUMENTS_SLOT_LENGTH = 0,
-  ANT_ARGUMENTS_SLOT_CALLEE = 1,
-  ANT_ARGUMENTS_SLOT_ITERATOR = 2,
-};
+static constexpr int ANT_ARGUMENTS_SLOT_LENGTH = 0;
+static constexpr int ANT_ARGUMENTS_SLOT_CALLEE = 1;
+static constexpr int ANT_ARGUMENTS_SLOT_ITERATOR = 2;
 
 static constexpr uint16_t ANT_OBJECT_SHARED_ELEMENTS_MASK = ANT_OBJECT_FLAG_EXTENSIBLE | ANT_OBJECT_FLAG_SEALED | ANT_OBJECT_FLAG_FROZEN;
 

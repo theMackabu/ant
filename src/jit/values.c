@@ -861,10 +861,9 @@ void mir_emit_get_length(
                                MIR_new_mem_op(ctx, MIR_T_U8,
                                               (MIR_disp_t)ANT_OBJECT_FLAGS_HIGH_BYTE, ptr, 0, 1)));
   ant_shape_t *arguments_shapes[2] = {0};
-  if (js) {
-    ant_value_t templates[2] = {js->builtins.arguments_iter_template, js->builtins.sloppy_arguments_iter_template};
-    for (int i = 0; i < 2; i++)
-      if (vtype(templates[i]) == kTypeObject) arguments_shapes[i] = js_obj_ptr(templates[i])->shape;
+  for (int i = 0; js && i < 2; i++) {
+    ant_value_t template = js->mutable_roots.arguments_templates[i];
+    if (vtype(template) == kTypeObject) arguments_shapes[i] = js_obj_ptr(template)->shape;
   }
   MIR_label_t arguments = arguments_shapes[0] || arguments_shapes[1] ? MIR_new_label(ctx) : slow;
   MIR_append_insn(ctx, fn,

@@ -860,10 +860,10 @@ static const ant_cfunc_meta_t callsite_methods[] = {
 };
 
 static ant_value_t callsite_proto(ant_t *js) {
-  if (vtype(js->builtins.callsite_proto) == kTypeObject) return js->builtins.callsite_proto;
+  if (vtype(js->mutable_roots.callsite_proto) == kTypeObject) return js->mutable_roots.callsite_proto;
   
   ant_value_t proto = Ant_Object_CreateBare(js);
-  js->builtins.callsite_proto = proto;
+  js->mutable_roots.callsite_proto = proto;
   
   for (size_t i = 0; i < sizeof(callsite_methods) / sizeof(callsite_methods[0]); i++)
     js_set(js, proto, callsite_methods[i].name, js_mkfun_meta(&callsite_methods[i]));
