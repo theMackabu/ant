@@ -3377,8 +3377,13 @@ static opt_flow_t opt_build_arguments_index(opt_builder_t *b) {
   ir_node_id_t key = opt_peek(b, 0), value;
   int32_t k;
   if (b->inline_call) {
-    if (!opt_int32_constant_of(b, key, &k)) return opt_no_virtual_arguments(b);
-    value = k >= 0 && (uint32_t)k < b->inline_call->argc ? b->inline_call->args[k] : opt_constant(b, IR_VALUE_UNDEFINED);
+    if (!opt_int32_constant_of(b, key, &k) || k < 0) return opt_no_virtual_arguments(b);
+    bool passed = (uint32_t)k < b->inline_call->argc;
+    if (!passed) {
+      if (!ant_protector_intact(b->js, ANT_PROTECTOR_OBJECT_INDEX)) return opt_no_virtual_arguments(b);
+      opt_exit_unless(b, ir_cond(IR_COND_OBJECT_INDEX_INTACT), NULL, 0, OPT_EXIT_SLOW_PATH);
+    }
+    value = passed ? b->inline_call->args[k] : opt_constant(b, IR_VALUE_UNDEFINED);
   } else {
     if (!opt_may_speculate(b, OPT_EXIT_ARGUMENTS_INDEX) || !opt_may_be_int32(b, key) || !opt_may_speculate(b, OPT_EXIT_NOT_INT32))
       return opt_no_virtual_arguments(b);

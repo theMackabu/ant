@@ -1142,9 +1142,11 @@ static void opt_cg_branch(opt_cg_t *cg, ir_node_id_t node, ir_condition_t condit
       break;
     }
     case IR_COND_GLOBAL_EVAL_INTACT:
+    case IR_COND_OBJECT_INDEX_INTACT:
     case IR_COND_ARRAY_ITERATION_INTACT: {
       asm_gpr_t scratch = cg->pinned.scratch;
-      uint32_t protector = condition.kind == IR_COND_GLOBAL_EVAL_INTACT ? ANT_PROTECTOR_GLOBAL_EVAL : ANT_PROTECTOR_ARRAY_ITERATION;
+      uint32_t protector = condition.kind == IR_COND_GLOBAL_EVAL_INTACT ? ANT_PROTECTOR_GLOBAL_EVAL
+        : condition.kind == IR_COND_OBJECT_INDEX_INTACT ? ANT_PROTECTOR_OBJECT_INDEX : ANT_PROTECTOR_ARRAY_ITERATION;
       masm_load64(m, scratch, asm_addr(cg->pinned.vm, (int32_t)offsetof(sv_vm_t, js)));
       masm_load32(m, scratch, asm_addr(scratch, (int32_t)offsetof(ant_t, protectors_invalid)));
       masm_branch_test32(m, ASM_COND_NON_ZERO, scratch, (int32_t)protector, opt_cg_label(cg, if_false));

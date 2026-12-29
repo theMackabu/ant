@@ -1,4 +1,5 @@
 #include "protectors.h"
+#include "ascii.h"
 #include "realm.h"
 #include "internal.h"
 #include "silver/engine.h"
@@ -75,6 +76,11 @@ static void protectors_apply_key(ant_t *js, const protector_view_t *v, ant_objec
     return;
   }
 
+  if (ant_ascii_is_digit(key[0])) {
+    if (protector_holder_is(holder, v->object_proto)) *v->invalid |= ANT_PROTECTOR_OBJECT_INDEX;
+    return;
+  }
+
   bool constructor = key == js->intern.constructor;
   
   if (
@@ -138,7 +144,7 @@ void ant_property_mutation_invalidate_slow(ant_t *js, ant_object_t *holder, cons
     ant_protector_break_all_realms(js, ANT_PROTECTOR_TYPED_ARRAY_LENGTH);
 
   if (!ant_object_protector_holder(holder) && holder->type_tag != kTypeArray && !ant_object_promise_state(holder)) return;
-  if (!ant_property_key_breaks_protector(js, key)) return;
+  if (!ant_property_key_breaks_protector(js, key) && !(ant_object_protector_holder(holder) && ant_ascii_is_digit(key[0]))) return;
   
   ant_protectors_invalidate(js, holder, key);
 }

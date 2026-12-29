@@ -125,6 +125,7 @@ static void ir_condition_text(ir_condition_t condition, opt_text_t *out) {
     case IR_COND_ITERATOR_RETURN_INTACT: opt_text_append(out, "IteratorReturnIntact"); break;
     case IR_COND_GLOBAL_EVAL_INTACT: opt_text_append(out, "GlobalEvalIntact"); break;
     case IR_COND_ARRAY_ITERATION_INTACT: opt_text_append(out, "ArrayIterationIntact"); break;
+    case IR_COND_OBJECT_INDEX_INTACT: opt_text_append(out, "ObjectIndexIntact"); break;
     case IR_COND_SHAPE:
       opt_text_append(out, "Shape ");
       ir_shape_text(condition.shape, out);
