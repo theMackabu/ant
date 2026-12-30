@@ -20,6 +20,8 @@
 #include "modules/buffer.h"
 #include "modules/atomics.h"
 
+static constexpr double ATOMICS_LONGEST_WAIT_MS = 1e13;
+
 typedef enum {
   ASYNC_WAIT_SETTLE_NONE = 0,
   ASYNC_WAIT_SETTLE_OK,
@@ -30,7 +32,7 @@ typedef struct AsyncWaitEntry {
   ant_t *js;
   ant_value_t promise;
   ArrayBufferData *buffer;
-  int32_t *address;
+  const void *address;
   uv_timer_t timer;
   uv_async_t async;
   bool timer_initialized;
@@ -43,35 +45,31 @@ typedef struct AsyncWaitEntry {
   struct AsyncWaitEntry *prev;
 } AsyncWaitEntry;
 
-static WaitQueue global_wait_queue;
+static WaitQueue global_wait_queue = {.lock = PTHREAD_MUTEX_INITIALIZER};
 static AsyncWaitEntry *async_waiters_head = NULL;
 static AsyncWaitEntry *async_settling_head = NULL;
 
-static pthread_once_t wait_queue_init_once = PTHREAD_ONCE_INIT;
 static pthread_mutex_t async_waiters_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static void init_wait_queue(void) {
-  wait_queue_init(&global_wait_queue);
-}
-
-void wait_queue_init(WaitQueue *queue) {
-  queue->head = NULL;
-  pthread_mutex_init(&queue->lock, NULL);
-}
-
 static void async_waiter_link_locked(AsyncWaitEntry **list, AsyncWaitEntry *entry) {
+  AsyncWaitEntry *head = *list;
   entry->list = list;
-  entry->next = *list;
-  entry->prev = NULL;
-  if (*list) (*list)->prev = entry;
-  *list = entry;
+  entry->next = NULL;
+  entry->prev = head ? head->prev : entry;
+  
+  if (head) head->prev->next = entry;
+  else *list = head = entry;
+  head->prev = entry;
 }
 
 static void async_waiter_unlink_locked(AsyncWaitEntry *entry) {
   if (!entry->list) return;
-  if (entry->prev) entry->prev->next = entry->next;
-  else *entry->list = entry->next;
+  AsyncWaitEntry *head = *entry->list;
   if (entry->next) entry->next->prev = entry->prev;
+  else head->prev = entry->prev;
+  
+  if (entry == head) *entry->list = entry->next;
+  else entry->prev->next = entry->next;
   entry->list = NULL;
   entry->next = NULL;
   entry->prev = NULL;
@@ -154,12 +152,12 @@ static void async_waiter_timeout_cb(uv_timer_t *timer) {
   pthread_mutex_unlock(&async_waiters_lock);
 }
 
-static int async_waiter_notify(int32_t *address, int count) {
-  int notified = 0;
+static double async_waiter_notify(const void *address, double count) {
+  double notified = 0;
 
   pthread_mutex_lock(&async_waiters_lock);
   AsyncWaitEntry *current = async_waiters_head;
-  while (current && (count == -1 || notified < count)) {
+  while (current && notified < count) {
     AsyncWaitEntry *next = current->next;
     if (current->address == address) {
       async_waiter_settle_locked(current, ASYNC_WAIT_SETTLE_OK, false);
@@ -185,30 +183,24 @@ void wait_queue_remove(WaitQueue *queue, WaitQueueEntry *entry) {
   pthread_mutex_unlock(&queue->lock);
 }
 
-int wait_queue_notify(WaitQueue *queue, int32_t *address, int count) {
+double wait_queue_notify(WaitQueue *queue, const void *address, double count) {
   pthread_mutex_lock(&queue->lock);
-  int notified = 0;
-  WaitQueueEntry *current = queue->head;
+  double notified = 0;
   
-  while (current && (count == -1 || notified < count)) {
-    if (current->address == address) {
-      pthread_mutex_lock(&current->mutex);
-      current->notified = 1;
-      pthread_cond_signal(&current->cond);
-      pthread_mutex_unlock(&current->mutex);
-      notified++;
-    } current = current->next;
+  for (WaitQueueEntry *entry = queue->head; entry && notified < count; entry = entry->next) {
+    if (entry->address != address || entry->notified) continue;
+    pthread_mutex_lock(&entry->mutex);
+    entry->notified = 1;
+    pthread_cond_signal(&entry->cond);
+    pthread_mutex_unlock(&entry->mutex);
+    notified++;
   }
   
   pthread_mutex_unlock(&queue->lock);
-  if (count == -1 || notified < count)
-    notified += async_waiter_notify(address, count == -1 ? -1 : count - notified);
-    
-  return notified;
+  return notified + async_waiter_notify(address, count - notified);
 }
 
 void atomics_wake_isolate(ant_t *js) {
-  pthread_once(&wait_queue_init_once, init_wait_queue);
   pthread_mutex_lock(&global_wait_queue.lock);
   
   for (WaitQueueEntry *entry = global_wait_queue.head; entry; entry = entry->next) {
@@ -351,6 +343,14 @@ static inline __attribute__((always_inline)) ant_value_t atomics_dispatch(
   }
 }
 
+static inline __attribute__((always_inline)) ant_value_t atomics_index(ant_native_params_t, const TypedArrayData *ta, size_t *index) {
+  size_t length = ta->length;
+  ant_value_t result = js_to_index_fast(js, nargs > 1 ? args[1] : Ant_Value_Undefined, index);
+  if (is_err(result)) return result;
+  if (*index >= length) return js_mkerr_typed(js, JS_ERR_RANGE, "Invalid atomic access index");
+  return Ant_Value_Undefined;
+}
+
 static ant_value_t atomics_validate(ant_native_params_t, TypedArrayData **out, size_t *index) {
   TypedArrayData *ta = buffer_get_typedarray_data(nargs > 0 ? args[0] : Ant_Value_Undefined);
   
@@ -358,11 +358,26 @@ static ant_value_t atomics_validate(ant_native_params_t, TypedArrayData **out, s
   if (!atomics_kind(ta->type)) return js_mkerr_typed(js, JS_ERR_TYPE, "Atomics operations require an integer typed array");
   if (!Ant_Buffer_ViewIsLive(ta)) return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot perform Atomics operation on a detached ArrayBuffer");
 
-  ant_value_t result = js_to_index_fast(js, nargs > 1 ? args[1] : Ant_Value_Undefined, index);
-  if (is_err(result)) return result;
-  if (*index >= ta->length) return js_mkerr_typed(js, JS_ERR_RANGE, "Invalid atomic access index");
-
   *out = ta;
+  return atomics_index(js, args, nargs, ta, index);
+}
+
+static ant_value_t atomics_number_slow(ant_t *js, ant_value_t value, double *out) {
+  if (is_object_type(value) || vtype(value) == kTypeBuiltin) {
+    value = js_to_primitive(js, value, 2);
+    if (is_err(value)) return value;
+  }
+  
+  if (vtype(value) == kTypeBigInt) 
+    return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot convert a BigInt value to a number");
+
+  *out = js_to_number(js, value);
+  return Ant_Exception_Pending(js) ? Ant_Exception_Current(js) : Ant_Value_Undefined;
+}
+
+static inline __attribute__((always_inline)) ant_value_t atomics_number(ant_t *js, ant_value_t value, double *out) {
+  if (is_tagged(value)) return atomics_number_slow(js, value, out);
+  *out = Ant_Value_AsNumberUnchecked(value);
   return Ant_Value_Undefined;
 }
 
@@ -374,16 +389,9 @@ static ant_value_t atomics_coerce(ant_t *js, const TypedArrayData *ta, ant_value
     return value;
   }
 
-  if (is_object_type(value) || vtype(value) == kTypeBuiltin) {
-    value = js_to_primitive(js, value, 2);
-    if (is_err(value)) return value;
-  }
-  
-  if (vtype(value) == kTypeBigInt) 
-    return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot convert a BigInt value to a number");
-
-  double number = vtype(value) == kTypeNumber ? Ant_Value_AsNumberUnchecked(value) : js_to_number(js, value);
-  if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
+  double number;
+  value = atomics_number(js, value, &number);
+  if (is_err(value)) return value;
   
   number = atomics_integer(number);
   *bits = (uint32_t)atomics_int32(number);
@@ -459,99 +467,105 @@ slow:
 
 // Atomics.isLockFree(size)
 static ant_value_t js_atomics_isLockFree(ant_params_t) {
-  if (nargs < 1) {
-    return js_mkerr(js, "Atomics.isLockFree requires 1 argument");
-  }
+  double size;
+  ant_value_t status = atomics_number(js, nargs > 0 ? args[0] : Ant_Value_Undefined, &size);
+  if (is_err(status)) return status;
   
-  int size = (int)Ant_Value_AsNumberUnchecked(args[0]);
-  bool is_lock_free = false;
+  int bytes = size >= 1 && size < 9 ? (int)size : 0;
+  return Ant_Value_FromBool(
+    (bytes == 1 && ATOMIC_CHAR_LOCK_FREE == 2) || (bytes == 2 && ATOMIC_SHORT_LOCK_FREE == 2) ||
+    (bytes == 4 && ATOMIC_INT_LOCK_FREE == 2) || (bytes == 8 && ATOMIC_LLONG_LOCK_FREE == 2)
+  );
+}
+
+static inline __attribute__((always_inline)) ant_value_t atomics_waitable(ant_native_params_t, TypedArrayData **out, uint8_t **slot, bool shared) {
+  TypedArrayData *ta = buffer_get_typedarray_data(nargs > 0 ? args[0] : Ant_Value_Undefined);
   
-  switch (size) {
-    case 1:
-      is_lock_free = ATOMIC_CHAR_LOCK_FREE == 2;
-      break;
-    case 2:
-      is_lock_free = ATOMIC_SHORT_LOCK_FREE == 2;
-      break;
-    case 4:
-      is_lock_free = ATOMIC_INT_LOCK_FREE == 2;
-      break;
-    case 8:
-      is_lock_free = ATOMIC_LLONG_LOCK_FREE == 2;
-      break;
-    default:
-      is_lock_free = false;
-  }
+  if (!ta || (ta->type != TYPED_ARRAY_INT32 && ta->type != TYPED_ARRAY_BIGINT64))
+    return js_mkerr_typed(js, JS_ERR_TYPE, "Argument is not an Int32Array or BigInt64Array");
   
-  return Ant_Value_FromBool(is_lock_free);
+  size_t byte_length, index;
+  if (!Ant_Buffer_GetViewBytes(ta, slot, &byte_length))
+    return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot perform Atomics operation on a detached ArrayBuffer");
+  if (shared && !ta->buffer->is_shared) return js_mkerr_typed(js, JS_ERR_TYPE, "Argument is not a shared typed array");
+
+  ant_value_t status = atomics_index(js, args, nargs, ta, &index);
+  if (is_err(status)) return status;
+  
+  *out = ta;
+  *slot += index * (ta->type == TYPED_ARRAY_BIGINT64 ? sizeof(int64_t) : sizeof(int32_t));
+  return Ant_Value_Undefined;
+}
+
+typedef struct {
+  TypedArrayData *ta;
+  uint8_t *slot;
+  uint64_t expected;
+  double timeout;
+} atomics_wait_t;
+
+static ant_value_t atomics_wait_params(ant_native_params_t, atomics_wait_t *wait) {
+  ant_value_t status = atomics_waitable(js, args, nargs, &wait->ta, &wait->slot, true);
+  if (is_err(status)) return status;
+
+  status = atomics_coerce(js, wait->ta, nargs > 2 ? args[2] : Ant_Value_Undefined, &wait->expected);
+  if (is_err(status)) return status;
+
+  status = atomics_number(js, nargs > 3 ? args[3] : Ant_Value_Undefined, &wait->timeout);
+  if (is_err(status)) return status;
+  wait->timeout = isnan(wait->timeout) ? HUGE_VAL : fmax(wait->timeout, 0);
+  return Ant_Value_Undefined;
+}
+
+static bool atomics_wait_matches(const atomics_wait_t *wait) {
+  return wait->ta->type == TYPED_ARRAY_BIGINT64
+    ? atomic_load((_Atomic int64_t *)wait->slot) == (int64_t)wait->expected
+    : atomic_load((_Atomic int32_t *)wait->slot) == (int32_t)wait->expected;
 }
 
 // Atomics.wait(typedArray, index, value, timeout)
 static ant_value_t js_atomics_wait(ant_params_t) {
-  if (nargs < 3) {
-    return js_mkerr(js, "Atomics.wait requires at least 3 arguments");
-  }
+  atomics_wait_t wait;
+  ant_value_t status = atomics_wait_params(js, args, nargs, &wait);
+  if (is_err(status)) return status;
 
 #ifdef ANT_WASM_EMBED
   return js_mkerr_typed(js, JS_ERR_TYPE, "Atomics.wait cannot be called in this context");
 #endif
   
-  pthread_once(&wait_queue_init_once, init_wait_queue);
-  
-  TypedArrayData *ta_data;
-  uint8_t *ptr;
-  if (!get_atomic_array_data(js, args[0], &ta_data, &ptr)) {
-    return js_mkerr(js, "First argument must be a TypedArray");
-  }
-  
-  if (ta_data->type != TYPED_ARRAY_INT32) {
-    return js_mkerr(js, "Atomics.wait only works with Int32Array");
-  }
-  
-  size_t index = (size_t)Ant_Value_AsNumberUnchecked(args[1]);
-  if (index >= ta_data->length) {
-    return js_mkerr(js, "Index out of bounds");
-  }
-  
-  int32_t expected_value = (int32_t)Ant_Value_AsNumberUnchecked(args[2]);
-  int64_t timeout_ms = -1;
-  
-  if (nargs > 3 && vtype(args[3]) == kTypeNumber) {
-    timeout_ms = (int64_t)Ant_Value_AsNumberUnchecked(args[3]);
-  }
-  
-  _Atomic int32_t *atomic_ptr = (_Atomic int32_t *)(ptr + index * 4);
+  if (!atomics_wait_matches(&wait)) return Ant_String_FromLiteral(js, "not-equal");
   
   WaitQueueEntry entry;
   pthread_cond_init(&entry.cond, NULL);
   pthread_mutex_init(&entry.mutex, NULL);
   
   entry.js = js;
-  entry.address = (int32_t *)atomic_ptr;
+  entry.address = wait.slot;
   entry.notified = 0;
+  entry.next = NULL;
   
   pthread_mutex_lock(&global_wait_queue.lock);
-  if (atomic_load(atomic_ptr) != expected_value) {
+  if (!atomics_wait_matches(&wait)) {
     pthread_mutex_unlock(&global_wait_queue.lock);
     pthread_cond_destroy(&entry.cond);
     pthread_mutex_destroy(&entry.mutex);
-    return js_mkstr(js, "not-equal", 9);
+    return Ant_String_FromLiteral(js, "not-equal");
   }
   
-  entry.next = global_wait_queue.head;
-  global_wait_queue.head = &entry;
+  WaitQueueEntry **last = &global_wait_queue.head;
+  while (*last) last = &(*last)->next;
+  *last = &entry;
   
   pthread_mutex_lock(&entry.mutex);
   pthread_mutex_unlock(&global_wait_queue.lock);
   
-  const char *result = "ok";
-  if (timeout_ms < 0) {
+  if (wait.timeout > ATOMICS_LONGEST_WAIT_MS) {
     while (!entry.notified && !js_interrupt_pending(js)) pthread_cond_wait(&entry.cond, &entry.mutex);
   } else {
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
-    ts.tv_sec += timeout_ms / 1000;
-    ts.tv_nsec += (timeout_ms % 1000) * 1000000;
+    ts.tv_sec += (time_t)(wait.timeout / 1000);
+    ts.tv_nsec += (long)(fmod(wait.timeout, 1000) * 1000000);
     if (ts.tv_nsec >= 1000000000) {
       ts.tv_sec++;
       ts.tv_nsec -= 1000000000;
@@ -559,98 +573,52 @@ static ant_value_t js_atomics_wait(ant_params_t) {
     
     while (!entry.notified && !js_interrupt_pending(js))
       if (pthread_cond_timedwait(&entry.cond, &entry.mutex, &ts) == ETIMEDOUT) break;
-    if (!entry.notified) result = "timed-out";
   }
   
-  bool interrupted = !entry.notified && js_interrupt_pending(js);
   pthread_mutex_unlock(&entry.mutex);
   wait_queue_remove(&global_wait_queue, &entry);
   
   pthread_cond_destroy(&entry.cond);
   pthread_mutex_destroy(&entry.mutex);
   
-  if (interrupted) return js_interrupt_raise(js);
-  return js_mkstr(js, result, strlen(result));
+  if (entry.notified) return Ant_String_FromLiteral(js, "ok");
+  if (js_interrupt_pending(js)) return js_interrupt_raise(js);
+  return Ant_String_FromLiteral(js, "timed-out");
 }
 
 // Atomics.notify(typedArray, index, count)
 static ant_value_t js_atomics_notify(ant_params_t) {
-  if (nargs < 2) {
-    return js_mkerr(js, "Atomics.notify requires at least 2 arguments");
+  TypedArrayData *ta;
+  uint8_t *slot;
+  ant_value_t status = atomics_waitable(js, args, nargs, &ta, &slot, false);
+  if (is_err(status)) return status;
+  
+  double count = HUGE_VAL;
+  if (nargs > 2 && vtype(args[2]) != kTypeUndefined) {
+    status = atomics_number(js, args[2], &count);
+    if (is_err(status)) return status;
+    count = fmax(atomics_integer(count), 0);
   }
-  
-  pthread_once(&wait_queue_init_once, init_wait_queue);
-  
-  TypedArrayData *ta_data;
-  uint8_t *ptr;
-  if (!get_atomic_array_data(js, args[0], &ta_data, &ptr)) {
-    return js_mkerr(js, "First argument must be a TypedArray");
-  }
-  
-  if (ta_data->type != TYPED_ARRAY_INT32) {
-    return js_mkerr(js, "Atomics.notify only works with Int32Array");
-  }
-  
-  size_t index = (size_t)Ant_Value_AsNumberUnchecked(args[1]);
-  if (index >= ta_data->length) {
-    return js_mkerr(js, "Index out of bounds");
-  }
-  
-  int count = -1;
-  if (nargs > 2 && vtype(args[2]) == kTypeNumber) {
-    count = (int)Ant_Value_AsNumberUnchecked(args[2]);
-  }
-  
-  int32_t *address = (int32_t *)(ptr + index * 4);
-  int notified = wait_queue_notify(&global_wait_queue, address, count);
-  
-  return Ant_Value_FromNumber((double)notified);
+
+  if (!ta->buffer->is_shared) return Ant_Value_FromNumber(0);
+  return Ant_Value_FromNumber(wait_queue_notify(&global_wait_queue, slot, count));
+}
+
+static ant_value_t atomics_async_result(ant_t *js, bool async, ant_value_t value) {
+  ant_value_t result = Ant_Object_CreateBare(js);
+  js_set(js, result, "async", Ant_Value_FromBool(async));
+  mkprop_interned(js, result, js->intern.value, value, ANT_PROP_ATTR_DEFAULT);
+  return result;
 }
 
 // Atomics.waitAsync(typedArray, index, value, timeout)
 static ant_value_t js_atomics_waitAsync(ant_params_t) {
-  if (nargs < 3) {
-    return js_mkerr(js, "Atomics.waitAsync requires at least 3 arguments");
-  }
+  atomics_wait_t wait;
+  ant_value_t status = atomics_wait_params(js, args, nargs, &wait);
+  if (is_err(status)) return status;
   
-  TypedArrayData *ta_data;
-  uint8_t *ptr;
-  if (!get_atomic_array_data(js, args[0], &ta_data, &ptr)) {
-    return js_mkerr(js, "First argument must be a TypedArray");
-  }
-  
-  if (ta_data->type != TYPED_ARRAY_INT32) {
-    return js_mkerr(js, "Atomics.waitAsync only works with Int32Array");
-  }
-  
-  size_t index = (size_t)Ant_Value_AsNumberUnchecked(args[1]);
-  if (index >= ta_data->length) {
-    return js_mkerr(js, "Index out of bounds");
-  }
-  
-  int32_t expected_value = (int32_t)Ant_Value_AsNumberUnchecked(args[2]);
-  _Atomic int32_t *atomic_ptr = (_Atomic int32_t *)(ptr + index * 4);
-  int32_t current_value = atomic_load(atomic_ptr);
-  double timeout_ms = HUGE_VAL;
-
-  if (nargs > 3 && vtype(args[3]) == kTypeNumber) {
-    timeout_ms = Ant_Value_AsNumberUnchecked(args[3]);
-    if (isnan(timeout_ms)) timeout_ms = HUGE_VAL;
-    else if (timeout_ms < 0) timeout_ms = 0;
-  }
-  
-  ant_value_t result_obj = Ant_Object_CreateBare(js);
-  if (current_value != expected_value) {
-    js_set(js, result_obj, "async", Ant_Value_False);
-    js_set(js, result_obj, "value", js_mkstr(js, "not-equal", 9));
-    return result_obj;
-  }
-  
-  if (timeout_ms == 0) {
-    js_set(js, result_obj, "async", Ant_Value_False);
-    js_set(js, result_obj, "value", js_mkstr(js, "timed-out", 9));
-    return result_obj;
-  }
+  if (!atomics_wait_matches(&wait)) return atomics_async_result(js, false, Ant_String_FromLiteral(js, "not-equal"));
+  if (wait.timeout == 0) return atomics_async_result(js, false, Ant_String_FromLiteral(js, "timed-out"));
 
   ant_value_t promise = js_mkpromise(js);
   AsyncWaitEntry *entry = calloc(1, sizeof(*entry));
@@ -658,9 +626,9 @@ static ant_value_t js_atomics_waitAsync(ant_params_t) {
 
   entry->js = js;
   entry->promise = promise;
-  entry->buffer = ta_data->buffer;
+  entry->buffer = wait.ta->buffer;
   entry->buffer->ref_count++;
-  entry->address = (int32_t *)atomic_ptr;
+  entry->address = wait.slot;
   atomic_store(&entry->settle_state, ASYNC_WAIT_SETTLE_NONE);
   atomic_store(&entry->settle_drain_microtasks, false);
 
@@ -673,8 +641,8 @@ static ant_value_t js_atomics_waitAsync(ant_params_t) {
   entry->async.data = entry;
   entry->pending_handles++;
 
-  if (isfinite(timeout_ms)) {
-    uint64_t delay = timeout_ms > (double)UINT64_MAX ? UINT64_MAX : (uint64_t)timeout_ms;
+  if (wait.timeout <= ATOMICS_LONGEST_WAIT_MS) {
+    uint64_t delay = (uint64_t)ceil(wait.timeout);
     if (uv_timer_init(js->loop, &entry->timer) != 0) {
       async_waiter_close_handles(entry);
       return js_mkerr(js, "Failed to initialize Atomics.waitAsync timer");
@@ -689,19 +657,22 @@ static ant_value_t js_atomics_waitAsync(ant_params_t) {
   }
 
   pthread_mutex_lock(&async_waiters_lock);
-  bool changed = atomic_load(atomic_ptr) != expected_value;
-  if (changed) async_waiter_settle_locked(entry, ASYNC_WAIT_SETTLE_OK, false);
-  else async_waiter_link_locked(&async_waiters_head, entry);
+  bool waiting = atomics_wait_matches(&wait);
+  if (waiting) async_waiter_link_locked(&async_waiters_head, entry);
   pthread_mutex_unlock(&async_waiters_lock);
 
-  js_set(js, result_obj, "async", Ant_Value_True);
-  mkprop_interned(js, result_obj, js->intern.value, promise, ANT_PROP_ATTR_DEFAULT);
-
-  return result_obj;
+  if (waiting) return atomics_async_result(js, true, promise);
+  async_waiter_close_handles(entry);
+  return atomics_async_result(js, false, Ant_String_FromLiteral(js, "not-equal"));
 }
 
 // Atomics.pause()
 static ant_value_t js_atomics_pause(ant_params_t) {
+  if (nargs > 0 && vtype(args[0]) != kTypeUndefined) {
+    double rounds = vtype(args[0]) == kTypeNumber ? Ant_Value_AsNumberUnchecked(args[0]) : HUGE_VAL;
+    if (!isfinite(rounds) || trunc(rounds) != rounds) return js_mkerr_typed(js, JS_ERR_TYPE, "Atomics.pause requires an integer");
+  }
+
 #if defined(__x86_64__) || defined(__i386__)
   __builtin_ia32_pause();
 #elif defined(__aarch64__) || defined(__arm__)

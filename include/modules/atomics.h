@@ -14,7 +14,7 @@ typedef struct WaitQueueEntry {
   ant_t *js;
   pthread_cond_t cond;
   pthread_mutex_t mutex;
-  int32_t *address;
+  const void *address;
   int notified;
   struct WaitQueueEntry *next;
 } WaitQueueEntry;
@@ -24,6 +24,5 @@ typedef struct {
   pthread_mutex_t lock;
 } WaitQueue;
 
-void wait_queue_init(WaitQueue *queue);
 void wait_queue_remove(WaitQueue *queue, WaitQueueEntry *entry);
-int wait_queue_notify(WaitQueue *queue, int32_t *address, int count);
+double wait_queue_notify(WaitQueue *queue, const void *address, double count);
