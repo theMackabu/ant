@@ -136,6 +136,31 @@ void jit_emit_throw_if_error(jit_compile_t *c, MIR_reg_t value_reg) {
   MIR_append_insn(c->ctx, c->jit_func, no_error);
 }
 
+void jit_emit_value_helper(jit_compile_t *c, MIR_item_t helper, MIR_reg_t dst, MIR_reg_t value) {
+  MIR_append_insn(c->ctx, c->jit_func, MIR_new_call_insn(
+    c->ctx, 6, MIR_new_ref_op(c->ctx, c->helper1_proto), MIR_new_ref_op(c->ctx, helper), MIR_new_reg_op(c->ctx, dst),
+    MIR_new_reg_op(c->ctx, c->r_vm), MIR_new_reg_op(c->ctx, c->r_js), MIR_new_reg_op(c->ctx, value)));
+  jit_emit_throw_if_error(c, dst);
+}
+
+void jit_emit_boxed_update(jit_compile_t *c, MIR_reg_t dst, MIR_reg_t value, bool increment, bool post) {
+  const sv_asm_t *a = &c->as;
+  sv_asm_label_t slow = sv_asm_new_label(a);
+  sv_asm_label_t done = sv_asm_new_label(a);
+  MIR_reg_t number = sv_asm_reg(a, MIR_T_D, "boxed_update", c->arith_n++);
+
+  mir_emit_is_num_guard(c->ctx, c->jit_func, c->r_bool, value, slow);
+  mir_i64_to_d(c->ctx, c->jit_func, number, value, c->r_d_slot);
+  (increment ? sv_asm_f64_add : sv_asm_f64_sub)(a, number, number, c->r_d_one);
+  mir_d_to_i64(c->ctx, c->jit_func, dst, number, c->r_d_slot);
+  sv_asm_jump(a, done);
+
+  sv_asm_bind(a, slow);
+  if (post) jit_emit_value_helper(c, c->imp_to_numeric, value, value);
+  jit_emit_value_helper(c, increment ? c->imp_inc : c->imp_dec, dst, value);
+  sv_asm_bind(a, done);
+}
+
 void mir_emit_drop_owner_code_once(
   MIR_context_t ctx, MIR_item_t fn, ant_t *js, const char *prefix, int site,
   uint8_t *mark, uint8_t mark_bit, bool count_snapshot_reset

@@ -124,4 +124,58 @@ function captured(n) {
 }
 for (let i = 0; i < 3; i++) assert.strictEqual(captured(2000)[0], 2000);
 
+const updates = {
+  post: (sign) => `let v = l; const old = v${sign}; seen = [old, v];`,
+  pre: (sign) => `let v = l; const now = ${sign}v; seen = [now, v];`,
+  loop: (sign) => `let v = l; for (let k = l, stop = 0; stop < 3; k${sign}) { stop++; v = k; } seen = [v];`,
+  captured: (sign) => `let v = l; const get = () => v; v${sign}; seen = [get(), v];`,
+  property: (sign) => `const o = { v: l }; const old = o.v${sign}; seen = [old, o.v];`,
+};
+const text = (seen) => seen.map((value) => `${typeof value} ${Object.is(value, -0) ? '-0' : String(value)}`).join();
+for (const [name, build] of Object.entries(updates)) {
+  for (const sign of ['++', '--']) {
+    const run = (n) => new Function('l', 'n', `let seen; for (let i = 0; i < n; i++) { ${build(sign)} } return seen;`);
+    for (const value of Object.values(values)) {
+      const cold = attempt(() => text(run(1)(value(), 1))), hot = run(1);
+      for (let i = 0; i < 3; i++) assert.strictEqual(attempt(() => text(hot(value(), 1500))), cold, name + sign);
+    }
+  }
+}
+
+function countBig(from, to) {
+  let sum = 0n, steps = 0;
+  for (let i = from; i < to; i++) { sum += i; steps++; }
+  return [sum, steps];
+}
+for (let i = 0; i < 5; i++) assert.deepStrictEqual(countBig(0n, 3000n), [4498500n, 3000]);
+assert.throws(() => countBig(0, 3000), TypeError);
+
+function changing(value, n) {
+  let v = 0;
+  const seen = [];
+  for (let i = 0; i < n; i++) {
+    if (i === n - 3) v = value;
+    v++;
+    if (i >= n - 3) seen.push(v);
+  }
+  return seen;
+}
+for (let i = 0; i < 3; i++) {
+  assert.deepStrictEqual(changing(5n, 2000), [6n, 7n, 8n]);
+  assert.deepStrictEqual(changing('5', 2000), [6, 7, 8]);
+  assert.deepStrictEqual(changing(true, 2000), [2, 3, 4]);
+  assert.deepStrictEqual(changing(null, 2000), [1, 2, 3]);
+  assert.deepStrictEqual(changing(0, 2000), [1, 2, 3]);
+}
+
+function keepsValue(value, n) {
+  let v = value, caught = 0;
+  for (let i = 0; i < n; i++) {
+    try { v++; } catch { caught++; }
+    try { -v; } catch { caught++; }
+  }
+  return [v === value, caught];
+}
+for (let i = 0; i < 3; i++) assert.deepStrictEqual(keepsValue(noisy('value', new Error('stop')), 2000), [true, 4000]);
+
 console.log('ok');

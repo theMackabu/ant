@@ -247,6 +247,10 @@ typedef struct jit_compile {
   MIR_item_t imp_bxor;
   MIR_item_t imp_bnot;
   MIR_item_t imp_uplus;
+  MIR_item_t imp_to_numeric;
+  MIR_item_t imp_neg;
+  MIR_item_t imp_inc;
+  MIR_item_t imp_dec;
   MIR_item_t imp_shl;
   MIR_item_t imp_shr;
   MIR_item_t imp_ushr;
@@ -421,6 +425,11 @@ typedef struct jit_compile {
   jit_integer_range_t integer_range;
 } jit_compile_t;
 
+static inline bool jit_saw_other_than_number(const jit_compile_t *c) {
+  const uint8_t *feedback = sv_func_type_feedback(c->func);
+  return feedback && (feedback[c->bc_off] & SV_TFB_CLASS_MASK & ~SV_TFB_NUM);
+}
+
 static inline bool jit_speculate_unseen_numeric(const jit_compile_t *c, uint8_t feedback) {
   return feedback == 0 && sv_func_type_feedback(c->func) && c->osr_map.count && c->ctx == c->jc->ctx_hot;
 }
@@ -437,6 +446,8 @@ bool jit_site_runs_hot(jit_compile_t *c);
 void jit_note_stale_exit(jit_compile_t *c, const jit_stale_exit_t *exit, int pre_op_sp);
 void jit_emit_throw(jit_compile_t *c, MIR_reg_t value_reg);
 void jit_emit_throw_if_error(jit_compile_t *c, MIR_reg_t value_reg);
+void jit_emit_value_helper(jit_compile_t *c, MIR_item_t helper, MIR_reg_t dst, MIR_reg_t value);
+void jit_emit_boxed_update(jit_compile_t *c, MIR_reg_t dst, MIR_reg_t value, bool increment, bool post);
 void jit_emit_finally_landings(jit_compile_t *c);
 
 static inline bool jit_upvalue_needs_tdz_guard(jit_compile_t *c, uint16_t index) {

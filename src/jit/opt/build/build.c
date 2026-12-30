@@ -3203,6 +3203,7 @@ static opt_flow_t opt_build_jump(opt_builder_t *b, sv_op_t op) {
 }
 
 static opt_flow_t opt_build_update(opt_builder_t *b, ir_binary_op_t op, ir_node_id_t value, ir_node_id_t *old, ir_node_id_t *result) {
+  if (opt_feedback(b) & ~SV_TFB_NUM) return OPT_FLOW_GENERIC;
   ir_node_id_t one = opt_constant(b, ir_value_int32(1));
   switch (opt_number_speculation(b, value, IR_NONE, true, true)) {
     case OPT_SPEC_INT32: {

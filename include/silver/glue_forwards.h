@@ -31,5 +31,25 @@ JIT_FORWARD(
     ? Ant_Value_FromBool(sv_private_find_entry(obj, token) != NULL)
     : js_mkerr_typed(js, JS_ERR_TYPE, "Right operand of private brand check must be an object")
 )
+JIT_FORWARD(
+  to_numeric,
+  (sv_vm_t *vm, ant_t *js, ant_value_t v),
+  js_to_numeric(js, v)
+)
+JIT_FORWARD(
+  neg,
+  (sv_vm_t *vm, ant_t *js, ant_value_t v),
+  sv_negate_value(js, v)
+)
+JIT_FORWARD(
+  inc,
+  (sv_vm_t *vm, ant_t *js, ant_value_t v),
+  sv_update_value(js, v, true)
+)
+JIT_FORWARD(
+  dec,
+  (sv_vm_t *vm, ant_t *js, ant_value_t v),
+  sv_update_value(js, v, false)
+)
 #undef JIT_FORWARD
 #endif

@@ -28,8 +28,10 @@ bool jit_numeric_param_use(sv_func_t *func, uint8_t *ip, uint8_t *end) {
     other_operand = true;
   }
   switch (op) {
-    case OP_INC: case OP_DEC: case OP_POST_INC: case OP_POST_DEC:
-      return !other_operand;
+    case OP_INC: case OP_DEC: case OP_POST_INC: case OP_POST_DEC: {
+      uint8_t *feedback = sv_func_type_feedback(func);
+      return !other_operand && !(feedback && (feedback[ip - func->code] & SV_TFB_CLASS_MASK & ~SV_TFB_NUM));
+    }
     case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_MOD:
     case OP_LT: case OP_LE: case OP_GT: case OP_GE:
     case OP_BAND: case OP_BOR: case OP_BXOR:

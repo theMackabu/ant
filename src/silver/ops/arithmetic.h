@@ -139,11 +139,15 @@ SV_ARITH_OP(mod, OP_MOD, fmod(a, b))
 SV_ARITH_OP(exp, OP_EXP, ant_math_js_pow(a, b))
 #undef SV_ARITH_OP
 
-static inline ant_value_t sv_op_neg(sv_vm_t *vm, ant_t *js) {
-  ant_value_t n = js_to_numeric(js, vm->stack[vm->sp - 1]);
-  vm->sp--;
+static inline ant_value_t sv_negate_value(ant_t *js, ant_value_t value) {
+  ant_value_t n = js_to_numeric(js, value);
   if (is_err(n)) return n;
-  ant_value_t res = vtype(n) == kTypeBigInt ? bigint_neg(js, n) : Ant_Value_FromNumber(-Ant_Value_AsNumberUnchecked(n));
+  return vtype(n) == kTypeBigInt ? bigint_neg(js, n) : Ant_Value_FromNumber(-Ant_Value_AsNumberUnchecked(n));
+}
+
+static inline ant_value_t sv_op_neg(sv_vm_t *vm, ant_t *js) {
+  ant_value_t res = sv_negate_value(js, vm->stack[vm->sp - 1]);
+  vm->sp--;
   if (is_err(res)) return res;
   vm->stack[vm->sp++] = res;
   return Ant_Value_FromNumber(0);
@@ -165,12 +169,16 @@ static inline ant_value_t sv_op_uplus(sv_vm_t *vm, ant_t *js) {
   return Ant_Value_FromNumber(0);
 }
 
+ant_value_t sv_update_value(ant_t *js, ant_value_t value, bool increment);
 __attribute__((noinline)) ant_value_t sv_op_post_update_slow(sv_vm_t *vm, ant_t *js, bool increment);
 __attribute__((noinline)) ant_value_t sv_op_update_local_slow(ant_value_t *slot, ant_t *js, bool increment);
 
-static inline __attribute__((always_inline)) ant_value_t sv_op_post_update(sv_vm_t *vm, ant_t *js, bool increment) {
+static inline __attribute__((always_inline)) ant_value_t sv_op_post_update(sv_vm_t *vm, ant_t *js, sv_func_t *func, uint8_t *ip, bool increment) {
   ant_value_t old = vm->stack[vm->sp - 1];
-  if (vtype(old) != kTypeNumber) return sv_op_post_update_slow(vm, js, increment);
+  if (vtype(old) != kTypeNumber) {
+    sv_tfb_record1(func, ip, old);
+    return sv_op_post_update_slow(vm, js, increment);
+  }
   double number = Ant_Value_AsNumberUnchecked(old);
   vm->stack[vm->sp++] = Ant_Value_FromNumber(increment ? number + 1.0 : number - 1.0);
   return Ant_Value_Undefined;
@@ -190,6 +198,7 @@ static inline __attribute__((always_inline)) ant_value_t sv_op_update_local(
   
   if (vtype(*slot) == kTypeNumber) *slot = Ant_Value_FromNumber(Ant_Value_AsNumberUnchecked(*slot) + (increment ? 1.0 : -1.0));
   else {
+    sv_tfb_record1(func, ip, *slot);
     ant_value_t err = sv_op_update_local_slow(slot, js, increment);
     if (is_err(err)) return err;
   }
@@ -228,72 +237,37 @@ static inline ant_value_t sv_op_add_local(sv_vm_t *vm, ant_value_t *lp, ant_t *j
 
 #ifdef SV_OPS_IMPLEMENTATION
 
+ant_value_t sv_update_value(ant_t *js, ant_value_t value, bool increment) {
+  value = js_to_numeric(js, value);
+  if (is_err(value)) return value;
+  if (vtype(value) == kTypeNumber) return Ant_Value_FromNumber(Ant_Value_AsNumberUnchecked(value) + (increment ? 1.0 : -1.0));
+
+  GC_ROOT_SCOPE(mark, js);
+  GC_ROOT_PIN(js, value);
+  
+  ant_value_t step = bigint_from_int64(js, increment ? 1 : -1);
+  if (is_err(step)) return step;
+  
+  GC_ROOT_PIN(js, step);
+  return bigint_add(js, value, step);
+}
+
 ant_value_t sv_op_post_update_slow(sv_vm_t *vm, ant_t *js, bool increment) {
-  ant_value_t old = vm->stack[vm->sp - 1];
-  if (is_object_type(old) || vtype(old) == kTypeBuiltin) {
-    old = js_to_primitive(js, old, 2);
-    if (is_err(old)) return old;
-  }
-  
-  if (vtype(old) == kTypeSymbol)
-    return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot convert a Symbol value to a number");
-  
-  ant_value_t next;
-  if (vtype(old) == kTypeBigInt) {
-    vm->stack[vm->sp - 1] = old;
-    ant_value_t step = bigint_from_int64(js, increment ? 1 : -1);
-    if (is_err(step)) return step;
-    
-    GC_ROOT_SAVE(mark, js);
-    GC_ROOT_PIN(js, step);
-    next = bigint_add(js, old, step);
-    
-    GC_ROOT_RESTORE(js, mark);
-    if (is_err(next)) return next;
-  } else {
-    double number = js_to_number(js, old);
-    old = Ant_Value_FromNumber(number);
-    next = Ant_Value_FromNumber(increment ? number + 1.0 : number - 1.0);
-  }
-  
+  ant_value_t old = js_to_numeric(js, vm->stack[vm->sp - 1]);
+  if (is_err(old)) return old;
   vm->stack[vm->sp - 1] = old;
+  
+  ant_value_t next = sv_update_value(js, old, increment);
+  if (is_err(next)) return next;
   vm->stack[vm->sp++] = next;
   
   return Ant_Value_Undefined;
 }
 
 ant_value_t sv_op_update_local_slow(ant_value_t *slot, ant_t *js, bool increment) {
-  ant_value_t old = *slot;
-  if (is_object_type(old) || vtype(old) == kTypeBuiltin) {
-    old = js_to_primitive(js, old, 2);
-    if (is_err(old)) return old;
-  }
-  
-  if (vtype(old) == kTypeSymbol)
-    return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot convert a Symbol value to a number");
-  
-  if (vtype(old) != kTypeBigInt) {
-    double number = js_to_number(js, old);
-    *slot = Ant_Value_FromNumber(increment ? number + 1.0 : number - 1.0);
-    return Ant_Value_Undefined;
-  }
-  
-  GC_ROOT_SAVE(mark, js);
-  GC_ROOT_PIN(js, old);
-  
-  ant_value_t step = bigint_from_int64(js, increment ? 1 : -1);
-  if (is_err(step)) {
-    GC_ROOT_RESTORE(js, mark);
-    return step;
-  }
-  
-  GC_ROOT_PIN(js, step);
-  ant_value_t next = bigint_add(js, old, step);
-  
-  GC_ROOT_RESTORE(js, mark);
+  ant_value_t next = sv_update_value(js, *slot, increment);
   if (is_err(next)) return next;
   *slot = next;
-  
   return Ant_Value_Undefined;
 }
 

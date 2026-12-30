@@ -553,7 +553,7 @@ void jit_emit_arithmetic(jit_compile_t *c) {
       sv_asm_jump(a, done);
 
       sv_asm_bind(a, slow);
-      mir_emit_bailout_jump_typed(c->ctx, c->jit_func, c->bc_off, c->vs.sp, &c->bailout_ctx, -1, SLOT_BOXED, -1, SLOT_BOXED);
+      jit_emit_value_helper(c, c->imp_neg, rs, rs);
 
       sv_asm_bind(a, done);
       break;
@@ -572,8 +572,7 @@ void jit_emit_arithmetic(jit_compile_t *c) {
       mir_emit_is_num_guard(c->ctx, c->jit_func, c->r_bool, rs, slow);
       sv_asm_jump(a, done);
       sv_asm_bind(a, slow);
-      sv_asm_append(a, MIR_new_call_insn(c->ctx, 6, MIR_new_ref_op(c->ctx, c->helper1_proto), MIR_new_ref_op(c->ctx, c->imp_uplus), MIR_new_reg_op(c->ctx, rs), MIR_new_reg_op(c->ctx, c->r_vm), MIR_new_reg_op(c->ctx, c->r_js), MIR_new_reg_op(c->ctx, rs)));
-      jit_emit_throw_if_error(c, rs);
+      jit_emit_value_helper(c, c->imp_uplus, rs, rs);
       sv_asm_bind(a, done);
       break;
     }
@@ -594,6 +593,13 @@ void jit_emit_arithmetic(jit_compile_t *c) {
     case OP_INC:
     case OP_DEC: {
       int top_idx = c->vs.sp - 1;
+      if (jit_saw_other_than_number(c)) {
+        vstack_ensure_boxed(&c->vs, top_idx, c->ctx, c->jit_func, c->r_d_slot);
+        vstack_clear_value_info(&c->vs, top_idx);
+        MIR_reg_t value = vstack_top(&c->vs);
+        jit_emit_boxed_update(c, value, value, c->op == OP_INC, false);
+        break;
+      }
       if (c->op == OP_INC && c->vs.slot_type[top_idx] == SLOT_I32) {
         jit_integer_range_t range = c->vs.integer_range[top_idx];
         if (range.known && range.min >= 0 && range.max < UINT32_MAX) {
@@ -633,6 +639,15 @@ void jit_emit_arithmetic(jit_compile_t *c) {
     case OP_POST_INC:
     case OP_POST_DEC: {
       int old_idx = c->vs.sp - 1;
+      if (jit_saw_other_than_number(c)) {
+        vstack_ensure_boxed(&c->vs, old_idx, c->ctx, c->jit_func, c->r_d_slot);
+        vstack_clear_value_info(&c->vs, old_idx);
+        MIR_reg_t value = vstack_top(&c->vs);
+        MIR_reg_t next = vstack_push(&c->vs);
+        vstack_clear_value_info(&c->vs, old_idx + 1);
+        jit_emit_boxed_update(c, next, value, c->op == OP_POST_INC, true);
+        break;
+      }
       if (c->vs.slot_type[old_idx] == SLOT_I32) {
         // the old value stays an integer, new one is a double, so no overflow check
         MIR_reg_t rold = vstack_top(&c->vs);

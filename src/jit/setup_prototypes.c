@@ -876,6 +876,10 @@ void jit_setup_prototypes(jit_compile_t *c, MIR_type_t ret_type) {
   c->imp_bxor = MIR_new_import(c->ctx, "jit_helper_bxor");
   c->imp_bnot = MIR_new_import(c->ctx, "jit_helper_bnot");
   c->imp_uplus = MIR_new_import(c->ctx, "jit_helper_uplus");
+  c->imp_to_numeric = MIR_new_import(c->ctx, "jit_helper_to_numeric");
+  c->imp_neg = MIR_new_import(c->ctx, "jit_helper_neg");
+  c->imp_inc = MIR_new_import(c->ctx, "jit_helper_inc");
+  c->imp_dec = MIR_new_import(c->ctx, "jit_helper_dec");
   c->imp_shl = MIR_new_import(c->ctx, "jit_helper_shl");
   c->imp_shr = MIR_new_import(c->ctx, "jit_helper_shr");
   c->imp_ushr = MIR_new_import(c->ctx, "jit_helper_ushr");

@@ -498,24 +498,30 @@ L_UPLUS: {
 L_INC: {
   ant_value_t v = vm->stack[vm->sp - 1];
   if (__builtin_expect(vtype(v) == kTypeNumber, 1)) vm->stack[vm->sp - 1] = Ant_Value_FromNumber(Ant_Value_AsNumberUnchecked(v) + 1.0);
-  else VM_CHECK(sv_op_update_local_slow(&vm->stack[vm->sp - 1], js, true));
+  else {
+    sv_tfb_record1(func, ip, v);
+    VM_CHECK(sv_op_update_local_slow(&vm->stack[vm->sp - 1], js, true));
+  }
   NEXT(OP_INC);
 }
 
 L_DEC: {
   ant_value_t v = vm->stack[vm->sp - 1];
   if (__builtin_expect(vtype(v) == kTypeNumber, 1)) vm->stack[vm->sp - 1] = Ant_Value_FromNumber(Ant_Value_AsNumberUnchecked(v) - 1.0);
-  else VM_CHECK(sv_op_update_local_slow(&vm->stack[vm->sp - 1], js, false));
+  else {
+    sv_tfb_record1(func, ip, v);
+    VM_CHECK(sv_op_update_local_slow(&vm->stack[vm->sp - 1], js, false));
+  }
   NEXT(OP_DEC);
 }
 
 L_POST_INC: {
-  VM_CHECK(sv_op_post_update(vm, js, true));
+  VM_CHECK(sv_op_post_update(vm, js, func, ip, true));
   NEXT(OP_POST_INC);
 }
 
 L_POST_DEC: {
-  VM_CHECK(sv_op_post_update(vm, js, false));
+  VM_CHECK(sv_op_post_update(vm, js, func, ip, false));
   NEXT(OP_POST_DEC);
 }
 

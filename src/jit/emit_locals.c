@@ -25,6 +25,23 @@ static void jit_emit_numeric_local(jit_compile_t *c, uint8_t idx, MIR_reg_t dst)
   MIR_append_insn(c->ctx, c->jit_func, done);
 }
 
+static bool jit_emit_boxed_local_update(jit_compile_t *c, uint8_t idx, bool increment) {
+  if (!jit_saw_other_than_number(c)) return false;
+  if (c->dnum_locals && c->dnum_locals[idx]) return false;
+  if (c->known_type_locals && c->known_type_locals[idx] == SV_TI_NUM) return false;
+
+  if (c->known_func_locals) c->known_func_locals[idx] = NULL;
+  jit_reload_captured_local(c, idx);
+  jit_emit_boxed_update(c, c->r_bailout_val, c->local_regs[idx], increment, false);
+  sv_asm_mov(&c->as, c->local_regs[idx], c->r_bailout_val);
+  
+  if (c->has_captures && c->captured_locals && c->captured_locals[idx])
+    MIR_append_insn(c->ctx, c->jit_func, MIR_new_insn(c->ctx, MIR_MOV,
+      MIR_new_mem_op(c->ctx, MIR_T_I64, (MIR_disp_t)((int)idx * (int)sizeof(ant_value_t)), c->r_lbuf, 0, 1),
+      MIR_new_reg_op(c->ctx, c->local_regs[idx])));
+  return true;
+}
+
 static bool jit_integer_consumer(jit_compile_t *c, uint8_t *ip, bool nonneg) {
   int above = 0;
   for (int steps = 0; ip < c->end && steps < 32; steps++) {
@@ -97,6 +114,7 @@ void jit_emit_locals(jit_compile_t *c) {
         c->ok = false;
         break;
       }
+      if (jit_emit_boxed_local_update(c, idx, false)) break;
       if (c->known_func_locals) c->known_func_locals[idx] = NULL;
       bool loc_is_num = c->known_type_locals && c->known_type_locals[idx] == SV_TI_NUM;
       int dn = c->arith_n++;
@@ -794,6 +812,7 @@ void jit_emit_locals(jit_compile_t *c) {
         c->ok = false;
         break;
       }
+      if (jit_emit_boxed_local_update(c, idx, true)) break;
       if (c->integer_locals && c->integer_local_ranges && c->integer_locals[idx]) {
         jit_integer_range_t range = c->integer_local_ranges[idx];
         if (range.known && range.min >= 0 && range.max < UINT32_MAX &&
