@@ -170,7 +170,7 @@ static void json_surrogate_decode(yyjson_doc *doc) {
   }
 }
 
-static yyjson_doc *json_read_doc(const char *str, size_t len, const yyjson_alc *alc) {
+yyjson_doc *json_read_doc(const char *str, size_t len, const yyjson_alc *alc) {
   yyjson_read_err err;
   yyjson_doc *doc = yyjson_read_opts((char *)str, len, 0, alc, &err);
   if (doc || err.code != YYJSON_READ_ERROR_INVALID_STRING) return doc;

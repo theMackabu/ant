@@ -7,15 +7,20 @@
 #include "ant.h"
 #include "cfunc.h"
 #include "sync.h"
+#include "utf8.h"
 #include "errors.h"
 #include "internal.h"
+#include "gc/roots.h"
 #include "descriptors.h"
+
+#include "modules/json.h"
 #include "modules/localstorage.h"
 
 typedef struct storage_entry {
-  char *key;
-  char *value;
   UT_hash_handle hh;
+  char *value;
+  size_t value_len;
+  char key[];
 } storage_entry_t;
 
 static storage_entry_t *local_storage = NULL;
@@ -25,130 +30,117 @@ static ant_mutex_t local_storage_lock = ANT_MUTEX_INIT;
 static void storage_save(void) {
   if (!storage_file_path) return;
   
-  yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
-  if (!doc) return;
+  size_t cap = 2;
+  for (storage_entry_t *entry = local_storage; entry; entry = entry->hh.next)
+    cap += utf8_json_quote_bound(entry->hh.keylen) + utf8_json_quote_bound(entry->value_len) + 8;
   
-  yyjson_mut_val *root = yyjson_mut_obj(doc);
-  yyjson_mut_doc_set_root(doc, root);
+  char *text = malloc(cap), *p = text;
+  if (!text) return;
+  uint8_t high = 0;
   
-  storage_entry_t *entry, *tmp;
-  HASH_ITER(hh, local_storage, entry, tmp) {
-    yyjson_mut_obj_add_str(doc, root, entry->key, entry->value);
+  for (storage_entry_t *entry = local_storage; entry; entry = entry->hh.next) {
+    memcpy(p, entry == local_storage ? "{\n    " : ",\n    ", 6);
+    p += 6;
+    p += utf8_json_quote_into(p, entry->key, entry->hh.keylen, &high);
+    *p++ = ':';
+    *p++ = ' ';
+    p += utf8_json_quote_into(p, entry->value, entry->value_len, &high);
   }
   
-  yyjson_write_err err;
-  yyjson_mut_write_file(storage_file_path, doc, YYJSON_WRITE_PRETTY, NULL, &err);
-  yyjson_mut_doc_free(doc);
+  memcpy(p, local_storage ? "\n}" : "{}", 2);
+  p += 2;
+  
+  FILE *file = fopen(storage_file_path, "wb");
+  if (file) {
+    fwrite(text, 1, (size_t)(p - text), file);
+    fclose(file);
+  }
+  free(text);
 }
 
-static void storage_load(void) {
-  if (!storage_file_path) return;
+static storage_entry_t *storage_find(const char *key, size_t key_len) {
+  storage_entry_t *entry = NULL;
+  HASH_FIND(hh, local_storage, key, key_len, entry);
+  return entry;
+}
+
+static bool storage_put(const char *key, size_t key_len, const char *value, size_t value_len) {
+  char *copy = malloc(value_len + 1);
+  if (!copy) return false;
   
-  yyjson_read_err err;
-  yyjson_doc *doc = yyjson_read_file(storage_file_path, 0, NULL, &err);
-  if (!doc) return;
+  memcpy(copy, value, value_len);
+  storage_entry_t *entry = storage_find(key, key_len);
   
-  yyjson_val *root = yyjson_doc_get_root(doc);
-  if (!yyjson_is_obj(root)) {
-    yyjson_doc_free(doc);
-    return;
-  }
-  
-  yyjson_obj_iter iter;
-  yyjson_obj_iter_init(root, &iter);
-  yyjson_val *key, *val;
-  
-  while ((key = yyjson_obj_iter_next(&iter))) {
-    val = yyjson_obj_iter_get_val(key);
-    if (yyjson_is_str(key) && yyjson_is_str(val)) {
-      const char *k = yyjson_get_str(key);
-      const char *v = yyjson_get_str(val);
-      size_t klen = yyjson_get_len(key);
-      size_t vlen = yyjson_get_len(val);
-      
-      storage_entry_t *entry = calloc(1, sizeof(storage_entry_t) + klen + 1 + vlen + 1);
-      if (!entry) continue;
-      
-      entry->key = (char *)(entry + 1);
-      entry->value = entry->key + klen + 1;
-      
-      memcpy(entry->key, k, klen);
-      entry->key[klen] = '\0';
-      memcpy(entry->value, v, vlen);
-      entry->value[vlen] = '\0';
-      
-      HASH_ADD_KEYPTR(hh, local_storage, entry->key, klen, entry);
+  if (entry) free(entry->value); else {
+    entry = calloc(1, sizeof(*entry) + key_len + 1);
+    if (!entry) {
+      free(copy);
+      return false;
     }
+    memcpy(entry->key, key, key_len);
+    HASH_ADD_KEYPTR(hh, local_storage, entry->key, key_len, entry);
   }
   
-  yyjson_doc_free(doc);
+  entry->value = copy;
+  entry->value_len = value_len;
+  return true;
+}
+
+static void storage_drop(storage_entry_t *entry) {
+  HASH_DEL(local_storage, entry);
+  free(entry->value);
+  free(entry);
 }
 
 static void storage_clear(void) {
   storage_entry_t *entry, *tmp;
-  HASH_ITER(hh, local_storage, entry, tmp) {
-    HASH_DEL(local_storage, entry);
-    free(entry);
-  }
+  HASH_ITER(hh, local_storage, entry, tmp) storage_drop(entry);
 }
 
-static void storage_set_item(const char *key, size_t key_len, const char *value, size_t value_len) {
-  storage_entry_t *entry = NULL;
+static char *storage_read_file(size_t *len) {
+  FILE *file = fopen(storage_file_path, "rb");
+  if (!file) return NULL;
   
-  HASH_FIND(hh, local_storage, key, key_len, entry);
+  char *text = NULL;
+  long size = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
   
-  if (entry) {
-    HASH_DEL(local_storage, entry);
-    free(entry);
-  }
+  if (size >= 0 && fseek(file, 0, SEEK_SET) == 0) text = malloc((size_t)size + 1);
+  if (text) *len = fread(text, 1, (size_t)size, file);
   
-  entry = calloc(1, sizeof(storage_entry_t) + key_len + 1 + value_len + 1);
-  if (!entry) return;
-  
-  entry->key = (char *)(entry + 1);
-  entry->value = entry->key + key_len + 1;
-  
-  memcpy(entry->key, key, key_len);
-  entry->key[key_len] = '\0';
-  memcpy(entry->value, value, value_len);
-  entry->value[value_len] = '\0';
-  
-  HASH_ADD_KEYPTR(hh, local_storage, entry->key, key_len, entry);
-  
-  storage_save();
+  fclose(file);
+  return text;
 }
 
-static char *storage_get_item(const char *key, size_t key_len) {
-  storage_entry_t *entry = NULL;
-  HASH_FIND(hh, local_storage, key, key_len, entry);
-  return entry ? entry->value : NULL;
-}
-
-static void storage_remove_item(const char *key, size_t key_len) {
-  storage_entry_t *entry = NULL;
-  HASH_FIND(hh, local_storage, key, key_len, entry);
+static void storage_load(void) {
+  storage_clear();
+  if (!storage_file_path) return;
   
-  if (entry) {
-    HASH_DEL(local_storage, entry);
-    free(entry);
-    storage_save();
+  size_t len = 0;
+  char *text = storage_read_file(&len);
+  yyjson_doc *doc = text ? json_read_doc(text, len, NULL) : NULL;
+  
+  free(text);
+  if (!doc) return;
+  
+  yyjson_val *root = yyjson_doc_get_root(doc), *key;
+  yyjson_obj_iter iter = yyjson_obj_iter_with(root);
+  
+  while ((key = yyjson_obj_iter_next(&iter))) {
+    yyjson_val *val = yyjson_obj_iter_get_val(key);
+    if (yyjson_is_str(val)) storage_put(yyjson_get_str(key), yyjson_get_len(key), yyjson_get_str(val), yyjson_get_len(val));
   }
+  
+  yyjson_doc_free(doc);
 }
 
 static size_t storage_length(void) {
   return HASH_COUNT(local_storage);
 }
 
-static char *storage_key(size_t index) {
-  storage_entry_t *entry;
-  size_t i = 0;
-  
-  for (entry = local_storage; entry != NULL; entry = entry->hh.next) {
-    if (i == index) return entry->key;
-    i++;
-  }
-  
-  return NULL;
+static storage_entry_t *storage_at(uint32_t index) {
+  storage_entry_t *entry = local_storage;
+  while (entry && index--) entry = entry->hh.next;
+  return entry;
 }
 
 static bool storage_file_set(void) {
@@ -170,15 +162,25 @@ static ant_value_t js_localstorage_setItem(ant_params_t) {
     return js_mkerr(js, "Failed to execute 'setItem' on 'Storage': 2 arguments required");
   }
   
+  GC_ROOT_SCOPE(mark, js);
+  ant_value_t key = js_template_to_string(js, args[0]);
+  if (is_err(key)) return key;
+  
+  GC_ROOT_PIN(js, key);
+  ant_value_t value = js_template_to_string(js, args[1]);
+  if (is_err(value)) return value;
+  
+  GC_ROOT_PIN(js, value);
   size_t key_len, value_len;
-  char *key = js_getstr(js, args[0], &key_len);
-  char *value = js_getstr(js, js_tostring_val(js, args[1]), &value_len);
+  const char *key_str = js_getstr(js, key, &key_len);
+  const char *value_str = js_getstr(js, value, &value_len);
   
   ant_mutex_lock(&local_storage_lock);
-  storage_set_item(key, key_len, value, value_len);
+  bool stored = storage_put(key_str, key_len, value_str, value_len);
+  if (stored) storage_save();
   ant_mutex_unlock(&local_storage_lock);
   
-  return Ant_Value_Undefined;
+  return stored ? Ant_Value_Undefined : Ant_Error_CreateOutOfMemory(js);
 }
 
 // localStorage.getItem(key)
@@ -189,11 +191,15 @@ static ant_value_t js_localstorage_getItem(ant_params_t) {
     return js_mkerr(js, "Failed to execute 'getItem' on 'Storage': 1 argument required");
   }
   
+  ant_value_t key = js_template_to_string(js, args[0]);
+  if (is_err(key)) return key;
+  
   size_t key_len;
-  char *key = js_getstr(js, args[0], &key_len);
+  const char *key_str = js_getstr(js, key, &key_len);
+  
   ant_mutex_lock(&local_storage_lock);
-  char *value = storage_get_item(key, key_len);
-  ant_value_t result = value ? js_mkstr(js, value, strlen(value)) : Ant_Value_Null;
+  storage_entry_t *entry = storage_find(key_str, key_len);
+  ant_value_t result = entry ? js_mkstr(js, entry->value, entry->value_len) : Ant_Value_Null;
   ant_mutex_unlock(&local_storage_lock);
   
   return result;
@@ -207,10 +213,18 @@ static ant_value_t js_localstorage_removeItem(ant_params_t) {
     return js_mkerr(js, "Failed to execute 'removeItem' on 'Storage': 1 argument required");
   }
   
+  ant_value_t key = js_template_to_string(js, args[0]);
+  if (is_err(key)) return key;
+  
   size_t key_len;
-  char *key = js_getstr(js, args[0], &key_len);
+  const char *key_str = js_getstr(js, key, &key_len);
+  
   ant_mutex_lock(&local_storage_lock);
-  storage_remove_item(key, key_len);
+  storage_entry_t *entry = storage_find(key_str, key_len);
+  if (entry) {
+    storage_drop(entry);
+    storage_save();
+  }
   ant_mutex_unlock(&local_storage_lock);
   
   return Ant_Value_Undefined;
@@ -235,17 +249,13 @@ static ant_value_t js_localstorage_key(ant_params_t) {
     return js_mkerr(js, "Failed to execute 'key' on 'Storage': 1 argument required");
   }
   
-  if (vtype(args[0]) != kTypeNumber) {
-    return Ant_Value_Null;
-  }
+  bool number = vtype(args[0]) == kTypeNumber;
+  double index = number ? Ant_Value_AsNumberUnchecked(args[0]) : js_to_number(js, args[0]);
+  if (!number && Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
   
-  double idx = Ant_Value_AsNumberUnchecked(args[0]);
-  if (idx < 0) return Ant_Value_Null;
-  
-  size_t index = (size_t)idx;
   ant_mutex_lock(&local_storage_lock);
-  char *key = storage_key(index);
-  ant_value_t result = key ? js_mkstr(js, key, strlen(key)) : Ant_Value_Null;
+  storage_entry_t *entry = storage_at(js_to_uint32(index));
+  ant_value_t result = entry ? js_mkstr(js, entry->key, entry->hh.keylen) : Ant_Value_Null;
   ant_mutex_unlock(&local_storage_lock);
   
   return result;
@@ -268,14 +278,9 @@ static ant_value_t js_localstorage_setFile(ant_params_t) {
     return js_mkerr(js, "Failed to execute 'setFile' on 'Storage': 1 argument required");
   }
   
-  size_t path_len;
-  char *path = js_getstr(js, args[0], &path_len);
-  
-  char *next = malloc(path_len + 1);
-  if (!next) return js_mkerr(js, "Failed to allocate memory for file path");
-  
-  memcpy(next, path, path_len);
-  next[path_len] = '\0';
+  if (vtype(args[0]) != kTypeString) return js_mkerr_typed(js, JS_ERR_TYPE, "localStorage.setFile requires a string path");
+  char *next = strdup(js_getstr(js, args[0], NULL));
+  if (!next) return Ant_Error_CreateOutOfMemory(js);
   
   ant_mutex_lock(&local_storage_lock);
   free(storage_file_path);

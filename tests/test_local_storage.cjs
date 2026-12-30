@@ -1,0 +1,79 @@
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { Worker, isMainThread, parentPort } = require('node:worker_threads');
+
+const storage = localStorage;
+
+if (!isMainThread) {
+  const before = storage.getItem('who');
+  storage.setItem('who', 'worker');
+  parentPort.postMessage(before);
+} else {
+  for (const use of [() => storage.setItem('a', 'b'), () => storage.getItem('a'), () => storage.length]) assert.throws(use, /file path/);
+
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ant-storage-'));
+  const first = path.join(folder, 'first.json'), second = path.join(folder, 'second.json');
+  const saved = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
+  process.on('exit', () => fs.rmSync(folder, { recursive: true, force: true }));
+
+  storage.setFile(first);
+  assert.strictEqual(storage.length, 0);
+
+  const items = [
+    [5, 6, '5', '6'], [null, undefined, 'null', 'undefined'], [{ toString: () => 'object' }, [1, 2], 'object', '1,2'], ['', '', '', ''],
+    ['é€😀', '😀', 'é€😀', '😀'], ['with\0null', 'a\0b', 'with\0null', 'a\0b'], ['"\\\n\t/', '\u0001\u007f', '"\\\n\t/', '\u0001\u007f'],
+    ['half \ud83d', '😀'.slice(0, 1), 'half \ud83d', '\ud83d'],
+  ];
+  for (const [key, value] of items) storage.setItem(key, value);
+  const check = () => {
+    assert.strictEqual(storage.length, items.length);
+    items.forEach(([, , name, text], index) => {
+      assert.strictEqual(storage.getItem(name), text);
+      assert.strictEqual(storage.key(index), name);
+    });
+  };
+  check();
+  assert.deepStrictEqual(saved(first), Object.fromEntries(items.map(([, , name, text]) => [name, text])));
+
+  storage.setFile(first);
+  check();
+  storage.setItem('5', 'changed');
+  assert.strictEqual(storage.length, items.length);
+  assert.ok(storage.key(0) === '5' && storage.getItem(5) === 'changed');
+  storage.removeItem(5);
+  assert.strictEqual(storage.getItem('5'), null);
+  assert.ok(!('5' in saved(first)));
+
+  storage.setFile(second);
+  assert.strictEqual(storage.length, 0);
+  storage.setItem('only', 'second');
+  assert.deepStrictEqual(saved(second), { only: 'second' });
+  assert.strictEqual(Object.keys(saved(first)).length, items.length - 1);
+
+  fs.writeFileSync(first, '{ "text": "kept", "number": 5, "list": [1], "text2": "kept too" }');
+  storage.setFile(first);
+  assert.strictEqual(storage.length, 2);
+  for (const broken of ['', '{ "a": ', '[1, 2]', '"text"']) {
+    fs.writeFileSync(second, broken);
+    storage.setFile(second);
+    assert.strictEqual(storage.length, 0);
+  }
+
+  for (const index of [0, 100, -1]) assert.strictEqual(storage.key(index), null);
+  assert.throws(() => storage.setItem(Symbol('key'), 1), TypeError);
+  assert.throws(() => storage.setItem('key', { toString() { throw new RangeError('stop'); } }), RangeError);
+  assert.throws(() => storage.setItem('key'), TypeError);
+  assert.throws(() => storage.setFile(5), TypeError);
+  storage.clear();
+  assert.strictEqual(fs.readFileSync(second, 'utf8'), '{}');
+
+  storage.setItem('who', 'main');
+  new Worker(__filename).once('message', (before) => {
+    assert.strictEqual(before, 'main');
+    assert.strictEqual(storage.getItem('who'), 'worker');
+    assert.deepStrictEqual(saved(second), { who: 'worker' });
+    console.log('ok');
+  });
+}

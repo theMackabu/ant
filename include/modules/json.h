@@ -1,5 +1,6 @@
 #pragma once
 
+#include <yyjson.h>
 #include "types.h"
 
 static constexpr unsigned JSON_LAYOUT_CACHE_ENTRIES = 16;
@@ -25,5 +26,6 @@ void json_layout_cache_clear(ant_t *js);
 ant_value_t js_json_parse(ant_params_t);
 ant_value_t js_json_stringify(ant_params_t);
 
+yyjson_doc *json_read_doc(const char *str, size_t len, const yyjson_alc *alc);
 ant_value_t json_parse_value(ant_t *js, ant_value_t value);
 ant_value_t json_stringify_value(ant_t *js, ant_value_t value);
