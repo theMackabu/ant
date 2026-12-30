@@ -81,7 +81,7 @@ static ant_prop_loc_t json_tojson_lookup_proto(ant_t *js, json_cycle_ctx *ctx, a
 
 ant_value_t json_apply_tojson(ant_t *js, const char *key, size_t key_len, ant_value_t val, json_cycle_ctx *ctx) {
   bool bigint = vtype(val) == kTypeBigInt;
-  if (!bigint && !is_special_object(val)) return val;
+  if (!bigint && !is_object_type(val)) return val;
 
   ant_value_t toJSON = Ant_Value_Undefined;
   bool needs_generic = bigint || is_proxy(val);

@@ -476,7 +476,7 @@ static inline void json_cycle_pop(json_cycle_ctx *ctx) {
 }
 
 static inline ant_value_t json_snapshot_keys(ant_t *js, ant_value_t value) {
-  if (!is_special_object(value)) return Ant_Array_Create(js);
+  if (!is_object_type(value)) return Ant_Array_Create(js);
   return js_own_property_keys(js, value, false, true);
 }
 

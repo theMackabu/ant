@@ -175,7 +175,9 @@ json_write_t write_value(
     case kTypeString: return json_out_quoted(ctx->js, out, val) ? JSON_W_OK : JSON_W_ABORT;
 
     case kTypeObject:
-    case kTypeArray: break;
+    case kTypeArray:
+    case kTypePromise:
+    case kTypeGenerator: break;
     default: return literal(out, "null", 4);
   }
 
