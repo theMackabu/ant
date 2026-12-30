@@ -178,19 +178,12 @@ ant_value_t js_mkpromise(ant_t *js) {
   return mkval(kTypePromise, vdata(obj));
 }
 
-ant_value_t js_mkgenerator(ant_t *js) {
-  ant_value_t obj = mkobj(js, 0);
+ant_value_t js_mkgenerator(ant_t *js, ant_value_t proto) {
+  ant_value_t obj = js_mkobj_with_proto(js, proto);
   if (is_err(obj)) return obj;
 
-  ant_object_t *ptr = js_obj_ptr(obj);
-  if (!ptr) return js_mkerr(js, "invalid generator object");
-  ptr->type_tag = kTypeGenerator;
-
-  ant_value_t gen = mkval(kTypeGenerator, vdata(obj));
-  if (is_object_type(js->sym.generator_proto))
-    js_set_proto_init(gen, js->sym.generator_proto);
-
-  return gen;
+  js_obj_ptr(obj)->type_tag = kTypeGenerator;
+  return mkval(kTypeGenerator, vdata(obj));
 }
 
 void Ant_Promise_Observe(ant_t *js, ant_value_t promise, ant_value_t on_fulfilled, ant_value_t on_rejected) {

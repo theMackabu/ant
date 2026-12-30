@@ -753,7 +753,10 @@ ant_value_t sv_call_generator_closure_dispatch(
     memcpy(copied_args, args, sizeof(*copied_args) * (size_t)argc);
   }
 
-  ant_value_t gen = js_mkgenerator(js);
+  ant_value_t proto = js_get(js, js_resolve_bound_target(callee_func), "prototype");
+  if (!is_object_type(proto)) proto = closure->func->is_async ? js->sym.async_generator_proto : js->sym.generator_proto;
+
+  ant_value_t gen = js_mkgenerator(js, proto);
   if (is_err(gen)) {
     free(copied_args);
     return gen;
@@ -795,13 +798,6 @@ ant_value_t sv_call_generator_closure_dispatch(
   js_set_native(gen, data, GENERATOR_NATIVE_TAG);
   js_set_finalizer(gen, generator_finalize);
   fixed_arena_note_finalizer(js_obj_ptr(gen));
-
-  ant_value_t prototype_target = js_resolve_bound_target(callee_func);
-  ant_value_t instance_proto = js_get(js, prototype_target, "prototype");
-  
-  if (is_object_type(instance_proto)) js_set_proto_wb(js, gen, instance_proto);
-  else if (data->is_async && is_object_type(js->sym.async_generator_proto))
-    js_set_proto_wb(js, gen, js->sym.async_generator_proto);
 
   return gen;
 }

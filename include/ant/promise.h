@@ -11,7 +11,7 @@ typedef enum: uint8_t {
 } js_promise_settlement_t;
 
 ant_value_t js_mkpromise(ant_t *js);
-ant_value_t js_mkgenerator(ant_t *js);
+ant_value_t js_mkgenerator(ant_t *js, ant_value_t proto);
 
 bool js_mark_promise_trigger_queued(ant_t *js, ant_value_t promise);
 void js_process_promise_handlers(ant_t *js, ant_value_t promise);

@@ -139,17 +139,15 @@ ant_value_t build_dynamic_function(ant_native_params_t, ant_value_t new_target, 
   if (is_object_type(instance_proto)) js_set_proto_init(func_obj, instance_proto);
 
   ant_value_t func = mkref(kTypeFunction, closure);
-  if (!is_async || is_generator) {
-    ant_value_t proto_setup = is_generator
-      ? setup_func_prototype_property(js, func, false)
-      : setup_func_prototype(js, func);
-    if (is_err(proto_setup)) return proto_setup;
-  }
-  
   if (is_generator) {
-    ant_value_t prototype = js_get(js, func, "prototype");
-    ant_value_t parent_proto = is_async ? js->sym.async_generator_proto : js->sym.generator_proto;
-    if (is_object_type(prototype) && is_object_type(parent_proto)) js_set_proto_wb(js, prototype, parent_proto);
+    ant_value_t prototype = js_mkobj_with_proto(js, is_async ? js->sym.async_generator_proto : js->sym.generator_proto);
+    if (is_err(prototype)) return prototype;
+
+    ant_value_t linked = mkprop_interned_exact(js, func_obj, js->intern.prototype, prototype, ANT_PROP_ATTR_WRITABLE);
+    if (is_err(linked)) return linked;
+  } else if (!is_async) {
+    ant_value_t linked = setup_func_prototype(js, func);
+    if (is_err(linked)) return linked;
   }
   
   return func;
