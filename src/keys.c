@@ -157,18 +157,16 @@ static inline __attribute__((always_inline)) void object_enum_emit(ant_t *js, ob
   else object_enum_emit_spilled(js, sink, val);
 }
 
-static ant_value_t object_enum_props_from(ant_t *js, ant_value_t obj, ant_object_t *ptr, enum obj_enum_mode mode, object_enum_sink_t *sink, uint32_t start);
-static ant_value_t object_enum_props(ant_t *js, ant_value_t obj, ant_object_t *ptr, enum obj_enum_mode mode, object_enum_sink_t *sink);
+// TODO: struct
+static ant_value_t object_enum_props_from(ant_t *js, ant_value_t receiver, ant_object_t *ptr, enum obj_enum_mode mode, object_enum_sink_t *sink, uint32_t start);
+static ant_value_t object_enum_props(ant_t *js, ant_value_t receiver, ant_object_t *ptr, enum obj_enum_mode mode, object_enum_sink_t *sink);
 
-ant_value_t object_enum(ant_t *js, ant_value_t obj, enum obj_enum_mode mode) {
-  if (vtype(obj) == kTypeBuiltin) {
-    ant_value_t promoted = js_cfunc_lookup_promoted(js, obj);
-    if (vtype(promoted) != kTypeFunction) return Ant_Array_Create(js);
-    obj = promoted;
-  }
+ant_value_t object_enum(ant_t *js, ant_value_t receiver, enum obj_enum_mode mode) {
+  ant_value_t obj = vtype(receiver) == kTypeBuiltin ? js_cfunc_lookup_promoted(js, receiver) : receiver;
+  if (!is_object_type(obj)) return Ant_Array_Create(js);
   
   bool is_arr = (vtype(obj) == kTypeArray);
-  if (vtype(obj) == kTypeFunction) obj = js_func_obj(obj);
+  if (!is_arr) obj = js_as_obj(obj);
 
   ant_object_t *ptr = js_obj_ptr(obj);
   if (!ptr || !ptr->shape) return Ant_Array_Create(js);
@@ -189,7 +187,7 @@ ant_value_t object_enum(ant_t *js, ant_value_t obj, enum obj_enum_mode mode) {
     
     if (fill == OBJECT_FILL_RESUME) {
       sink.spilled = true;
-      ant_value_t result = object_enum_props_from(js, obj, ptr, mode, &sink, resume);
+      ant_value_t result = object_enum_props_from(js, receiver, ptr, mode, &sink, resume);
       if (is_err(result)) return result;
       return is_err(sink.error) ? sink.error : sink.arr;
     }
@@ -225,7 +223,7 @@ ant_value_t object_enum(ant_t *js, ant_value_t obj, enum obj_enum_mode mode) {
     object_enum_emit(js, &sink, object_enum_item(js, mode, idxstr, idxlen, v));
   }
 
-  ant_value_t result = object_enum_props(js, obj, ptr, mode, &sink);
+  ant_value_t result = object_enum_props(js, receiver, ptr, mode, &sink);
   if (is_err(result)) return result;
   if (is_err(sink.error)) return sink.error;
   
@@ -1418,11 +1416,12 @@ void store_own_data_slot(ant_t *js, ant_object_t *ptr, uint32_t slot, const char
 }
 
 static ant_value_t copy_set(ant_t *js, ant_value_t dst, copy_key_t key, ant_value_t val) {
-  ant_object_t *ptr = js_obj_ptr(dst);
+  ant_value_t own = js_as_obj(dst);
+  ant_object_t *ptr = js_obj_ptr(own);
   
-  bool plain =
-    !copy_key_is_sym(key) && vtype(dst) == kTypeObject && is_plain_set_target(ptr) &&
-    vtype(js_string_wrapper_value(dst)) != kTypeString;
+  bool plain = !copy_key_is_sym(key) 
+    && is_plain_set_target(ptr) 
+    && !js_has_string_elements(own);
   
   int32_t slot = plain ? ant_shape_lookup_interned(ptr->shape, key.interned) : -1;
   if (plain && own_writable_data_slot(ptr, slot)) {
@@ -1431,7 +1430,7 @@ static ant_value_t copy_set(ant_t *js, ant_value_t dst, copy_key_t key, ant_valu
   }
   
   if (plain && slot < 0 && ptr->flags.extensible && chain_lacks_plain_key(ant_object_proto(ptr), key.interned))
-    return mkprop_interned_exact(js, dst, key.interned, val, 0);
+    return mkprop_interned_exact(js, own, key.interned, val, 0);
   
   GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, val);
@@ -1945,15 +1944,15 @@ ant_value_t object_enum_collect(ant_t *js, ant_value_t obj, enum obj_enum_mode m
   return is_err(result) ? result : mkval(kTypeArray, vdata(arr));
 }
 
-static inline bool object_enum_enumerable(ant_t *js, ant_value_t obj, ant_object_t *ptr, const ant_shape_prop_t *prop) {
+static inline bool object_enum_enumerable(ant_t *js, ant_object_t *ptr, const ant_shape_prop_t *prop) {
   if (!(prop->attrs & ANT_PROP_ATTR_ENUMERABLE)) return false;
   if (!ptr->flags.is_exotic) return true;
-  descriptor_entry_t *desc = lookup_descriptor(js, js_as_obj(obj), prop->key.interned, intern_length(prop->key.interned));
+  descriptor_entry_t *desc = lookup_descriptor(js, js_obj_from_ptr(ptr), prop->key.interned, intern_length(prop->key.interned));
   return !desc || desc->enumerable;
 }
 
 static ant_value_t object_enum_visit(
-  ant_t *js, ant_value_t obj, ant_object_t *ptr, enum obj_enum_mode mode,
+  ant_t *js, ant_value_t receiver, ant_object_t *ptr, enum obj_enum_mode mode,
   object_enum_sink_t *sink, const copy_key_snapshot_t *snap
 ) {
   for (uint32_t k = 0; k < snap->count; k++) {
@@ -1964,10 +1963,10 @@ static ant_value_t object_enum_visit(
     if (slot < 0 || (uint32_t)slot >= ptr->prop_count) continue;
     
     const ant_shape_prop_t *prop = ant_shape_prop_at(ptr->shape, (uint32_t)slot);
-    if (!object_enum_enumerable(js, obj, ptr, prop)) continue;
+    if (!object_enum_enumerable(js, ptr, prop)) continue;
     
     ant_value_t val = !(prop->has_getter || prop->has_setter) ? ant_object_prop_get_unchecked(ptr, (uint32_t)slot)
-      : prop->has_getter ? js_call_getter(js, obj, prop->getter) : Ant_Value_Undefined;
+      : prop->has_getter ? js_call_getter(js, receiver, prop->getter) : Ant_Value_Undefined;
     
     if (is_err(val)) return val;
     object_enum_emit(js, sink, object_enum_interned_item(js, mode, ck.interned, val));
@@ -1976,7 +1975,7 @@ static ant_value_t object_enum_visit(
   return Ant_Value_Undefined;
 }
 
-static ant_value_t object_enum_props_from(ant_t *js, ant_value_t obj, ant_object_t *ptr, enum obj_enum_mode mode, object_enum_sink_t *sink, uint32_t start) {
+static ant_value_t object_enum_props_from(ant_t *js, ant_value_t receiver, ant_object_t *ptr, enum obj_enum_mode mode, object_enum_sink_t *sink, uint32_t start) {
   uint32_t count = ant_shape_count(ptr->shape);
   uint32_t limit = count < ptr->prop_count ? count : ptr->prop_count;
   uint32_t n = limit > start ? limit - start : 0;
@@ -1998,13 +1997,13 @@ static ant_value_t object_enum_props_from(ant_t *js, ant_value_t obj, ant_object
     snap.slots[snap.count++] = i;
   }
   
-  ant_value_t result = object_enum_visit(js, obj, ptr, mode, sink, &snap);
+  ant_value_t result = object_enum_visit(js, receiver, ptr, mode, sink, &snap);
   copy_key_snapshot_free(&snap);
   
   return result;
 }
 
-static ant_value_t object_enum_props_ordered(ant_t *js, ant_value_t obj, ant_object_t *ptr, enum obj_enum_mode mode, object_enum_sink_t *sink) {
+static ant_value_t object_enum_props_ordered(ant_t *js, ant_value_t receiver, ant_object_t *ptr, enum obj_enum_mode mode, object_enum_sink_t *sink) {
   ant_shape_t *shape = ptr->shape;
   uint32_t count = ant_shape_count(shape);
   
@@ -2013,13 +2012,13 @@ static ant_value_t object_enum_props_ordered(ant_t *js, ant_value_t obj, ant_obj
   
   for (uint32_t i = 0; i < count && i < ptr->prop_count; i++) {
     const ant_shape_prop_t *prop = ant_shape_prop_at(shape, i);
-    if (!prop || prop->type != ANT_SHAPE_KEY_STRING || !object_enum_enumerable(js, obj, ptr, prop)) continue;
+    if (!prop || prop->type != ANT_SHAPE_KEY_STRING || !object_enum_enumerable(js, ptr, prop)) continue;
     
     if (prop->has_getter || prop->has_setter) {
       own_index_list_free(&indices);
       copy_key_snapshot_t snap;
       if (!copy_key_snapshot_take(ptr, &snap, true)) return Ant_Error_CreateOutOfMemory(js);
-      ant_value_t result = object_enum_visit(js, obj, ptr, mode, sink, &snap);
+      ant_value_t result = object_enum_visit(js, receiver, ptr, mode, sink, &snap);
       copy_key_snapshot_free(&snap);
       return result;
     }
@@ -2042,7 +2041,7 @@ static ant_value_t object_enum_props_ordered(ant_t *js, ant_value_t obj, ant_obj
   
   for (uint32_t i = 0; i < count && i < ptr->prop_count; i++) {
     const ant_shape_prop_t *prop = ant_shape_prop_at(shape, i);
-    if (!prop || prop->type != ANT_SHAPE_KEY_STRING || !object_enum_enumerable(js, obj, ptr, prop)) continue;
+    if (!prop || prop->type != ANT_SHAPE_KEY_STRING || !object_enum_enumerable(js, ptr, prop)) continue;
     
     const char *key = prop->key.interned;
     if (own_key_is_array_index(key, intern_length(key), NULL)) continue;
@@ -2052,20 +2051,20 @@ static ant_value_t object_enum_props_ordered(ant_t *js, ant_value_t obj, ant_obj
   return Ant_Value_Undefined;
 }
 
-static ant_value_t object_enum_props(ant_t *js, ant_value_t obj, ant_object_t *ptr, enum obj_enum_mode mode, object_enum_sink_t *sink) {
+static ant_value_t object_enum_props(ant_t *js, ant_value_t receiver, ant_object_t *ptr, enum obj_enum_mode mode, object_enum_sink_t *sink) {
   ant_shape_t *shape = ptr->shape;
-  if (ant_shape_may_have_index_keys(shape)) return object_enum_props_ordered(js, obj, ptr, mode, sink);
+  if (ant_shape_may_have_index_keys(shape)) return object_enum_props_ordered(js, receiver, ptr, mode, sink);
   
   uint32_t count = ant_shape_count(shape);
   uint32_t n = sink->count;
   
   for (uint32_t i = 0; i < count && i < ptr->prop_count; i++) {
     const ant_shape_prop_t *prop = ant_shape_prop_at(shape, i);
-    if (!prop || prop->type != ANT_SHAPE_KEY_STRING || !object_enum_enumerable(js, obj, ptr, prop)) continue;
+    if (!prop || prop->type != ANT_SHAPE_KEY_STRING || !object_enum_enumerable(js, ptr, prop)) continue;
     
     if (prop->has_getter || prop->has_setter) {
       sink->count = n;
-      return object_enum_props_from(js, obj, ptr, mode, sink, i);
+      return object_enum_props_from(js, receiver, ptr, mode, sink, i);
     }
     
     const char *key = prop->key.interned;

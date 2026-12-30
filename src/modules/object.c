@@ -70,40 +70,22 @@ ant_value_t builtin_object_keys(ant_params_t) {
   return js_own_property_keys(js, obj, false, true);
 }
 
-static ant_value_t builtin_object_values(ant_params_t) {
+static ant_value_t object_values_or_entries(ant_t *js, ant_value_t *args, int nargs, enum obj_enum_mode mode) {
   ant_value_t source = nargs > 0 ? args[0] : Ant_Value_Undefined;
+  
   if (is_nullish(source)) return object_nullish_error(js);
+  if (vtype(source) == kTypeString) return object_enum_collect(js, source, mode);
+  if (is_proxy(source)) return proxy_enum(js, source, mode);
   
-  ant_value_t obj = js_object_view(args[0]);
-  if (vtype(obj) == kTypeBuiltin) {
-    ant_value_t promoted = js_cfunc_lookup_promoted(js, obj);
-    if (vtype(promoted) != kTypeFunction) return Ant_Array_Create(js);
-    obj = promoted;
-  }
-  
-  if (vtype(obj) == kTypeString) return object_enum_collect(js, obj, OBJ_ENUM_VALUES);
-  if (vtype(obj) != kTypeObject && vtype(obj) != kTypeArray && vtype(obj) != kTypeFunction) return Ant_Array_Create(js);
-  if (is_proxy(obj)) return proxy_enum(js, obj, OBJ_ENUM_VALUES);
-  
-  return object_enum(js, obj, OBJ_ENUM_VALUES);
+  return object_enum(js, source, mode);
+}
+
+static ant_value_t builtin_object_values(ant_params_t) {
+  return object_values_or_entries(js, args, nargs, OBJ_ENUM_VALUES);
 }
 
 static ant_value_t builtin_object_entries(ant_params_t) {
-  ant_value_t source = nargs > 0 ? args[0] : Ant_Value_Undefined;
-  if (is_nullish(source)) return object_nullish_error(js);
-  
-  ant_value_t obj = js_object_view(args[0]);
-  if (vtype(obj) == kTypeBuiltin) {
-    ant_value_t promoted = js_cfunc_lookup_promoted(js, obj);
-    if (vtype(promoted) != kTypeFunction) return Ant_Array_Create(js);
-    obj = promoted;
-  }
-  
-  if (vtype(obj) == kTypeString) return object_enum_collect(js, obj, OBJ_ENUM_ENTRIES);
-  if (vtype(obj) != kTypeObject && vtype(obj) != kTypeArray && vtype(obj) != kTypeFunction) return Ant_Array_Create(js);
-  if (is_proxy(obj)) return proxy_enum(js, obj, OBJ_ENUM_ENTRIES);
-  
-  return object_enum(js, obj, OBJ_ENUM_ENTRIES);
+  return object_values_or_entries(js, args, nargs, OBJ_ENUM_ENTRIES);
 }
 
 static ant_value_t builtin_object_getPrototypeOf(ant_params_t) {
@@ -529,11 +511,10 @@ static ant_value_t builtin_object_assign(ant_params_t) {
   GC_ROOT_PIN(js, target);
   
   copy_ctx_t cx = { .assign = true };
-  ant_value_t as_obj = js_as_obj(target);
   ant_value_t result = Ant_Value_Undefined;
   
   for (int i = 1; i < nargs && !is_err(result); i++)
-    result = copy_data_props(js, as_obj, args[i], &cx);
+    result = copy_data_props(js, target, args[i], &cx);
   
   return is_err(result) ? result : target;
 }

@@ -441,6 +441,7 @@ static bool js_try_get_len(ant_t *js, ant_value_t obj, const char *key, size_t k
         *out = js_arguments_getter(js, obj, key, key_len);
         return true;
       }
+      
       if (arr_has(js, obj, (ant_offset_t)idx)) {
         *out = arr_get(js, obj, (ant_offset_t)idx);
         return true;
@@ -449,12 +450,10 @@ static bool js_try_get_len(ant_t *js, ant_value_t obj, const char *key, size_t k
       return false;
     }
     
-    ant_value_t arr_obj = js_as_obj(obj);
-    ant_prop_loc_t off = lkp(js, arr_obj, key, key_len);
-    
+    ant_prop_loc_t off = lkp(js, obj, key, key_len);
     if (!off.obj) {
       ant_value_t accessor_result;
-      if (try_accessor_getter(js, arr_obj, key, key_len, &accessor_result)) {
+      if (try_accessor_getter(js, obj, key, key_len, &accessor_result)) {
         *out = accessor_result; return true;
       }
       
@@ -466,7 +465,6 @@ static bool js_try_get_len(ant_t *js, ant_value_t obj, const char *key, size_t k
   }
 
   uint8_t t = vtype(obj);
-  bool is_promise = (t == kTypePromise);
   if (t == kTypeObject && is_proxy(obj)) {
     *out = proxy_get(js, obj, key, key_len);
     return true;
@@ -492,8 +490,7 @@ static bool js_try_get_len(ant_t *js, ant_value_t obj, const char *key, size_t k
     return false;
   }
   
-  if (is_promise || t == kTypeGenerator) obj = js_as_obj(obj);
-  else if (t != kTypeObject) return false;
+  if (!is_object_type(obj)) return false;
   ant_prop_loc_t off = lkp(js, obj, key, key_len);
   
   if (!off.obj && t == kTypeObject && js_try_get_string_own_exotic(js, obj, key, key_len, out, NULL)) return true;
@@ -573,15 +570,18 @@ ant_value_t js_getprop_fallback(ant_t *js, ant_value_t obj, const char *name) {
 ant_value_t js_getprop_super(ant_t *js, ant_value_t super_obj, ant_value_t receiver, const char *name) {
   if (!name) return Ant_Value_Undefined;
 
-  if (vtype(super_obj) == kTypeArray && (is_length_key(name, strlen(name)) || (name[0] >= '0' && name[0] <= '9'))) {
+  size_t key_len = strlen(name);
+                                                                        // TODO: cursed
+  if (vtype(super_obj) == kTypeArray && (is_length_key(name, key_len) || (name[0] >= '0' && name[0] <= '9'))) {
     ant_value_t own_value;
-    if (js_try_get(js, super_obj, name, &own_value)) return own_value;
+    if (js_arguments_state(super_obj)
+      ? js_try_get(js, super_obj, name, &own_value)
+      : own_element_value(js, super_obj, name, key_len, &own_value)) return own_value;
   }
 
   if (vtype(super_obj) == kTypeFunction) super_obj = js_func_obj(super_obj);
   if (!is_object_type(super_obj)) return Ant_Value_Undefined;
 
-  size_t key_len = strlen(name);
   if (is_proxy(super_obj)) return proxy_get_with_receiver(js, super_obj, name, key_len, receiver);
   
   const char *key_intern = intern_string(js, name, key_len);
