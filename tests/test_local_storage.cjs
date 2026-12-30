@@ -69,6 +69,18 @@ if (!isMainThread) {
   storage.clear();
   assert.strictEqual(fs.readFileSync(second, 'utf8'), '{}');
 
+  const missing = path.join(folder, 'missing', 'x.json');
+  storage.setFile(missing);
+  assert.strictEqual(storage.getItem('a'), null);
+  storage.removeItem('a');
+  for (const write of [() => storage.setItem('a', '1'), () => storage.removeItem('a'), () => storage.clear()])
+    assert.throws(write, { name: 'Error', code: 'ENOENT', syscall: 'open', path: missing });
+
+  storage.setFile(folder);
+  assert.throws(() => storage.setItem('a', '1'), { code: process.platform === 'win32' ? 'EACCES' : 'EISDIR' });
+  assert.strictEqual(storage.getItem('a'), '1');
+
+  storage.setFile(second);
   storage.setItem('who', 'main');
   new Worker(__filename).once('message', (before) => {
     assert.strictEqual(before, 'main');

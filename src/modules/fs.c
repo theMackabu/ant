@@ -305,11 +305,6 @@ static bool fs_open_flags_of(ant_t *js, ant_value_t arg, int *out);
 static bool fs_buffer_encoding(ant_t *js, ant_value_t options);
 static ant_value_t fs_path_result(ant_t *js, const char *data, size_t len, bool as_buffer);
 
-static ant_value_t fs_mk_errno_error(
-  ant_t *js, int err_num,
-  const char *syscall, const char *path, const char *dest
-);
-
 static ant_value_t fs_mk_uv_error(
   ant_t *js, int uv_code,
   const char *syscall, const char *path, const char *dest
@@ -4228,7 +4223,7 @@ switch (err_num) {
   case EINVAL: return "EINVAL";
   case EPERM: return "EPERM";
   case EIO: return "EIO";
-  default: return "UNKNOWN";
+  default: return uv_err_name(uv_translate_sys_error(err_num));
 }}
 
 static ant_value_t fs_mk_syscall_error(
@@ -4268,7 +4263,7 @@ static ant_value_t fs_mk_syscall_error(
   );
 }
 
-static ant_value_t fs_mk_errno_error(
+ant_value_t fs_mk_errno_error(
   ant_t *js, int err_num,
   const char *syscall, const char *path, const char *dest
 ) {

@@ -1,6 +1,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <errno.h>
 #include "uthash_keyed.h"
 #include <yyjson.h>
 
@@ -13,6 +14,7 @@
 #include "gc/roots.h"
 #include "descriptors.h"
 
+#include "modules/fs.h"
 #include "modules/json.h"
 #include "modules/localstorage.h"
 
@@ -27,15 +29,13 @@ static storage_entry_t *local_storage = NULL;
 static char *storage_file_path = NULL;
 static ant_mutex_t local_storage_lock = ANT_MUTEX_INIT;
 
-static void storage_save(void) {
-  if (!storage_file_path) return;
-  
+static ant_value_t storage_save(ant_t *js) {
   size_t cap = 2;
   for (storage_entry_t *entry = local_storage; entry; entry = entry->hh.next)
     cap += utf8_json_quote_bound(entry->hh.keylen) + utf8_json_quote_bound(entry->value_len) + 8;
   
   char *text = malloc(cap), *p = text;
-  if (!text) return;
+  if (!text) return Ant_Error_CreateOutOfMemory(js);
   uint8_t high = 0;
   
   for (storage_entry_t *entry = local_storage; entry; entry = entry->hh.next) {
@@ -50,12 +50,14 @@ static void storage_save(void) {
   memcpy(p, local_storage ? "\n}" : "{}", 2);
   p += 2;
   
+  size_t len = (size_t)(p - text);
   FILE *file = fopen(storage_file_path, "wb");
-  if (file) {
-    fwrite(text, 1, (size_t)(p - text), file);
-    fclose(file);
-  }
+  int error = file && fwrite(text, 1, len, file) == len ? 0 : errno;
+  if (file && fclose(file) != 0 && !error) error = errno;
+  
   free(text);
+  if (!error) return Ant_Value_Undefined;
+  return fs_mk_errno_error(js, error, file ? "write" : "open", storage_file_path, NULL);
 }
 
 static storage_entry_t *storage_find(const char *key, size_t key_len) {
@@ -177,10 +179,10 @@ static ant_value_t js_localstorage_setItem(ant_params_t) {
   
   ant_mutex_lock(&local_storage_lock);
   bool stored = storage_put(key_str, key_len, value_str, value_len);
-  if (stored) storage_save();
+  ant_value_t result = stored ? storage_save(js) : Ant_Error_CreateOutOfMemory(js);
   ant_mutex_unlock(&local_storage_lock);
   
-  return stored ? Ant_Value_Undefined : Ant_Error_CreateOutOfMemory(js);
+  return result;
 }
 
 // localStorage.getItem(key)
@@ -221,13 +223,14 @@ static ant_value_t js_localstorage_removeItem(ant_params_t) {
   
   ant_mutex_lock(&local_storage_lock);
   storage_entry_t *entry = storage_find(key_str, key_len);
+  ant_value_t result = Ant_Value_Undefined;
   if (entry) {
     storage_drop(entry);
-    storage_save();
+    result = storage_save(js);
   }
   ant_mutex_unlock(&local_storage_lock);
   
-  return Ant_Value_Undefined;
+  return result;
 }
 
 // localStorage.clear()
@@ -236,9 +239,9 @@ static ant_value_t js_localstorage_clear(ant_params_t) {
   (void)args; (void)nargs;
   ant_mutex_lock(&local_storage_lock);
   storage_clear();
-  storage_save();
+  ant_value_t result = storage_save(js);
   ant_mutex_unlock(&local_storage_lock);
-  return Ant_Value_Undefined;
+  return result;
 }
 
 // localStorage.key(index)
