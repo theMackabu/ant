@@ -297,7 +297,7 @@ static inline bool sv_with_exotic_chain_has_sym(ant_t *js, ant_value_t obj, ant_
 
 static inline ant_value_t sv_with_unscopables_value(ant_t *js, ant_value_t with_obj) {
   ant_value_t sym = js->sym.unscopables_sym;
-  if (is_proxy(js_as_obj(with_obj))) return js_get_sym(js, with_obj, sym);
+  if (vtype(with_obj) == kTypeBuiltin || is_proxy(js_as_obj(with_obj))) return js_get_sym(js, with_obj, sym);
 
   ant_object_t *base_ptr = js_obj_ptr(js_as_obj(with_obj));
   if (sv_with_unscopables_cached_absent(js, base_ptr)) return Ant_Value_Undefined;
@@ -389,7 +389,7 @@ static inline sv_with_fast_t sv_with_find_fast(ant_t *js, ant_value_t obj, const
   ant_value_t cur = obj;
 
   for (int depth = 0; depth < 64; depth++) {
-    if (vtype(cur) != kTypeObject) return is_object_type(cur) ? SV_WITH_SLOW : SV_WITH_MISS;
+    if (vtype(cur) != kTypeObject) return is_object_type(cur) || vtype(cur) == kTypeBuiltin ? SV_WITH_SLOW : SV_WITH_MISS;
 
     ant_object_t *ptr = js_obj_ptr(cur);
     if (!ptr || !ptr->shape || ptr->flags.is_exotic) return SV_WITH_SLOW;

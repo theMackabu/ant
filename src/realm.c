@@ -611,6 +611,7 @@ void realm_init_core(ant_t *js) {
   ant_protector_holder_mark(glob);
   ant_protector_holder_mark(object_proto);
   ant_protector_holder_mark(array_proto);
+  ant_protector_holder_mark(function_proto);
   ant_protector_holder_mark(js->sym.array_ctor);
   ant_protector_holder_mark(p_ctor_func);
   ant_protector_holder_mark(promise_proto);

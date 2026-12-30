@@ -46,28 +46,29 @@ static inline void ant_prototype_write_epoch_bump(ant_t *js) {
   js->prototype_write_epoch = 1;
 }
 
+typedef enum: uint8_t {
+  ANT_KEY_PROTECTOR = 1u << 0,
+  ANT_KEY_BREAKS    = 1u << 1,
+  ANT_KEY_WATCHED   = 1u << 2,
+} ant_key_role_t;
+
+__attribute__((always_inline))
+static inline bool ant_property_key_has_role(ant_t *js, const char *key, uint8_t roles) {
+#define ANT_PROTECTOR_KEY(name, role) if ((roles & ANT_KEY_##role) && key == js->intern.name) return true;
+#include "protectors/keys.h"
+  return false;
+}
+
 static inline bool ant_property_key_is_protector(ant_t *js, const char *key) {
-  return 
-    key == js->intern.promise     || 
-    key == js->intern.resolve     ||
-    key == js->intern.constructor || 
-    key == js->intern.then;
+  return ant_property_key_has_role(js, key, ANT_KEY_PROTECTOR);
 }
 
 static inline bool ant_property_key_breaks_protector(ant_t *js, const char *key) {
-  return
-    ant_property_key_is_protector(js, key) ||
-    key == js->intern.next ||
-    key == js->intern.ret  ||
-    key == js->intern.eval;
+  return ant_property_key_has_role(js, key, ANT_KEY_PROTECTOR | ANT_KEY_BREAKS);
 }
 
 static inline bool ant_property_key_is_watched(ant_t *js, const char *key) {
-  return 
-    ant_property_key_is_protector(js, key) || 
-    key == js->intern.prototype ||
-    key == js->intern.exec      ||
-    key == js->intern.replace;
+  return ant_property_key_has_role(js, key, ANT_KEY_PROTECTOR | ANT_KEY_WATCHED);
 }
 
 static inline void ant_protector_holder_mark(ant_value_t value) {
@@ -80,9 +81,10 @@ static inline void ant_iterator_protector_holder_mark(ant_value_t value) {
   if (obj) ant_object_protector_holder_add(obj, ANT_PROTECTOR_HOLDER | ANT_PROTECTOR_HOLDER_ITERATOR);
 }
 
-static inline void ant_iterator_holder_proto_changed(ant_t *js, const ant_object_t *obj) {
-  if (ant_object_protector_holder(obj) & ANT_PROTECTOR_HOLDER_ITERATOR)
-    ant_protector_break_all_realms(js, ANT_PROTECTOR_ITERATOR_RETURN);
+static inline void ant_protector_holder_proto_changed(ant_t *js, const ant_object_t *obj) {
+  uint8_t holder = ant_object_protector_holder(obj);
+  if (holder & ANT_PROTECTOR_HOLDER) ant_protector_break_all_realms(js, ANT_PROTECTOR_TO_JSON);
+  if (holder & ANT_PROTECTOR_HOLDER_ITERATOR) ant_protector_break_all_realms(js, ANT_PROTECTOR_ITERATOR_RETURN);
 }
 
 static inline void ant_typed_array_protector_holder_mark(ant_value_t value) {

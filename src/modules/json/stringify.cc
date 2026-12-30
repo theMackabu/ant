@@ -81,21 +81,24 @@ static ant_prop_loc_t json_tojson_lookup_proto(ant_t *js, json_cycle_ctx *ctx, a
 
 ant_value_t json_apply_tojson(ant_t *js, const char *key, size_t key_len, ant_value_t val, json_cycle_ctx *ctx) {
   bool bigint = vtype(val) == kTypeBigInt;
-  if (!bigint && !is_object_type(val)) return val;
+  ant_value_t own = vtype(val) == kTypeBuiltin ? js_cfunc_lookup_promoted(js, val) : val;
+  if (!bigint && !is_object_type(own) && vtype(own) != kTypeBuiltin) return val;
 
   ant_value_t toJSON = Ant_Value_Undefined;
   bool needs_generic = bigint || is_proxy(val);
   ant_prop_loc_t found = ANT_PROP_LOC_NONE;
 
   if (!needs_generic) {
-    found = lkp_interned(val, ctx->tojson_key);
+    if (is_object_type(own)) found = lkp_interned(own, ctx->tojson_key);
 
     if (!found.obj) {
-      ant_value_t proto = js_get_proto(js, val);
+      ant_value_t proto = is_object_type(own) ? js_get_proto(js, own) : ant_realm_function_proto(js, ant_realm_of_builtin(js, val));
+      if (proto == js->sym.function_proto && ant_protector_intact(js, ANT_PROTECTOR_TO_JSON)) return val;
+      
       bool cached = false;
       if (is_object_type(proto)) found = json_tojson_lookup_proto(js, ctx, proto, &needs_generic, &cached);
 
-      if (cached && !found.obj && !needs_generic && vtype(val) != kTypeFunction) {
+      if (cached && !found.obj && !needs_generic && vtype(own) != kTypeFunction && vtype(own) != kTypeBuiltin) {
         if (ctx->clean_epoch != js->ic.epoch) {
           ctx->clean_epoch = js->ic.epoch;
           ctx->clean_proto[0] = ctx->clean_proto[1] = Ant_Value_Undefined;
@@ -347,18 +350,8 @@ json_plan_t *json_plan_for(json_cycle_ctx *ctx, ant_value_t val) {
 }
 
 static void json_clean_protos_load(ant_t *js, json_cycle_ctx *ctx) {
-  uint32_t epoch = js->ic.epoch;
-
-  if (js->json_chain_plain_epoch != epoch) {
-    bool generic = false, cached_object = false, cached_array = false;
-    bool found =
-      json_tojson_lookup_proto(js, ctx, js->sym.object_proto, &generic, &cached_object).obj ||
-      json_tojson_lookup_proto(js, ctx, js->sym.array_proto, &generic, &cached_array).obj;
-    if (found || generic || !cached_object || !cached_array || js->ic.epoch != epoch) return;
-    js->json_chain_plain_epoch = epoch;
-  }
-
-  ctx->clean_epoch = epoch;
+  if (!ant_protector_intact(js, ANT_PROTECTOR_TO_JSON)) return;
+  ctx->clean_epoch = js->ic.epoch;
   ctx->clean_proto[0] = js->sym.object_proto;
   ctx->clean_proto[1] = js->sym.array_proto;
 }

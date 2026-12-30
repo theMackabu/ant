@@ -10,7 +10,6 @@
 #include "stringify.h"
 #include "protectors.h"
 #include "esm/import.h"
-#include "silver/vm.h"
 #include "silver/engine.h"
 #include "modules/proxy.h"
 
@@ -385,21 +384,6 @@ ant_value_t js_get_symbol(ant_t *js, ant_value_t obj, const char *key) {
 }
 
 static bool js_try_get_len(ant_t *js, ant_value_t obj, const char *key, size_t key_len, ant_value_t *out) {
-  if (vtype(obj) == kTypeBuiltin) {
-    ant_value_t promoted = js_cfunc_lookup_promoted(js, obj);
-    
-    if (vtype(promoted) == kTypeFunction && js_try_get_len(js, promoted, key, key_len, out)) return true;
-    if (js_cfunc_try_get_own(js, obj, key, key_len, out)) return true;
-    
-    ant_prop_loc_t off = lkp_proto(js, obj, key, key_len);
-    if (off.obj && vtype(promoted) != kTypeFunction) {
-      *out = js_prop_load_from(js, obj, off);
-      return true;
-    }
-    
-    return false;
-  }
-  
   if (vtype(obj) == kTypeFunction) {
     ant_value_t func_obj = js_func_obj(obj);
     if (key_len == 4 && memcmp(key, "meta", 4) == 0 &&
@@ -531,13 +515,14 @@ static ant_value_t js_getprop_chain(ant_t *js, ant_value_t cur, ant_value_t rece
     if (is_object_type(cur)) {
       ant_value_t cur_obj = js_as_obj(cur);
       ant_object_t *ptr = (ant_object_t *)vptr(cur_obj);
-      if (is_proxy(cur_obj))
+      if (ptr->flags.is_exotic && is_proxy(cur_obj))
         return proxy_get_with_receiver(js, cur_obj, name, key_len, receiver);
       int32_t slot = interned ? ant_shape_lookup_interned(ptr->shape, interned) : -1;
       if (slot >= 0) return js_prop_load_from(js, receiver, (ant_prop_loc_t){ ptr, (uint32_t)slot });
       ant_value_t element;
-      if (own_element_value(js, cur_obj, name, key_len, &element)) return element;
-      ant_value_t exotic = exotic_own_get(js, cur_obj, ptr, name, key_len);
+      bool elements = ptr->type_tag == kTypeArray || js_has_string_elements(cur_obj);
+      if (elements && own_element_value(js, cur_obj, name, key_len, &element)) return element;
+      ant_value_t exotic = ptr->flags.is_exotic ? exotic_own_get(js, cur_obj, ptr, name, key_len) : Ant_Value_Undefined;
       if (vtype(exotic) != kTypeUndefined) return exotic == T_EMPTY ? Ant_Value_Undefined : exotic;
     } else if (t == kTypeBuiltin) {
       ant_value_t promoted = js_cfunc_lookup_promoted(js, cur);
@@ -552,7 +537,17 @@ static ant_value_t js_getprop_chain(ant_t *js, ant_value_t cur, ant_value_t rece
   return Ant_Value_Undefined;
 }
 
+__attribute__((noinline))
+static ant_value_t js_getprop_builtin(ant_t *js, ant_value_t func, const char *name, size_t key_len) {
+  ant_value_t promoted = js_cfunc_lookup_promoted(js, func), own;
+  if (vtype(promoted) == kTypeFunction) return js_getprop_chain(js, promoted, func, name, key_len);
+  if (js_cfunc_try_get_own(js, func, name, key_len, &own)) return own;
+  return js_getprop_chain(js, ant_realm_function_proto(js, ant_realm_of_builtin(js, func)), func, name, key_len);
+}
+
 ant_value_t js_getprop_fallback_len(ant_t *js, ant_value_t obj, const char *name, size_t key_len) {
+  if (vtype(obj) == kTypeBuiltin) return js_getprop_builtin(js, obj, name, key_len);
+  
   ant_value_t val;
   if (js_try_get_len(js, obj, name, key_len, &val)) return val;
   

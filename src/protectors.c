@@ -7,6 +7,7 @@
 typedef struct {
   ant_value_t global;
   ant_value_t object_proto;
+  ant_value_t function_proto;
   ant_value_t promise_ctor;
   ant_value_t promise_proto;
   ant_value_t array_ctor;
@@ -24,6 +25,7 @@ typedef struct {
 #define PROTECTOR_VIEW(src) ((protector_view_t){             \
   .global = (src)->global,                                   \
   .object_proto = (src)->sym.object_proto,                   \
+  .function_proto = (src)->sym.function_proto,               \
   .promise_ctor = (src)->sym.promise_ctor,                   \
   .promise_proto = (src)->sym.promise_proto,                 \
   .array_ctor = (src)->sym.array_ctor,                       \
@@ -50,6 +52,18 @@ static void protectors_apply_key(ant_t *js, const protector_view_t *v, ant_objec
 
   if (key == js->intern.eval) {
     if (protector_holder_is(holder, v->global)) *v->invalid |= ANT_PROTECTOR_GLOBAL_EVAL;
+    return;
+  }
+
+  if (key == js->intern.to_json) {
+    if (
+      !protector_holder_is(holder, v->object_proto) &&
+      !protector_holder_is(holder, v->array_proto) &&
+      !protector_holder_is(holder, v->function_proto)
+    ) return;
+    
+    *v->invalid |= ANT_PROTECTOR_TO_JSON;
+    ant_ic_epoch_bump(js);
     return;
   }
 

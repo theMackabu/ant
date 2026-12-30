@@ -1423,9 +1423,10 @@ void store_own_data_slot(ant_t *js, ant_object_t *ptr, uint32_t slot, const char
 
 static ant_value_t copy_set(ant_t *js, ant_value_t dst, copy_key_t key, ant_value_t val) {
   ant_value_t own = js_as_obj(dst);
-  ant_object_t *ptr = js_obj_ptr(own);
+  ant_object_t *ptr = (ant_object_t *)vptr(own);
   
   bool plain = !copy_key_is_sym(key) 
+    && vtype(dst) != kTypeBuiltin
     && is_plain_set_target(ptr) 
     && !js_has_string_elements(own);
   
@@ -1927,6 +1928,7 @@ static ant_value_t copy_object_data_props(ant_t *js, ant_value_t dst, ant_value_
 
 ant_value_t copy_data_props(ant_t *js, ant_value_t dst, ant_value_t src, const copy_ctx_t *cx) {
   if (vtype(src) == kTypeString) return copy_string_props(js, dst, src, cx);
+  if (vtype(src) == kTypeBuiltin) return copy_object_data_props(js, dst, src, cx);
   if (!is_object_type(src)) return Ant_Value_Undefined;
   
   ant_value_t source = js_as_obj(src);

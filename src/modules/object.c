@@ -121,11 +121,10 @@ ant_value_t builtin_object_setPrototypeOf(ant_params_t) {
   ant_value_t obj = args[0];
   ant_value_t proto = args[1];
   
-  uint8_t t = vtype(obj);
   if (is_nullish(obj))
     return js_mkerr_typed(js, JS_ERR_TYPE, "Object.setPrototypeOf called on null or undefined");
 
-  if (t == kTypeBuiltin) {
+  if (vtype(obj) == kTypeBuiltin) {
     obj = js_cfunc_promote(js, obj);
     if (is_err(obj)) return obj;
   }
@@ -137,7 +136,7 @@ ant_value_t builtin_object_setPrototypeOf(ant_params_t) {
 
   if (!is_object_type(proto) && vtype(proto) != kTypeNull)
     return js_mkerr_typed(js, JS_ERR_TYPE, "Object prototype may only be an Object or null");
-  if (!is_object_type(obj)) return obj;
+  if (!is_object_type(obj)) return args[0];
   
   if (is_proxy(obj)) {
     bool trapped = false;
@@ -146,11 +145,11 @@ ant_value_t builtin_object_setPrototypeOf(ant_params_t) {
     if (!js_truthy(js, result)) return trapped
       ? proxy_trap_error(js, "setPrototypeOf", "trap returned falsy")
       : object_set_prototype_error(js, ANT_PROTO_SET_NOT_EXTENSIBLE);
-    return obj;
+    return args[0];
   }
   
   ant_proto_set_t outcome = Ant_Object_TrySetPrototype(js, obj, proto);
-  return outcome == ANT_PROTO_SET_OK ? obj : object_set_prototype_error(js, outcome);
+  return outcome == ANT_PROTO_SET_OK ? args[0] : object_set_prototype_error(js, outcome);
 }
 
 static ant_value_t builtin_proto_getter(ant_params_t) {
@@ -159,7 +158,7 @@ static ant_value_t builtin_proto_getter(ant_params_t) {
   if (is_nullish(call_this)) 
     return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot read property '__proto__' of %s", typestr(t));
   
-  if (is_object_type(call_this)) {
+  if (is_object_type(call_this) || t == kTypeBuiltin) {
     if (is_proxy(call_this)) return proxy_get_prototype_of(js, call_this);
     return js_get_proto_demoted(js, call_this);
   }
@@ -173,6 +172,7 @@ static ant_value_t builtin_proto_setter(ant_params_t) {
   if (is_nullish(call_this))
     return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot set property '__proto__' of %s", typestr(t));
   
+  if (t == kTypeBuiltin) call_this = js_cfunc_promote(js, call_this);
   if (!is_object_type(call_this)) return Ant_Value_Undefined;
   if (nargs == 0) return Ant_Value_Undefined;
   
@@ -492,20 +492,23 @@ static ant_value_t builtin_object_defineProperty(ant_params_t) {
 
 static ant_value_t builtin_object_defineProperties(ant_params_t) {
   ant_value_t obj = nargs >= 1 ? args[0] : Ant_Value_Undefined;
-  uint8_t t = vtype(obj);
-  if (!((1u << t) & T_OBJECT_MASK))
-    return js_mkerr(js, "Object.defineProperties called on non-object");
-  return object_define_properties(js, obj, nargs >= 2 ? args[1] : Ant_Value_Undefined);
+  ant_value_t target = vtype(obj) == kTypeBuiltin ? js_cfunc_promote(js, obj) : obj;
+  if (!is_object_type(target)) return js_mkerr(js, "Object.defineProperties called on non-object");
+  
+  ant_value_t result = object_define_properties(js, target, nargs >= 2 ? args[1] : Ant_Value_Undefined);
+  return is_err(result) ? result : obj;
 }
 
 static ant_value_t builtin_object_assign(ant_params_t) {
   if (nargs == 0) return js_mkerr(js, "Object.assign requires at least 1 argument");
   
   ant_value_t target = args[0];
-  uint8_t t = vtype(target);
+  if (is_nullish(target)) return object_nullish_error(js);
   
-  if (is_nullish(target)) return js_mkerr(js, "Cannot convert undefined or null to object");
-  if (!((1u << t) & T_OBJECT_MASK)) target = Ant_Object_CreateBare(js);
+  if (is_boxable_primitive_type(vtype(target))) {
+    target = builtin_Object(js, args, 1, Ant_Value_Undefined, Ant_Value_Undefined, Ant_Value_Undefined);
+    if (is_err(target)) return target;
+  }
   
   GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, target);
@@ -1165,7 +1168,7 @@ static ant_value_t builtin_object_getOwnPropertyDescriptors(ant_params_t) {
   if (nargs == 0 || is_nullish(args[0]))
     return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot convert undefined or null to object");
 
-  ant_value_t obj = args[0];
+  ant_value_t obj = vtype(args[0]) == kTypeBuiltin ? js_cfunc_promote(js, args[0]) : args[0];
   uint8_t t = vtype(obj);
   
   if (!((1u << t) & T_OBJECT_MASK)) {

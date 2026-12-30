@@ -23,8 +23,7 @@ static ant_value_t reflect_get(ant_params_t) {
   if (is_err(target)) return target;
   
   ant_value_t key = nargs > 1 ? args[1] : Ant_Value_Undefined;
-  bool has_receiver = nargs > 2;
-  ant_value_t receiver = has_receiver ? args[2] : target;
+  ant_value_t receiver = nargs > 2 ? args[2] : args[0];
 
   ant_value_t prop_key = key;
   if (is_object_type(prop_key)) {
@@ -32,9 +31,7 @@ static ant_value_t reflect_get(ant_params_t) {
     if (is_err(prop_key)) return prop_key;
   }
 
-  if (vtype(prop_key) == kTypeSymbol) return has_receiver
-    ? js_get_sym_with_receiver(js, target, prop_key, receiver)
-    : js_get_sym(js, target, prop_key);
+  if (vtype(prop_key) == kTypeSymbol) return js_get_sym_with_receiver(js, target, prop_key, receiver);
 
   if (vtype(prop_key) != kTypeString) {
     prop_key = js_tostring_val(js, prop_key);
@@ -45,8 +42,7 @@ static ant_value_t reflect_get(ant_params_t) {
   char *key_str = js_getstr(js, prop_key, &key_len);
   if (!key_str) return Ant_Value_Undefined;
 
-  if (!has_receiver || strict_eq_values(js, target, receiver))
-    return js_getprop_fallback_len(js, target, key_str, key_len);
+  if (receiver == args[0]) return js_getprop_fallback_len(js, receiver, key_str, key_len);
   return js_getprop_super(js, target, receiver, key_str, key_len);
 }
 

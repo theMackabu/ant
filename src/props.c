@@ -627,13 +627,10 @@ ant_prop_loc_t lkp_proto(ant_t *js, ant_value_t obj, const char *key, size_t len
       if (cur != obj && (vtype(exotic_own_get(js, as_obj, ptr, key, len)) != kTypeUndefined ||
                          own_element_value(js, as_obj, key, len, &element))) break;
     } else if (t == kTypeBuiltin) {
-      ant_value_t func_proto = js->sym.function_proto;
-      uint8_t ft = vtype(func_proto);
-      if (ft == kTypeObject || ft == kTypeArray || ft == kTypeFunction) {
-        ant_prop_loc_t loc = lkp_interned(js_as_obj(func_proto), key_intern);
-        if (loc.obj) return loc;
-      }
-      break;
+      cur = js->sym.function_proto;
+      t = vtype(cur);
+      if (!is_object_type(cur)) break;
+      continue;
     } else if (!is_boxable_primitive_type(t)) break;
 
     if (!proto_walk_next(js, &cur, &t, PROTO_WALK_F_LOOKUP)) break;
