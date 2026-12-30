@@ -16,6 +16,8 @@
 #include "server_internal.h"
 
 static constexpr size_t PIPELINE_BUFFER_MAX = 64 * 1024;
+static constexpr uint64_t REJECTED_IDLE_MS = 2000;
+static constexpr uint64_t REJECTED_TOTAL_MS = 30000;
 static constexpr uintptr_t WRITE_ACTION_MASK = 7;
 
 static_assert(alignof(server_request_t) > WRITE_ACTION_MASK, "write actions are packed into request pointers");
@@ -94,7 +96,12 @@ static void conn_after_write(ant_conn_t *conn, server_request_t *req, server_wri
 
   case SERVER_WRITE_CLOSE:
     if (req) server_network_finish(req);
-    ant_conn_close(conn);
+    if (!cs || cs->server->stopping) ant_conn_close(conn);
+    else if (cs->rejected) ant_conn_shutdown_write(conn);
+    else if (req && req->body_pending) {
+      server_body_response_done(cs, req);
+      if (!ant_conn_is_closing(conn)) ant_conn_shutdown_write(conn);
+    } else ant_conn_close(conn);
     break;
   }
 }
@@ -137,6 +144,16 @@ bool server_conn_write(ant_conn_t *conn, server_request_t *req, char *data, size
   return false;
 }
 
+void server_conn_discard_input(server_conn_t *cs) {
+  uint64_t now = uv_now(cs->server->loop);
+  if (!cs->rejected) cs->request_start_ms = now;
+  cs->rejected = true;
+
+  ant_conn_consume(cs->conn, ant_conn_buffer_len(cs->conn));
+  ant_conn_set_timeout_ms(cs->conn, REJECTED_IDLE_MS);
+  if (now - cs->request_start_ms >= REJECTED_TOTAL_MS) ant_conn_close(cs->conn);
+}
+
 void server_conn_send_status(ant_conn_t *conn, int status) {
   const char *text = ant_http1_default_status_text(status);
   ant_http1_buffer_t buf;
@@ -150,6 +167,9 @@ void server_conn_send_status(ant_conn_t *conn, int status) {
     ant_conn_close(conn);
     return;
   }
+
+  server_conn_discard_input(ant_conn_get_user_data(conn));
+  ant_conn_resume_read(conn);
 
   size_t len = 0;
   char *out = ant_http1_buffer_take(&buf, &len);
@@ -277,6 +297,11 @@ static void conn_on_read(ant_conn_t *conn, ssize_t nread, void *user_data) {
     return;
   }
 
+  if (cs->rejected) {
+    server_conn_discard_input(cs);
+    return;
+  }
+
   server_request_t *req = cs->active_req;
   if (req) {
     if (req->body_pending) server_body_feed(cs);
@@ -330,7 +355,8 @@ static void conn_on_end(ant_conn_t *conn, void *user_data) {
   server_conn_t *cs = ant_conn_get_user_data(conn);
   server_request_t *req = cs ? cs->active_req : NULL;
 
-  if (req && req->response_finishing && !req->body_pending) cs->peer_ended = true;
+  if (cs && cs->rejected) ant_conn_mark_read_done(conn);
+  else if (req && req->response_finishing && !req->body_pending) cs->peer_ended = true;
   else ant_conn_close(conn);
 }
 

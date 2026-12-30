@@ -90,7 +90,8 @@ static void runtime_close_idle_connections(server_runtime_t *server) {
     server_conn_t *cs = ant_conn_get_user_data(conn);
     next = conn->next;
 
-    if (!cs || cs->active_req || is_object_type(cs->websocket_obj) || ant_conn_buffer_len(conn) > 0) continue;
+    if (!cs) continue;
+    if (!cs->rejected && (cs->active_req || is_object_type(cs->websocket_obj) || ant_conn_buffer_len(conn) > 0)) continue;
     if (!ant_conn_is_closing(conn)) ant_conn_close(conn);
   }
 }

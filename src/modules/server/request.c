@@ -201,7 +201,7 @@ static void body_finish(server_conn_t *cs, server_request_t *req) {
   }
 
   if (!req->response_done) return;
-  if (cs->server->stopping) ant_conn_close(cs->conn);
+  if (cs->server->stopping || !req->keep_alive) ant_conn_close(cs->conn);
   else server_conn_request_complete(cs, req);
 }
 
@@ -210,6 +210,12 @@ static void body_reject(server_conn_t *cs, server_request_t *req) {
   bool overflow = cs->parser.ctx.body_overflow || cs->parser.ctx.chunk_extension_overflow;
 
   server_body_fail(req, overflow ? "Request body too large" : "Invalid request body");
+  if (req->response_done && !cs->server->stopping) {
+    server_conn_discard_input(cs);
+    ant_conn_shutdown_write(conn);
+    return;
+  }
+
   if (req->response_started || req->response_finishing) {
     ant_conn_close(conn);
     return;

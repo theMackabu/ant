@@ -101,6 +101,7 @@ struct server_conn_s {
   uint64_t request_start_ms;
   bool request_started;
   bool peer_ended;
+  bool rejected;
   bool websocket_ping_sent;
 };
 
@@ -146,6 +147,7 @@ void server_drain(uv_timer_t *timer);
 
 void server_conn_maybe_free(server_conn_t *cs);
 void server_conn_request_complete(server_conn_t *cs, server_request_t *req);
+void server_conn_discard_input(server_conn_t *cs);
 void server_conn_send_status(ant_conn_t *conn, int status);
 bool server_conn_write(ant_conn_t *conn, server_request_t *req, char *data, size_t len, server_write_action_t action);
 
