@@ -425,10 +425,9 @@ static bool setprop_string_special(
   }
 
   if (is_proxy(obj)) {
-    ant_value_t result = proxy_set(js, obj, key, klen, v);
+    ant_value_t result = proxy_set(js, obj, k, v);
     if (result == Ant_Value_False) {
-      ant_value_t refusal = js_mkstr(js, key, klen);
-      if (!is_err(refusal)) refusal = js_proxy_set_refusal(js, obj, refusal);
+      ant_value_t refusal = js_proxy_set_refusal(js, obj, k);
       if (is_err(refusal)) result = refusal;
     }
     *done = is_err(result) ? result
@@ -488,22 +487,22 @@ static setprop_desc_t setprop_own_desc(
 }
 
 static ant_value_t setprop_through_proxy(
-  ant_t *js, ant_value_t proxy, ant_value_t receiver,
+  ant_t *js, ant_value_t proxy, ant_value_t receiver, ant_value_t k,
   const char *key, ant_offset_t klen, ant_value_t v, bool *declined
 ) {
   bool trapless = false;
-  ant_value_t result = proxy_set_with_receiver_reason(js, proxy, key, klen, v, receiver, &trapless);
+  ant_value_t result = proxy_set_with_receiver_reason(js, proxy, k, v, receiver, &trapless);
   
   if (is_err(result)) return result;
   if (result != Ant_Value_False) return v;
   if (!sv_is_strict_context(js)) return set_declined(declined, v);
 
-  ant_value_t reason = trapless ? proxy_receiver_set_error(js, proxy, receiver, key, (size_t)klen) : Ant_Value_False;
+  ant_value_t reason = trapless ? proxy_receiver_set_error(js, proxy, receiver, k) : Ant_Value_False;
   return is_err(reason) ? reason : proxy_set_rejected(js, key, klen, v, declined);
 }
 
 static setprop_desc_t setprop_find_desc(
-  ant_t *js, ant_value_t obj, const char *key, ant_offset_t klen, ant_value_t v,
+  ant_t *js, ant_value_t obj, ant_value_t k, const char *key, ant_offset_t klen, ant_value_t v,
   bool *declined, prop_meta_t *meta, bool *on_receiver, ant_value_t *holder, ant_value_t *done
 ) {
   const char *interned_key = intern_string(js, key, (size_t)klen);
@@ -516,7 +515,7 @@ static setprop_desc_t setprop_find_desc(
   while (is_object_type(cur)) {
     ant_value_t cur_obj = js_as_obj(cur);
     if (!*on_receiver && is_proxy(cur_obj)) {
-      *done = setprop_through_proxy(js, cur_obj, obj, key, klen, v, declined);
+      *done = setprop_through_proxy(js, cur_obj, obj, k, key, klen, v, declined);
       return SETPROP_DESC_DONE;
     }
 
@@ -552,7 +551,7 @@ static ant_value_t setprop_string(ant_t *js, ant_value_t obj, ant_value_t receiv
   bool on_receiver = true;
   ant_value_t holder = obj;
   
-  setprop_desc_t found = setprop_find_desc(js, obj, key, klen, v, declined, &meta, &on_receiver, &holder, &done);
+  setprop_desc_t found = setprop_find_desc(js, obj, k, key, klen, v, declined, &meta, &on_receiver, &holder, &done);
   if (found == SETPROP_DESC_DONE) return done;
 
   if (found == SETPROP_DESC_HIT) {
@@ -747,7 +746,7 @@ ant_value_t setprop_cstr_attrs(ant_t *js, ant_value_t obj, const char *key, size
 }
 
 ant_value_t setprop_interned(ant_t *js, ant_value_t obj, const char *key, size_t len, ant_value_t v) {
-  ant_value_t k = js_mkstr(js, key, len);
+  ant_value_t k = intern_value(js, key);
   if (is_err(k)) return k;
   return js_setprop(js, obj, k, v);
 }
@@ -892,11 +891,7 @@ static ant_value_t set_with_receiver(ant_t *js, ant_value_t target, ant_value_t 
       continue;
     }
     
-    if (is_proxy(obj)) {
-      size_t key_len = 0;
-      const char *key_str = js_getstr(js, key, &key_len);
-      return proxy_set_with_receiver(js, obj, key_str, key_len, value, receiver);
-    }
+    if (is_proxy(obj)) return proxy_set_with_receiver(js, obj, key, value, receiver);
     
     if (vtype(key) == kTypeString) {
       size_t key_len = 0;

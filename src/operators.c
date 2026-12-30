@@ -341,9 +341,9 @@ static ant_value_t in_lookup(ant_t *js, ant_value_t r, property_key_view_t *key)
   do {
     ant_object_t *ptr = js_obj_ptr(js_as_obj(cur));
     if (ptr->flags.is_exotic && is_proxy(js_as_obj(cur))) {
-      ant_value_t result = key->is_symbol
-        ? proxy_has_val(js, js_as_obj(cur), key->js_key)
-        : proxy_has(js, js_as_obj(cur), key->bytes, (ant_offset_t)key->length);
+      ant_value_t result = key->js_key == T_EMPTY
+        ? proxy_has(js, js_as_obj(cur), key->bytes, (ant_offset_t)key->length)
+        : proxy_has_val(js, js_as_obj(cur), key->js_key);
       return is_err(result) ? result : Ant_Value_FromBool(js_truthy(js, result));
     }
     
@@ -363,8 +363,7 @@ static ant_value_t in_lookup(ant_t *js, ant_value_t r, property_key_view_t *key)
 ant_value_t js_in_str(ant_t *js, ant_value_t r, const char *key, size_t key_len) {
   if (vtype(r) == kTypeBuiltin) r = js_cfunc_promote(js, r);
   if (is_err(r)) return r;
-  
-  property_key_view_t view = { .js_key = Ant_Value_Undefined, .bytes = key, .length = key_len };
+  property_key_view_t view = { .js_key = T_EMPTY, .bytes = key, .length = key_len };
   return in_lookup(js, r, &view);
 }
 

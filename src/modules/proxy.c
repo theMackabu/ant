@@ -923,13 +923,10 @@ static ant_value_t proxy_receiver_desc_error(ant_t *js, ant_value_t holder, ant_
 }
 
 __attribute__((noinline, cold)) ant_value_t proxy_receiver_set_error(
-  ant_t *js, ant_value_t proxy, ant_value_t receiver, const char *key_bytes, size_t key_len
+  ant_t *js, ant_value_t proxy, ant_value_t receiver, ant_value_t key
 ) {
   ant_proxy_state_t *data = get_proxy_data(proxy);
   if (!data || !is_object_type(data->target)) return Ant_Value_False;
-
-  ant_value_t key = js_mkstr(js, key_bytes, key_len);
-  if (is_err(key)) return key;
 
   GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, key);
@@ -956,7 +953,9 @@ __attribute__((noinline, cold)) ant_value_t proxy_receiver_set_error(
     return vtype(error) != kTypeUndefined ? error : Ant_Value_False;
   }
 
-  ant_value_t refused = check_object_extensibility(js, receiver, key_bytes, key_len);
+  size_t key_len = 0;
+  const char *name = js_getstr(js, key, &key_len);
+  ant_value_t refused = check_object_extensibility(js, receiver, name, key_len);
   return is_err(refused) ? refused : Ant_Value_False;
 }
 
@@ -1057,7 +1056,7 @@ static inline bool proxy_store_dense_index(ant_t *js, ant_value_t target, const 
 }
 
 ant_value_t proxy_set_with_receiver_reason(
-  ant_t *js, ant_value_t proxy, const char *key, size_t key_len,
+  ant_t *js, ant_value_t proxy, ant_value_t key,
   ant_value_t value, ant_value_t receiver, bool *trapless
 ) {
   if (sv_check_c_stack_overflow(js)) return Ant_Error_CreateStackOverflow(js);
@@ -1066,12 +1065,19 @@ ant_value_t proxy_set_with_receiver_reason(
   if (!data) return Ant_Value_Undefined;
   if (data->revoked) return proxy_revoked_error(js, "set");
   
+  size_t key_len = 0;
+  const char *name = js_getstr(js, key, &key_len);
   bool own = same_object_identity(receiver, proxy);
-  if (data->host && own) return data->host->set(js, data->target, key, key_len, value);
+  
+  if (data->host && own) {
+    GC_ROOT_SCOPE(host_mark, js);
+    GC_ROOT_PIN(js, key);
+    return data->host->set(js, data->target, name, key_len, value);
+  }
 
   if (own && !data->host && !proxy_target_refuses_add(data->target) && proxy_handler_plain_for_set(js, data)) {
-    if (vtype(data->target) == kTypeArray && proxy_store_dense_index(js, data->target, key, key_len, value)) return Ant_Value_True;
-    const char *interned = intern_string(js, key, key_len);
+    if (vtype(data->target) == kTypeArray && proxy_store_dense_index(js, data->target, name, key_len, value)) return Ant_Value_True;
+    const char *interned = intern_string(js, name, key_len);
     ant_object_t *plain = vtype(data->target) == kTypeObject ? js_obj_ptr(data->target) : NULL;
     int32_t slot = plain && interned && is_plain_set_target(plain) ? ant_shape_lookup_interned(plain->shape, interned) : -1;
     if (slot >= 0 && own_writable_data_slot(plain, slot) && vtype(js_string_wrapper_value(data->target)) != kTypeString) {
@@ -1094,37 +1100,32 @@ ant_value_t proxy_set_with_receiver_reason(
   ant_value_t set_trap = proxy_trap(js, data, PROXY_TRAP_SET);
   if (is_err(set_trap)) return set_trap;
   if (vtype(set_trap) != kTypeUndefined) {
-      ant_value_t key_val = js_mkstr(js, key, key_len);
-      ant_value_t args[4] = { target, key_val, value, receiver };
+      ant_value_t args[4] = { target, key, value, receiver };
       ant_value_t result = proxy_call_trap(js, data, set_trap, args, 4);
       if (is_err(result)) return result;
       if (!js_truthy(js, result)) return Ant_Value_False;
-      return proxy_check_set(js, target, proxy_key_str(key, key_len), value);
+      return proxy_check_set(js, target, proxy_key_str(name, key_len), value);
   }
   
   GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, proxy);
   GC_ROOT_PIN(js, receiver);
   GC_ROOT_PIN(js, value);
-  
-  ant_value_t key_str = js_mkstr(js, key, key_len);
-  GC_ROOT_PIN(js, key_str);
-  
-  if (is_err(key_str)) return key_str;
+  GC_ROOT_PIN(js, key);
 
-  ant_value_t result = own && proxy_target_plain_writable(js, target, key, key_len)
-    ? proxy_set_own_writable(js, proxy, data, target, key_str, value)
-    : js_set_with_receiver(js, target, key_str, value, receiver);
+  ant_value_t result = own && proxy_target_plain_writable(js, target, name, key_len)
+    ? proxy_set_own_writable(js, proxy, data, target, key, value)
+    : js_set_with_receiver(js, target, key, value, receiver);
   if (result == Ant_Value_False && trapless && !own) *trapless = true;
   return result;
 }
 
-ant_value_t proxy_set_with_receiver(ant_t *js, ant_value_t proxy, const char *key, size_t key_len, ant_value_t value, ant_value_t receiver) {
-  return proxy_set_with_receiver_reason(js, proxy, key, key_len, value, receiver, NULL);
+ant_value_t proxy_set_with_receiver(ant_t *js, ant_value_t proxy, ant_value_t key, ant_value_t value, ant_value_t receiver) {
+  return proxy_set_with_receiver_reason(js, proxy, key, value, receiver, NULL);
 }
 
-ant_value_t proxy_set(ant_t *js, ant_value_t proxy, const char *key, size_t key_len, ant_value_t value) {
-  return proxy_set_with_receiver(js, proxy, key, key_len, value, proxy);
+ant_value_t proxy_set(ant_t *js, ant_value_t proxy, ant_value_t key, ant_value_t value) {
+  return proxy_set_with_receiver(js, proxy, key, value, proxy);
 }
 
 ant_value_t proxy_set_rejected(ant_t *js, const char *key, size_t key_len, ant_value_t value, bool *declined) {
