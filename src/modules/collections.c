@@ -1939,7 +1939,7 @@ static ant_value_t builtin_WeakRef(ant_params_t) {
 
   ant_value_t wr_proto = js->builtins.weakref_proto;
   ant_value_t instance_proto = js_instance_proto_from_new_target(js, wr_proto, call_new_target);
-  if (is_special_object(instance_proto)) js_set_proto_init(wr_obj, instance_proto);
+  if (is_object_type(instance_proto)) js_set_proto_init(wr_obj, instance_proto);
 
   if (vtype(call_new_target) == kTypeFunction || vtype(call_new_target) == kTypeBuiltin)
     js_set_slot(wr_obj, SLOT_CTOR, call_new_target);
@@ -1994,8 +1994,9 @@ static ant_value_t builtin_FinalizationRegistry(ant_params_t) {
   GC_ROOT_SCOPE(mark, js);
   ant_value_t fr_obj = Ant_Object_CreateBare(js);
   GC_ROOT_PIN(js, fr_obj);
+  
   ant_value_t fr_proto = js_instance_proto_from_new_target(js, js->builtins.finreg_proto, call_new_target);
-  if (is_special_object(fr_proto)) js_set_proto_init(fr_obj, fr_proto);
+  if (is_object_type(fr_proto)) js_set_proto_init(fr_obj, fr_proto);
   
   js_set_slot_wb(js, fr_obj, SLOT_MAP, Ant_Array_Create(js));
   js_set_slot_wb(js, fr_obj, SLOT_DATA, args[0]);
@@ -2351,9 +2352,8 @@ static ant_value_t builtin_Map(ant_params_t) {
   js_obj_ptr(map_obj)->type_tag = kTypeMap;
   
   ant_value_t map_proto = js->builtins.map_proto;
-  ant_value_t instance_proto = js_instance_proto_from_new_target(js, map_proto, call_new_target);
-  
-  if (is_special_object(instance_proto)) js_set_proto_init(map_obj, instance_proto);
+  ant_value_t instance_proto = js_instance_proto_from_new_target(js, map_proto, call_new_target);  
+  if (is_object_type(instance_proto)) js_set_proto_init(map_obj, instance_proto);
   
   if (vtype(call_new_target) == kTypeFunction || vtype(call_new_target) == kTypeBuiltin)
     js_set_slot(map_obj, SLOT_CTOR, call_new_target);
@@ -2384,8 +2384,7 @@ static ant_value_t builtin_Set(ant_params_t) {
   
   ant_value_t set_proto = js->builtins.set_proto;
   ant_value_t instance_proto = js_instance_proto_from_new_target(js, set_proto, call_new_target);
-
-  if (is_special_object(instance_proto)) js_set_proto_init(set_obj, instance_proto);
+  if (is_object_type(instance_proto)) js_set_proto_init(set_obj, instance_proto);
   
   if (vtype(call_new_target) == kTypeFunction || vtype(call_new_target) == kTypeBuiltin)
     js_set_slot(set_obj, SLOT_CTOR, call_new_target);
@@ -2416,8 +2415,7 @@ static ant_value_t builtin_WeakMap(ant_params_t) {
   
   ant_value_t wm_proto = js->builtins.weakmap_proto;
   ant_value_t instance_proto = js_instance_proto_from_new_target(js, wm_proto, call_new_target);
-
-  if (is_special_object(instance_proto)) js_set_proto_init(wm_obj, instance_proto);
+  if (is_object_type(instance_proto)) js_set_proto_init(wm_obj, instance_proto);
   
   weakmap_table_t *table = calloc(1, sizeof(*table));
   if (!table) return Ant_Error_CreateOutOfMemory(js);
@@ -2448,8 +2446,7 @@ static ant_value_t builtin_WeakSet(ant_params_t) {
   
   ant_value_t ws_proto = js->builtins.weakset_proto;
   ant_value_t instance_proto = js_instance_proto_from_new_target(js, ws_proto, call_new_target);
-
-  if (is_special_object(instance_proto)) js_set_proto_init(ws_obj, instance_proto);
+  if (is_object_type(instance_proto)) js_set_proto_init(ws_obj, instance_proto);
   
   weakset_entry_t **ws_head = calloc(1, sizeof(weakset_entry_t *));
   if (!ws_head) return Ant_Error_CreateOutOfMemory(js);

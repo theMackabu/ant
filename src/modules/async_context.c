@@ -284,7 +284,7 @@ ant_value_t Ant_AsyncContext_CreateInstance(ant_t *js, ant_value_t fallback_prot
 
   ant_value_t obj = Ant_Object_CreateBare(js);
   if (is_err(obj)) return obj;
-  if (is_special_object(proto)) js_set_proto_init(obj, proto);
+  if (is_object_type(proto)) js_set_proto_init(obj, proto);
 
   js_obj_extra_reserve(js_obj_ptr(obj), 3);
   js_set_slot(obj, SLOT_BRAND, Ant_Value_FromNumber((double)brand));

@@ -104,22 +104,27 @@ static ant_value_t temporal_wrap_on(
   ant_t *js, ant_value_t obj, temporal_kind_t kind, void *ptr, ant_value_t proto
 ) {
   if (!ptr) return js_mkerr_typed(js, JS_ERR_INTERNAL, "Temporal allocation failed");
+  
   if (kind == TEMPORAL_DURATION) {
     TemporalError err = {0}; Duration *duration = ptr;
     if (!temporal_normalize_duration(&duration, &err)) return temporal_error(js, err);
     ptr = duration;
   }
+  
   if (!is_object_type(obj)) obj = Ant_Object_CreateBare(js);
   if (is_err(obj)) {
     temporal_destroy_value(kind, ptr);
     return obj;
   }
-  if (is_special_object(proto)) js_set_proto_init(obj, proto);
+  
+  if (is_object_type(proto)) js_set_proto_init(obj, proto);
   js_set_native(obj, ptr, temporal_native_tag(kind));
+  
   if (js_get_native(obj, temporal_native_tag(kind)) != ptr) {
     temporal_destroy_value(kind, ptr);
     return js_mkerr_typed(js, JS_ERR_INTERNAL, "Temporal allocation failed");
   }
+  
   js_set_finalizer(obj, temporal_value_finalize);
   return obj;
 }

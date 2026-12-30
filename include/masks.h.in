@@ -7,7 +7,7 @@
 #mask T_NEEDS_PROTO_FALLBACK kTypeFunction, kTypeArray, kTypePromise, kTypeGenerator
 
 #mask T_TYPEOF_OBJECT_MASK kTypeNull, kTypeObject, kTypeArray, kTypePromise, kTypeGenerator
-#mask T_LITERAL_PROTO_MASK kTypeNull, kTypeObject, kTypeArray, kTypeFunction
+#mask T_LITERAL_PROTO_MASK kTypeNull, kTypeObject, kTypeArray, kTypeFunction, kTypePromise, kTypeGenerator
 
 #mask T_CLONE_IDENTITY_MASK kTypeUndefined, kTypeNull, kTypeBool, kTypeNumber, kTypeBigInt, kTypeString
 #define is_clone_identity(v) ((1u << vtype(v)) & T_CLONE_IDENTITY_MASK)

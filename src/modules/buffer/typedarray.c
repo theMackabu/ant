@@ -438,7 +438,7 @@ static inline __attribute__((always_inline)) ant_value_t create_typed_array_view
   ta_data->type = type;
   typedarray_view_attach(js, ta_data, buffer, byte_offset, length, tracking);
   
-  ant_value_t obj = is_special_object(proto) 
+  ant_value_t obj = is_object_type(proto) 
     ? js_mkobj_with_proto(js, proto) 
     : Ant_Object_CreateBare(js);
   
@@ -882,7 +882,7 @@ static bool typedarray_ctor_kind(ant_t *js, ant_value_t ctor, TypedArrayType *ou
 static ant_value_t typedarray_adopt_this(ant_t *js, ant_value_t call_this, ant_value_t result) {
   if (is_err(result)) return result;
   ant_value_t proto = js_instance_proto_from_new_target(js, js_get_proto(js, result), call_this);
-  if (is_special_object(proto)) js_set_proto_wb(js, result, proto);
+  if (is_object_type(proto)) js_set_proto_wb(js, result, proto);
   return result;
 }
 

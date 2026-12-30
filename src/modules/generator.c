@@ -759,7 +759,9 @@ ant_value_t sv_call_generator_closure_dispatch(
     ? js_prop_load(lkp_interned(target->func_obj, js->intern.prototype))
     : sv_closure_generator_prototype(js, target);
 
-  if (!is_object_type(proto)) proto = closure->func->is_async ? js->sym.async_generator_proto : js->sym.generator_proto;
+  if (!is_object_type(proto)) proto = vtype(proto) == kTypeBuiltin
+    ? js_cfunc_promote(js, proto)
+    : closure->func->is_async ? js->sym.async_generator_proto : js->sym.generator_proto;
 
   ant_value_t gen = js_mkgenerator(js, proto);
   if (is_err(gen)) {

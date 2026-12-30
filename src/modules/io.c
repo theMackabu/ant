@@ -1555,7 +1555,7 @@ static void console_apply_methods(ant_t *js, ant_value_t console_obj) {
 static ant_value_t js_console_constructor(ant_params_t) {
   ant_value_t proto = js_instance_proto_from_new_target(js, js->builtins.console_proto, call_new_target);
   ant_value_t console_obj = Ant_Object_CreateBare(js);
-  js_set_proto_init(console_obj, is_special_object(proto) ? proto : js->builtins.console_proto);
+  js_set_proto_init(console_obj, is_object_type(proto) ? proto : js->builtins.console_proto);
 
   ant_value_t stdout_obj = Ant_Value_Undefined;
   ant_value_t stderr_obj = Ant_Value_Undefined;
