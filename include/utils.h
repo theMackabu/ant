@@ -70,6 +70,7 @@ typedef enum {
 } ant_ts_source_mode_t;
 
 int ant_mkdir_p(const char *path);
+int ant_replace_file(const char *path, const char *data, size_t len, const char **step);
 int ant_user_bin_path(char *out, size_t out_size);
 int ant_get_exe_path(char *out, size_t out_len, int argc, char **argv);
 

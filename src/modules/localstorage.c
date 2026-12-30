@@ -1,7 +1,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
-#include <errno.h>
 #include "uthash_keyed.h"
 #include <yyjson.h>
 
@@ -9,6 +8,7 @@
 #include "cfunc.h"
 #include "sync.h"
 #include "utf8.h"
+#include "utils.h"
 #include "errors.h"
 #include "internal.h"
 #include "gc/roots.h"
@@ -50,14 +50,11 @@ static ant_value_t storage_save(ant_t *js) {
   memcpy(p, local_storage ? "\n}" : "{}", 2);
   p += 2;
   
-  size_t len = (size_t)(p - text);
-  FILE *file = fopen(storage_file_path, "wb");
-  int error = file && fwrite(text, 1, len, file) == len ? 0 : errno;
-  if (file && fclose(file) != 0 && !error) error = errno;
+  const char *syscall = NULL;
+  int error = ant_replace_file(storage_file_path, text, (size_t)(p - text), &syscall);
   
   free(text);
-  if (!error) return Ant_Value_Undefined;
-  return fs_mk_errno_error(js, error, file ? "write" : "open", storage_file_path, NULL);
+  return error ? fs_mk_uv_error(js, error, syscall, storage_file_path, NULL) : Ant_Value_Undefined;
 }
 
 static storage_entry_t *storage_find(const char *key, size_t key_len) {

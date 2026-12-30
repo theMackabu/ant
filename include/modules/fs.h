@@ -13,7 +13,7 @@ void cleanup_fs_module(ant_t *js);
 ant_value_t fs_make_constants(ant_t *js);
 ant_value_t Ant_FS_CoercePath(ant_t *js, ant_value_t arg);
 
-ant_value_t fs_mk_errno_error(
-  ant_t *js, int err_num,
+ant_value_t fs_mk_uv_error(
+  ant_t *js, int uv_code,
   const char *syscall, const char *path, const char *dest
 );

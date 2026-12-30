@@ -2,10 +2,12 @@
 #include "messages.h"
 #include "download.h"
 
+#include <uv.h>
 #include <crprintf.h>
 #include <errno.h>
 #include <stdatomic.h>
 #include <skim.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <sys/stat.h>
@@ -16,7 +18,6 @@
 #include <windows.h>
 #define ANT_MKDIR(path) _mkdir(path)
 #else
-#include <limits.h>
 #include <unistd.h>
 #define ANT_MKDIR(path) mkdir(path, 0755)
 #endif
@@ -503,4 +504,84 @@ void *try_oom(size_t size) {
     crfprintf(stderr, msg.oom_fatal);
     exit(EXIT_FAILURE);
   } return p;
+}
+
+static int write_file_step(const char **step, const char *path, int flags, const uv_stat_t *like, const char *data, size_t len) {
+  uv_fs_t req;
+  *step = "open";
+  int file = uv_fs_open(NULL, &req, path, UV_FS_O_WRONLY | UV_FS_O_CREAT | flags, like ? (int)(like->st_mode & 0777) : 0666, NULL);
+  uv_fs_req_cleanup(&req);
+  if (file < 0) return file;
+  
+  *step = "write";
+  int result = 0;
+  if (like) {
+    result = uv_fs_fchmod(NULL, &req, file, (int)(like->st_mode & 07777), NULL);
+    uv_fs_req_cleanup(&req);
+  }
+  
+  for (size_t done = 0; done < len && result >= 0; done += (size_t)result) {
+    size_t rest = len - done;
+    uv_buf_t buf = uv_buf_init((char *)data + done, rest > INT_MAX ? INT_MAX : (unsigned)rest);
+    result = uv_fs_write(NULL, &req, file, &buf, 1, -1, NULL);
+    uv_fs_req_cleanup(&req);
+  }
+  
+  int closed = uv_fs_close(NULL, &req, file, NULL);
+  uv_fs_req_cleanup(&req);
+  return result < 0 ? result : closed;
+}
+
+static bool file_is_swappable(const uv_stat_t *stat) {
+#ifndef _WIN32
+  if (stat->st_uid != geteuid()) return false;
+#endif
+  return (stat->st_mode & S_IFMT) == S_IFREG && stat->st_nlink <= 1 && (stat->st_mode & 0200);
+}
+
+static int swap_file(const char **step, const char *path, const uv_stat_t *like, const char *data, size_t len) {
+  size_t cap = strlen(path) + 32;
+  char *temp = malloc(cap);
+  if (!temp) return UV_ENOMEM;
+  snprintf(temp, cap, "%s.%d.tmp", path, (int)uv_os_getpid());
+  
+  int error = write_file_step(step, temp, UV_FS_O_EXCL, like, data, len);
+  if (error == UV_EEXIST) {
+    remove(temp);
+    error = write_file_step(step, temp, UV_FS_O_EXCL, like, data, len);
+  }
+  
+  if (!error) {
+    uv_fs_t req;
+    *step = "rename";
+    error = uv_fs_rename(NULL, &req, temp, path, NULL);
+    uv_fs_req_cleanup(&req);
+  }
+  
+  if (error) remove(temp);
+  free(temp);
+  return error;
+}
+
+int ant_replace_file(const char *path, const char *data, size_t len, const char **step) {
+  uv_fs_t stat, target = {0};
+  const char *file = path;
+  
+  bool found = uv_fs_lstat(NULL, &stat, path, NULL) == 0;
+  if (found && (stat.statbuf.st_mode & S_IFMT) == S_IFLNK) {
+    uv_fs_req_cleanup(&stat);
+    found = uv_fs_realpath(NULL, &target, path, NULL) == 0;
+    if (found) file = target.ptr;
+    found = uv_fs_stat(NULL, &stat, file, NULL) == 0 && found;
+  }
+  
+  bool swap = found && file_is_swappable(&stat.statbuf);
+  int error = swap ? swap_file(step, file, &stat.statbuf, data, len) : 0;
+  
+  uv_fs_req_cleanup(&stat);
+  uv_fs_req_cleanup(&target);
+  
+  bool blocked = error == UV_EACCES || error == UV_EPERM || error == UV_ENAMETOOLONG;
+  if (swap && !(blocked && strcmp(*step, "open") == 0)) return error;
+  return write_file_step(step, path, UV_FS_O_TRUNC, NULL, data, len);
 }

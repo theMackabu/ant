@@ -2,6 +2,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 const { Worker, isMainThread, parentPort } = require('node:worker_threads');
 
 const storage = localStorage;
@@ -81,6 +82,46 @@ if (!isMainThread) {
   assert.strictEqual(storage.getItem('a'), '1');
 
   storage.setFile(second);
+  if (process.platform !== 'win32') {
+    const file = (name) => path.join(folder, name);
+    const save = (name) => {
+      storage.setFile(file(name));
+      storage.setItem('new', '2');
+      assert.deepStrictEqual(saved(file(name)), { old: '1', new: '2' }, name);
+    };
+    for (const mode of [0o600, 0o644, 0o664]) {
+      fs.writeFileSync(file('mode'), '{"old":"1"}');
+      fs.chmodSync(file('mode'), mode);
+      save('mode');
+      assert.strictEqual(fs.statSync(file('mode')).mode & 0o777, mode);
+    }
+
+    fs.writeFileSync(file('target'), '{"old":"1"}');
+    fs.symlinkSync('target', file('link'));
+    save('link');
+    assert.ok(fs.lstatSync(file('link')).isSymbolicLink());
+    assert.deepStrictEqual(saved(file('target')), { old: '1', new: '2' });
+
+    fs.writeFileSync(file('hard'), '{"old":"1"}');
+    fs.linkSync(file('hard'), file('same'));
+    save('hard');
+    assert.deepStrictEqual(saved(file('same')), { old: '1', new: '2' });
+
+    fs.writeFileSync(file('stale'), '{"old":"1"}');
+    fs.writeFileSync(file(`stale.${process.pid}.tmp`), 'left over');
+    save('stale');
+    assert.deepStrictEqual(fs.readdirSync(folder).filter((name) => name.endsWith('.tmp')), []);
+
+    fs.writeFileSync(file('whole'), '{"old":"1"}');
+    const limited = spawnSync('/bin/sh', ['-c', `trap '' XFSZ; ulimit -f 8; exec "$0" -e "$1"`, process.execPath, `
+      localStorage.setFile(${JSON.stringify(file('whole'))});
+      try { localStorage.setItem('big', 'x'.repeat(20000)); } catch (error) { console.log(error.code, error.syscall); }
+    `], { encoding: 'utf8' });
+    assert.strictEqual(limited.stdout.trim(), 'EFBIG write');
+    assert.deepStrictEqual(saved(file('whole')), { old: '1' });
+    storage.setFile(second);
+  }
+
   storage.setItem('who', 'main');
   new Worker(__filename).once('message', (before) => {
     assert.strictEqual(before, 'main');

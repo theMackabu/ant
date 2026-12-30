@@ -305,10 +305,7 @@ static bool fs_open_flags_of(ant_t *js, ant_value_t arg, int *out);
 static bool fs_buffer_encoding(ant_t *js, ant_value_t options);
 static ant_value_t fs_path_result(ant_t *js, const char *data, size_t len, bool as_buffer);
 
-static ant_value_t fs_mk_uv_error(
-  ant_t *js, int uv_code,
-  const char *syscall, const char *path, const char *dest
-);
+static ant_value_t fs_mk_last_error(ant_t *js, const char *syscall, const char *path, const char *dest);
 
 static bool fs_parse_mode(ant_t *js, ant_value_t arg, mode_t *out) {
   if (vtype(arg) == kTypeNumber) {
@@ -3241,21 +3238,21 @@ static ant_value_t fs_copy_file_sync_impl(
 ) {
   struct stat src_st;
   if (stat(src_cstr, &src_st) != 0) {
-    return fs_mk_errno_error(js, errno, op_name, src_cstr, dest_cstr);
+    return fs_mk_last_error(js, op_name, src_cstr, dest_cstr);
   }
 
   struct stat dest_st;
   if (!opts->force && stat(dest_cstr, &dest_st) == 0) {
-    if (opts->error_on_exist) return fs_mk_errno_error(js, EEXIST, op_name, src_cstr, dest_cstr);
+    if (opts->error_on_exist) return fs_mk_uv_error(js, UV_EEXIST, op_name, src_cstr, dest_cstr);
     return Ant_Value_Undefined;
   }
 
   FILE *in = fopen(src_cstr, "rb");
-  if (!in) return fs_mk_errno_error(js, errno, op_name, src_cstr, dest_cstr);
+  if (!in) return fs_mk_last_error(js, op_name, src_cstr, dest_cstr);
 
   FILE *out = fopen(dest_cstr, "wb");
   if (!out) {
-    ant_value_t err = fs_mk_errno_error(js, errno, op_name, src_cstr, dest_cstr);
+    ant_value_t err = fs_mk_last_error(js, op_name, src_cstr, dest_cstr);
     fclose(in);
     return err;
   }
@@ -3264,7 +3261,7 @@ static ant_value_t fs_copy_file_sync_impl(
   size_t n = 0;
   while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
   if (fwrite(buf, 1, n, out) != n) {
-    ant_value_t err = fs_mk_errno_error(js, errno ? errno : EIO, op_name, src_cstr, dest_cstr);
+    ant_value_t err = fs_mk_last_error(js, op_name, src_cstr, dest_cstr);
     fclose(in);
     fclose(out);
     return err;
@@ -3275,7 +3272,7 @@ static ant_value_t fs_copy_file_sync_impl(
 
 #ifndef _WIN32
   if (chmod(dest_cstr, (mode_t)(src_st.st_mode & 0777)) != 0) {
-    return fs_mk_errno_error(js, errno, op_name, src_cstr, dest_cstr);
+    return fs_mk_last_error(js, op_name, src_cstr, dest_cstr);
   }
 #endif
   
@@ -3379,15 +3376,15 @@ static ant_value_t fs_copy_symlink_sync_impl(
   if (lstat(dest_cstr, &dest_st) == 0) {
     if (!opts->force) {
       if (opts->error_on_exist) {
-        return fs_mk_errno_error(js, EEXIST, op_name, src_cstr, dest_cstr);
+        return fs_mk_uv_error(js, UV_EEXIST, op_name, src_cstr, dest_cstr);
       }
       return Ant_Value_Undefined;
     }
     if (unlink(dest_cstr) != 0) {
-      return fs_mk_errno_error(js, errno, op_name, src_cstr, dest_cstr);
+      return fs_mk_last_error(js, op_name, src_cstr, dest_cstr);
     }
   } else if (errno != ENOENT) {
-    return fs_mk_errno_error(js, errno, op_name, src_cstr, dest_cstr);
+    return fs_mk_last_error(js, op_name, src_cstr, dest_cstr);
   }
 
   uv_fs_t read_req;
@@ -3447,7 +3444,7 @@ static ant_value_t fs_copy_path_sync_impl(
     ? stat(src_cstr, &src_st)
     : lstat(src_cstr, &src_st);
   if (stat_result != 0) {
-    return fs_mk_errno_error(js, errno, op_name, src_cstr, dest_cstr);
+    return fs_mk_last_error(js, op_name, src_cstr, dest_cstr);
   }
 
   if ((src_st.st_mode & S_IFMT) == S_IFLNK) {
@@ -3463,16 +3460,16 @@ static ant_value_t fs_copy_path_sync_impl(
 
     struct stat dest_st;
     if (stat(dest_cstr, &dest_st) != 0) {
-      if (errno != ENOENT) return fs_mk_errno_error(js, errno, op_name, src_cstr, dest_cstr);
+      if (errno != ENOENT) return fs_mk_last_error(js, op_name, src_cstr, dest_cstr);
     #ifdef _WIN32
-      if (_mkdir(dest_cstr) != 0) return fs_mk_errno_error(js, errno, op_name, src_cstr, dest_cstr);
+      if (_mkdir(dest_cstr) != 0) return fs_mk_last_error(js, op_name, src_cstr, dest_cstr);
     #else
       if (mkdir(dest_cstr, (mode_t)(src_st.st_mode & 0777)) != 0) {
-        return fs_mk_errno_error(js, errno, op_name, src_cstr, dest_cstr);
+        return fs_mk_last_error(js, op_name, src_cstr, dest_cstr);
       }
     #endif
     } else if ((dest_st.st_mode & S_IFMT) != S_IFDIR) {
-      return fs_mk_errno_error(js, EEXIST, op_name, src_cstr, dest_cstr);
+      return fs_mk_uv_error(js, UV_EEXIST, op_name, src_cstr, dest_cstr);
     }
 
     uv_fs_t req;
@@ -3586,7 +3583,7 @@ static ant_value_t builtin_fs_renameSync(ant_params_t) {
   int result = rename(old_cstr, new_cstr);
   
   if (result != 0) {
-    ant_value_t err = fs_mk_errno_error(js, errno, "rename", old_cstr, new_cstr);
+    ant_value_t err = fs_mk_last_error(js, "rename", old_cstr, new_cstr);
     free(old_cstr);
     free(new_cstr);
     return err;
@@ -3851,7 +3848,7 @@ static ant_value_t builtin_fs_unlinkSync(ant_params_t) {
   int result = unlink(path_cstr);
   
   if (result != 0) {
-    ant_value_t err = fs_mk_errno_error(js, errno, "unlink", path_cstr, NULL);
+    ant_value_t err = fs_mk_last_error(js, "unlink", path_cstr, NULL);
     free(path_cstr);
     return err;
   }
@@ -3941,7 +3938,7 @@ do_mkdir:
 #endif
   }
   if (result != 0) {
-    ant_value_t err = fs_mk_errno_error(js, errno, "mkdir", path_cstr, NULL);
+    ant_value_t err = fs_mk_last_error(js, "mkdir", path_cstr, NULL);
     free(path_cstr);
     return err;
   }
@@ -4112,7 +4109,7 @@ static ant_value_t builtin_fs_rmdirSync(ant_params_t) {
   int result = rmdir(path_cstr);
 #endif
   if (result != 0) {
-    ant_value_t err = fs_mk_errno_error(js, errno, "rmdir", path_cstr, NULL);
+    ant_value_t err = fs_mk_last_error(js, "rmdir", path_cstr, NULL);
     free(path_cstr);
     return err;
   }
@@ -4206,38 +4203,16 @@ static ant_value_t dirent_ctor(ant_params_t) {
   return obj;
 }
 
-static const char *errno_to_code(int err_num) {
-switch (err_num) {
-  case ENOENT: return "ENOENT";
-  case EACCES: return "EACCES";
-  case ENOTDIR: return "ENOTDIR";
-  case ELOOP: return "ELOOP";
-  case ENAMETOOLONG: return "ENAMETOOLONG";
-  case EOVERFLOW: return "EOVERFLOW";
-  case EROFS: return "EROFS";
-  case ETXTBSY: return "ETXTBSY";
-  case EEXIST: return "EEXIST";
-  case ENOTEMPTY: return "ENOTEMPTY";
-  case EISDIR: return "EISDIR";
-  case EBUSY: return "EBUSY";
-  case EINVAL: return "EINVAL";
-  case EPERM: return "EPERM";
-  case EIO: return "EIO";
-  default: return uv_err_name(uv_translate_sys_error(err_num));
-}}
-
-static ant_value_t fs_mk_syscall_error(
-  ant_t *js, const char *code, double err_num,
-  const char *message, const char *syscall,
-  const char *path, const char *dest
+ant_value_t fs_mk_uv_error(
+  ant_t *js, int uv_code,
+  const char *syscall, const char *path, const char *dest
 ) {
+  const char *code = uv_err_name(uv_code);
+  const char *message = uv_strerror(uv_code);
   ant_value_t props = Ant_Object_CreateBare(js);
 
-  if (!code) code = "UNKNOWN";
-  if (!message) message = "Unknown error";
-
   js_set(js, props, "code", js_mkstr(js, code, strlen(code)));
-  js_set(js, props, "errno", Ant_Value_FromNumber(err_num));
+  js_set(js, props, "errno", Ant_Value_FromNumber(uv_code));
   
   if (syscall) js_set(js, props, "syscall", js_mkstr(js, syscall, strlen(syscall)));
   if (path) js_set(js, props, "path", js_mkstr_wtf8_lossy(js, path, strlen(path)));
@@ -4263,31 +4238,13 @@ static ant_value_t fs_mk_syscall_error(
   );
 }
 
-ant_value_t fs_mk_errno_error(
-  ant_t *js, int err_num,
-  const char *syscall, const char *path, const char *dest
-) {
-  int uv_code = uv_translate_sys_error(err_num);
-  if (uv_code == 0) uv_code = -err_num;
-  
-  return fs_mk_syscall_error(
-    js, errno_to_code(err_num),
-    (double)uv_code,
-    uv_strerror(uv_code),
-    syscall, path, dest
-  );
-}
-
-static ant_value_t fs_mk_uv_error(
-  ant_t *js, int uv_code,
-  const char *syscall, const char *path, const char *dest
-) {
-  return fs_mk_syscall_error(
-    js, uv_err_name(uv_code),
-    (double)uv_code,
-    uv_strerror(uv_code),
-    syscall, path, dest
-  );
+static ant_value_t fs_mk_last_error(ant_t *js, const char *syscall, const char *path, const char *dest) {
+#ifdef _WIN32
+  int error = (int)_doserrno;
+#else
+  int error = errno;
+#endif
+  return fs_mk_uv_error(js, error ? uv_translate_sys_error(error) : UV_EIO, syscall, path, dest);
 }
 
 static ant_value_t builtin_fs_statSync(ant_params_t) {
@@ -4316,7 +4273,7 @@ static ant_value_t builtin_fs_statSync(ant_params_t) {
       free(path_cstr);
       return Ant_Value_Undefined;
     }
-    ant_value_t err = fs_mk_errno_error(js, errno, "stat", path_cstr, NULL);
+    ant_value_t err = fs_mk_last_error(js, "stat", path_cstr, NULL);
     free(path_cstr); return err;
   }
   
@@ -4548,7 +4505,7 @@ static ant_value_t builtin_fs_accessSync(ant_params_t) {
   int result = access(path_cstr, mode);
   
   if (result != 0) {
-    ant_value_t err = fs_mk_errno_error(js, errno, "access", path_cstr, NULL);
+    ant_value_t err = fs_mk_last_error(js, "access", path_cstr, NULL);
     free(path_cstr); return err;
   }
   
