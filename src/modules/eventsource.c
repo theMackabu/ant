@@ -345,9 +345,9 @@ static void eventsource_finalize(ant_t *js, ant_object_t *obj) {
   free(es);
 }
 
-static ant_value_t eventsource_create_object(ant_t *js) {
+static ant_value_t eventsource_create_object(ant_t *js, ant_value_t new_target) {
   ant_value_t obj = Ant_Object_CreateBare(js);
-  if (is_object_type(js->builtins.eventsource_proto)) js_set_proto_init(obj, js->builtins.eventsource_proto);
+  js_set_proto_init(obj, js_instance_proto_from_new_target(js, js->builtins.eventsource_proto, new_target));
   js_set_slot(obj, SLOT_BRAND, Ant_Value_FromNumber(BRAND_EVENTTARGET));
   js_set_finalizer(obj, eventsource_finalize);
   return obj;
@@ -382,7 +382,7 @@ static ant_value_t js_eventsource_ctor(ant_params_t) {
   free(href);
   const char *url = js_getstr(js, url_val, NULL);
 
-  ant_value_t obj = eventsource_create_object(js);
+  ant_value_t obj = eventsource_create_object(js, call_new_target);
   eventsource_state_t *es = calloc(1, sizeof(*es));
   if (!es) return Ant_Error_CreateOutOfMemory(js);
   es->obj = obj;

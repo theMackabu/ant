@@ -681,14 +681,17 @@ static websocket_state_t *websocket_state_new(ant_t *js, ant_value_t obj) {
   return ws;
 }
 
-static ant_value_t websocket_create_object(ant_t *js) {
+static ant_value_t websocket_create_object(ant_t *js, ant_value_t new_target) {
   ant_value_t obj = Ant_Object_CreateBare(js);
-  if (is_object_type(js->builtins.websocket_proto)) js_set_proto_init(obj, js->builtins.websocket_proto);
+  
+  js_set_proto_init(obj, js_instance_proto_from_new_target(js, js->builtins.websocket_proto, new_target));
   js_set_slot(obj, SLOT_BRAND, Ant_Value_FromNumber(BRAND_EVENTTARGET));
+  
   js_set(js, obj, "bufferedAmount", Ant_Value_FromNumber(0));
   js_set(js, obj, "extensions", js_mkstr(js, "", 0));
   js_set(js, obj, "protocol", js_mkstr(js, "", 0));
   js_set_finalizer(obj, websocket_finalize);
+  
   return obj;
 }
 
@@ -751,7 +754,7 @@ static ant_value_t js_websocket_ctor(ant_params_t) {
   url_val = resolved;
   const char *url = js_getstr(js, url_val, NULL);
 
-  ant_value_t obj = websocket_create_object(js);
+  ant_value_t obj = websocket_create_object(js, call_new_target);
   websocket_state_t *ws = websocket_state_new(js, obj);
   if (!ws) return Ant_Error_CreateOutOfMemory(js);
   
@@ -981,7 +984,7 @@ ant_value_t ant_websocket_accept_server(
   ant_t *js, ant_conn_t *conn, ant_value_t request_obj, 
   const char *protocol, const ant_websocket_server_options_t *options
 ) {
-  ant_value_t obj = websocket_create_object(js);
+  ant_value_t obj = websocket_create_object(js, Ant_Value_Undefined);
   websocket_state_t *ws = websocket_state_new(js, obj);
   if (!ws) return Ant_Error_CreateOutOfMemory(js);
   

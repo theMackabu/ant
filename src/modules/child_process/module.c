@@ -238,7 +238,7 @@ static ant_value_t child_unref(ant_params_t) {
 
 static ant_value_t child_process_ctor(ant_params_t) {
   ant_value_t obj = Ant_Object_CreateBare(js);
-  if (is_object_type(js->builtins.child_process_proto)) js_set_proto_init(obj, js->builtins.child_process_proto);
+  js_set_proto_init(obj, js_instance_proto_from_new_target(js, js->builtins.child_process_proto, call_new_target));
 
   js_set(js, obj, "pid", Ant_Value_Undefined);
   js_set(js, obj, "exitCode", Ant_Value_Null);

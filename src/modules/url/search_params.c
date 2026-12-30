@@ -217,17 +217,20 @@ void url_sync_usp(ant_t *js, ant_value_t url_obj, const char *query) {
   js_set_slot_wb(js, usp, SLOT_ENTRIES, parse_query_to_arr(js, query, query ? strlen(query) : 0));
 }
 
-static ant_value_t usp_new(ant_t *js, ant_value_t url_obj, ant_value_t entries) {
-  ant_value_t usp = Ant_Object_CreateBare(js);
-  js_set_proto_init(usp, js->builtins.usp_proto);
+static ant_value_t usp_new(ant_t *js, ant_value_t new_target, ant_value_t url_obj, ant_value_t entries) {
+  ant_value_t usp = js_mkobj_with_proto(js, js_instance_proto_from_new_target(js, js->builtins.usp_proto, new_target));
+  if (is_err(usp)) return usp;
+  
+  js_obj_extra_reserve(js_obj_ptr(usp), 3);
   js_set_slot(usp, SLOT_BRAND, Ant_Value_FromNumber(BRAND_URLSEARCHPARAMS));
   js_set_slot_wb(js, usp, SLOT_DATA, url_obj);
   js_set_slot(usp, SLOT_ENTRIES, entries);
+  
   return usp;
 }
 
 ant_value_t make_usp_for_url(ant_t *js, ant_value_t url_obj, const char *query) {
-  return usp_new(js, url_obj, parse_query_to_arr(js, query, query ? strlen(query) : 0));
+  return usp_new(js, Ant_Value_Undefined, url_obj, parse_query_to_arr(js, query, query ? strlen(query) : 0));
 }
 
 static ant_value_t usp_get(ant_params_t) {
@@ -582,7 +585,7 @@ static ant_value_t js_URLSearchParams(ant_params_t) {
     return js_mkerr_typed(js, JS_ERR_TYPE, "Class constructor URLSearchParams cannot be invoked without 'new'");
 
   ant_value_t entries = Ant_Array_Create(js);
-  ant_value_t obj = usp_new(js, Ant_Value_Undefined, entries);
+  ant_value_t obj = usp_new(js, call_new_target, Ant_Value_Undefined, entries);
   if (nargs < 1 || is_undefined(args[0]) || is_null(args[0])) return obj;
 
   ant_value_t init = args[0];

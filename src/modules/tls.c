@@ -1074,7 +1074,7 @@ static ant_value_t tls_missing_client_ca(ant_t *js) {
   return js_mkerr_typed(js, JS_ERR_TYPE, "tls.Server requestCert requires a ca option with a non-empty CA bundle");
 }
 
-static ant_value_t tls_create_context(ant_t *js, ant_value_t options, tls_context_mode_t mode) {
+static ant_value_t tls_create_context(ant_t *js, ant_value_t options, tls_context_mode_t mode, ant_value_t new_target) {
   if (!is_nullish(options) && vtype(options) != kTypeObject)
     return js_mkerr_typed(js, JS_ERR_TYPE, "TLS context options must be an object");
 
@@ -1165,7 +1165,7 @@ static ant_value_t tls_create_context(ant_t *js, ant_value_t options, tls_contex
 
 done:
   obj = Ant_Object_CreateBare(js);
-  js_set_proto_init(obj, js->builtins.tls_context_proto);
+  js_set_proto_init(obj, js_instance_proto_from_new_target(js, js->builtins.tls_context_proto, new_target));
   js_set_native(obj, wrap, TLS_CONTEXT_NATIVE_TAG);
   js_set_finalizer(obj, tls_context_finalize);
 
@@ -1177,7 +1177,7 @@ fail:
 }
 
 static ant_value_t js_tls_create_context(ant_params_t) {
-  return tls_create_context(js, nargs > 0 ? args[0] : Ant_Value_Undefined, TLS_CONTEXT_DEFAULT);
+  return tls_create_context(js, nargs > 0 ? args[0] : Ant_Value_Undefined, TLS_CONTEXT_DEFAULT, call_new_target);
 }
 
 static ant_value_t js_tls_is_context(ant_params_t) {
@@ -1186,7 +1186,7 @@ static ant_value_t js_tls_is_context(ant_params_t) {
 }
 
 static ant_value_t js_tls_secure_context_ctor(ant_params_t) {
-  return js_tls_create_context(js, args, nargs, Ant_Value_Undefined, call_this, call_func);
+  return js_tls_create_context(js, args, nargs, call_new_target, call_this, call_func);
 }
 
 static ant_value_t js_tls_set_config_path(ant_params_t) {
@@ -1335,7 +1335,7 @@ static ant_value_t tls_client_context(ant_tls_socket_t *socket, ant_value_t opti
     return Ant_Value_Undefined;
   }
 
-  context = tls_create_context(js, options, TLS_CONTEXT_DEFAULT);
+  context = tls_create_context(js, options, TLS_CONTEXT_DEFAULT, Ant_Value_Undefined);
   if (is_err(context)) return context;
 
   socket->ctx_wrap = tls_context_data(context);
@@ -1740,7 +1740,7 @@ static ant_value_t tls_server_create_context(
   if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
 
   ant_tls_context_wrap_t *wrap = tls_context_data(context);
-  if (!wrap) return tls_create_context(js, options, request_cert ? TLS_CONTEXT_SERVER_MTLS : TLS_CONTEXT_SERVER);
+  if (!wrap) return tls_create_context(js, options, request_cert ? TLS_CONTEXT_SERVER_MTLS : TLS_CONTEXT_SERVER, Ant_Value_Undefined);
   if (request_cert && !wrap->has_ca) return tls_missing_client_ca(js);
 
   *provided = true;

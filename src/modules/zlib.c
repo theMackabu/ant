@@ -777,7 +777,7 @@ static ant_value_t js_zlib_get_bytes_written(ant_params_t) {
   return Ant_Value_FromNumber((double)st->bytes_written);
 }
 
-static ant_value_t zlib_create_stream(ant_t *js, zlib_kind_t kind, ant_value_t opts_val) {
+static ant_value_t zlib_create_stream(ant_t *js, zlib_kind_t kind, ant_value_t opts_val, ant_value_t new_target) {
   zlib_options_t opts;
   ant_value_t opt_err = zlib_read_options(js, kind, opts_val, &opts);
   if (is_err(opt_err)) return opt_err;
@@ -819,7 +819,7 @@ static ant_value_t zlib_create_stream(ant_t *js, zlib_kind_t kind, ant_value_t o
       ? js->builtins.zlib_protos[kind]
       : js->builtins.zlib_transform_proto;
   
-  ant_value_t obj = stream_construct_duplex(js, proto, opts_val, Ant_Value_Undefined);
+  ant_value_t obj = stream_construct_duplex(js, proto, opts_val, new_target);
   if (is_err(obj)) {
     zlib_stream_release(st);
     free(st);
@@ -828,7 +828,6 @@ static ant_value_t zlib_create_stream(ant_t *js, zlib_kind_t kind, ant_value_t o
 
   js_set_native(obj, st, ZLIB_STREAM_TAG);
   stream_set_attached_state(obj, st, zlib_stream_finalizer);
-  js_set(js, obj, "_processChunk", Ant_Function_Create(js_zlib_process_chunk));
 
   ant_value_t handle_obj = Ant_Object_CreateBare(js);
   js_set_slot(handle_obj, SLOT_DATA, obj);
@@ -839,42 +838,6 @@ static ant_value_t zlib_create_stream(ant_t *js, zlib_kind_t kind, ant_value_t o
   st->obj = obj;
   Ant_AsyncContext_Attach(js, obj);
   return obj;
-}
-
-static ant_value_t js_create_gzip(ant_params_t) {
-  return zlib_create_stream(js, ZLIB_KIND_GZIP, nargs > 0 ? args[0] : Ant_Value_Undefined);
-}
-
-static ant_value_t js_create_gunzip(ant_params_t) {
-  return zlib_create_stream(js, ZLIB_KIND_GUNZIP, nargs > 0 ? args[0] : Ant_Value_Undefined);
-}
-
-static ant_value_t js_create_deflate(ant_params_t) {
-  return zlib_create_stream(js, ZLIB_KIND_DEFLATE, nargs > 0 ? args[0] : Ant_Value_Undefined);
-}
-
-static ant_value_t js_create_inflate(ant_params_t) {
-  return zlib_create_stream(js, ZLIB_KIND_INFLATE, nargs > 0 ? args[0] : Ant_Value_Undefined);
-}
-
-static ant_value_t js_create_deflate_raw(ant_params_t) {
-  return zlib_create_stream(js, ZLIB_KIND_DEFLATE_RAW, nargs > 0 ? args[0] : Ant_Value_Undefined);
-}
-
-static ant_value_t js_create_inflate_raw(ant_params_t) {
-  return zlib_create_stream(js, ZLIB_KIND_INFLATE_RAW, nargs > 0 ? args[0] : Ant_Value_Undefined);
-}
-
-static ant_value_t js_create_unzip(ant_params_t) {
-  return zlib_create_stream(js, ZLIB_KIND_UNZIP, nargs > 0 ? args[0] : Ant_Value_Undefined);
-}
-
-static ant_value_t js_create_brotli_compress(ant_params_t) {
-  return zlib_create_stream(js, ZLIB_KIND_BROTLI_COMPRESS, nargs > 0 ? args[0] : Ant_Value_Undefined);
-}
-
-static ant_value_t js_create_brotli_decompress(ant_params_t) {
-  return zlib_create_stream(js, ZLIB_KIND_BROTLI_DECOMPRESS, nargs > 0 ? args[0] : Ant_Value_Undefined);
 }
 
 typedef struct { 
@@ -1085,6 +1048,9 @@ static ant_value_t zlib_one_shot(ant_native_params_t, zlib_kind_t kind, ant_valu
 #define ZLIB_ASYNC_FN(name, kind) \
   static ant_value_t js_##name(ant_params_t) { return zlib_one_shot(js, args, nargs, kind, pick_callback(args, nargs)); }
 
+#define ZLIB_CREATE_FN(name, kind) \
+  static ant_value_t js_create_##name(ant_params_t) { return zlib_create_stream(js, kind, nargs > 0 ? args[0] : Ant_Value_Undefined, call_new_target); }
+
 ZLIB_SYNC_FN(gzip,             ZLIB_KIND_GZIP)
 ZLIB_SYNC_FN(gunzip,           ZLIB_KIND_GUNZIP)
 ZLIB_SYNC_FN(deflate,          ZLIB_KIND_DEFLATE)
@@ -1104,6 +1070,16 @@ ZLIB_ASYNC_FN(inflateRaw,       ZLIB_KIND_INFLATE_RAW)
 ZLIB_ASYNC_FN(unzip,            ZLIB_KIND_UNZIP)
 ZLIB_ASYNC_FN(brotliCompress,   ZLIB_KIND_BROTLI_COMPRESS)
 ZLIB_ASYNC_FN(brotliDecompress, ZLIB_KIND_BROTLI_DECOMPRESS)
+
+ZLIB_CREATE_FN(gzip,              ZLIB_KIND_GZIP)
+ZLIB_CREATE_FN(gunzip,            ZLIB_KIND_GUNZIP)
+ZLIB_CREATE_FN(deflate,           ZLIB_KIND_DEFLATE)
+ZLIB_CREATE_FN(inflate,           ZLIB_KIND_INFLATE)
+ZLIB_CREATE_FN(deflate_raw,       ZLIB_KIND_DEFLATE_RAW)
+ZLIB_CREATE_FN(inflate_raw,       ZLIB_KIND_INFLATE_RAW)
+ZLIB_CREATE_FN(unzip,             ZLIB_KIND_UNZIP)
+ZLIB_CREATE_FN(brotli_compress,   ZLIB_KIND_BROTLI_COMPRESS)
+ZLIB_CREATE_FN(brotli_decompress, ZLIB_KIND_BROTLI_DECOMPRESS)
 
 static ant_value_t js_zlib_crc32(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "argument required");
@@ -1260,6 +1236,7 @@ static void zlib_init_proto(ant_t *js) {
   js->builtins.zlib_transform_proto = Ant_Object_CreateBare(js);
   js_set_proto_init(js->builtins.zlib_transform_proto, stream_transform_prototype(js));
 
+  js_set(js, js->builtins.zlib_transform_proto, "_processChunk", Ant_Function_Create(js_zlib_process_chunk));
   js_set(js, js->builtins.zlib_transform_proto, "_transform", Ant_Function_CreateWithArity(js_zlib__transform, 3));
   js_set(js, js->builtins.zlib_transform_proto, "_flush", Ant_Function_CreateWithArity(js_zlib__flush, 1));
   js_set(js, js->builtins.zlib_transform_proto, "_read", Ant_Function_CreateWithArity(js_zlib__read, 1));
