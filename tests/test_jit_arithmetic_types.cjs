@@ -1,0 +1,89 @@
+const assert = require('node:assert');
+
+const values = {
+  number: () => 7, half: () => 0.5, yes: () => true, no: () => false, nul: () => null, undef: () => undefined,
+  text: () => 'a', digits: () => '12', empty: () => '', big: () => 3n, symbol: () => Symbol('s'),
+  object: () => ({}), array: () => [1, 2], date: () => new Date(5), value: () => ({ valueOf: () => 4, toString: () => 'no' }),
+  string: () => ({ toString: () => 'str' }), bigValue: () => ({ valueOf: () => 2n }), broken: () => ({ valueOf() { throw new RangeError('valueOf'); } }),
+};
+const binary = ['+', '-', '*', '/', '%', '&', '|', '^', '<<', '>>', '>>>'];
+const attempt = (run) => {
+  try {
+    const result = run();
+    return `${typeof result} ${Object.is(result, -0) ? '-0' : String(result)}`;
+  } catch (error) {
+    return error.name;
+  }
+};
+
+let checked = 0;
+const check = (body, left, right) => {
+  const cold = attempt(() => new Function('l', 'r', `return ${body};`)(left, right));
+  const hot = new Function('l', 'r', 'n', `let x; for (let i = 0; i < n; i++) x = ${body}; return x;`);
+  const warm = new Function('l', 'r', `return ${body};`);
+  for (let i = 0; i < 300; i++) warm(i, 2);
+  for (let i = 0; i < 3; i++) assert.strictEqual(attempt(() => hot(left, right, 600)), cold, body);
+  for (let i = 0; i < 3; i++) assert.strictEqual(attempt(() => warm(left, right)), cold, body);
+  checked++;
+};
+
+for (const left of Object.values(values)) {
+  for (const right of Object.values(values)) for (const op of binary) check(`l ${op} r`, left(), right());
+  for (const op of ['+', '-', '~']) check(`${op}l`, left(), 0);
+}
+assert.strictEqual(checked, 18 * 18 * 11 + 18 * 3);
+
+assert.strictEqual('a' + true, 'atrue');
+assert.strictEqual(null + 'a', 'nulla');
+assert.strictEqual(true + true, 2);
+assert.ok(Number.isNaN(1 + undefined));
+
+function count(limit, n) {
+  let above = 0;
+  for (let i = 0; i < n; i++) above += i > limit;
+  return above;
+}
+for (let i = 0; i < 5; i++) assert.strictEqual(count(3, 5000), 4996);
+
+const order = [];
+const noisy = (name, result) => ({ valueOf() { order.push(name); if (result instanceof Error) throw result; return result; } });
+function add(left, right, n) {
+  let kept = 'before';
+  for (let i = 0; i < n; i++) {
+    try {
+      kept = 'in ' + i;
+      left + right;
+    } catch (error) {
+      if (kept !== 'in ' + i) throw new Error('lost a local');
+      order.push(error.message);
+    }
+  }
+}
+for (const n of [1, 3000]) {
+  order.length = 0;
+  add(noisy('left', 1), noisy('right', new Error('stop')), n);
+  assert.strictEqual(order.length, n * 3);
+  assert.deepStrictEqual(order.slice(-3), ['left', 'right', 'stop']);
+}
+
+function addLocal(value, n) {
+  let sum = 1, caught = 0;
+  for (let i = 0; i < n; i++) {
+    try { sum += value; } catch { caught++; }
+  }
+  return [sum, caught];
+}
+for (let i = 0; i < 3; i++) {
+  assert.deepStrictEqual(addLocal(noisy('local', new Error('stop')), 2000), [1, 2000]);
+  assert.deepStrictEqual(addLocal(true, 2000), [2001, 0]);
+}
+
+function captured(n) {
+  let sum = 0;
+  const change = { valueOf() { sum = 100; return 1; } };
+  for (let i = 0; i < n; i++) sum = sum + change;
+  return [sum, () => sum];
+}
+for (let i = 0; i < 3; i++) assert.strictEqual(captured(2000)[0], 2000);
+
+console.log('ok');

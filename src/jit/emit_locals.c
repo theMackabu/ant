@@ -190,7 +190,6 @@ void jit_emit_locals(jit_compile_t *c) {
         break;
       }
 
-      int pre_op_sp = c->vs.sp;
       vstack_ensure_boxed(&c->vs, c->vs.sp - 1, c->ctx, c->jit_func, c->r_d_slot);
       MIR_reg_t rr = vstack_pop(&c->vs);
 
@@ -229,15 +228,14 @@ void jit_emit_locals(jit_compile_t *c) {
                       MIR_new_insn(c->ctx, MIR_JMP, MIR_new_label_op(c->ctx, done)));
 
       MIR_append_insn(c->ctx, c->jit_func, slow);
-      MIR_append_insn(c->ctx, c->jit_func,
-                      MIR_new_insn(c->ctx, MIR_MOV,
-                                   MIR_new_reg_op(c->ctx, c->r_bailout_val),
-                                   MIR_new_reg_op(c->ctx, c->local_regs[idx])));
-      mir_call_helper2(c->ctx, c->jit_func, c->local_regs[idx],
+      mir_call_helper2(c->ctx, c->jit_func, c->r_bailout_val,
                        c->helper2_proto, c->imp_add,
                        c->r_vm, c->r_js, c->local_regs[idx], rr);
-      mir_emit_bailout_check(c->ctx, c->jit_func, c->local_regs[idx],
-                             c->r_bailout_val, c->bc_off, pre_op_sp, &c->bailout_ctx);
+      jit_emit_throw_if_error(c, c->r_bailout_val);
+      MIR_append_insn(c->ctx, c->jit_func,
+                      MIR_new_insn(c->ctx, MIR_MOV,
+                                   MIR_new_reg_op(c->ctx, c->local_regs[idx]),
+                                   MIR_new_reg_op(c->ctx, c->r_bailout_val)));
 
       MIR_append_insn(c->ctx, c->jit_func, done);
       if (c->has_captures && c->captured_locals && c->captured_locals[idx])

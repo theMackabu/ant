@@ -71,27 +71,7 @@ ant_value_t jit_helper_stack_overflow_error(sv_vm_t *vm, ant_t *js) {
 
 ant_value_t jit_helper_add(sv_vm_t *vm, ant_t *js, ant_value_t l, ant_value_t r) {
   if (vtype(l) == kTypeNumber && vtype(r) == kTypeNumber) return Ant_Value_FromNumber(Ant_Value_AsNumberUnchecked(l) + Ant_Value_AsNumberUnchecked(r));
-  
-  if (vtype(l) == kTypeString && vtype(r) == kTypeString) {
-    GC_ROOT_SAVE(root_mark, js);
-    GC_ROOT_PIN(js, l);
-    GC_ROOT_PIN(js, r);
-    ant_value_t res = do_string_op(js, TOK_PLUS, l, r);
-    GC_ROOT_RESTORE(js, root_mark);
-    return is_err(res) ? SV_JIT_BAILOUT : res;
-  }
-  
-  if (vtype(l) == kTypeString && vtype(r) == kTypeNumber) {
-    ant_value_t res = do_string_num_concat(js, l, r, false);
-    return is_err(res) ? SV_JIT_BAILOUT : res;
-  }
-  
-  if (vtype(l) == kTypeNumber && vtype(r) == kTypeString) {
-    ant_value_t res = do_string_num_concat(js, r, l, true);
-    return is_err(res) ? SV_JIT_BAILOUT : res;
-  }
-  
-  return SV_JIT_BAILOUT;
+  return sv_add_values(js, l, r);
 }
 
 ant_value_t jit_helper_concat(ant_t *js, ant_value_t l, ant_value_t r) {
@@ -107,20 +87,9 @@ ant_value_t jit_helper_concat(ant_t *js, ant_value_t l, ant_value_t r) {
   return res;
 }
 
-static inline bool jit_numeric_operand(ant_value_t v) {
-  switch (vtype(v)) {
-    case kTypeNumber: case kTypeString: case kTypeBool:
-    case kTypeNull: case kTypeUndefined: case kTypeBigInt:
-      return true;
-    default:
-      return false;
-  }
-}
-
 #define JIT_ARITH_HELPERS(X) X(sub, OP_SUB) X(mul, OP_MUL) X(div, OP_DIV) X(mod, OP_MOD) X(exp, OP_EXP)
 #define X(name, op)                                                                     \
   ant_value_t jit_helper_##name(sv_vm_t *vm, ant_t *js, ant_value_t l, ant_value_t r) { \
-    if (!jit_numeric_operand(l) || !jit_numeric_operand(r)) return SV_JIT_BAILOUT;      \
     return sv_arith_values(js, op, l, r);                                               \
   }
 JIT_ARITH_HELPERS(X)
@@ -1825,7 +1794,6 @@ ant_value_t jit_helper_set_proto(sv_vm_t *vm, ant_t *js, ant_value_t obj, ant_va
   X(band, OP_BAND) X(bor, OP_BOR) X(bxor, OP_BXOR) X(shl, OP_SHL) X(shr, OP_SHR) X(ushr, OP_USHR)
 #define X(name, op)                                                                     \
   ant_value_t jit_helper_##name(sv_vm_t *vm, ant_t *js, ant_value_t l, ant_value_t r) { \
-    if (!jit_numeric_operand(l) || !jit_numeric_operand(r)) return SV_JIT_BAILOUT;      \
     return sv_bitwise_values(js, op, l, r);                                             \
   }
 JIT_BITWISE_HELPERS(X)
@@ -1833,12 +1801,10 @@ JIT_BITWISE_HELPERS(X)
 
 ant_value_t jit_helper_uplus(sv_vm_t *vm, ant_t *js, ant_value_t v) {
   if (vtype(v) == kTypeNumber) return v;
-  if (!jit_rel_plain(v)) return SV_JIT_BAILOUT;
-  return Ant_Value_FromNumber(js_to_number(js, v));
+  return sv_unary_plus_value(js, v);
 }
 
 ant_value_t jit_helper_bnot(sv_vm_t *vm, ant_t *js, ant_value_t v) {
-  if (!jit_numeric_operand(v)) return SV_JIT_BAILOUT;
   return sv_bitnot_value(js, v);
 }
 

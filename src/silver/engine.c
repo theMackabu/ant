@@ -1019,17 +1019,6 @@ ant_value_t sv_string_builder_read_value(ant_t *js, ant_value_t value) {
   return value;
 }
 
-static ant_value_t sv_slot_generic_add_store(
-  sv_vm_t *vm, ant_t *js, ant_value_t *slot, ant_value_t lhs, ant_value_t rhs
-) {
-  vm->stack[vm->sp++] = lhs;
-  vm->stack[vm->sp++] = rhs;
-  ant_value_t err = sv_op_add(vm, js);
-  if (is_err(err)) return err;
-  *slot = vm->stack[--vm->sp];
-  return Ant_Value_Undefined;
-}
-
 static bool sv_try_short_string_append(
   ant_t *js, ant_value_t lhs, ant_value_t rhs, ant_value_t *result
 ) {
@@ -1113,8 +1102,9 @@ ant_value_t sv_string_builder_append_at(
   
   bool string_concat = is_non_numeric(lu) || is_non_numeric(ru);
   if (!string_concat) {
-    ant_value_t add_err = sv_slot_generic_add_store(vm, js, slot, lu, ru);
-    if (is_err(add_err)) return add_err;
+    ant_value_t sum = sv_add_values(js, lu, ru);
+    if (is_err(sum)) return sum;
+    *slot = sum;
     sv_record_slot_feedback(frame, func, slot_idx, *slot);
     return Ant_Value_Undefined;
   }
@@ -1185,29 +1175,35 @@ ant_value_t sv_string_builder_append_snapshot_at(
 
   bool string_concat = is_non_numeric(lu) || is_non_numeric(ru);
   if (!string_concat) {
-    ant_value_t add_err = sv_slot_generic_add_store(vm, js, slot, lu, ru);
-    if (is_err(add_err)) return add_err;
+    ant_value_t sum = sv_add_values(js, lu, ru);
+    if (is_err(sum)) return sum;
+    *slot = sum;
     sv_record_slot_feedback(frame, func, slot_idx, *slot);
     return Ant_Value_Undefined;
   }
 
   ant_value_t lhs_str = coerce_to_str_concat(js, lu);
   if (is_err(lhs_str)) return lhs_str;
+  
   ant_value_t rhs_str = coerce_to_str_concat(js, ru);
   if (is_err(rhs_str)) return rhs_str;
+  
   lhs_str = sv_builder_normalize_chunk(js, lhs_str);
   if (is_err(lhs_str)) return lhs_str;
+  
   rhs_str = sv_builder_normalize_chunk(js, rhs_str);
   if (is_err(rhs_str)) return rhs_str;
 
   ant_value_t builder_value = sv_string_builder_new(js);
   if (is_err(builder_value)) return builder_value;
+  
   ant_string_builder_t *builder = sv_string_builder_heap_ptr(builder_value);
-
   ant_value_t append_lhs = sv_builder_append_flat(js, builder, lhs_str);
   if (is_err(append_lhs)) return append_lhs;
+  
   ant_value_t append_rhs = sv_builder_append_flat(js, builder, rhs_str);
   if (is_err(append_rhs)) return append_rhs;
+  
   *slot = builder_value;
   sv_record_slot_feedback(frame, func, slot_idx, *slot);
   

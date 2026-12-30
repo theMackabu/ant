@@ -13,84 +13,61 @@ static inline ant_value_t sv_add_to_primitive(ant_t *js, ant_value_t value) {
   return is_object_type(value) ? js_to_primitive(js, value, 0) : value;
 }
 
-static inline ant_value_t sv_op_add_bigints(
-  sv_vm_t *vm, ant_t *js, ant_value_t l, ant_value_t r
-) {
-  ant_value_t res = bigint_add(js, l, r);
-  vm->sp -= 2;
-  vm->stack[vm->sp++] = res;
-  return res;
+static inline bool sv_is_simple_number(ant_value_t value) {
+  uint8_t type = vtype(value);
+  return type == kTypeNumber || type == kTypeBool || type == kTypeNull || type == kTypeUndefined;
+}
+
+static inline ant_value_t sv_add_values(ant_t *js, ant_value_t l, ant_value_t r) {
+  if (sv_is_simple_number(l) && sv_is_simple_number(r))
+    return Ant_Value_FromNumber(js_to_number(js, l) + js_to_number(js, r));
+
+  GC_ROOT_SCOPE(mark, js);
+  GC_ROOT_PIN(js, l);
+  GC_ROOT_PIN(js, r);
+
+  l = sv_add_to_primitive(js, l);
+  if (is_err(l)) return l;
+  
+  r = sv_add_to_primitive(js, r);
+  if (is_err(r)) return r;
+
+  uint8_t lt = vtype(l), rt = vtype(r);
+  if (lt == kTypeSymbol || rt == kTypeSymbol)
+    return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot convert a Symbol value");
+
+  if (is_non_numeric(l) || is_non_numeric(r)) {
+    if (lt == kTypeString && rt == kTypeNumber) return do_string_num_concat(js, l, r, false);
+    if (lt == kTypeNumber && rt == kTypeString) return do_string_num_concat(js, r, l, true);
+
+    l = coerce_to_str_concat(js, l);
+    if (is_err(l)) return l;
+    
+    r = coerce_to_str_concat(js, r);
+    if (is_err(r)) return r;
+
+    return do_string_op(js, TOK_PLUS, l, r);
+  }
+
+  if (lt == kTypeBigInt && rt == kTypeBigInt) return bigint_add(js, l, r);
+  if (lt == kTypeBigInt || rt == kTypeBigInt) return js_mkerr(js, "Cannot mix BigInt value and other types");
+  
+  return Ant_Value_FromNumber(js_to_number(js, l) + js_to_number(js, r));
 }
 
 static inline ant_value_t sv_op_add(sv_vm_t *vm, ant_t *js) {
   ant_value_t r = vm->stack[vm->sp - 1];
   ant_value_t l = vm->stack[vm->sp - 2];
 
-  if (vtype(l) == kTypeNumber && vtype(r) == kTypeNumber) {
-    vm->sp -= 2;
-    vm->stack[vm->sp++] = Ant_Value_FromNumber(Ant_Value_AsNumberUnchecked(l) + Ant_Value_AsNumberUnchecked(r));
-    return Ant_Value_FromNumber(0);
-  }
+  ant_value_t sum = vtype(l) == kTypeNumber && vtype(r) == kTypeNumber
+    ? Ant_Value_FromNumber(Ant_Value_AsNumberUnchecked(l) + Ant_Value_AsNumberUnchecked(r))
+    : sv_add_values(js, l, r);
 
-  if (vtype(l) == kTypeBigInt && vtype(r) == kTypeBigInt)
-    return sv_op_add_bigints(vm, js, l, r);
-
-  ant_value_t lu = sv_add_to_primitive(js, l);
-  if (is_err(lu)) { vm->sp -= 2; return lu; }
-  vm->stack[vm->sp - 2] = lu;
-
-  ant_value_t ru = sv_add_to_primitive(js, r);
-  if (is_err(ru)) { vm->sp -= 2; return ru; }
-  vm->stack[vm->sp - 1] = ru;
-
-  if (vtype(lu) == kTypeBigInt && vtype(ru) == kTypeBigInt)
-    return sv_op_add_bigints(vm, js, lu, ru);
-
-  if (vtype(lu) == kTypeSymbol || vtype(ru) == kTypeSymbol) {
-    vm->sp -= 2;
-    return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot convert a Symbol value");
-  }
-
-  if (is_non_numeric(lu) || is_non_numeric(ru)) {
-    if (vtype(lu) == kTypeString && vtype(ru) == kTypeNumber) {
-      ant_value_t res = do_string_num_concat(js, lu, ru, false);
-      vm->sp -= 2;
-      vm->stack[vm->sp++] = res;
-      return res;
-    }
-
-    if (vtype(lu) == kTypeNumber && vtype(ru) == kTypeString) {
-      ant_value_t res = do_string_num_concat(js, ru, lu, true);
-      vm->sp -= 2;
-      vm->stack[vm->sp++] = res;
-      return res;
-    }
-
-    ant_value_t l_str = coerce_to_str_concat(js, lu);
-    if (is_err(l_str)) { vm->sp -= 2; return l_str; }
-    vm->stack[vm->sp - 2] = l_str;
-
-    ant_value_t r_str = coerce_to_str_concat(js, ru);
-    if (is_err(r_str)) { vm->sp -= 2; return r_str; }
-    vm->stack[vm->sp - 1] = r_str;
-
-    ant_value_t res = do_string_op(js, TOK_PLUS, l_str, r_str);
-    vm->sp -= 2;
-    vm->stack[vm->sp++] = res;
-
-    return res;
-  }
-
-  if (vtype(lu) == kTypeBigInt || vtype(ru) == kTypeBigInt) {
-    vm->sp -= 2;
-    return js_mkerr(js, "Cannot mix BigInt value and other types");
-  }
-
-  double sum = js_to_number(js, lu) + js_to_number(js, ru);
   vm->sp -= 2;
-  vm->stack[vm->sp++] = Ant_Value_FromNumber(sum);
+  if (is_err(sum)) return sum;
   
-  return Ant_Value_FromNumber(0);
+  vm->stack[vm->sp++] = sum;
+  return sum;
 }
 
 static inline ant_value_t sv_arith_values(ant_t *js, sv_op_t op, ant_value_t l, ant_value_t r) {
@@ -172,12 +149,18 @@ static inline ant_value_t sv_op_neg(sv_vm_t *vm, ant_t *js) {
   return Ant_Value_FromNumber(0);
 }
 
+static inline ant_value_t sv_unary_plus_value(ant_t *js, ant_value_t value) {
+  if (sv_is_simple_number(value)) return Ant_Value_FromNumber(js_to_number(js, value));
+  
+  ant_value_t n = js_to_numeric(js, value);
+  if (vtype(n) != kTypeBigInt) return n;
+  return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot convert a BigInt value to a number");
+}
+
 static inline ant_value_t sv_op_uplus(sv_vm_t *vm, ant_t *js) {
-  ant_value_t n = js_to_numeric(js, vm->stack[vm->sp - 1]);
+  ant_value_t n = sv_unary_plus_value(js, vm->stack[vm->sp - 1]);
   vm->sp--;
   if (is_err(n)) return n;
-  if (vtype(n) == kTypeBigInt)
-    return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot convert a BigInt value to a number");
   vm->stack[vm->sp++] = n;
   return Ant_Value_FromNumber(0);
 }

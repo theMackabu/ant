@@ -71,24 +71,18 @@ void jit_emit_arithmetic(jit_compile_t *c) {
         mir_emit_string_concat_fastpath(c->ctx, c->jit_func, c->r_js, rl, rr, rd, slow, -1, c->bc_off, false);
         sv_asm_jump(a, done);
         sv_asm_bind(a, slow);
-        sv_asm_mov(a, c->r_bailout_val, rl);
         mir_call_helper2(c->ctx, c->jit_func, rd,
                          c->helper2_proto, c->imp_add,
                          c->r_vm, c->r_js, rl, rr);
-        mir_emit_bailout_check_typed(c->ctx, c->jit_func, rd,
-                                     c->r_bailout_val, c->bc_off, c->vs.sp + 1, &c->bailout_ctx,
-                                     c->vs.sp - 1, l_is_num, c->vs.sp, r_is_num);
+        jit_emit_throw_if_error(c, rd);
         sv_asm_bind(a, done);
       } else if (fb_never_num) {
         vstack_rebox_binop_operands(
             &c->vs, c->ctx, c->jit_func, l_is_num, r_is_num, c->r_d_slot);
-        sv_asm_mov(a, c->r_bailout_val, rl);
         mir_call_helper2(c->ctx, c->jit_func, rd,
                          c->helper2_proto, c->imp_add,
                          c->r_vm, c->r_js, rl, rr);
-        mir_emit_bailout_check_typed(c->ctx, c->jit_func, rd,
-                                     c->r_bailout_val, c->bc_off, c->vs.sp + 1, &c->bailout_ctx,
-                                     c->vs.sp - 1, l_is_num, c->vs.sp, r_is_num);
+        jit_emit_throw_if_error(c, rd);
       } else if (fb_num_only && l_is_num && r_is_num) {
         MIR_reg_t fd_r = c->vs.d_regs[c->vs.sp];
         MIR_reg_t fd_dst = c->vs.d_regs[c->vs.sp - 1];
@@ -149,13 +143,10 @@ void jit_emit_arithmetic(jit_compile_t *c) {
         mir_d_to_i64(c->ctx, c->jit_func, rd, fd3, c->r_d_slot);
         sv_asm_jump(a, done);
         sv_asm_bind(a, slow);
-        sv_asm_mov(a, c->r_bailout_val, rl);
         mir_call_helper2(c->ctx, c->jit_func, rd,
                          c->helper2_proto, c->imp_add,
                          c->r_vm, c->r_js, rl, rr);
-        mir_emit_bailout_check_typed(c->ctx, c->jit_func, rd,
-                                     c->r_bailout_val, c->bc_off, c->vs.sp + 1, &c->bailout_ctx,
-                                     c->vs.sp - 1, l_is_num, c->vs.sp, r_is_num);
+        jit_emit_throw_if_error(c, rd);
         sv_asm_bind(a, done);
       }
       break;
@@ -581,9 +572,8 @@ void jit_emit_arithmetic(jit_compile_t *c) {
       mir_emit_is_num_guard(c->ctx, c->jit_func, c->r_bool, rs, slow);
       sv_asm_jump(a, done);
       sv_asm_bind(a, slow);
-      sv_asm_mov(a, c->r_bailout_val, rs);
       sv_asm_append(a, MIR_new_call_insn(c->ctx, 6, MIR_new_ref_op(c->ctx, c->helper1_proto), MIR_new_ref_op(c->ctx, c->imp_uplus), MIR_new_reg_op(c->ctx, rs), MIR_new_reg_op(c->ctx, c->r_vm), MIR_new_reg_op(c->ctx, c->r_js), MIR_new_reg_op(c->ctx, rs)));
-      mir_emit_bailout_check(c->ctx, c->jit_func, rs, c->r_bailout_val, c->bc_off, c->vs.sp, &c->bailout_ctx);
+      jit_emit_throw_if_error(c, rs);
       sv_asm_bind(a, done);
       break;
     }
