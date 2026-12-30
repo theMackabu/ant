@@ -33,244 +33,115 @@ static bool jit_emit_integer_compare(jit_compile_t *c, MIR_insn_code_t cmp) {
   return true;
 }
 
+static void jit_emit_relational(jit_compile_t *c, MIR_insn_code_t integer, MIR_insn_code_t number, MIR_item_t helper) {
+  if (jit_emit_integer_compare(c, integer)) return;
+  uint8_t fb = sv_func_type_feedback(c->func) ? sv_func_type_feedback(c->func)[c->bc_off] : 0;
+  bool fb_num_only = jit_speculate_unseen_numeric(c, fb) || (fb && !(fb & ~(SV_TFB_NUM | SV_TFB_DOUBLE)));
+  bool fb_never_num = fb && !(fb & SV_TFB_NUM);
+
+  bool l_is_num = vstack_prepare_num(
+      &c->vs, c->vs.sp - 2, c->ctx, c->jit_func, c->r_d_slot);
+  bool r_is_num = vstack_prepare_num(
+      &c->vs, c->vs.sp - 1, c->ctx, c->jit_func, c->r_d_slot);
+
+  MIR_reg_t rr = vstack_pop(&c->vs);
+  MIR_reg_t rl = vstack_pop(&c->vs);
+  MIR_reg_t rd = vstack_push(&c->vs);
+  if (c->vs.known_bool) c->vs.known_bool[c->vs.sp - 1] = 1;
+
+  if (fb_never_num) {
+    vstack_rebox_binop_operands(
+        &c->vs, c->ctx, c->jit_func, l_is_num, r_is_num, c->r_d_slot);
+    mir_call_helper2(c->ctx, c->jit_func, rd,
+                     c->helper2_proto, helper,
+                     c->r_vm, c->r_js, rl, rr);
+    jit_emit_throw_if_error(c, rd);
+  } else if (fb_num_only && l_is_num && r_is_num) {
+    MIR_reg_t fd_l = c->vs.d_regs[c->vs.sp - 1];
+    MIR_reg_t fd_r = c->vs.d_regs[c->vs.sp];
+    jit_emit_compare_bit(c, number, fd_l, fd_r, rd);
+  } else if (fb_num_only && (l_is_num || r_is_num)) {
+    MIR_label_t bail_direct = MIR_new_label(c->ctx);
+    MIR_reg_t boxed_reg = l_is_num ? rr : rl;
+    mir_emit_is_num_guard(c->ctx, c->jit_func, c->r_bool, boxed_reg, bail_direct);
+    int boxed_idx = l_is_num ? (int)c->vs.sp : (int)(c->vs.sp - 1);
+    mir_i64_to_d(c->ctx, c->jit_func, c->vs.d_regs[boxed_idx],
+                 c->vs.regs[boxed_idx], c->r_d_slot);
+    MIR_reg_t fd_l = c->vs.d_regs[c->vs.sp - 1];
+    MIR_reg_t fd_r = c->vs.d_regs[c->vs.sp];
+    jit_emit_compare_bit(c, number, fd_l, fd_r, rd);
+    MIR_label_t skip_bail = MIR_new_label(c->ctx);
+    MIR_append_insn(c->ctx, c->jit_func,
+                    MIR_new_insn(c->ctx, MIR_JMP, MIR_new_label_op(c->ctx, skip_bail)));
+    MIR_append_insn(c->ctx, c->jit_func, bail_direct);
+    int pre_op_sp = c->vs.sp + 1;
+    mir_emit_bailout_jump_typed(c->ctx, c->jit_func, c->bc_off, pre_op_sp,
+                                &c->bailout_ctx, c->vs.sp - 1, l_is_num, c->vs.sp, r_is_num);
+    MIR_append_insn(c->ctx, c->jit_func, skip_bail);
+  } else if (fb_num_only) {
+    MIR_label_t bail_direct = MIR_new_label(c->ctx);
+    mir_emit_is_num_guard(c->ctx, c->jit_func, c->r_bool, rl, bail_direct);
+    mir_emit_is_num_guard(c->ctx, c->jit_func, c->r_bool, rr, bail_direct);
+    int site = c->arith_n++;
+    char d1[32], d2[32];
+    snprintf(d1, sizeof(d1), "rel_d1_%d", site);
+    snprintf(d2, sizeof(d2), "rel_d2_%d", site);
+    MIR_reg_t fd1 = MIR_new_func_reg(c->ctx, c->jit_func->u.func, MIR_T_D, d1);
+    MIR_reg_t fd2 = MIR_new_func_reg(c->ctx, c->jit_func->u.func, MIR_T_D, d2);
+    mir_i64_to_d(c->ctx, c->jit_func, fd1, rl, c->r_d_slot);
+    mir_i64_to_d(c->ctx, c->jit_func, fd2, rr, c->r_d_slot);
+    jit_emit_compare_bit(c, number, fd1, fd2, rd);
+    MIR_label_t skip_bail = MIR_new_label(c->ctx);
+    MIR_append_insn(c->ctx, c->jit_func,
+                    MIR_new_insn(c->ctx, MIR_JMP, MIR_new_label_op(c->ctx, skip_bail)));
+    MIR_append_insn(c->ctx, c->jit_func, bail_direct);
+    int pre_op_sp = c->vs.sp + 1;
+    mir_emit_bailout_jump_typed(c->ctx, c->jit_func, c->bc_off, pre_op_sp,
+                                &c->bailout_ctx, c->vs.sp - 1, l_is_num, c->vs.sp, r_is_num);
+    MIR_append_insn(c->ctx, c->jit_func, skip_bail);
+  } else {
+    vstack_rebox_binop_operands(
+        &c->vs, c->ctx, c->jit_func, l_is_num, r_is_num, c->r_d_slot);
+    MIR_label_t slow = MIR_new_label(c->ctx);
+    MIR_label_t done = MIR_new_label(c->ctx);
+    mir_emit_is_num_guard(c->ctx, c->jit_func, c->r_bool, rl, slow);
+    mir_emit_is_num_guard(c->ctx, c->jit_func, c->r_bool, rr, slow);
+    int site = c->arith_n++;
+    char d1[32], d2[32];
+    snprintf(d1, sizeof(d1), "rel_d1_%d", site);
+    snprintf(d2, sizeof(d2), "rel_d2_%d", site);
+    MIR_reg_t fd1 = MIR_new_func_reg(c->ctx, c->jit_func->u.func, MIR_T_D, d1);
+    MIR_reg_t fd2 = MIR_new_func_reg(c->ctx, c->jit_func->u.func, MIR_T_D, d2);
+    mir_i64_to_d(c->ctx, c->jit_func, fd1, rl, c->r_d_slot);
+    mir_i64_to_d(c->ctx, c->jit_func, fd2, rr, c->r_d_slot);
+    MIR_append_insn(c->ctx, c->jit_func,
+                    MIR_new_insn(c->ctx, number,
+                                 MIR_new_reg_op(c->ctx, c->r_bool),
+                                 MIR_new_reg_op(c->ctx, fd1),
+                                 MIR_new_reg_op(c->ctx, fd2)));
+    MIR_append_insn(c->ctx, c->jit_func,
+                    MIR_new_insn(c->ctx, MIR_MOV,
+                                 MIR_new_reg_op(c->ctx, c->r_tmp),
+                                 MIR_new_reg_op(c->ctx, c->r_bool)));
+    MIR_append_insn(c->ctx, c->jit_func,
+                    MIR_new_insn(c->ctx, MIR_OR,
+                                 MIR_new_reg_op(c->ctx, rd),
+                                 MIR_new_uint_op(c->ctx, Ant_Value_False),
+                                 MIR_new_reg_op(c->ctx, c->r_tmp)));
+    MIR_append_insn(c->ctx, c->jit_func,
+                    MIR_new_insn(c->ctx, MIR_JMP, MIR_new_label_op(c->ctx, done)));
+    MIR_append_insn(c->ctx, c->jit_func, slow);
+    mir_call_helper2(c->ctx, c->jit_func, rd,
+                     c->helper2_proto, helper, c->r_vm, c->r_js, rl, rr);
+    jit_emit_throw_if_error(c, rd);
+    MIR_append_insn(c->ctx, c->jit_func, done);
+  }
+}
+
 void jit_emit_compare(jit_compile_t *c) {
   switch (c->op) {
-    case OP_LT: {
-      if (jit_emit_integer_compare(c, MIR_LT)) break;
-      uint8_t fb = sv_func_type_feedback(c->func) ? sv_func_type_feedback(c->func)[c->bc_off] : 0;
-      bool fb_num_only = jit_speculate_unseen_numeric(c, fb) || (fb && !(fb & ~(SV_TFB_NUM | SV_TFB_DOUBLE)));
-      bool fb_never_num = fb && !(fb & SV_TFB_NUM);
-
-      bool l_is_num = vstack_prepare_num(
-          &c->vs, c->vs.sp - 2, c->ctx, c->jit_func, c->r_d_slot);
-      bool r_is_num = vstack_prepare_num(
-          &c->vs, c->vs.sp - 1, c->ctx, c->jit_func, c->r_d_slot);
-
-      MIR_reg_t rr = vstack_pop(&c->vs);
-      MIR_reg_t rl = vstack_pop(&c->vs);
-      MIR_reg_t rd = vstack_push(&c->vs);
-      if (c->vs.known_bool) c->vs.known_bool[c->vs.sp - 1] = 1;
-
-      if (fb_never_num) {
-        vstack_rebox_binop_operands(
-            &c->vs, c->ctx, c->jit_func, l_is_num, r_is_num, c->r_d_slot);
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_MOV,
-                                     MIR_new_reg_op(c->ctx, c->r_bailout_val),
-                                     MIR_new_reg_op(c->ctx, rl)));
-        mir_call_helper2(c->ctx, c->jit_func, rd,
-                         c->helper2_proto, c->imp_lt,
-                         c->r_vm, c->r_js, rl, rr);
-        mir_emit_bailout_check_typed(c->ctx, c->jit_func, rd,
-                                     c->r_bailout_val, c->bc_off, c->vs.sp + 1, &c->bailout_ctx,
-                                     c->vs.sp - 1, l_is_num, c->vs.sp, r_is_num);
-      } else if (fb_num_only && l_is_num && r_is_num) {
-        MIR_reg_t fd_l = c->vs.d_regs[c->vs.sp - 1];
-        MIR_reg_t fd_r = c->vs.d_regs[c->vs.sp];
-        jit_emit_compare_bit(c, MIR_DLT, fd_l, fd_r, rd);
-      } else if (fb_num_only && (l_is_num || r_is_num)) {
-        MIR_label_t bail_direct = MIR_new_label(c->ctx);
-        MIR_reg_t boxed_reg = l_is_num ? rr : rl;
-        mir_emit_is_num_guard(c->ctx, c->jit_func, c->r_bool, boxed_reg, bail_direct);
-        int boxed_idx = l_is_num ? (int)c->vs.sp : (int)(c->vs.sp - 1);
-        mir_i64_to_d(c->ctx, c->jit_func, c->vs.d_regs[boxed_idx],
-                     c->vs.regs[boxed_idx], c->r_d_slot);
-        MIR_reg_t fd_l = c->vs.d_regs[c->vs.sp - 1];
-        MIR_reg_t fd_r = c->vs.d_regs[c->vs.sp];
-        jit_emit_compare_bit(c, MIR_DLT, fd_l, fd_r, rd);
-        MIR_label_t skip_bail = MIR_new_label(c->ctx);
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_JMP, MIR_new_label_op(c->ctx, skip_bail)));
-        MIR_append_insn(c->ctx, c->jit_func, bail_direct);
-        int pre_op_sp = c->vs.sp + 1;
-        mir_emit_bailout_jump_typed(c->ctx, c->jit_func, c->bc_off, pre_op_sp,
-                                    &c->bailout_ctx, c->vs.sp - 1, l_is_num, c->vs.sp, r_is_num);
-        MIR_append_insn(c->ctx, c->jit_func, skip_bail);
-      } else if (fb_num_only) {
-        MIR_label_t bail_direct = MIR_new_label(c->ctx);
-        mir_emit_is_num_guard(c->ctx, c->jit_func, c->r_bool, rl, bail_direct);
-        mir_emit_is_num_guard(c->ctx, c->jit_func, c->r_bool, rr, bail_direct);
-        int ltn = c->arith_n++;
-        char d1[32], d2[32];
-        snprintf(d1, sizeof(d1), "lt_d1_%d", ltn);
-        snprintf(d2, sizeof(d2), "lt_d2_%d", ltn);
-        MIR_reg_t fd1 = MIR_new_func_reg(c->ctx, c->jit_func->u.func, MIR_T_D, d1);
-        MIR_reg_t fd2 = MIR_new_func_reg(c->ctx, c->jit_func->u.func, MIR_T_D, d2);
-        mir_i64_to_d(c->ctx, c->jit_func, fd1, rl, c->r_d_slot);
-        mir_i64_to_d(c->ctx, c->jit_func, fd2, rr, c->r_d_slot);
-        jit_emit_compare_bit(c, MIR_DLT, fd1, fd2, rd);
-        MIR_label_t skip_bail = MIR_new_label(c->ctx);
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_JMP, MIR_new_label_op(c->ctx, skip_bail)));
-        MIR_append_insn(c->ctx, c->jit_func, bail_direct);
-        int pre_op_sp = c->vs.sp + 1;
-        mir_emit_bailout_jump_typed(c->ctx, c->jit_func, c->bc_off, pre_op_sp,
-                                    &c->bailout_ctx, c->vs.sp - 1, l_is_num, c->vs.sp, r_is_num);
-        MIR_append_insn(c->ctx, c->jit_func, skip_bail);
-      } else {
-        vstack_rebox_binop_operands(
-            &c->vs, c->ctx, c->jit_func, l_is_num, r_is_num, c->r_d_slot);
-        MIR_label_t slow = MIR_new_label(c->ctx);
-        MIR_label_t done = MIR_new_label(c->ctx);
-        mir_emit_is_num_guard(c->ctx, c->jit_func, c->r_bool, rl, slow);
-        mir_emit_is_num_guard(c->ctx, c->jit_func, c->r_bool, rr, slow);
-        int ltn = c->arith_n++;
-        char d1[32], d2[32];
-        snprintf(d1, sizeof(d1), "lt_d1_%d", ltn);
-        snprintf(d2, sizeof(d2), "lt_d2_%d", ltn);
-        MIR_reg_t fd1 = MIR_new_func_reg(c->ctx, c->jit_func->u.func, MIR_T_D, d1);
-        MIR_reg_t fd2 = MIR_new_func_reg(c->ctx, c->jit_func->u.func, MIR_T_D, d2);
-        mir_i64_to_d(c->ctx, c->jit_func, fd1, rl, c->r_d_slot);
-        mir_i64_to_d(c->ctx, c->jit_func, fd2, rr, c->r_d_slot);
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_DLT,
-                                     MIR_new_reg_op(c->ctx, c->r_bool),
-                                     MIR_new_reg_op(c->ctx, fd1),
-                                     MIR_new_reg_op(c->ctx, fd2)));
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_MOV,
-                                     MIR_new_reg_op(c->ctx, c->r_tmp),
-                                     MIR_new_reg_op(c->ctx, c->r_bool)));
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_OR,
-                                     MIR_new_reg_op(c->ctx, rd),
-                                     MIR_new_uint_op(c->ctx, Ant_Value_False),
-                                     MIR_new_reg_op(c->ctx, c->r_tmp)));
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_JMP, MIR_new_label_op(c->ctx, done)));
-        MIR_append_insn(c->ctx, c->jit_func, slow);
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_MOV,
-                                     MIR_new_reg_op(c->ctx, c->r_bailout_val),
-                                     MIR_new_reg_op(c->ctx, rl)));
-        mir_call_helper2(c->ctx, c->jit_func, rd,
-                         c->helper2_proto, c->imp_lt, c->r_vm, c->r_js, rl, rr);
-        mir_emit_bailout_check_typed(c->ctx, c->jit_func, rd,
-                                     c->r_bailout_val, c->bc_off, c->vs.sp + 1, &c->bailout_ctx,
-                                     c->vs.sp - 1, l_is_num, c->vs.sp, r_is_num);
-        MIR_append_insn(c->ctx, c->jit_func, done);
-      }
-      break;
-    }
-
-    case OP_LE: {
-      if (jit_emit_integer_compare(c, MIR_LE)) break;
-      uint8_t fb = sv_func_type_feedback(c->func) ? sv_func_type_feedback(c->func)[c->bc_off] : 0;
-      bool fb_num_only = jit_speculate_unseen_numeric(c, fb) || (fb && !(fb & ~(SV_TFB_NUM | SV_TFB_DOUBLE)));
-      bool fb_never_num = fb && !(fb & SV_TFB_NUM);
-
-      bool l_is_num = vstack_prepare_num(
-          &c->vs, c->vs.sp - 2, c->ctx, c->jit_func, c->r_d_slot);
-      bool r_is_num = vstack_prepare_num(
-          &c->vs, c->vs.sp - 1, c->ctx, c->jit_func, c->r_d_slot);
-
-      MIR_reg_t rr = vstack_pop(&c->vs);
-      MIR_reg_t rl = vstack_pop(&c->vs);
-      MIR_reg_t rd = vstack_push(&c->vs);
-      if (c->vs.known_bool) c->vs.known_bool[c->vs.sp - 1] = 1;
-
-      if (fb_never_num) {
-        vstack_rebox_binop_operands(
-            &c->vs, c->ctx, c->jit_func, l_is_num, r_is_num, c->r_d_slot);
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_MOV,
-                                     MIR_new_reg_op(c->ctx, c->r_bailout_val),
-                                     MIR_new_reg_op(c->ctx, rl)));
-        mir_call_helper2(c->ctx, c->jit_func, rd,
-                         c->helper2_proto, c->imp_le,
-                         c->r_vm, c->r_js, rl, rr);
-        mir_emit_bailout_check_typed(c->ctx, c->jit_func, rd,
-                                     c->r_bailout_val, c->bc_off, c->vs.sp + 1, &c->bailout_ctx,
-                                     c->vs.sp - 1, l_is_num, c->vs.sp, r_is_num);
-      } else if (fb_num_only && l_is_num && r_is_num) {
-        MIR_reg_t fd_l = c->vs.d_regs[c->vs.sp - 1];
-        MIR_reg_t fd_r = c->vs.d_regs[c->vs.sp];
-        jit_emit_compare_bit(c, MIR_DLE, fd_l, fd_r, rd);
-      } else if (fb_num_only && (l_is_num || r_is_num)) {
-        MIR_label_t bail_direct = MIR_new_label(c->ctx);
-        MIR_reg_t boxed_reg = l_is_num ? rr : rl;
-        mir_emit_is_num_guard(c->ctx, c->jit_func, c->r_bool, boxed_reg, bail_direct);
-        int boxed_idx = l_is_num ? (int)c->vs.sp : (int)(c->vs.sp - 1);
-        mir_i64_to_d(c->ctx, c->jit_func, c->vs.d_regs[boxed_idx],
-                     c->vs.regs[boxed_idx], c->r_d_slot);
-        MIR_reg_t fd_l = c->vs.d_regs[c->vs.sp - 1];
-        MIR_reg_t fd_r = c->vs.d_regs[c->vs.sp];
-        jit_emit_compare_bit(c, MIR_DLE, fd_l, fd_r, rd);
-        MIR_label_t skip_bail = MIR_new_label(c->ctx);
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_JMP, MIR_new_label_op(c->ctx, skip_bail)));
-        MIR_append_insn(c->ctx, c->jit_func, bail_direct);
-        int pre_op_sp = c->vs.sp + 1;
-        mir_emit_bailout_jump_typed(c->ctx, c->jit_func, c->bc_off, pre_op_sp,
-                                    &c->bailout_ctx, c->vs.sp - 1, l_is_num, c->vs.sp, r_is_num);
-        MIR_append_insn(c->ctx, c->jit_func, skip_bail);
-      } else if (fb_num_only) {
-        MIR_label_t bail_direct = MIR_new_label(c->ctx);
-        mir_emit_is_num_guard(c->ctx, c->jit_func, c->r_bool, rl, bail_direct);
-        mir_emit_is_num_guard(c->ctx, c->jit_func, c->r_bool, rr, bail_direct);
-        int len = c->arith_n++;
-        char d1[32], d2[32];
-        snprintf(d1, sizeof(d1), "le_d1_%d", len);
-        snprintf(d2, sizeof(d2), "le_d2_%d", len);
-        MIR_reg_t fd1 = MIR_new_func_reg(c->ctx, c->jit_func->u.func, MIR_T_D, d1);
-        MIR_reg_t fd2 = MIR_new_func_reg(c->ctx, c->jit_func->u.func, MIR_T_D, d2);
-        mir_i64_to_d(c->ctx, c->jit_func, fd1, rl, c->r_d_slot);
-        mir_i64_to_d(c->ctx, c->jit_func, fd2, rr, c->r_d_slot);
-        jit_emit_compare_bit(c, MIR_DLE, fd1, fd2, rd);
-        MIR_label_t skip_bail = MIR_new_label(c->ctx);
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_JMP, MIR_new_label_op(c->ctx, skip_bail)));
-        MIR_append_insn(c->ctx, c->jit_func, bail_direct);
-        int pre_op_sp = c->vs.sp + 1;
-        mir_emit_bailout_jump_typed(c->ctx, c->jit_func, c->bc_off, pre_op_sp,
-                                    &c->bailout_ctx, c->vs.sp - 1, l_is_num, c->vs.sp, r_is_num);
-        MIR_append_insn(c->ctx, c->jit_func, skip_bail);
-      } else {
-        vstack_rebox_binop_operands(
-            &c->vs, c->ctx, c->jit_func, l_is_num, r_is_num, c->r_d_slot);
-        MIR_label_t slow = MIR_new_label(c->ctx);
-        MIR_label_t done = MIR_new_label(c->ctx);
-        mir_emit_is_num_guard(c->ctx, c->jit_func, c->r_bool, rl, slow);
-        mir_emit_is_num_guard(c->ctx, c->jit_func, c->r_bool, rr, slow);
-        int len = c->arith_n++;
-        char d1[32], d2[32];
-        snprintf(d1, sizeof(d1), "le_d1_%d", len);
-        snprintf(d2, sizeof(d2), "le_d2_%d", len);
-        MIR_reg_t fd1 = MIR_new_func_reg(c->ctx, c->jit_func->u.func, MIR_T_D, d1);
-        MIR_reg_t fd2 = MIR_new_func_reg(c->ctx, c->jit_func->u.func, MIR_T_D, d2);
-        mir_i64_to_d(c->ctx, c->jit_func, fd1, rl, c->r_d_slot);
-        mir_i64_to_d(c->ctx, c->jit_func, fd2, rr, c->r_d_slot);
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_DLE,
-                                     MIR_new_reg_op(c->ctx, c->r_bool),
-                                     MIR_new_reg_op(c->ctx, fd1),
-                                     MIR_new_reg_op(c->ctx, fd2)));
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_MOV,
-                                     MIR_new_reg_op(c->ctx, c->r_tmp),
-                                     MIR_new_reg_op(c->ctx, c->r_bool)));
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_OR,
-                                     MIR_new_reg_op(c->ctx, rd),
-                                     MIR_new_uint_op(c->ctx, Ant_Value_False),
-                                     MIR_new_reg_op(c->ctx, c->r_tmp)));
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_JMP, MIR_new_label_op(c->ctx, done)));
-        MIR_append_insn(c->ctx, c->jit_func, slow);
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_MOV,
-                                     MIR_new_reg_op(c->ctx, c->r_bailout_val),
-                                     MIR_new_reg_op(c->ctx, rl)));
-        mir_call_helper2(c->ctx, c->jit_func, rd,
-                         c->helper2_proto, c->imp_le, c->r_vm, c->r_js, rl, rr);
-        mir_emit_bailout_check_typed(c->ctx, c->jit_func, rd,
-                                     c->r_bailout_val, c->bc_off, c->vs.sp + 1, &c->bailout_ctx,
-                                     c->vs.sp - 1, l_is_num, c->vs.sp, r_is_num);
-        MIR_append_insn(c->ctx, c->jit_func, done);
-      }
-      break;
-    }
-
+    case OP_LT: jit_emit_relational(c, MIR_LT, MIR_DLT, c->imp_lt); break;
+    case OP_LE: jit_emit_relational(c, MIR_LE, MIR_DLE, c->imp_le); break;
     case OP_SEQ:
     case OP_EQ:
     case OP_NE:
@@ -425,199 +296,8 @@ void jit_emit_compare(jit_compile_t *c) {
       break;
     }
 
-    case OP_GT: {
-      if (jit_emit_integer_compare(c, MIR_GT)) break;
-      uint8_t fb = sv_func_type_feedback(c->func) ? sv_func_type_feedback(c->func)[c->bc_off] : 0;
-      bool fb_num_only = jit_speculate_unseen_numeric(c, fb) || (fb && !(fb & ~(SV_TFB_NUM | SV_TFB_DOUBLE)));
-      bool fb_never_num = fb && !(fb & SV_TFB_NUM);
-
-      bool l_is_num = vstack_prepare_num(
-          &c->vs, c->vs.sp - 2, c->ctx, c->jit_func, c->r_d_slot);
-      bool r_is_num = vstack_prepare_num(
-          &c->vs, c->vs.sp - 1, c->ctx, c->jit_func, c->r_d_slot);
-
-      MIR_reg_t rr = vstack_pop(&c->vs);
-      MIR_reg_t rl = vstack_pop(&c->vs);
-      MIR_reg_t rd = vstack_push(&c->vs);
-      if (c->vs.known_bool) c->vs.known_bool[c->vs.sp - 1] = 1;
-
-      if (fb_never_num) {
-        vstack_rebox_binop_operands(
-            &c->vs, c->ctx, c->jit_func, l_is_num, r_is_num, c->r_d_slot);
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_MOV,
-                                     MIR_new_reg_op(c->ctx, c->r_bailout_val),
-                                     MIR_new_reg_op(c->ctx, rl)));
-        mir_call_helper2(c->ctx, c->jit_func, rd,
-                         c->helper2_proto, c->imp_gt,
-                         c->r_vm, c->r_js, rl, rr);
-        mir_emit_bailout_check_typed(c->ctx, c->jit_func, rd,
-                                     c->r_bailout_val, c->bc_off, c->vs.sp + 1, &c->bailout_ctx,
-                                     c->vs.sp - 1, l_is_num, c->vs.sp, r_is_num);
-      } else if (fb_num_only && l_is_num && r_is_num) {
-        MIR_reg_t fd_l = c->vs.d_regs[c->vs.sp - 1];
-        MIR_reg_t fd_r = c->vs.d_regs[c->vs.sp];
-        jit_emit_compare_bit(c, MIR_DGT, fd_l, fd_r, rd);
-      } else if (fb_num_only && (l_is_num || r_is_num)) {
-        MIR_label_t bail_direct = MIR_new_label(c->ctx);
-        MIR_reg_t boxed_reg = l_is_num ? rr : rl;
-        mir_emit_is_num_guard(c->ctx, c->jit_func, c->r_bool, boxed_reg, bail_direct);
-        int boxed_idx = l_is_num ? (int)c->vs.sp : (int)(c->vs.sp - 1);
-        mir_i64_to_d(c->ctx, c->jit_func, c->vs.d_regs[boxed_idx],
-                     c->vs.regs[boxed_idx], c->r_d_slot);
-        MIR_reg_t fd_l = c->vs.d_regs[c->vs.sp - 1];
-        MIR_reg_t fd_r = c->vs.d_regs[c->vs.sp];
-        jit_emit_compare_bit(c, MIR_DGT, fd_l, fd_r, rd);
-        MIR_label_t skip_bail = MIR_new_label(c->ctx);
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_JMP, MIR_new_label_op(c->ctx, skip_bail)));
-        MIR_append_insn(c->ctx, c->jit_func, bail_direct);
-        int pre_op_sp = c->vs.sp + 1;
-        mir_emit_bailout_jump_typed(c->ctx, c->jit_func, c->bc_off, pre_op_sp,
-                                    &c->bailout_ctx, c->vs.sp - 1, l_is_num, c->vs.sp, r_is_num);
-        MIR_append_insn(c->ctx, c->jit_func, skip_bail);
-      } else {
-        vstack_rebox_binop_operands(
-            &c->vs, c->ctx, c->jit_func, l_is_num, r_is_num, c->r_d_slot);
-        MIR_label_t slow = MIR_new_label(c->ctx);
-        MIR_label_t done = MIR_new_label(c->ctx);
-        mir_emit_is_num_guard(c->ctx, c->jit_func, c->r_bool, rl, slow);
-        mir_emit_is_num_guard(c->ctx, c->jit_func, c->r_bool, rr, slow);
-        int gtn = c->arith_n++;
-        char d1[32], d2[32];
-        snprintf(d1, sizeof(d1), "gt_d1_%d", gtn);
-        snprintf(d2, sizeof(d2), "gt_d2_%d", gtn);
-        MIR_reg_t fd1 = MIR_new_func_reg(c->ctx, c->jit_func->u.func, MIR_T_D, d1);
-        MIR_reg_t fd2 = MIR_new_func_reg(c->ctx, c->jit_func->u.func, MIR_T_D, d2);
-        mir_i64_to_d(c->ctx, c->jit_func, fd1, rl, c->r_d_slot);
-        mir_i64_to_d(c->ctx, c->jit_func, fd2, rr, c->r_d_slot);
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_DGT,
-                                     MIR_new_reg_op(c->ctx, c->r_bool),
-                                     MIR_new_reg_op(c->ctx, fd1),
-                                     MIR_new_reg_op(c->ctx, fd2)));
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_MOV,
-                                     MIR_new_reg_op(c->ctx, c->r_tmp),
-                                     MIR_new_reg_op(c->ctx, c->r_bool)));
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_OR,
-                                     MIR_new_reg_op(c->ctx, rd),
-                                     MIR_new_uint_op(c->ctx, Ant_Value_False),
-                                     MIR_new_reg_op(c->ctx, c->r_tmp)));
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_JMP, MIR_new_label_op(c->ctx, done)));
-        MIR_append_insn(c->ctx, c->jit_func, slow);
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_MOV,
-                                     MIR_new_reg_op(c->ctx, c->r_bailout_val),
-                                     MIR_new_reg_op(c->ctx, rl)));
-        mir_call_helper2(c->ctx, c->jit_func, rd,
-                         c->helper2_proto, c->imp_gt, c->r_vm, c->r_js, rl, rr);
-        mir_emit_bailout_check_typed(c->ctx, c->jit_func, rd,
-                                     c->r_bailout_val, c->bc_off, c->vs.sp + 1, &c->bailout_ctx,
-                                     c->vs.sp - 1, l_is_num, c->vs.sp, r_is_num);
-        MIR_append_insn(c->ctx, c->jit_func, done);
-      }
-      break;
-    }
-
-    case OP_GE: {
-      if (jit_emit_integer_compare(c, MIR_GE)) break;
-      uint8_t fb = sv_func_type_feedback(c->func) ? sv_func_type_feedback(c->func)[c->bc_off] : 0;
-      bool fb_num_only = jit_speculate_unseen_numeric(c, fb) || (fb && !(fb & ~(SV_TFB_NUM | SV_TFB_DOUBLE)));
-      bool fb_never_num = fb && !(fb & SV_TFB_NUM);
-
-      bool l_is_num = vstack_prepare_num(
-          &c->vs, c->vs.sp - 2, c->ctx, c->jit_func, c->r_d_slot);
-      bool r_is_num = vstack_prepare_num(
-          &c->vs, c->vs.sp - 1, c->ctx, c->jit_func, c->r_d_slot);
-
-      MIR_reg_t rr = vstack_pop(&c->vs);
-      MIR_reg_t rl = vstack_pop(&c->vs);
-      MIR_reg_t rd = vstack_push(&c->vs);
-      if (c->vs.known_bool) c->vs.known_bool[c->vs.sp - 1] = 1;
-
-      if (fb_never_num) {
-        vstack_rebox_binop_operands(
-            &c->vs, c->ctx, c->jit_func, l_is_num, r_is_num, c->r_d_slot);
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_MOV,
-                                     MIR_new_reg_op(c->ctx, c->r_bailout_val),
-                                     MIR_new_reg_op(c->ctx, rl)));
-        mir_call_helper2(c->ctx, c->jit_func, rd,
-                         c->helper2_proto, c->imp_ge,
-                         c->r_vm, c->r_js, rl, rr);
-        mir_emit_bailout_check_typed(c->ctx, c->jit_func, rd,
-                                     c->r_bailout_val, c->bc_off, c->vs.sp + 1, &c->bailout_ctx,
-                                     c->vs.sp - 1, l_is_num, c->vs.sp, r_is_num);
-      } else if (fb_num_only && l_is_num && r_is_num) {
-        MIR_reg_t fd_l = c->vs.d_regs[c->vs.sp - 1];
-        MIR_reg_t fd_r = c->vs.d_regs[c->vs.sp];
-        jit_emit_compare_bit(c, MIR_DGE, fd_l, fd_r, rd);
-      } else if (fb_num_only && (l_is_num || r_is_num)) {
-        MIR_label_t bail_direct = MIR_new_label(c->ctx);
-        MIR_reg_t boxed_reg = l_is_num ? rr : rl;
-        mir_emit_is_num_guard(c->ctx, c->jit_func, c->r_bool, boxed_reg, bail_direct);
-        int boxed_idx = l_is_num ? (int)c->vs.sp : (int)(c->vs.sp - 1);
-        mir_i64_to_d(c->ctx, c->jit_func, c->vs.d_regs[boxed_idx],
-                     c->vs.regs[boxed_idx], c->r_d_slot);
-        MIR_reg_t fd_l = c->vs.d_regs[c->vs.sp - 1];
-        MIR_reg_t fd_r = c->vs.d_regs[c->vs.sp];
-        jit_emit_compare_bit(c, MIR_DGE, fd_l, fd_r, rd);
-        MIR_label_t skip_bail = MIR_new_label(c->ctx);
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_JMP, MIR_new_label_op(c->ctx, skip_bail)));
-        MIR_append_insn(c->ctx, c->jit_func, bail_direct);
-        int pre_op_sp = c->vs.sp + 1;
-        mir_emit_bailout_jump_typed(c->ctx, c->jit_func, c->bc_off, pre_op_sp,
-                                    &c->bailout_ctx, c->vs.sp - 1, l_is_num, c->vs.sp, r_is_num);
-        MIR_append_insn(c->ctx, c->jit_func, skip_bail);
-      } else {
-        vstack_rebox_binop_operands(
-            &c->vs, c->ctx, c->jit_func, l_is_num, r_is_num, c->r_d_slot);
-        MIR_label_t slow = MIR_new_label(c->ctx);
-        MIR_label_t done = MIR_new_label(c->ctx);
-        mir_emit_is_num_guard(c->ctx, c->jit_func, c->r_bool, rl, slow);
-        mir_emit_is_num_guard(c->ctx, c->jit_func, c->r_bool, rr, slow);
-        int gen = c->arith_n++;
-        char d1[32], d2[32];
-        snprintf(d1, sizeof(d1), "ge_d1_%d", gen);
-        snprintf(d2, sizeof(d2), "ge_d2_%d", gen);
-        MIR_reg_t fd1 = MIR_new_func_reg(c->ctx, c->jit_func->u.func, MIR_T_D, d1);
-        MIR_reg_t fd2 = MIR_new_func_reg(c->ctx, c->jit_func->u.func, MIR_T_D, d2);
-        mir_i64_to_d(c->ctx, c->jit_func, fd1, rl, c->r_d_slot);
-        mir_i64_to_d(c->ctx, c->jit_func, fd2, rr, c->r_d_slot);
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_DGE,
-                                     MIR_new_reg_op(c->ctx, c->r_bool),
-                                     MIR_new_reg_op(c->ctx, fd1),
-                                     MIR_new_reg_op(c->ctx, fd2)));
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_MOV,
-                                     MIR_new_reg_op(c->ctx, c->r_tmp),
-                                     MIR_new_reg_op(c->ctx, c->r_bool)));
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_OR,
-                                     MIR_new_reg_op(c->ctx, rd),
-                                     MIR_new_uint_op(c->ctx, Ant_Value_False),
-                                     MIR_new_reg_op(c->ctx, c->r_tmp)));
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_JMP, MIR_new_label_op(c->ctx, done)));
-        MIR_append_insn(c->ctx, c->jit_func, slow);
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_MOV,
-                                     MIR_new_reg_op(c->ctx, c->r_bailout_val),
-                                     MIR_new_reg_op(c->ctx, rl)));
-        mir_call_helper2(c->ctx, c->jit_func, rd,
-                         c->helper2_proto, c->imp_ge, c->r_vm, c->r_js, rl, rr);
-        mir_emit_bailout_check_typed(c->ctx, c->jit_func, rd,
-                                     c->r_bailout_val, c->bc_off, c->vs.sp + 1, &c->bailout_ctx,
-                                     c->vs.sp - 1, l_is_num, c->vs.sp, r_is_num);
-        MIR_append_insn(c->ctx, c->jit_func, done);
-      }
-      break;
-    }
+    case OP_GT: jit_emit_relational(c, MIR_GT, MIR_DGT, c->imp_gt); break;
+    case OP_GE: jit_emit_relational(c, MIR_GE, MIR_DGE, c->imp_ge); break;
 
     case OP_IN: {
       vstack_ensure_boxed(&c->vs, c->vs.sp - 1, c->ctx, c->jit_func, c->r_d_slot);

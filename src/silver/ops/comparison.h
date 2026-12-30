@@ -202,134 +202,43 @@ static inline ant_value_t sv_bigint_compare_number(
   return Ant_Value_Undefined;
 }
 
-static inline bool sv_rel_from_bigint_cmp(int cmp, bool left_is_bigint, sv_rel_op_t op) {
+static inline bool sv_rel_order(int order, sv_rel_op_t op) {
   switch (op) {
-    case SV_REL_LT: return left_is_bigint ? cmp <  0 : cmp >  0;
-    case SV_REL_LE: return left_is_bigint ? cmp <= 0 : cmp >= 0;
-    case SV_REL_GT: return left_is_bigint ? cmp >  0 : cmp <  0;
-    case SV_REL_GE: return left_is_bigint ? cmp >= 0 : cmp <= 0;
+    case SV_REL_LT: return order <  0;
+    case SV_REL_LE: return order <= 0;
+    case SV_REL_GT: return order >  0;
+    case SV_REL_GE: return order >= 0;
   }
   return false;
 }
 
-ant_value_t sv_push_bigint_relational(
-  sv_vm_t *vm, ant_t *js, ant_value_t l, ant_value_t r, sv_rel_op_t op
-);
-
-static inline ant_value_t sv_op_lt(sv_vm_t *vm, ant_t *js) {
-  if (!sv_coerce_relational(js, &vm->stack[vm->sp - 2], &vm->stack[vm->sp - 1])) {
-    vm->sp -= 2;
-    return Ant_Exception_Current(js);
+static inline bool sv_rel_numbers(double l, double r, sv_rel_op_t op) {
+  switch (op) {
+    case SV_REL_LT: return l <  r;
+    case SV_REL_LE: return l <= r;
+    case SV_REL_GT: return l >  r;
+    case SV_REL_GE: return l >= r;
   }
-  
-  ant_value_t r = vm->stack[vm->sp - 1];
-  ant_value_t l = vm->stack[vm->sp - 2];
-  
-  uint8_t lt = vtype(l), rty = vtype(r);
-  if (lt == kTypeNumber && rty == kTypeNumber) {
-    vm->sp -= 2;
-    vm->stack[vm->sp++] = mkval(kTypeBool, Ant_Value_AsNumberUnchecked(l) < Ant_Value_AsNumberUnchecked(r));
-    return Ant_Value_FromNumber(0);
-  }
-  
-  if (lt == kTypeBigInt || rty == kTypeBigInt)
-    return sv_push_bigint_relational(vm, js, l, r, SV_REL_LT);
-  
-  bool res = (lt == kTypeString && rty == kTypeString)
-    ? sv_strcmp(js, l, r) < 0
-    : js_to_number(js, l) < js_to_number(js, r);
-  
-  vm->sp -= 2;
-  vm->stack[vm->sp++] = mkval(kTypeBool, res);
-
-  return Ant_Value_FromNumber(0);
+  return false;
 }
 
-static inline ant_value_t sv_op_le(sv_vm_t *vm, ant_t *js) {
-  if (!sv_coerce_relational(js, &vm->stack[vm->sp - 2], &vm->stack[vm->sp - 1])) {
-    vm->sp -= 2;
-    return Ant_Exception_Current(js);
-  }
+ant_value_t sv_rel_objects(ant_t *js, ant_value_t l, ant_value_t r, sv_rel_op_t op);
+
+static inline __attribute__((always_inline)) ant_value_t sv_rel_values(ant_t *js, ant_value_t l, ant_value_t r, sv_rel_op_t op) {
+  static constexpr uint32_t text = 1u << kTypeString;
+  static constexpr uint32_t plain = text | 1u << kTypeNumber | 1u << kTypeBool | 1u << kTypeNull | 1u << kTypeUndefined;
+  uint32_t lt = 1u << vtype(l), rt = 1u << vtype(r);
   
-  ant_value_t r = vm->stack[vm->sp - 1];
-  ant_value_t l = vm->stack[vm->sp - 2];
-  
-  uint8_t lt = vtype(l), rty = vtype(r);
-  if (lt == kTypeNumber && rty == kTypeNumber) {
-    vm->sp -= 2;
-    vm->stack[vm->sp++] = mkval(kTypeBool, Ant_Value_AsNumberUnchecked(l) <= Ant_Value_AsNumberUnchecked(r));
-    return Ant_Value_FromNumber(0);
-  }
-  
-  if (lt == kTypeBigInt || rty == kTypeBigInt)
-    return sv_push_bigint_relational(vm, js, l, r, SV_REL_LE);
-  
-  bool res = (lt == kTypeString && rty == kTypeString)
-    ? sv_strcmp(js, l, r) <= 0
-    : js_to_number(js, l) <= js_to_number(js, r);
-  
-  vm->sp -= 2;
-  vm->stack[vm->sp++] = mkval(kTypeBool, res);
-  
-  return Ant_Value_FromNumber(0);
+  if ((lt | rt) & ~plain) return sv_rel_objects(js, l, r, op);
+  if (lt & rt & text) return Ant_Value_FromBool(sv_rel_order(sv_strcmp(js, l, r), op));
+  return Ant_Value_FromBool(sv_rel_numbers(js_to_number(js, l), js_to_number(js, r), op));
 }
 
-static inline ant_value_t sv_op_gt(sv_vm_t *vm, ant_t *js) {
-  if (!sv_coerce_relational(js, &vm->stack[vm->sp - 2], &vm->stack[vm->sp - 1])) {
-    vm->sp -= 2;
-    return Ant_Exception_Current(js);
-  }
-  
-  ant_value_t r = vm->stack[vm->sp - 1];
-  ant_value_t l = vm->stack[vm->sp - 2];
-  
-  uint8_t lt = vtype(l), rty = vtype(r);
-  if (lt == kTypeNumber && rty == kTypeNumber) {
-    vm->sp -= 2;
-    vm->stack[vm->sp++] = mkval(kTypeBool, Ant_Value_AsNumberUnchecked(l) > Ant_Value_AsNumberUnchecked(r));
-    return Ant_Value_FromNumber(0);
-  }
-  
-  if (lt == kTypeBigInt || rty == kTypeBigInt)
-    return sv_push_bigint_relational(vm, js, l, r, SV_REL_GT);
-  
-  bool res = (lt == kTypeString && rty == kTypeString)
-    ? sv_strcmp(js, l, r) > 0
-    : js_to_number(js, l) > js_to_number(js, r);
-  
+static inline ant_value_t sv_op_relational(sv_vm_t *vm, ant_t *js, sv_rel_op_t op) {
+  ant_value_t result = sv_rel_values(js, vm->stack[vm->sp - 2], vm->stack[vm->sp - 1], op);
   vm->sp -= 2;
-  vm->stack[vm->sp++] = mkval(kTypeBool, res);
-
-  return Ant_Value_FromNumber(0);
-}
-
-static inline ant_value_t sv_op_ge(sv_vm_t *vm, ant_t *js) {
-  if (!sv_coerce_relational(js, &vm->stack[vm->sp - 2], &vm->stack[vm->sp - 1])) {
-    vm->sp -= 2;
-    return Ant_Exception_Current(js);
-  }
-  
-  ant_value_t r = vm->stack[vm->sp - 1];
-  ant_value_t l = vm->stack[vm->sp - 2];
-  
-  uint8_t lt = vtype(l), rty = vtype(r);
-  if (lt == kTypeNumber && rty == kTypeNumber) {
-    vm->sp -= 2;
-    vm->stack[vm->sp++] = mkval(kTypeBool, Ant_Value_AsNumberUnchecked(l) >= Ant_Value_AsNumberUnchecked(r));
-    return Ant_Value_FromNumber(0);
-  }
-  
-  if (lt == kTypeBigInt || rty == kTypeBigInt)
-    return sv_push_bigint_relational(vm, js, l, r, SV_REL_GE);
-  
-  bool res = (lt == kTypeString && rty == kTypeString)
-    ? sv_strcmp(js, l, r) >= 0
-    : js_to_number(js, l) >= js_to_number(js, r);
-  
-  vm->sp -= 2;
-  vm->stack[vm->sp++] = mkval(kTypeBool, res);
-
-  return Ant_Value_FromNumber(0);
+  if (!is_err(result)) vm->stack[vm->sp++] = result;
+  return result;
 }
 
 static inline bool sv_instanceof_lhs_cache_key(
@@ -497,61 +406,36 @@ static inline ant_value_t sv_op_in(sv_vm_t *vm, ant_t *js) {
 
 #ifdef SV_OPS_IMPLEMENTATION
 
-ant_value_t sv_push_bigint_relational(
-  sv_vm_t *vm, ant_t *js, ant_value_t l, ant_value_t r, sv_rel_op_t op
-) {
-  uint8_t lt = vtype(l), rty = vtype(r);
-  int cmp = 0;
-  bool result = false;
+static ant_value_t sv_rel_bigints(ant_t *js, ant_value_t l, ant_value_t r, sv_rel_op_t op) {
+  bool left = vtype(l) == kTypeBigInt;
+  ant_value_t bigint = left ? l : r, other = left ? r : l;
+  
+  int order = 0;
+  bool ordered = true;
 
-  if (lt == kTypeBigInt && rty == kTypeBigInt) {
-    cmp = bigint_compare(js, l, r);
-    result = sv_rel_from_bigint_cmp(cmp, true, op);
-  } 
-  
-  else if ((lt == kTypeBigInt && rty == kTypeNumber) || (lt == kTypeNumber && rty == kTypeBigInt)) {
-    bool left_is_bigint = lt == kTypeBigInt;
-    bool ordered = false;
-    
-    ant_value_t status = left_is_bigint
-      ? sv_bigint_compare_number(js, l, Ant_Value_AsNumberUnchecked(r), &ordered, &cmp)
-      : sv_bigint_compare_number(js, r, Ant_Value_AsNumberUnchecked(l), &ordered, &cmp);
-    
-    if (is_err(status)) { vm->sp -= 2; return status; }
-    result = ordered && sv_rel_from_bigint_cmp(cmp, left_is_bigint, op);
-  } 
-  
-  else if ((lt == kTypeBigInt && rty == kTypeString) || (lt == kTypeString && rty == kTypeBigInt)) {
-    bool left_is_bigint = lt == kTypeBigInt;
-    ant_value_t other_bigint = bigint_from_string_literal(js, left_is_bigint ? r : l);
-    if (is_err(other_bigint)) { vm->sp -= 2; return other_bigint; }
-    
-    if (vtype(other_bigint) == kTypeBigInt) {
-      cmp = left_is_bigint
-        ? bigint_compare(js, l, other_bigint)
-        : bigint_compare(js, r, other_bigint);
-      result = sv_rel_from_bigint_cmp(cmp, left_is_bigint, op);
-    }
-  }
-  
-  else if (lt == kTypeBigInt || rty == kTypeBigInt) {
-    bool left_is_bigint = lt == kTypeBigInt;
-    ant_value_t other = left_is_bigint ? r : l;
-    if (vtype(other) == kTypeSymbol) {
-      vm->sp -= 2;
-      return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot convert a Symbol value to a number");
-    }
-    
-    bool ordered = false;
-    ant_value_t status = sv_bigint_compare_number(js, left_is_bigint ? l : r, js_to_number(js, other), &ordered, &cmp);
-    if (is_err(status)) { vm->sp -= 2; return status; }
-    result = ordered && sv_rel_from_bigint_cmp(cmp, left_is_bigint, op);
+  if (vtype(other) == kTypeString) {
+    other = bigint_from_string_literal(js, other);
+    if (is_err(other)) return other;
+    ordered = vtype(other) == kTypeBigInt;
   }
 
-  vm->sp -= 2;
-  vm->stack[vm->sp++] = mkval(kTypeBool, result);
+  if (vtype(other) == kTypeBigInt) order = bigint_compare(js, bigint, other);
+  else if (ordered) {
+    ant_value_t status = sv_bigint_compare_number(js, bigint, js_to_number(js, other), &ordered, &order);
+    if (is_err(status)) return status;
+  }
+
+  return Ant_Value_FromBool(ordered && sv_rel_order(left ? order : -order, op));
+}
+
+ant_value_t sv_rel_objects(ant_t *js, ant_value_t l, ant_value_t r, sv_rel_op_t op) {
+  GC_ROOT_SCOPE(mark, js);
+  GC_ROOT_PIN(js, l);
+  GC_ROOT_PIN(js, r);
   
-  return Ant_Value_FromNumber(0);
+  if (!sv_coerce_relational(js, &l, &r)) return Ant_Exception_Current(js);
+  if (vtype(l) == kTypeBigInt || vtype(r) == kTypeBigInt) return sv_rel_bigints(js, l, r, op);
+  return sv_rel_values(js, l, r, op);
 }
 
 ant_value_t sv_instanceof_ic_miss(

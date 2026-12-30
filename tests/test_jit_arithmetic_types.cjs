@@ -6,7 +6,7 @@ const values = {
   object: () => ({}), array: () => [1, 2], date: () => new Date(5), value: () => ({ valueOf: () => 4, toString: () => 'no' }),
   string: () => ({ toString: () => 'str' }), bigValue: () => ({ valueOf: () => 2n }), broken: () => ({ valueOf() { throw new RangeError('valueOf'); } }),
 };
-const binary = ['+', '-', '*', '/', '%', '&', '|', '^', '<<', '>>', '>>>'];
+const binary = ['+', '-', '*', '/', '%', '&', '|', '^', '<<', '>>', '>>>', '<', '<=', '>', '>='];
 const attempt = (run) => {
   try {
     const result = run();
@@ -31,10 +31,10 @@ for (const left of Object.values(values)) {
   for (const right of Object.values(values)) for (const op of binary) check(`l ${op} r`, left(), right());
   for (const op of ['+', '-', '~']) check(`${op}l`, left(), 0);
 }
-assert.strictEqual(checked, 18 * 18 * 11 + 18 * 3);
+assert.strictEqual(checked, 18 * 18 * 15 + 18 * 3);
 
 for (const right of Object.values(values)) {
-  for (const op of [...binary, '<', '>=']) {
+  for (const op of binary) {
     for (const known of ['!l', '(l > 3)', 'true', 'false', 'null', 'undefined']) {
       check(`${known} ${op} r`, 5, right());
       check(`r ${op} ${known}`, 5, right());
@@ -87,6 +87,21 @@ for (const n of [1, 3000]) {
   add(noisy('left', 1), noisy('right', new Error('stop')), n);
   assert.strictEqual(order.length, n * 3);
   assert.deepStrictEqual(order.slice(-3), ['left', 'right', 'stop']);
+}
+
+function older(left, right, n) {
+  let kept = 0, thrown = 0;
+  for (let i = 0; i < n; i++) {
+    try {
+      if (left < right) kept++;
+      if (left >= right) kept--;
+    } catch { thrown++; }
+  }
+  return [kept, thrown];
+}
+for (let i = 0; i < 3; i++) {
+  assert.deepStrictEqual(older(new Date(5), new Date(9), 2000), [2000, 0]);
+  assert.deepStrictEqual(older(noisy('left', 1), noisy('right', new Error('stop')), 2000), [0, 2000]);
 }
 
 function addLocal(value, n) {

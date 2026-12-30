@@ -563,7 +563,7 @@ L_LT: {
   if (__builtin_expect(vtype(l) == kTypeNumber && vtype(r) == kTypeNumber, 1)) {
     vm->sp--; vm->stack[vm->sp - 1] = mkval(kTypeBool, Ant_Value_AsNumberUnchecked(l) < Ant_Value_AsNumberUnchecked(r)); NEXT(OP_LT);
   }
-  VM_CHECK(sv_op_lt(vm, js)); NEXT(OP_LT);
+  VM_CHECK(sv_op_relational(vm, js, SV_REL_LT)); NEXT(OP_LT);
 }
 
 L_LE: {
@@ -572,7 +572,7 @@ L_LE: {
   if (__builtin_expect(vtype(l) == kTypeNumber && vtype(r) == kTypeNumber, 1)) {
     vm->sp--; vm->stack[vm->sp - 1] = mkval(kTypeBool, Ant_Value_AsNumberUnchecked(l) <= Ant_Value_AsNumberUnchecked(r)); NEXT(OP_LE);
   }
-  VM_CHECK(sv_op_le(vm, js)); NEXT(OP_LE);
+  VM_CHECK(sv_op_relational(vm, js, SV_REL_LE)); NEXT(OP_LE);
 }
 
 L_GT: {
@@ -581,7 +581,7 @@ L_GT: {
   if (__builtin_expect(vtype(l) == kTypeNumber && vtype(r) == kTypeNumber, 1)) {
     vm->sp--; vm->stack[vm->sp - 1] = mkval(kTypeBool, Ant_Value_AsNumberUnchecked(l) > Ant_Value_AsNumberUnchecked(r)); NEXT(OP_GT);
   }
-  VM_CHECK(sv_op_gt(vm, js)); NEXT(OP_GT);
+  VM_CHECK(sv_op_relational(vm, js, SV_REL_GT)); NEXT(OP_GT);
 }
 
 L_GE: {
@@ -590,7 +590,7 @@ L_GE: {
   if (__builtin_expect(vtype(l) == kTypeNumber && vtype(r) == kTypeNumber, 1)) {
     vm->sp--; vm->stack[vm->sp - 1] = mkval(kTypeBool, Ant_Value_AsNumberUnchecked(l) >= Ant_Value_AsNumberUnchecked(r)); NEXT(OP_GE);
   }
-  VM_CHECK(sv_op_ge(vm, js)); NEXT(OP_GE);
+  VM_CHECK(sv_op_relational(vm, js, SV_REL_GE)); NEXT(OP_GE);
 }
 
 L_INSTANCEOF: {

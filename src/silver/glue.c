@@ -95,6 +95,16 @@ ant_value_t jit_helper_concat(ant_t *js, ant_value_t l, ant_value_t r) {
 JIT_ARITH_HELPERS(X)
 #undef X
 
+#define JIT_RELATIONAL_HELPERS(X) X(lt, SV_REL_LT) X(le, SV_REL_LE) X(gt, SV_REL_GT) X(ge, SV_REL_GE)
+#define X(name, op)                                                                        \
+  ant_value_t jit_helper_##name(sv_vm_t *vm, ant_t *js, ant_value_t l, ant_value_t r) {    \
+    if (vtype(l) == kTypeNumber && vtype(r) == kTypeNumber) return Ant_Value_FromBool(     \
+      sv_rel_numbers(Ant_Value_AsNumberUnchecked(l), Ant_Value_AsNumberUnchecked(r), op)); \
+    return sv_rel_values(js, l, r, op);                                                    \
+  }
+JIT_RELATIONAL_HELPERS(X)
+#undef X
+
 ant_value_t jit_helper_str_read_value(ant_t *js, ant_value_t value) {
   GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, value);
@@ -148,25 +158,6 @@ ant_value_t jit_helper_str_append_local_snapshot(
   };
 
   return sv_string_builder_append_snapshot_slot(vm, js, &frame, func, slot_idx, lhs, rhs);
-}
-
-static inline bool jit_rel_plain(ant_value_t v) {
-  uint8_t t = vtype(v);
-  return t == kTypeNumber || t == kTypeString || t == kTypeBool || t == kTypeUndefined || t == kTypeNull;
-}
-
-ant_value_t jit_helper_lt(sv_vm_t *vm, ant_t *js, ant_value_t l, ant_value_t r) {
-  if (vtype(l) == kTypeNumber && vtype(r) == kTypeNumber) return Ant_Value_FromBool(Ant_Value_AsNumberUnchecked(l) < Ant_Value_AsNumberUnchecked(r));
-  if (vtype(l) == kTypeString && vtype(r) == kTypeString) return Ant_Value_FromBool(sv_strcmp(js, l, r) < 0);
-  if (jit_rel_plain(l) && jit_rel_plain(r)) return Ant_Value_FromBool(js_to_number(js, l) < js_to_number(js, r));
-  return SV_JIT_BAILOUT;
-}
-
-ant_value_t jit_helper_le(sv_vm_t *vm, ant_t *js, ant_value_t l, ant_value_t r) {
-  if (vtype(l) == kTypeNumber && vtype(r) == kTypeNumber) return Ant_Value_FromBool(Ant_Value_AsNumberUnchecked(l) <= Ant_Value_AsNumberUnchecked(r));
-  if (vtype(l) == kTypeString && vtype(r) == kTypeString) return Ant_Value_FromBool(sv_strcmp(js, l, r) <= 0);
-  if (jit_rel_plain(l) && jit_rel_plain(r)) return Ant_Value_FromBool(js_to_number(js, l) <= js_to_number(js, r));
-  return SV_JIT_BAILOUT;
 }
 
 ant_value_t jit_helper_call(
@@ -1806,20 +1797,6 @@ ant_value_t jit_helper_uplus(sv_vm_t *vm, ant_t *js, ant_value_t v) {
 
 ant_value_t jit_helper_bnot(sv_vm_t *vm, ant_t *js, ant_value_t v) {
   return sv_bitnot_value(js, v);
-}
-
-ant_value_t jit_helper_gt(sv_vm_t *vm, ant_t *js, ant_value_t l, ant_value_t r) {
-  if (vtype(l) == kTypeNumber && vtype(r) == kTypeNumber) return Ant_Value_FromBool(Ant_Value_AsNumberUnchecked(l) > Ant_Value_AsNumberUnchecked(r));
-  if (vtype(l) == kTypeString && vtype(r) == kTypeString) return Ant_Value_FromBool(sv_strcmp(js, l, r) > 0);
-  if (jit_rel_plain(l) && jit_rel_plain(r)) return Ant_Value_FromBool(js_to_number(js, l) > js_to_number(js, r));
-  return SV_JIT_BAILOUT;
-}
-
-ant_value_t jit_helper_ge(sv_vm_t *vm, ant_t *js, ant_value_t l, ant_value_t r) {
-  if (vtype(l) == kTypeNumber && vtype(r) == kTypeNumber) return Ant_Value_FromBool(Ant_Value_AsNumberUnchecked(l) >= Ant_Value_AsNumberUnchecked(r));
-  if (vtype(l) == kTypeString && vtype(r) == kTypeString) return Ant_Value_FromBool(sv_strcmp(js, l, r) >= 0);
-  if (jit_rel_plain(l) && jit_rel_plain(r)) return Ant_Value_FromBool(js_to_number(js, l) >= js_to_number(js, r));
-  return SV_JIT_BAILOUT;
 }
 
 ant_value_t jit_helper_delete(sv_vm_t *vm, ant_t *js, ant_value_t obj, ant_value_t key) {
