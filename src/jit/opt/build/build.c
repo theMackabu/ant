@@ -1488,11 +1488,30 @@ static opt_spec_t opt_number_speculation(const opt_builder_t *b, ir_node_id_t lh
   return OPT_SPEC_NONE;
 }
 
-static opt_flow_t opt_numeric_feedback(opt_builder_t *b, bool recorded) {
-  if (!recorded) return OPT_FLOW_CONTINUE;
+static opt_flow_t opt_numeric_feedback(opt_builder_t *b, uint8_t allowed) {
   uint8_t feedback = opt_feedback(b);
   if (feedback == 0) return opt_end_with_exit(b, OPT_EXIT_NO_FEEDBACK);
-  return feedback == SV_TFB_NUM ? OPT_FLOW_CONTINUE : OPT_FLOW_GENERIC;
+  return feedback & ~allowed ? OPT_FLOW_GENERIC : OPT_FLOW_CONTINUE;
+}
+
+static ir_node_id_t opt_known_number(opt_builder_t *b, ir_node_id_t value) {
+  const ir_node_t *node = ir_node(b->graph, value);
+  uint64_t bits;
+  if (node->op.code == IR_OP_BOX_BOOL) return opt_emit1(b, IR_OP_BOOL_TO_INT32, node->inputs.items[0], OPT_REPR_INT32);
+  if (node->repr != OPT_REPR_TAGGED || !ir_constant_value(b->graph, value, &bits)) return value;
+  if (ir_value_is_bool(bits) || bits == IR_VALUE_NULL) return opt_int32_constant(b, bits == IR_VALUE_TRUE);
+  if (bits == IR_VALUE_UNDEFINED) return opt_constant(b, IR_VALUE_CANONICAL_NAN);
+  return value;
+}
+
+static opt_flow_t opt_numeric_operands(opt_builder_t *b, bool recorded, ir_node_id_t *values, uint32_t count) {
+  uint8_t allowed = SV_TFB_NUM;
+  for (uint32_t i = 0; i < count; i++) {
+    ir_node_id_t number = opt_known_number(b, values[i]);
+    if (number != values[i]) allowed |= SV_TFB_BOOL | SV_TFB_OTHER;
+    values[i] = number;
+  }
+  return recorded ? opt_numeric_feedback(b, allowed) : OPT_FLOW_CONTINUE;
 }
 
 static bool opt_result_stored(const opt_builder_t *b) {
@@ -1689,7 +1708,7 @@ static ir_binary_op_t opt_bitwise_of(sv_op_t op) {
 
 static opt_flow_t opt_build_bitwise(opt_builder_t *b, sv_op_t op) {
   bool known = opt_known_word32(b, opt_peek(b, 0)) && (op == OP_BNOT || opt_known_word32(b, opt_peek(b, 1)));
-  opt_flow_t flow = known ? OPT_FLOW_CONTINUE : opt_numeric_feedback(b, true);
+  opt_flow_t flow = known ? OPT_FLOW_CONTINUE : opt_numeric_feedback(b, SV_TFB_NUM);
   if (flow != OPT_FLOW_CONTINUE) return flow;
   if (op == OP_BNOT) {
     ir_node_id_t value = opt_word32(b, opt_peek(b, 0));
@@ -5561,9 +5580,10 @@ static opt_flow_t opt_build_local_update(opt_builder_t *b, const uint8_t *ip, sv
   }
   ir_node_id_t result;
   if (op == OP_ADD_LOCAL) {
-    opt_flow_t flow = opt_numeric_feedback(b, true);
+    ir_node_id_t values[2] = {opt_read_tracked(b, tracked), opt_peek(b, 0)};
+    opt_flow_t flow = opt_numeric_operands(b, true, values, 2);
     if (flow != OPT_FLOW_CONTINUE) return flow;
-    result = opt_binary(b, IR_BINARY_ADD, opt_read_tracked(b, tracked), opt_peek(b, 0));
+    result = opt_binary(b, IR_BINARY_ADD, values[0], values[1]);
     if (result == IR_NONE) return OPT_FLOW_GENERIC;
     opt_drop(b, 1);
   } else {
@@ -5578,9 +5598,10 @@ static opt_flow_t opt_build_local_update(opt_builder_t *b, const uint8_t *ip, sv
 static opt_flow_t opt_build_arithmetic(opt_builder_t *b, sv_op_t op) {
   bool recorded = op == OP_ADD || op == OP_SUB || op == OP_MUL || op == OP_DIV;
   if (op == OP_ADD && opt_concat_feedback(b)) return opt_build_concat(b);
-  opt_flow_t flow = opt_numeric_feedback(b, recorded);
+  ir_node_id_t values[2] = {opt_peek(b, 1), opt_peek(b, 0)};
+  opt_flow_t flow = opt_numeric_operands(b, recorded, values, 2);
   if (flow != OPT_FLOW_CONTINUE) return flow;
-  ir_node_id_t result = opt_binary(b, opt_binary_of(op), opt_peek(b, 1), opt_peek(b, 0));
+  ir_node_id_t result = opt_binary(b, opt_binary_of(op), values[0], values[1]);
   if (result == IR_NONE) return OPT_FLOW_GENERIC;
   opt_drop(b, 2);
   opt_push(b, result);
@@ -5617,9 +5638,9 @@ static opt_flow_t opt_build_increment(opt_builder_t *b, sv_op_t op) {
 }
 
 static opt_flow_t opt_build_negate(opt_builder_t *b) {
-  opt_flow_t flow = opt_numeric_feedback(b, true);
-  if (flow != OPT_FLOW_CONTINUE) return flow;
   ir_node_id_t value = opt_peek(b, 0), result;
+  opt_flow_t flow = opt_numeric_operands(b, true, &value, 1);
+  if (flow != OPT_FLOW_CONTINUE) return flow;
   switch (opt_number_speculation(b, value, IR_NONE, true, true)) {
     case OPT_SPEC_INT32:
       result = opt_int32_binary(b, IR_BINARY_MUL, opt_int32(b, value), opt_int32_constant(b, -1));
@@ -5638,7 +5659,8 @@ static opt_flow_t opt_build_negate(opt_builder_t *b) {
 }
 
 static opt_flow_t opt_build_unary_plus(opt_builder_t *b) {
-  ir_node_id_t value = opt_peek(b, 0);
+  ir_node_id_t value = opt_known_number(b, opt_peek(b, 0));
+  opt_poke(b, 0, value);
   const ir_node_t *node = ir_node(b->graph, value);
   uint64_t bits;
   if (node->repr == OPT_REPR_INT32 || node->repr == OPT_REPR_FLOAT64) return OPT_FLOW_CONTINUE;
@@ -5651,11 +5673,11 @@ static opt_flow_t opt_build_unary_plus(opt_builder_t *b) {
 }
 
 static opt_flow_t opt_build_remainder(opt_builder_t *b) {
-  opt_flow_t flow = opt_numeric_feedback(b, true);
+  ir_node_id_t values[2] = {opt_peek(b, 1), opt_peek(b, 0)};
+  opt_flow_t flow = opt_numeric_operands(b, true, values, 2);
   if (flow != OPT_FLOW_CONTINUE) return flow;
-  ir_node_id_t lhs = opt_peek(b, 1), rhs = opt_peek(b, 0);
-  if (opt_number_speculation(b, lhs, rhs, true, true) != OPT_SPEC_INT32) return OPT_FLOW_GENERIC;
-  ir_node_id_t l = opt_int32(b, lhs), r = opt_int32(b, rhs);
+  if (opt_number_speculation(b, values[0], values[1], true, true) != OPT_SPEC_INT32) return OPT_FLOW_GENERIC;
+  ir_node_id_t l = opt_int32(b, values[0]), r = opt_int32(b, values[1]);
   ir_node_id_t result = opt_int32_binary(b, IR_BINARY_MOD, l, r);
   opt_drop(b, 2);
   opt_push(b, result);
@@ -5663,9 +5685,10 @@ static opt_flow_t opt_build_remainder(opt_builder_t *b) {
 }
 
 static opt_flow_t opt_build_relational(opt_builder_t *b, sv_op_t op) {
-  opt_flow_t flow = opt_numeric_feedback(b, true);
+  ir_node_id_t values[2] = {opt_peek(b, 1), opt_peek(b, 0)};
+  opt_flow_t flow = opt_numeric_operands(b, true, values, 2);
   if (flow != OPT_FLOW_CONTINUE) return flow;
-  ir_node_id_t result = opt_compare(b, opt_comparison_of(op), opt_peek(b, 1), opt_peek(b, 0));
+  ir_node_id_t result = opt_compare(b, opt_comparison_of(op), values[0], values[1]);
   if (result == IR_NONE) return OPT_FLOW_GENERIC;
   opt_drop(b, 2);
   opt_push(b, opt_box_bool(b, result));

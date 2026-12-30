@@ -33,6 +33,29 @@ for (const left of Object.values(values)) {
 }
 assert.strictEqual(checked, 18 * 18 * 11 + 18 * 3);
 
+for (const right of Object.values(values)) {
+  for (const op of [...binary, '<', '>=']) {
+    for (const known of ['!l', '(l > 3)', 'true', 'false', 'null', 'undefined']) {
+      check(`${known} ${op} r`, 5, right());
+      check(`r ${op} ${known}`, 5, right());
+      check(`${known} ${op} (r === l)`, 5, right());
+    }
+  }
+}
+for (const known of ['!l', '(l > 3)', 'true', 'false', 'null', 'undefined']) for (const op of ['+', '-', '~']) check(`${op}${known}`, 5, 0);
+
+function becomesText(n, at, text) {
+  let sum = 0;
+  for (let i = 0; i < n; i++) {
+    if (i === at) sum = text;
+    if (i > at + 2) return sum;
+    sum = sum + (i > 3);
+  }
+}
+for (let i = 0; i < 5; i++) assert.strictEqual(becomesText(5000, 4000, 'a'), 'atruetruetrue');
+assert.strictEqual(becomesText(5000, 4000, 2n ** 70n + ''), '1180591620717411303424truetruetrue');
+assert.throws(() => becomesText(5000, 4000, 1n), TypeError);
+
 assert.strictEqual('a' + true, 'atrue');
 assert.strictEqual(null + 'a', 'nulla');
 assert.strictEqual(true + true, 2);
