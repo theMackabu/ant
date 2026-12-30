@@ -16,12 +16,8 @@ static inline ant_value_t sv_bitwise_numbers(ant_t *js, sv_op_t op, ant_value_t 
     if (op == OP_BOR) return bigint_bitor(js, l, r);
     if (op == OP_BXOR) return bigint_bitxor(js, l, r);
     
-    uint64_t shift = 0;
-    ant_value_t err = bigint_asint_bits(js, r, &shift);
-    if (is_err(err)) return err;
-    if (op == OP_SHL) return bigint_shift_left(js, l, shift);
-    if (op == OP_SHR) return bigint_shift_right(js, l, shift);
-    return bigint_shift_right_logical(js, l, shift);
+    if (op == OP_USHR) return js_mkerr_typed(js, JS_ERR_TYPE, "BigInts have no unsigned right shift, use >> instead");
+    return bigint_shift(js, l, r, op == OP_SHL);
   }
   
   double a = Ant_Value_AsNumberUnchecked(l), b = Ant_Value_AsNumberUnchecked(r);

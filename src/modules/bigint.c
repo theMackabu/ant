@@ -10,13 +10,17 @@
 #include "errors.h"
 #include "gc/roots.h"
 #include "numbers.h"
+#include "index.h"
 #include "modules/intl.h"
 
 static constexpr size_t BIGINT_LIMB_SIZE = 32;
 static constexpr size_t BIGINT_DOUBLE_PRECISION = DBL_MANT_DIG;
 
 static constexpr uint64_t BIGINT_BASE = UINT64_C(0x100000000);
-static constexpr uint32_t BIGINT_DEC_GROUP_BASE = UINT32_C(1000000000);
+static constexpr size_t BIGINT_MAX_BITS = (size_t)1 << 30;
+static constexpr size_t BIGINT_MAX_LIMBS = BIGINT_MAX_BITS / BIGINT_LIMB_SIZE;
+
+static const char bigint_digits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
 
 typedef struct {
   uint8_t sign;
@@ -24,18 +28,6 @@ typedef struct {
   uint32_t limb_count;
   uint32_t limbs[];
 } bigint_payload_t;
-
-static bool checked_add_size(size_t a, size_t b, size_t *out) {
-  if (a > SIZE_MAX - b) return false;
-  *out = a + b;
-  return true;
-}
-
-static bool checked_mul_size(size_t a, size_t b, size_t *out) {
-  if (a != 0 && b > SIZE_MAX / a) return false;
-  *out = a * b;
-  return true;
-}
 
 static uint32_t *limb_alloc(size_t count) {
   if (count == 0) count = 1;
@@ -48,26 +40,6 @@ static uint32_t *limb_dup(const uint32_t *limbs, size_t count) {
   if (!copy) return NULL;
   if (limbs && count > 0) memcpy(copy, limbs, count * sizeof(uint32_t));
   return copy;
-}
-
-static bool grow_u32_buffer(uint32_t **buf, size_t *cap) {
-  if (!buf || !*buf || !cap || *cap == 0 || *cap > SIZE_MAX / 2) return false;
-  size_t new_cap = *cap * 2;
-  uint32_t *grown = (uint32_t *)realloc(*buf, new_cap * sizeof(uint32_t));
-  if (!grown) return false;
-  memset(grown + *cap, 0, (new_cap - *cap) * sizeof(uint32_t));
-  *buf = grown;
-  *cap = new_cap;
-  return true;
-}
-
-static bool append_carry_limbs(uint32_t **limbs, size_t *count, size_t *cap, uint64_t carry) {
-  while (carry != 0) {
-    if (*count == *cap && !grow_u32_buffer(limbs, cap)) return false;
-    (*limbs)[(*count)++] = (uint32_t)carry;
-    carry >>= 32;
-  }
-  return true;
 }
 
 static void bigint_normalize_limbs(uint32_t *limbs, size_t *count) {
@@ -96,20 +68,23 @@ const uint32_t *bigint_limbs(ant_t *js, ant_value_t v, size_t *count) {
   return payload->limbs;
 }
 
+bool bigint_is_zero(ant_t *js, ant_value_t v) {
+  size_t count = 0;
+  const uint32_t *limbs = bigint_limbs(js, v, &count);
+  return limbs_is_zero(limbs, count);
+}
+
+static ant_value_t bigint_too_big(ant_t *js) {
+  return js_mkerr_typed(js, JS_ERR_RANGE, "Maximum BigInt size exceeded");
+}
+
 static ant_value_t bigint_alloc_payload_in(
   ant_t *js, size_t capacity, bigint_payload_t **payload_out, bool permanent
 ) {
   if (capacity == 0) capacity = 1;
-  if (capacity > UINT32_MAX) return js_mkerr(js, "oom");
+  if (capacity > BIGINT_MAX_LIMBS + 2) return bigint_too_big(js);
 
-  size_t limbs_bytes;
-  if (!checked_mul_size(capacity, sizeof(uint32_t), &limbs_bytes))
-    return js_mkerr(js, "oom");
-
-  size_t payload_size;
-  if (!checked_add_size(offsetof(bigint_payload_t, limbs), limbs_bytes, &payload_size))
-    return js_mkerr(js, "oom");
-
+  size_t payload_size = offsetof(bigint_payload_t, limbs) + capacity * sizeof(uint32_t);
   bigint_payload_t *payload = permanent
     ? js_permanent_alloc(js, payload_size, _Alignof(bigint_payload_t))
     : js_type_alloc(js, ANT_ALLOC_BIGINT, payload_size, _Alignof(bigint_payload_t));
@@ -506,40 +481,39 @@ static size_t bigint_sub_abs_limbs(
   return alen;
 }
 
-static size_t bigint_mul_abs_limbs(
-  const uint32_t *a,
-  size_t alen,
-  const uint32_t *b,
-  size_t blen,
-  uint32_t *result
-) {
-  if (alen == 1 && blen == 1) {
-    uint64_t product = (uint64_t)a[0] * (uint64_t)b[0];
-    result[0] = (uint32_t)product;
-    result[1] = (uint32_t)(product >> 32);
-    return result[1] == 0 ? 1 : 2;
-  }
+static inline uint64_t limbs_load_pair(const uint32_t *limbs, size_t count, size_t pair) {
+  uint64_t low = limbs[pair * 2];
+  return pair * 2 + 1 < count ? low | (uint64_t)limbs[pair * 2 + 1] << 32 : low;
+}
 
-  size_t capacity = alen + blen + 1;
+static inline void limbs_store_pair(uint32_t *limbs, size_t pair, uint64_t value) {
+  limbs[pair * 2] = (uint32_t)value;
+  limbs[pair * 2 + 1] = (uint32_t)(value >> 32);
+}
+
+static inline size_t bigint_mul_capacity(size_t alen, size_t blen) {
+  return ((alen + 1) / 2 + (blen + 1) / 2) * 2;
+}
+
+static size_t bigint_mul_abs_limbs(
+  const uint32_t *a, size_t alen, const uint32_t *b, size_t blen, uint32_t *result
+) {
+  size_t capacity = bigint_mul_capacity(alen, blen);
+  size_t apairs = (alen + 1) / 2, bpairs = (blen + 1) / 2;
   memset(result, 0, capacity * sizeof(uint32_t));
 
-  for (size_t i = 0; i < alen; i++) {
-    uint64_t carry = 0;
+  for (size_t i = 0; i < apairs; i++) {
+    uint64_t factor = limbs_load_pair(a, alen, i), carry = 0;
 
-    for (size_t j = 0; j < blen; j++) {
-      uint64_t prod = (uint64_t)a[i] * (uint64_t)b[j];
-      uint64_t lo = (uint64_t)result[i + j] + (prod & 0xffffffffu) + (carry & 0xffffffffu);
-      result[i + j] = (uint32_t)lo;
-      carry = (prod >> 32) + (carry >> 32) + (lo >> 32);
+    for (size_t j = 0; j < bpairs; j++) {
+      unsigned __int128 sum = (unsigned __int128)factor * limbs_load_pair(b, blen, j);
+      sum += limbs_load_pair(result, capacity, i + j);
+      sum += carry;
+      limbs_store_pair(result, i + j, (uint64_t)sum);
+      carry = (uint64_t)(sum >> 64);
     }
 
-    size_t k = i + blen;
-    while (carry != 0) {
-      uint64_t cur = (uint64_t)result[k] + (carry & 0xffffffffu);
-      result[k] = (uint32_t)cur;
-      carry = (carry >> 32) + (cur >> 32);
-      k++;
-    }
+    limbs_store_pair(result, i + bpairs, carry);
   }
 
   return capacity;
@@ -625,7 +599,7 @@ static size_t bigint_shift_right_abs(
   return out_count;
 }
 
-static uint32_t bigint_div_small_inplace(uint32_t *limbs, size_t count, uint32_t divisor) {
+static inline __attribute__((always_inline)) uint32_t bigint_div_small_inplace(uint32_t *limbs, size_t count, uint32_t divisor) {
   uint64_t rem = 0;
 
   for (size_t i = count; i-- > 0;) {
@@ -989,6 +963,73 @@ static bool bigint_divmod_abs_limbs(
   return true;
 }
 
+static size_t limbs_parse_bits(uint32_t *limbs, const char *digits, size_t len, unsigned digit_bits) {
+  uint64_t pending = 0;
+  unsigned pending_bits = 0;
+  size_t count = 0;
+
+  for (size_t i = len; i-- > 0;) {
+    if (digits[i] == '_') continue;
+    pending |= (uint64_t)ant_ascii_hex_value((unsigned char)digits[i]) << pending_bits;
+    pending_bits += digit_bits;
+    
+    if (pending_bits < BIGINT_LIMB_SIZE) continue;
+    limbs[count++] = (uint32_t)pending;
+    pending >>= BIGINT_LIMB_SIZE;
+    pending_bits -= BIGINT_LIMB_SIZE;
+  }
+
+  limbs[count++] = (uint32_t)pending;
+  return count;
+}
+
+static size_t limbs_parse_decimal(uint32_t *limbs, const char *digits, size_t len) {
+  size_t count = 1;
+
+  for (size_t i = 0; i < len;) {
+    uint32_t factor = 1;
+    uint64_t carry = 0;
+    
+    for (; i < len && factor < UINT32_C(1000000000); i++) {
+      if (digits[i] == '_') continue;
+      carry = carry * 10 + (uint64_t)(digits[i] - '0');
+      factor *= 10;
+    }
+
+    for (size_t j = 0; j < count; j++) {
+      carry += (uint64_t)limbs[j] * factor;
+      limbs[j] = (uint32_t)carry;
+      carry >>= 32;
+    }
+    if (carry) limbs[count++] = (uint32_t)carry;
+  }
+
+  return count;
+}
+
+static ant_value_t bigint_from_valid_digits(
+  ant_t *js, const char *digits, size_t len,
+  uint32_t base, bool negative, bool permanent
+) {
+  if (len > BIGINT_MAX_BITS) return bigint_too_big(js);
+  unsigned digit_bits = base == 10 ? 0 : (unsigned)__builtin_ctz(base);
+  size_t capacity = len / (digit_bits ? BIGINT_LIMB_SIZE / digit_bits : 9) + 2;
+  
+  uint32_t stack_limbs[BIGINT_LIMB_SIZE];
+  uint32_t *limbs = capacity <= BIGINT_LIMB_SIZE ? stack_limbs : limb_alloc(capacity);
+  if (!limbs) return js_mkerr(js, "oom");
+  limbs[0] = 0;
+
+  size_t count = digit_bits
+    ? limbs_parse_bits(limbs, digits, len, digit_bits)
+    : limbs_parse_decimal(limbs, digits, len);
+
+  ant_value_t result = js_mkbigint_limbs_in(js, limbs, count, negative, permanent);
+  if (limbs != stack_limbs) free(limbs);
+  
+  return result;
+}
+
 static ant_value_t bigint_from_string_digits(
   ant_t *js, const char *digits, size_t len,
   bool negative, bool allow_separators, bool permanent
@@ -1017,185 +1058,82 @@ static ant_value_t bigint_from_string_digits(
 
   if (start >= len) return js_mkerr(js, "Cannot convert string to BigInt");
 
-  size_t cap = len / 8 + 2;
-  if (cap < 4) cap = 4;
-  uint32_t *limbs = limb_alloc(cap);
-  if (!limbs) return js_mkerr(js, "oom");
-
-  size_t count = 1;
-  bool has_digit = false;
-  bool prev_sep = false;
-
   for (size_t i = start; i < len; i++) {
-    char ch = digits[i];
+    bool separator = digits[i] == '_';
+    int digit = separator ? -1 : ant_ascii_hex_value((unsigned char)digits[i]);
+    
+    bool valid = separator
+      ? allow_separators && i > start && digits[i - 1] != '_' && i + 1 < len
+      : digit >= 0 && (uint32_t)digit < base;
+    if (!valid) return js_mkerr(js, "Cannot convert string to BigInt");
+  }
 
-    if (ch == '_') {
-      if (!allow_separators || !has_digit || prev_sep) {
-        free(limbs);
-        return js_mkerr(js, "Cannot convert string to BigInt");
-      }
-      prev_sep = true;
-      continue;
-    }
+  return bigint_from_valid_digits(js, digits + start, len - start, base, negative, permanent);
+}
 
-    int digit = ant_ascii_hex_value((unsigned char)ch);
-    if (digit < 0 || (uint32_t)digit >= base) {
-      free(limbs);
-      return js_mkerr(js, "Cannot convert string to BigInt");
-    }
+static size_t limbs_write_bits(const uint32_t *limbs, size_t count, unsigned digit_bits, char *end) {
+  uint64_t pending = 0;
+  unsigned pending_bits = 0;
+  char *p = end;
 
-    has_digit = true;
-    prev_sep = false;
-
-    uint64_t carry = (uint64_t)digit;
-
-    for (size_t j = 0; j < count; j++) {
-      uint64_t cur = (uint64_t)limbs[j] * base + carry;
-      limbs[j] = (uint32_t)cur;
-      carry = cur >> 32;
-    }
-
-    if (carry != 0 && !append_carry_limbs(&limbs, &count, &cap, carry)) {
-      free(limbs);
-      return js_mkerr(js, "oom");
+  for (size_t i = 0; i < count; i++) {
+    pending |= (uint64_t)limbs[i] << pending_bits;
+    pending_bits += BIGINT_LIMB_SIZE;
+    
+    for (; pending_bits >= digit_bits; pending_bits -= digit_bits) {
+      *--p = bigint_digits[pending & ((1u << digit_bits) - 1)];
+      pending >>= digit_bits;
     }
   }
 
-  if (!has_digit || prev_sep) {
-    free(limbs);
-    return js_mkerr(js, "Cannot convert string to BigInt");
+  if (pending) *--p = bigint_digits[pending];
+  return (size_t)(end - p);
+}
+
+static size_t limbs_write_digits(uint32_t *limbs, size_t count, uint32_t radix, char *end) {
+  uint32_t group = radix;
+  unsigned group_digits = 1;
+  for (; (uint64_t)group * radix <= UINT32_MAX; group_digits++) group *= radix;
+
+  char *p = end;
+  while (!limbs_is_zero(limbs, count)) {
+    uint32_t rest = radix == 10
+      ? bigint_div_small_inplace(limbs, count, UINT32_C(1000000000))
+      : bigint_div_small_inplace(limbs, count, group);
+    bigint_normalize_limbs(limbs, &count);
+    
+    for (unsigned i = 0; i < group_digits; i++, rest /= radix) *--p = bigint_digits[rest % radix];
   }
 
-  ant_value_t result = js_mkbigint_limbs_in(js, limbs, count, negative, permanent);
-  free(limbs);
+  return (size_t)(end - p);
+}
+
+static char *bigint_abs_to_string(const uint32_t *limbs, size_t count, uint32_t radix, size_t *out_len) {
+  unsigned digit_bits = 31u - (unsigned)__builtin_clz(radix);
+  bool whole_bits = (radix & (radix - 1)) == 0;
   
-  return result;
-}
-
-static size_t u32_dec_len(uint32_t v) {
-  if (v >= 1000000000u) return 10;
-  if (v >= 100000000u) return 9;
-  if (v >= 10000000u) return 8;
-  if (v >= 1000000u) return 7;
-  if (v >= 100000u) return 6;
-  if (v >= 10000u) return 5;
-  if (v >= 1000u) return 4;
-  if (v >= 100u) return 3;
-  if (v >= 10u) return 2;
-  return 1;
-}
-
-static char *bigint_abs_to_decimal_string(const uint32_t *limbs, size_t count, size_t *out_len) {
-  if (limbs_is_zero(limbs, count)) {
-    char *z = (char *)malloc(2);
-    if (!z) return NULL;
-    z[0] = '0';
-    z[1] = '\0';
-    if (out_len) *out_len = 1;
-    return z;
-  }
-
-  uint32_t *tmp = limb_dup(limbs, count);
-  if (!tmp) return NULL;
-
-  size_t tmp_count = count;
-  size_t groups_cap = count * 2 + 1;
-  uint32_t *groups = (uint32_t *)malloc(groups_cap * sizeof(uint32_t));
-  if (!groups) {
-    free(tmp);
+  size_t capacity = count * BIGINT_LIMB_SIZE / digit_bits + BIGINT_LIMB_SIZE;
+  char *out = malloc(capacity + 1);
+  uint32_t *rest = whole_bits ? NULL : limb_dup(limbs, count);
+  
+  if (!out || (!whole_bits && !rest)) {
+    free(out);
+    free(rest);
     return NULL;
   }
 
-  size_t groups_len = 0;
+  size_t len = whole_bits
+    ? limbs_write_bits(limbs, count, digit_bits, out + capacity)
+    : limbs_write_digits(rest, count, radix, out + capacity);
+  free(rest);
 
-  while (!(tmp_count == 1 && tmp[0] == 0)) {
-    if (groups_len == groups_cap && !grow_u32_buffer(&groups, &groups_cap)) {
-      free(tmp);
-      free(groups);
-      return NULL;
-    }
-
-    uint32_t rem = bigint_div_small_inplace(tmp, tmp_count, BIGINT_DEC_GROUP_BASE);
-    groups[groups_len++] = rem;
-    bigint_normalize_limbs(tmp, &tmp_count);
-  }
-
-  free(tmp);
-
-  size_t len = u32_dec_len(groups[groups_len - 1]) + (groups_len - 1) * 9;
-  char *out = (char *)malloc(len + 1);
-  if (!out) {
-    free(groups);
-    return NULL;
-  }
-
-  size_t pos = 0;
-  pos += (size_t)snprintf(out + pos, len + 1 - pos, "%u", groups[groups_len - 1]);
-
-  for (size_t i = groups_len - 1; i-- > 0;) {
-    pos += (size_t)snprintf(out + pos, len + 1 - pos, "%09u", groups[i]);
-  }
-
+  const char *start = out + capacity - len;
+  while (len > 1 && *start == '0') { start++; len--; }
+  if (len == 0) out[len++] = '0';
+  else memmove(out, start, len);
+  
   out[len] = '\0';
-  free(groups);
-
-  if (out_len) *out_len = len;
-  return out;
-}
-
-static char *bigint_abs_to_radix_string(const uint32_t *limbs, size_t count, uint32_t radix, size_t *out_len) {
-  static const char digit_map[] = "0123456789abcdefghijklmnopqrstuvwxyz";
-
-  if (limbs_is_zero(limbs, count)) {
-    char *z = (char *)malloc(2);
-    if (!z) return NULL;
-    z[0] = '0';
-    z[1] = '\0';
-    if (out_len) *out_len = 1;
-    return z;
-  }
-
-  uint32_t *tmp = limb_dup(limbs, count);
-  if (!tmp) return NULL;
-
-  size_t tmp_count = count;
-  size_t out_cap = count * 32 + 2;
-  char *out = (char *)malloc(out_cap);
-  if (!out) {
-    free(tmp);
-    return NULL;
-  }
-
-  size_t out_pos = 0;
-
-  while (!(tmp_count == 1 && tmp[0] == 0)) {
-    if (out_pos + 1 >= out_cap) {
-      size_t new_cap = out_cap * 2;
-      char *new_out = (char *)realloc(out, new_cap);
-      if (!new_out) {
-        free(tmp);
-        free(out);
-        return NULL;
-      }
-      out = new_out;
-      out_cap = new_cap;
-    }
-
-    uint32_t rem = bigint_div_small_inplace(tmp, tmp_count, radix);
-    out[out_pos++] = digit_map[rem];
-    bigint_normalize_limbs(tmp, &tmp_count);
-  }
-
-  for (size_t i = 0; i < out_pos / 2; i++) {
-    char t = out[i];
-    out[i] = out[out_pos - 1 - i];
-    out[out_pos - 1 - i] = t;
-  }
-
-  out[out_pos] = '\0';
-  free(tmp);
-
-  if (out_len) *out_len = out_pos;
+  *out_len = len;
   return out;
 }
 
@@ -1319,7 +1257,20 @@ ant_value_t bigint_mul(ant_t *js, ant_value_t a, ant_value_t b) {
   const uint32_t *ad = bigint_limbs(js, a, &alen);
   const uint32_t *bd = bigint_limbs(js, b, &blen);
 
-  size_t capacity = alen + blen + 1;
+  if (alen <= 2 && blen <= 2) {
+    unsigned __int128 product = (unsigned __int128)limbs_load_pair(ad, alen, 0) * limbs_load_pair(bd, blen, 0);
+    uint32_t limbs[4];
+    limbs_store_pair(limbs, 0, (uint64_t)product);
+    limbs_store_pair(limbs, 1, (uint64_t)(product >> 64));
+    return bigint_from_limbs(js, limbs, alen + blen, aneg != bneg);
+  }
+
+  if (
+    alen + blen > BIGINT_MAX_LIMBS &&
+    bigint_abs_bitlen_limbs(ad, alen) + bigint_abs_bitlen_limbs(bd, blen) > BIGINT_MAX_BITS + 1
+  ) return bigint_too_big(js);
+
+  size_t capacity = bigint_mul_capacity(alen, blen);
   uint32_t stack_limbs[BIGINT_LIMB_SIZE];
   bigint_payload_t *payload = NULL;
   ant_value_t out = Ant_Value_Undefined;
@@ -1347,7 +1298,7 @@ ant_value_t bigint_div(ant_t *js, ant_value_t a, ant_value_t b) {
   const uint32_t *ad = bigint_limbs(js, a, &alen);
   const uint32_t *bd = bigint_limbs(js, b, &blen);
 
-  if (blen == 1 && bd[0] == 0) return js_mkerr(js, "Division by zero");
+  if (blen == 1 && bd[0] == 0) return js_mkerr_typed(js, JS_ERR_RANGE, "Division by zero");
 
   uint32_t *quot = NULL;
   size_t qlen = 0;
@@ -1370,7 +1321,7 @@ ant_value_t bigint_mod(ant_t *js, ant_value_t a, ant_value_t b) {
   const uint32_t *ad = bigint_limbs(js, a, &alen);
   const uint32_t *bd = bigint_limbs(js, b, &blen);
 
-  if (blen == 1 && bd[0] == 0) return js_mkerr(js, "Division by zero");
+  if (blen == 1 && bd[0] == 0) return js_mkerr_typed(js, JS_ERR_RANGE, "Division by zero");
 
   uint32_t *rem = NULL;
   size_t rlen = 0;
@@ -1398,39 +1349,15 @@ ant_value_t bigint_neg(ant_t *js, ant_value_t a) {
   return bigint_finish_payload(out, payload, len, !neg);
 }
 
-static inline bool bigint_is_odd(ant_t *js, ant_value_t v) {
-  size_t count = 0;
-  const uint32_t *limbs = bigint_limbs(js, v, &count);
-  (void)count;
-  return (limbs[0] & 1u) != 0;
-}
-
-static inline ant_value_t bigint_pow2(ant_t *js, uint64_t bits) {
-  uint64_t limb_index_u64 = bits >> 5;
-  if (limb_index_u64 > SIZE_MAX - 1) return js_mkerr(js, "oom");
-
-  size_t count = (size_t)limb_index_u64 + 1;
-  uint32_t *limbs = limb_alloc(count);
-  if (!limbs) return js_mkerr(js, "oom");
-
-  limbs[(size_t)limb_index_u64] = 1u << (bits & 31u);
-  ant_value_t out = bigint_from_limbs(js, limbs, count, false);
-  free(limbs);
-  
-  return out;
-}
-
-ant_value_t bigint_shift_left(ant_t *js, ant_value_t value, uint64_t shift) {
-  if (shift == 0) return value;
+static ant_value_t bigint_shift_left(ant_t *js, ant_value_t value, uint64_t shift) {
 
   size_t count = 0;
   const uint32_t *limbs = bigint_limbs(js, value, &count);
 
   if (limbs_is_zero(limbs, count)) return value;
 
-  uint64_t limb_shift_u64 = shift >> 5;
-  if (limb_shift_u64 > SIZE_MAX - count - 1u) return js_mkerr(js, "oom");
-  size_t capacity = count + (size_t)limb_shift_u64 + 1u;
+  if (shift > BIGINT_MAX_BITS || bigint_abs_bitlen_limbs(limbs, count) + shift > BIGINT_MAX_BITS) return bigint_too_big(js);
+  size_t capacity = count + (size_t)(shift >> 5) + 1u;
   bool negative = bigint_is_negative(js, value);
 
   uint32_t stack_limbs[BIGINT_LIMB_SIZE];
@@ -1451,8 +1378,7 @@ ant_value_t bigint_shift_left(ant_t *js, ant_value_t value, uint64_t shift) {
     : bigint_from_limbs(js, result, rlen, negative);
 }
 
-ant_value_t bigint_shift_right(ant_t *js, ant_value_t value, uint64_t shift) {
-  if (shift == 0) return value;
+static ant_value_t bigint_shift_right(ant_t *js, ant_value_t value, uint64_t shift) {
 
   size_t count = 0;
   const uint32_t *limbs = bigint_limbs(js, value, &count);
@@ -1489,10 +1415,14 @@ ant_value_t bigint_shift_right(ant_t *js, ant_value_t value, uint64_t shift) {
     : bigint_from_limbs(js, result, qlen, negative);
 }
 
-ant_value_t bigint_shift_right_logical(ant_t *js, ant_value_t value, uint64_t shift) {
-  (void)value;
-  (void)shift;
-  return js_mkerr_typed(js, JS_ERR_TYPE, "BigInts have no unsigned right shift, use >> instead");
+ant_value_t bigint_shift(ant_t *js, ant_value_t value, ant_value_t shift, bool left) {
+  if (bigint_is_zero(js, shift)) return value;
+  
+  uint64_t bits;
+  if (!bigint_parse_abs_u64(js, shift, &bits)) bits = UINT64_MAX;
+  if (bigint_is_negative(js, shift)) left = !left;
+  
+  return left ? bigint_shift_left(js, value, bits) : bigint_shift_right(js, value, bits);
 }
 
 int bigint_compare(ant_t *js, ant_value_t a, ant_value_t b) {
@@ -1510,18 +1440,12 @@ int bigint_compare(ant_t *js, ant_value_t a, ant_value_t b) {
   return aneg ? -cmp : cmp;
 }
 
-bool bigint_is_zero(ant_t *js, ant_value_t v) {
-  size_t count = 0;
-  const uint32_t *limbs = bigint_limbs(js, v, &count);
-  return limbs_is_zero(limbs, count);
-}
-
 size_t bigint_digits_len(ant_t *js, ant_value_t v) {
   size_t count = 0;
   const uint32_t *limbs = bigint_limbs(js, v, &count);
 
   size_t len = 0;
-  char *digits = bigint_abs_to_decimal_string(limbs, count, &len);
+  char *digits = bigint_abs_to_string(limbs, count, 10, &len);
   if (!digits) return 0;
 
   free(digits);
@@ -1529,27 +1453,36 @@ size_t bigint_digits_len(ant_t *js, ant_value_t v) {
 }
 
 ant_value_t bigint_exp(ant_t *js, ant_value_t base, ant_value_t exp) {
-  if (bigint_is_negative(js, exp)) return js_mkerr(js, "Exponent must be positive");
-  if (bigint_is_zero(js, exp)) return js_mkbigint(js, "1", 1, false);
+  if (bigint_is_negative(js, exp)) return js_mkerr_typed(js, JS_ERR_RANGE, "Exponent must be non-negative");
+  if (bigint_is_zero(js, exp)) return bigint_from_uint64(js, 1);
 
-  ant_value_t result = js_mkbigint(js, "1", 1, false);
-  ant_value_t b = base;
-  ant_value_t e = exp;
+  size_t count = 0, exp_count = 0;
+  const uint32_t *limbs = bigint_limbs(js, base, &count);
+  size_t bits = bigint_abs_bitlen_limbs(limbs, count);
+  bool odd = (bigint_limbs(js, exp, &exp_count)[0] & 1u) != 0;
+  
+  if (bits <= 1) return odd || bits == 0 ? base : bigint_from_uint64(js, 1);
 
-  while (!bigint_is_zero(js, e)) {
-    if (bigint_is_odd(js, e)) {
-      result = bigint_mul(js, result, b);
-      if (is_err(result)) return result;
-    }
+  uint64_t rest;
+  if (!bigint_parse_abs_u64(js, exp, &rest) || rest > BIGINT_MAX_BITS / (bits - 1)) return bigint_too_big(js);
 
-    b = bigint_mul(js, b, b);
-    if (is_err(b)) return b;
-
-    e = bigint_shift_right(js, e, 1);
-    if (is_err(e)) return e;
+  if (!bigint_any_bits_below(limbs, count, bits - 1)) {
+    ant_value_t one = bigint_from_int64(js, odd && bigint_is_negative(js, base) ? -1 : 1);
+    return is_err(one) ? one : bigint_shift_left(js, one, (bits - 1) * rest);
   }
 
-  return result;
+  GC_ROOT_SCOPE(mark, js);
+  ant_value_t result = Ant_Value_Undefined, power = base;
+  GC_ROOT_PIN(js, result);
+  GC_ROOT_PIN(js, power);
+
+  for (;;) {
+    if (rest & 1) result = vtype(result) == kTypeUndefined ? power : bigint_mul(js, result, power);
+    if (is_err(result) || !(rest >>= 1)) return result;
+    
+    power = bigint_mul(js, power, power);
+    if (is_err(power)) return power;
+  }
 }
 
 size_t strbigint(ant_t *js, ant_value_t value, char *buf, size_t len) {
@@ -1559,7 +1492,7 @@ size_t strbigint(ant_t *js, ant_value_t value, char *buf, size_t len) {
   const uint32_t *limbs = bigint_limbs(js, value, &count);
 
   size_t dlen = 0;
-  char *digits = bigint_abs_to_decimal_string(limbs, count, &dlen);
+  char *digits = bigint_abs_to_string(limbs, count, 10, &dlen);
   if (!digits) return 0;
 
   size_t total = dlen + (neg ? 1 : 0);
@@ -1611,7 +1544,7 @@ ant_value_t bigint_from_string_literal(ant_t *js, ant_value_t value) {
     if (digit < 0 || (uint32_t)digit >= base) return Ant_Value_Undefined;
   }
 
-  return bigint_from_string_digits(js, str + start, end - start, neg, false, false);
+  return bigint_from_valid_digits(js, str + digits, end - digits, base, neg, false);
 }
 
 static ant_value_t bigint_string_syntax_error(ant_t *js, ant_value_t value) {
@@ -1660,93 +1593,55 @@ ant_value_t bigint_from_value(ant_t *js, ant_value_t arg) {
 
 static ant_value_t builtin_BigInt(ant_params_t) {
   if (vtype(call_new_target) != kTypeUndefined) return js_mkerr_typed(js, JS_ERR_TYPE, "BigInt is not a constructor");
-  if (nargs < 1) return js_mkbigint(js, "0", 1, false);
-
-  return bigint_from_value(js, args[0]);
+  return bigint_from_value(js, nargs > 0 ? args[0] : Ant_Value_Undefined);
 }
 
-static ant_value_t bigint_to_u64(ant_t *js, ant_value_t value, uint64_t *out) {
-  if (!bigint_parse_u64(js, value, out)) {
-    return js_mkerr_typed(js, JS_ERR_RANGE, "Invalid bits");
+static ant_value_t bigint_wrap(ant_t *js, ant_value_t *args, int nargs, bool is_signed) {
+  size_t bits = 0;
+  ant_value_t status = js_to_index_fast(js, nargs > 0 ? args[0] : Ant_Value_Undefined, &bits);
+  if (is_err(status)) return status;
+
+  ant_value_t value = bigint_to_bigint(js, nargs > 1 ? args[1] : Ant_Value_Undefined);
+  if (is_err(value)) return value;
+  if (bits == 0) return bigint_from_uint64(js, 0);
+
+  size_t count = 0;
+  const uint32_t *limbs = bigint_limbs(js, value, &count);
+  bool negative = bigint_is_negative(js, value);
+  size_t used = bigint_abs_bitlen_limbs(limbs, count);
+  
+  if (is_signed ? used < bits : !negative && used <= bits) return value;
+  if (bits > BIGINT_MAX_BITS) return bigint_too_big(js);
+
+  size_t width = (bits + BIGINT_LIMB_SIZE - 1) / BIGINT_LIMB_SIZE;
+  uint32_t stack_limbs[BIGINT_LIMB_SIZE];
+  uint32_t *out = width <= BIGINT_LIMB_SIZE ? stack_limbs : limb_alloc(width);
+  if (!out) return js_mkerr(js, "oom");
+
+  uint64_t carry = 1;
+  for (size_t i = 0; i < width; i++) out[i] = bigint_twos_complement_limb(limbs, count, negative, i, &carry);
+
+  unsigned top_bits = (unsigned)(bits % BIGINT_LIMB_SIZE);
+  if (top_bits) {
+    uint32_t mask = (UINT32_C(1) << top_bits) - 1u;
+    bool extend = is_signed && (out[width - 1] >> (top_bits - 1) & 1u);
+    out[width - 1] = extend ? out[width - 1] | ~mask : out[width - 1] & mask;
   }
-  return Ant_Value_Undefined;
-}
 
-ant_value_t bigint_asint_bits(ant_t *js, ant_value_t arg, uint64_t *bits_out) {
-  if (vtype(arg) == kTypeBigInt) return bigint_to_u64(js, arg, bits_out);
-
-  double bits = js_to_number(js, arg);
-  if (!isfinite(bits) || bits < 0 || bits != floor(bits)) {
-    return js_mkerr_typed(js, JS_ERR_RANGE, "Invalid bits");
-  }
-
-  if (bits > 18446744073709551615.0) {
-    return js_mkerr_typed(js, JS_ERR_RANGE, "Invalid bits");
-  }
-
-  *bits_out = (uint64_t)bits;
-  return Ant_Value_Undefined;
+  negative = false;
+  if (is_signed) width = bigint_twos_complement_to_magnitude(out, width, &negative);
+  
+  ant_value_t result = bigint_from_limbs(js, out, width, negative);
+  if (out != stack_limbs) free(out);
+  return result;
 }
 
 static ant_value_t builtin_BigInt_asIntN(ant_params_t) {
-  if (nargs < 2) return js_mkerr(js, "BigInt.asIntN requires 2 arguments");
-
-  uint64_t bits = 0;
-  ant_value_t err = bigint_asint_bits(js, args[0], &bits);
-  if (is_err(err)) return err;
-
-  ant_value_t value = bigint_to_bigint(js, args[1]);
-  if (is_err(value)) return value;
-  if (bits == 0) return js_mkbigint(js, "0", 1, false);
-
-  ant_value_t mod = bigint_pow2(js, bits);
-  if (is_err(mod)) return mod;
-
-  ant_value_t res = bigint_mod(js, value, mod);
-  if (is_err(res)) return res;
-
-  if (bigint_is_negative(js, res)) {
-    ant_value_t adj = bigint_add(js, res, mod);
-    if (is_err(adj)) return adj;
-    res = adj;
-  }
-
-  ant_value_t threshold = bigint_pow2(js, bits - 1);
-  if (is_err(threshold)) return threshold;
-
-  if (bigint_compare(js, res, threshold) >= 0) {
-    ant_value_t adj = bigint_sub(js, res, mod);
-    if (is_err(adj)) return adj;
-    res = adj;
-  }
-
-  return res;
+  return bigint_wrap(js, args, nargs, true);
 }
 
 static ant_value_t builtin_BigInt_asUintN(ant_params_t) {
-  if (nargs < 2) return js_mkerr(js, "BigInt.asUintN requires 2 arguments");
-
-  uint64_t bits = 0;
-  ant_value_t err = bigint_asint_bits(js, args[0], &bits);
-  if (is_err(err)) return err;
-
-  ant_value_t value = bigint_to_bigint(js, args[1]);
-  if (is_err(value)) return value;
-  if (bits == 0) return js_mkbigint(js, "0", 1, false);
-
-  ant_value_t mod = bigint_pow2(js, bits);
-  if (is_err(mod)) return mod;
-
-  ant_value_t res = bigint_mod(js, value, mod);
-  if (is_err(res)) return res;
-
-  if (bigint_is_negative(js, res)) {
-    ant_value_t adj = bigint_add(js, res, mod);
-    if (is_err(adj)) return adj;
-    res = adj;
-  }
-
-  return res;
+  return bigint_wrap(js, args, nargs, false);
 }
 
 static ant_value_t bigint_this_value(ant_t *js, ant_value_t call_this, const char *method) {
@@ -1785,9 +1680,7 @@ static ant_value_t bigint_to_radix_string(ant_t *js, ant_value_t val, uint32_t r
   const uint32_t *limbs = bigint_limbs(js, val, &count);
 
   size_t dlen = 0;
-  char *digits = radix == 10
-    ? bigint_abs_to_decimal_string(limbs, count, &dlen)
-    : bigint_abs_to_radix_string(limbs, count, radix, &dlen);
+  char *digits = bigint_abs_to_string(limbs, count, radix, &dlen);
   if (!digits) return js_mkerr(js, "oom");
 
   size_t separators = grouped && dlen > 3 ? (dlen - 1) / 3 : 0;
