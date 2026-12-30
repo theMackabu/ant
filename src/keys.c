@@ -750,6 +750,7 @@ static inline ant_value_t for_in_keys_collect_chain(
 }
 
 static constexpr uint32_t FOR_IN_PLAN_LEVELS = 16;
+static constexpr uint32_t FOR_IN_CACHED_ELEMENTS = 256;
 
 typedef struct {
   ant_value_t value;
@@ -811,10 +812,9 @@ static void for_in_plan(ant_t *js, ant_value_t obj, for_in_plan_t *plan) {
       TypedArrayData *typed = buffer_get_typedarray_data(as_cur);
       indexed = typed != NULL;
       if (Ant_Buffer_ViewIsLive(typed)) elems = (ant_offset_t)typed->length;
-    } else if (ordinary && t == kTypeObject && ptr->extra_slots) {
-      ant_value_t prim = js_string_wrapper_value(as_cur);
-      indexed = vtype(prim) == kTypeString;
-      if (indexed) elems = str_utf16_len(js, prim);
+    } else if (ordinary && ant_shape_has_index_chars(ptr->shape)) {
+      indexed = true;
+      elems = str_utf16_len(js, js_string_wrapper_value(as_cur));
     }
 
     bool has_enumerable = depth == 0 || for_in_shape_has_enumerable(ptr);
@@ -977,13 +977,7 @@ static inline bool for_in_cache_hit(ant_t *js, const ant_object_t *ptr, uint32_t
   return true;
 }
 
-static void for_in_cache_store(ant_t *js, const for_in_plan_t *plan, uint32_t elements, ant_value_t keys) {
-  ant_object_t *ptr = plan->levels[0].ptr;
-  if (!ant_shape_appends_transition(ptr->shape)) return;
-
-  for (uint32_t depth = 1; depth < plan->depth; depth++)
-    ant_object_guard_absence(plan->levels[depth].ptr);
-
+static void for_in_cache_put(ant_t *js, const ant_object_t *ptr, uint32_t elements, bool own_only, ant_value_t keys) {
   ant_for_in_cache_t *entry = for_in_cache_entry(js, ptr->shape, elements);
   ant_shape_retain(ptr->shape);
   if (entry->shape) ant_shape_release(entry->shape);
@@ -992,14 +986,23 @@ static void for_in_cache_store(ant_t *js, const for_in_plan_t *plan, uint32_t el
   entry->keys = keys;
   entry->ic_epoch = js->ic.epoch;
   entry->names = for_in_name_count(ptr, elements);
-  entry->own_only = plan->visit == 1;
+  entry->own_only = own_only;
+}
+
+static void for_in_cache_store(ant_t *js, const for_in_plan_t *plan, uint32_t elements, ant_value_t keys) {
+  const ant_object_t *ptr = plan->levels[0].ptr;
+  if (!ant_shape_appends_transition(ptr->shape)) return;
+
+  for (uint32_t depth = 1; depth < plan->depth; depth++)
+    ant_object_guard_absence(plan->levels[depth].ptr);
+
+  for_in_cache_put(js, ptr, elements, plan->visit == 1, keys);
 }
 
 static inline uint32_t for_in_packed_elements(ant_t *js, const ant_object_t *ptr) {
-  static constexpr uint32_t PACKED_MAX = 256;
   uint32_t count = ptr->u.array.len;
   
-  if (count == 0 || count > PACKED_MAX || !ptr->flags.fast_array || !ptr->flags.dense_length_fits) return 0;
+  if (count == 0 || count > FOR_IN_CACHED_ELEMENTS || !ptr->flags.fast_array || !ptr->flags.dense_length_fits) return 0;
   if (ant_object_proto(ptr) != js->sym.array_proto || ((const ant_object_t *)vptr(js->sym.array_proto))->u.array.len) return 0;
   for (uint32_t i = 0; i < count; i++) if (is_empty_slot(ptr->u.array.data[i])) return 0;
   
@@ -1095,10 +1098,7 @@ ant_value_t js_for_in_keys(ant_t *js, ant_value_t obj) {
   if (vtype(obj) == kTypeObject) {
     const ant_object_t *ptr = (const ant_object_t *)vptr(obj);
     ant_value_t keys;
-    if (
-      for_in_cache_hit(js, ptr, 0, &keys) &&
-      (!ptr->extra_slots || vtype(js_string_wrapper_value(obj)) != kTypeString)
-    ) return keys;
+    if (for_in_cache_hit(js, ptr, 0, &keys)) return keys;
   }
 
   return for_in_keys_collect(js, obj);
@@ -1136,14 +1136,38 @@ static inline ant_value_t for_in_start_with(ant_value_t *state, ant_value_t obj,
   return Ant_Value_Undefined;
 }
 
-static __attribute__((noinline)) ant_value_t for_in_start_uncached(ant_t *js, ant_value_t obj, ant_value_t *state) {
-  uint8_t t = vtype(obj);
+static ant_value_t for_in_primitive_keys(ant_t *js, ant_value_t value, ant_offset_t len, ant_value_t proto) {
+  ant_value_t inherited = js_for_in_keys(js, proto), keys = inherited;
+  if (is_err(inherited) || len == 0) return inherited;
 
-  if (is_boxable_primitive_type(t) || is_nullish(obj)) {
-    ant_value_t keys = t == kTypeString ? for_in_string_keys(js, obj) : Ant_Array_Create(js);
-    return is_err(keys) ? keys : for_in_start_with(state, Ant_Value_Undefined, js->ic.epoch, keys);
+  if (get_array_length(js, inherited) == 0) keys = for_in_string_keys(js, value);
+  else {
+    ant_value_t boxed = builtin_Object(js, &value, 1, Ant_Value_Undefined, Ant_Value_Undefined, Ant_Value_Undefined);
+    keys = is_err(boxed) ? boxed : js_for_in_keys(js, boxed);
   }
 
+  const ant_object_t *ptr = (const ant_object_t *)vptr(proto);
+  if (!is_err(keys) && len <= FOR_IN_CACHED_ELEMENTS && for_in_cache_hit(js, ptr, 0, &inherited)) for_in_cache_put(js, ptr, (uint32_t)len, false, keys);
+  
+  return keys;
+}
+
+static __attribute__((noinline)) ant_value_t for_in_start_primitive(ant_t *js, ant_value_t value, ant_value_t *state) {
+  ant_value_t proto = js_primitive_prototype(js, vtype(value)), keys;
+  ant_offset_t len = vtype(value) == kTypeString ? str_utf16_len(js, value) : 0;
+
+  if (len <= FOR_IN_CACHED_ELEMENTS && for_in_cache_hit(js, (const ant_object_t *)vptr(proto), (uint32_t)len, &keys))
+    return for_in_start_with(state, value, js->ic.epoch, keys);
+
+  keys = for_in_primitive_keys(js, value, len, proto);
+  if (is_err(keys)) return keys;
+  return for_in_start_with(state, value, for_in_epoch_covers(js, proto) ? js->ic.epoch : 0, keys);
+}
+
+static __attribute__((noinline)) ant_value_t for_in_start_uncached(ant_t *js, ant_value_t obj, ant_value_t *state) {
+  uint8_t t = vtype(obj);
+  if (is_boxable_primitive_type(t)) return for_in_start_primitive(js, obj, state);
+  
   ant_value_t target;
   while (is_proxy(obj) && !js_proxy_is_host(obj) && proxy_enumerates_as_target(js, obj, &target)) obj = target;
 
@@ -1189,11 +1213,17 @@ static inline bool for_in_element_present(const ant_object_t *ptr, const ant_fla
 }
 
 static ant_value_t for_in_key_present(ant_t *js, ant_value_t obj, ant_value_t key) {
-  if (!is_object_type(obj)) return vtype(obj) == kTypeBuiltin ? do_in(js, key, obj) : Ant_Value_True;
+  const ant_flat_string_t *flat = ant_str_flat_ptr(key);
+  uint8_t t = vtype(obj);
+
+  if (!is_object_type(obj)) {
+    unsigned long index;
+    if (t == kTypeString && flat && parse_array_index(flat->bytes, (size_t)flat->len, str_utf16_len(js, obj), &index)) return Ant_Value_True;
+    if (is_boxable_primitive_type(t)) obj = js_primitive_prototype(js, t);
+    return is_nullish(obj) ? Ant_Value_True : do_in(js, key, obj);
+  }
 
   const ant_object_t *ptr = (const ant_object_t *)vptr(js_as_obj(obj));
-  const ant_flat_string_t *flat = ant_str_flat_ptr(key);
-
   if (flat && ptr->type_tag == kTypeArray) {
     if (for_in_element_present(ptr, flat)) return Ant_Value_True;
   } else if (flat) {
