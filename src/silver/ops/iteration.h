@@ -31,11 +31,32 @@ static constexpr int SV_AITER_WRAPPED = 16;
 static constexpr int SV_AITER_DEFERRED = 32;
 
 static inline ant_value_t sv_op_for_in(sv_vm_t *vm, ant_t *js) {
-  ant_value_t obj = vm->stack[--vm->sp];
-  ant_value_t keys = js_for_in_keys(js, obj);
-  if (is_err(keys)) return keys;
-  vm->stack[vm->sp++] = keys;
-  return Ant_Value_FromNumber(0);
+  ant_value_t *state = &vm->stack[vm->sp - 1];
+  ant_value_t result = js_for_in_start(js, state[0], state);
+  if (!is_err(result)) vm->sp += 3;
+  return result;
+}
+
+static inline ant_value_t sv_for_in_next(ant_t *js, ant_value_t *state) {
+  const ant_object_t *keys = (const ant_object_t *)vptr(state[3]);
+  uint32_t index = (uint32_t)Ant_Value_AsNumberUnchecked(state[2]);
+
+  if (index >= keys->u.array.len) {
+    state[0] = Ant_Value_Undefined;
+    state[3] = Ant_Value_True;
+    return Ant_Value_Undefined;
+  }
+
+  if (__builtin_expect((uint32_t)vdata(state[1]) != js->ic.epoch, 0)) return js_for_in_next_checked(js, state);
+  state[0] = keys->u.array.data[index];
+  state[2] = Ant_Value_FromNumber((double)(index + 1));
+  state[3] = Ant_Value_False;
+  
+  return Ant_Value_Undefined;
+}
+
+static inline ant_value_t sv_op_for_in_next(sv_vm_t *vm, ant_t *js) {
+  return sv_for_in_next(js, &vm->stack[vm->sp - 4]);
 }
 
 static inline bool sv_iter_has_own(ant_t *js, ant_value_t obj, const char *interned) {

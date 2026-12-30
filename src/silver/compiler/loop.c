@@ -313,8 +313,7 @@ static void compile_for_each(sv_compiler_t *c, sv_ast_t *node, bool is_for_of) {
     }
   }
 
-  int iter_local = -1;
-  int idx_local = -1;
+  int for_in_locals[4];
   int exit_jump = -1;
   int try_jump_for_of = -1;
   int iter_err_local = -1;
@@ -356,13 +355,9 @@ static void compile_for_each(sv_compiler_t *c, sv_ast_t *node, bool is_for_of) {
     unwind_push(c, UNW_TRY_CATCH);
     c->try_depth++;
   } else {
-    emit_op(c, OP_FOR_IN);  
-    iter_local = add_local(c, "", 0, false, c->scope_depth);
-    emit_put_local(c, iter_local);
-
-    emit_number(c, 0);
-    idx_local = add_local(c, "", 0, false, c->scope_depth);
-    emit_put_local(c, idx_local);
+    emit_op(c, OP_FOR_IN);
+    for (int i = 0; i < 4; i++) for_in_locals[i] = add_local(c, "", 0, false, c->scope_depth);
+    for (int i = 3; i >= 0; i--) emit_put_local(c, for_in_locals[i]);
   }
 
   int loop_start = c->code_len;
@@ -392,15 +387,11 @@ static void compile_for_each(sv_compiler_t *c, sv_ast_t *node, bool is_for_of) {
     }
     exit_jump = emit_jump(c, OP_JMP_TRUE);  
   } else {
-    emit_get_local(c, idx_local);
-    emit_get_local(c, iter_local);
-    emit_get_length(c);
-    emit_op(c, OP_LT);
-    exit_jump = emit_jump(c, OP_JMP_FALSE);
-
-    emit_get_local(c, iter_local);
-    emit_get_local(c, idx_local);
-    emit_op(c, OP_GET_ELEM);
+    for (int i = 0; i < 4; i++) emit_get_local(c, for_in_locals[i]);
+    emit_op(c, OP_FOR_IN_NEXT);
+    exit_jump = emit_jump(c, OP_JMP_TRUE);
+    emit_put_local(c, for_in_locals[2]);
+    emit_put_local(c, for_in_locals[1]);
   }
 
   compile_for_each_assign_target(c, ast_left(node));
@@ -452,14 +443,10 @@ static void compile_for_each(sv_compiler_t *c, sv_ast_t *node, bool is_for_of) {
     end_scope(c);
   }
 
-  if (!is_for_of) {
-    emit_get_local(c, idx_local);
-    emit_op(c, OP_INC);
-    emit_put_local(c, idx_local);
-  }
-
   emit_loop(c, loop_start);
   patch_jump(c, exit_jump);
+
+  if (!is_for_of) for (int i = 0; i < 3; i++) emit_op(c, OP_POP);
 
   if (is_for_of) {
     emit_op(c, OP_POP);

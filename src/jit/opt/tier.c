@@ -1085,7 +1085,11 @@ ant_value_t opt_rt_def_private(sv_vm_t *vm, ant_value_t object, ant_value_t toke
 }
 
 ant_value_t opt_rt_for_in(sv_vm_t *vm, ant_value_t object, ant_value_t unused, ant_value_t *args, int64_t argc, int64_t kind) {
-  return jit_helper_for_in(vm, vm->js, object);
+  return jit_helper_for_in(vm, vm->js, object, args);
+}
+
+ant_value_t opt_rt_for_in_next(sv_vm_t *vm, ant_value_t object, ant_value_t epoch, ant_value_t *args, int64_t argc, int64_t kind) {
+  return jit_helper_for_in_next(vm, vm->js, args - 2);
 }
 
 ant_value_t opt_rt_in_field(sv_vm_t *vm, ant_value_t object, ant_value_t unused, ant_value_t *args, int64_t argc, const opt_rt_site_t *site) {

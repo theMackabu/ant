@@ -1568,6 +1568,11 @@ L_FOR_IN: {
   NEXT(OP_FOR_IN);
 }
 
+L_FOR_IN_NEXT: {
+  VM_CHECK(sv_op_for_in_next(vm, js));
+  NEXT(OP_FOR_IN_NEXT);
+}
+
 L_FOR_OF: {
   VM_CHECK(sv_op_for_of(vm, js));
   sv_tfb_record_iteration(func, ip, vm->stack[vm->sp - 1]);

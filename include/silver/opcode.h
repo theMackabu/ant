@@ -218,7 +218,8 @@ OP_DEF(  USING_DISPOSE_ASYNC,            5, 1, 1, label) /* entries -> awaitable
 OP_DEF(  USING_DISPOSE_SUPPRESSED,       1, 2, 1, none)  /* entries completion -> completion */
 OP_DEF(  USING_DISPOSE_ASYNC_SUPPRESSED, 1, 2, 1, none)  /* entries completion -> promise/completion */
 
-OP_DEF(  FOR_IN,            1,   1,   1, none)      /* obj -> iterator */
+OP_DEF(  FOR_IN,            1,   1,   4, none)      /* obj -> obj epoch index keys */
+OP_DEF(  FOR_IN_NEXT,       1,   4,   4, none)      /* obj epoch index keys -> key epoch index done */
 OP_DEF(  FOR_OF,            1,   1,   3, none)      /* iterable -> iter next catch_off */
 OP_DEF(  FOR_AWAIT_OF,      1,   1,   3, none)      /* async iterable -> iter next catch_off */
 OP_DEF(  ITER_NEXT,         2,   3,   5, u8)        /* advance iterator (u8 hint) */
@@ -479,7 +480,8 @@ OP_FLAG(UNWIND_JMP            , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_BRANCH32 | SV_O
 OP_FLAG(FINALLY_RET           , SV_OPF_JIT_ELIGIBLE | SV_OPF_TERMINAL | SV_OPF_OPT_HANDLER | SV_OPF_OPT_NATIVE | SV_OPF_OPT_ROOT_ONLY)
 OP_FLAG(FINALLY_DISCARD       , SV_OPF_JIT_ELIGIBLE | SV_OPF_OPT_NO_GENERIC | SV_OPF_OPT_HANDLER | SV_OPF_OPT_NATIVE | SV_OPF_OPT_ROOT_ONLY)
 
-OP_FLAG(FOR_IN                , SV_OPF_JIT_ELIGIBLE | SV_OPF_OPT_NATIVE)
+OP_FLAG(FOR_IN                , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_NEEDS_ARGS_BUF | SV_OPF_OPT_NATIVE)
+OP_FLAG(FOR_IN_NEXT           , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_NEEDS_ARGS_BUF | SV_OPF_OPT_NATIVE | SV_OPF_OPT_INLINE_IN_TRY)
 OP_FLAG(FOR_OF                , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_NEEDS_ARGS_BUF | SV_OPF_JIT_NEEDS_ITER_ROOTS | SV_OPF_OPT_NATIVE)
 OP_FLAG(ITER_NEXT             , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_NEEDS_ARGS_BUF | SV_OPF_JIT_NEEDS_ITER_ROOTS | SV_OPF_OPT_NATIVE | SV_OPF_OPT_INLINE_IN_TRY)
 OP_FLAG(ITER_CLOSE            , SV_OPF_JIT_ELIGIBLE | SV_OPF_JIT_NEEDS_ARGS_BUF | SV_OPF_JIT_NEEDS_ITER_ROOTS | SV_OPF_OPT_NATIVE | SV_OPF_OPT_INLINE_IN_TRY)

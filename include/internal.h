@@ -234,6 +234,7 @@ ant_value_t js_create_module_context(ant_t *js, const char *filename, bool is_ma
 const char *js_module_ctx_filename(ant_value_t module_ctx);
 ant_value_t js_create_arguments_object(ant_t *js, sv_vm_t *vm, ant_value_t callee, sv_frame_t *frame, int argc, int mapped_count, bool is_strict);
 
+void js_for_in_cache_clear(ant_t *js);
 void js_arguments_detach(ant_t *js, ant_value_t obj);
 void js_arguments_sync_slot(ant_t *js, ant_value_t obj, uint32_t idx, ant_value_t value);
 void js_arguments_rebind_frame(ant_t *js, ant_value_t obj, int frame_index);
@@ -282,8 +283,9 @@ bool js_obj_extra_reserve(ant_object_t *obj, uint8_t capacity);
 ant_value_t js_mkobj_from_template(ant_t *js, ant_value_t tmpl);
 
 ant_value_t js_for_in_keys(ant_t *js, ant_value_t obj);
-void js_for_in_cache_clear(ant_t *js);
 ant_value_t Ant_Object_ToStringTag(ant_t *js, ant_value_t obj);
+ant_value_t js_for_in_start(ant_t *js, ant_value_t obj, ant_value_t *state);
+ant_value_t js_for_in_next_checked(ant_t *js, ant_value_t *state);
 ant_value_t Ant_Object_PropertyIsEnumerable(ant_t *js, ant_value_t obj, ant_value_t key);
 ant_value_t Ant_Object_HasOwn(ant_t *js, ant_value_t obj, ant_value_t key);
 ant_value_t js_delete_prop(ant_t *js, ant_value_t obj, const char *key, size_t len);

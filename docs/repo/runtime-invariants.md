@@ -449,6 +449,19 @@ exotic receivers, and the generic and own-slot paths guard them whenever the
 atom passes that prefilter. Static ops tables are shared and immutable; public hook
 setters copy them to a heap table first.
 
+## Deletions During `for...in`
+
+A `for...in` loop makes its list of names once and compares `js->ic.epoch` at
+every step. The same epoch means that no name was deleted, so every deletion of a
+property and every prototype change must advance it. `ant_shape_remove_slot()` and
+`js_set_proto()` do. After a change the loop checks each remaining name.
+
+Names that live outside the shape don't advance the epoch: array elements, typed
+arrays and exotic objects. Loops over those get epoch 0, which never matches, and
+check every name.
+
+[Changes during the loop](../../tests/test_for_in_changes.cjs) covers both.
+
 ## Watched Prototypes
 
 Compiled code may take a value found in a prototype as a constant while the

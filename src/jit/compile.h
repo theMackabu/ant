@@ -235,6 +235,7 @@ typedef struct jit_compile {
   MIR_item_t imp_array;
   MIR_item_t imp_catch_value;
   MIR_item_t imp_for_in;
+  MIR_item_t imp_for_in_next;
   MIR_item_t imp_interrupt;
   MIR_item_t imp_throw;
   MIR_item_t imp_throw_error;

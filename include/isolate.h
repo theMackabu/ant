@@ -49,7 +49,8 @@ typedef struct {
   ant_shape_t *shape;
   ant_value_t keys;
   uint32_t ic_epoch;
-  uint32_t prop_count;
+  uint32_t names;
+  bool own_only;
 } ant_for_in_cache_t;
 
 typedef struct {

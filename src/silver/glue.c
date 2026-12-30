@@ -1762,13 +1762,15 @@ ant_value_t jit_helper_catch_value(sv_vm_t *vm, ant_t *js, ant_value_t err) {
   return err;
 }
 
-ant_value_t jit_helper_for_in(sv_vm_t *vm, ant_t *js, ant_value_t obj) {
-  return js_for_in_keys(js, obj);
+ant_value_t jit_helper_for_in(sv_vm_t *vm, ant_t *js, ant_value_t obj, ant_value_t *state) {
+  return js_for_in_start(js, obj, state);
 }
 
-ant_value_t jit_helper_throw_error(
-  sv_vm_t *vm, ant_t *js, const char *str, uint32_t len, int err_type
-) { 
+ant_value_t jit_helper_for_in_next(sv_vm_t *vm, ant_t *js, ant_value_t *state) {
+  return sv_for_in_next(js, state);
+}
+
+ant_value_t jit_helper_throw_error(sv_vm_t *vm, ant_t *js, const char *str, uint32_t len, int err_type) { 
   return js_mkerr_typed(js, (js_err_type_t)err_type, "%.*s", (int)len, str); 
 }
 

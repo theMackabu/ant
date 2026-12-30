@@ -717,6 +717,7 @@ static sv_jit_func_t jit_compile_tier(ant_t *js, sv_func_t *func, sv_closure_t *
         jit_emit_bindings(c);
         break;
       case OP_FOR_IN:
+      case OP_FOR_IN_NEXT:
       case OP_FOR_OF:
       case OP_DESTRUCTURE_INIT:
       case OP_ITER_NEXT:

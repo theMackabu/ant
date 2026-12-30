@@ -864,6 +864,7 @@ void jit_setup_prototypes(jit_compile_t *c, MIR_type_t ret_type) {
   c->imp_array = MIR_new_import(c->ctx, "jit_helper_array");
   c->imp_catch_value = MIR_new_import(c->ctx, "jit_helper_catch_value");
   c->imp_for_in = MIR_new_import(c->ctx, "jit_helper_for_in");
+  c->imp_for_in_next = MIR_new_import(c->ctx, "jit_helper_for_in_next");
   c->imp_interrupt = c->js->interrupts_armed ? MIR_new_import(c->ctx, "jit_helper_interrupt") : NULL;
   c->imp_throw = MIR_new_import(c->ctx, "jit_helper_throw");
   c->imp_throw_error = MIR_new_import(c->ctx, "jit_helper_throw_error");

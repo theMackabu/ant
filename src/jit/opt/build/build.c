@@ -6416,13 +6416,6 @@ static opt_flow_t opt_build_in(opt_builder_t *b) {
   return OPT_FLOW_CONTINUE;
 }
 
-static opt_flow_t opt_build_for_in(opt_builder_t *b) {
-  ir_node_id_t inputs[2] = {opt_tagged(b, opt_peek(b, 0)), opt_constant(b, IR_VALUE_UNDEFINED)};
-  opt_poke(b, 0, opt_runtime_call(b, (uintptr_t)opt_rt_for_in, 0, inputs, 2, false, false));
-  opt_forget_memory(b);
-  return OPT_FLOW_CONTINUE;
-}
-
 static opt_flow_t opt_build_typeof(opt_builder_t *b) {
   ir_node_id_t inputs[2] = {opt_tagged(b, opt_peek(b, 0)), opt_constant(b, IR_VALUE_UNDEFINED)};
   opt_poke(b, 0, opt_runtime_call(b, (uintptr_t)opt_rt_typeof, 0, inputs, 2, true, false));
@@ -6880,6 +6873,96 @@ static opt_flow_t opt_build_iteration_step(opt_builder_t *b, const uint8_t *ip, 
   return OPT_FLOW_CONTINUE;
 }
 
+static opt_flow_t opt_for_in_join(opt_builder_t *b, const opt_frame_t *before, opt_iteration_paths_t *paths, const uint32_t *succ) {
+  opt_iteration_path_t *items = paths->items;
+  uint32_t count = paths->len;
+  opt_iteration_tag_inputs(b, items, count, offsetof(opt_iteration_path_t, next));
+  opt_iteration_tag_inputs(b, items, count, offsetof(opt_iteration_path_t, value));
+
+  opt_frame_t base = opt_frame_clone(b, before);
+  for (uint32_t t = 0; t < b->tracked; t++)
+    if (opt_in_memory(b, t)) base.slots[t] = (opt_slot_t){.node = IR_NONE};
+
+  if (succ) {
+    for (uint32_t i = 0; i < count; i++) {
+      b->block = items[i].block;
+      b->frame = opt_frame_clone(b, &base);
+      opt_drop(b, 4);
+      opt_push(b, items[i].value);
+      opt_push(b, items[i].tag);
+      opt_push(b, items[i].next);
+      uint64_t bits;
+      ir_condition_t is_true = ir_cond(IR_COND_TAGGED_EQUALS);
+      is_true.equal = true;
+      bool ended = ir_constant_value(b->graph, items[i].done, &bits)
+        ? opt_end_with_jump(b, succ[bits == IR_VALUE_TRUE ? 0 : 1])
+        : opt_end_with_branch(b, is_true, (ir_node_id_t[]){items[i].done, opt_constant(b, IR_VALUE_TRUE)}, 2, succ[0], succ[1]);
+      if (!ended) return OPT_FLOW_FAILED;
+    }
+    return OPT_FLOW_ENDED;
+  }
+
+  ir_block_id_t *ends = opt_arena_new(&b->arena, ir_block_id_t, count + 1);
+  for (uint32_t i = 0; i < count; i++) ends[i] = items[i].block;
+  opt_join_blocks(b, ends, count);
+  b->frame = base;
+  opt_drop(b, 4);
+  opt_push(b, opt_iteration_phi(b, b->frame.sp, items, count, offsetof(opt_iteration_path_t, value)));
+  opt_push(b, opt_iteration_phi(b, b->frame.sp, items, count, offsetof(opt_iteration_path_t, tag)));
+  opt_push(b, opt_iteration_phi(b, b->frame.sp, items, count, offsetof(opt_iteration_path_t, next)));
+  opt_push(b, opt_iteration_phi(b, b->frame.sp, items, count, offsetof(opt_iteration_path_t, done)));
+  return OPT_FLOW_CONTINUE;
+}
+
+static opt_flow_t opt_build_for_in(opt_builder_t *b) {
+  ir_node_id_t inputs[2] = {opt_tagged(b, opt_peek(b, 0)), opt_constant(b, IR_VALUE_UNDEFINED)};
+  ir_node_id_t call = opt_iteration_call(b, (uintptr_t)opt_rt_for_in, 0, inputs, 2, 6);
+  ir_node_id_t object = opt_call_output(b, call, 2), epoch = opt_call_output(b, call, 3), keys = opt_call_output(b, call, 5);
+  opt_drop(b, 1);
+  opt_push(b, object);
+  opt_push(b, epoch);
+  opt_push(b, opt_int32_constant(b, 0));
+  opt_push(b, keys);
+  return OPT_FLOW_CONTINUE;
+}
+
+static opt_flow_t opt_build_for_in_next(opt_builder_t *b) {
+  ir_node_id_t object = opt_tagged(b, opt_peek(b, 3)), epoch = opt_tagged(b, opt_peek(b, 2));
+  ir_node_id_t index = opt_int32(b, opt_peek(b, 1)), keys = opt_tagged(b, opt_peek(b, 0));
+  opt_bblock_t *bblock = &b->blocks[b->block_of_ins[b->ins]];
+  bool fused = b->ins + 1 == bblock->last && bblock->succ_count == 2 && opt_op_at(b, b->ins_off[b->ins + 1]) == OP_JMP_TRUE;
+  opt_frame_t before = opt_frame_clone(b, &b->frame);
+  opt_iteration_paths_t paths = {0};
+  ir_block_id_t slow, in_bounds, past_end;
+
+  ir_node_id_t address = opt_emit1(b, IR_OP_CELL_ADDRESS, keys, OPT_REPR_POINTER);
+  ir_node_id_t length = opt_emit1(b, IR_OP_LOAD_ELEMENTS_LENGTH, address, OPT_REPR_INT32);
+  opt_branch_both_ways(b, ir_cond(IR_COND_INDEX_IN_BOUNDS), (ir_node_id_t[]){index, length}, 2, &in_bounds, &past_end);
+  b->block = in_bounds;
+  opt_branch_off(b, ir_cond(IR_COND_IC_EPOCH), &epoch, 1, false, &slow);
+  ir_op_t load = ir_op(IR_OP_LOAD_ELEMENT_AT);
+  load.elements = IR_ELEMENTS_HOLEY;
+  ir_node_id_t key = opt_emit(b, load, (ir_node_id_t[]){address, index}, 2, OPT_REPR_TAGGED);
+  ir_op_t add = ir_op(IR_OP_INT32_WRAPPING_BINARY);
+  add.binary = IR_BINARY_ADD;
+  ir_node_id_t after = opt_emit(b, add, (ir_node_id_t[]){index, opt_int32_constant(b, 1)}, 2, OPT_REPR_INT32);
+  opt_iteration_path(b, &paths, after, key, opt_constant(b, IR_VALUE_FALSE), epoch);
+
+  b->block = past_end;
+  opt_iteration_path(b, &paths, index, opt_constant(b, IR_VALUE_UNDEFINED), opt_constant(b, IR_VALUE_TRUE), epoch);
+
+  ir_block(b->graph, slow)->is_cold = true;
+  b->block = slow;
+  b->frame = opt_frame_clone(b, &before);
+  ir_node_id_t inputs[4] = {object, epoch, opt_tagged(b, index), keys};
+  ir_node_id_t call = opt_iteration_call(b, (uintptr_t)opt_rt_for_in_next, 0, inputs, 4, 4);
+  ir_node_id_t outputs[4];
+  for (uint32_t i = 0; i < 4; i++) outputs[i] = opt_call_output(b, call, i);
+  ir_node_id_t next = opt_emit1(b, IR_OP_UNBOX_INT32, outputs[2], OPT_REPR_INT32);
+  opt_iteration_path(b, &paths, next, outputs[0], outputs[3], outputs[1]);
+  return opt_for_in_join(b, &before, &paths, fused ? bblock->succ : NULL);
+}
+
 static opt_flow_t opt_build_iteration_close(opt_builder_t *b, const uint8_t *ip) {
   ir_node_id_t tag = opt_tagged(b, opt_peek(b, 0));
   bool generic = opt_iteration_tag_may_be(b, tag, SV_ITER_GENERIC), fast = false;
@@ -7123,6 +7206,8 @@ static opt_flow_t opt_build_instruction(opt_builder_t *b) {
       return opt_build_copy_data_props(b, sv_get_u16(ip + 1));
     case OP_FOR_IN:
       return opt_build_for_in(b);
+    case OP_FOR_IN_NEXT:
+      return opt_build_for_in_next(b);
     case OP_NOT:
       opt_poke(b, 0, opt_box_bool(b, opt_truthiness(b, opt_peek(b, 0), true)));
       return OPT_FLOW_CONTINUE;

@@ -284,6 +284,7 @@ ant_value_t opt_rt_put_private(sv_vm_t *vm, ant_value_t object, ant_value_t valu
 ant_value_t opt_rt_def_private(sv_vm_t *vm, ant_value_t object, ant_value_t token, ant_value_t *args, int64_t argc, int64_t kind);
 ant_value_t opt_rt_unary_plus(sv_vm_t *vm, ant_value_t value, ant_value_t unused, ant_value_t *args, int64_t argc, int64_t kind);
 ant_value_t opt_rt_for_in(sv_vm_t *vm, ant_value_t object, ant_value_t unused, ant_value_t *args, int64_t argc, int64_t kind);
+ant_value_t opt_rt_for_in_next(sv_vm_t *vm, ant_value_t object, ant_value_t epoch, ant_value_t *args, int64_t argc, int64_t kind);
 ant_value_t opt_rt_set_proto(sv_vm_t *vm, ant_value_t object, ant_value_t proto, ant_value_t *args, int64_t argc, int64_t kind);
 ant_value_t opt_rt_set_home_obj(sv_vm_t *vm, ant_value_t func, ant_value_t home, ant_value_t *args, int64_t argc, int64_t kind);
 ant_value_t opt_rt_builder_read(sv_vm_t *vm, ant_value_t value, ant_value_t unused, ant_value_t *args, int64_t argc, int64_t kind);

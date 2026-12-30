@@ -155,6 +155,7 @@ void jit_load_externals_once(sv_jit_ctx_t *jc) {
   LOAD_EXT(jit_helper_array);
   LOAD_EXT(jit_helper_catch_value);
   LOAD_EXT(jit_helper_for_in);
+  LOAD_EXT(jit_helper_for_in_next);
   LOAD_EXT(jit_helper_interrupt);
   LOAD_EXT(jit_helper_throw);
   LOAD_EXT(jit_helper_throw_error);

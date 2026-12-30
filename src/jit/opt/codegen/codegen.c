@@ -1142,6 +1142,13 @@ static void opt_cg_branch(opt_cg_t *cg, ir_node_id_t node, ir_condition_t condit
       opt_cg_jump_to(cg, if_true);
       return;
     }
+    case IR_COND_IC_EPOCH: {
+      asm_gpr_t scratch = cg->pinned.scratch;
+      masm_load64(m, scratch, asm_addr(cg->pinned.vm, (int32_t)offsetof(sv_vm_t, js)));
+      masm_load32(m, scratch, asm_addr(scratch, (int32_t)offsetof(ant_t, ic.epoch)));
+      masm_branch32(m, invert ? ASM_COND_NOT_EQUAL : ASM_COND_EQUAL, scratch, opt_cg_input(cg, node, 0), target);
+      break;
+    }
     case IR_COND_INDEX_IN_BOUNDS: {
       asm_cond_t cond = invert ? ASM_COND_ABOVE_OR_EQUAL : ASM_COND_BELOW;
       if (opt_cg_input_constant(cg, node, 0, &bits)) {

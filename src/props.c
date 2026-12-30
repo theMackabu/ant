@@ -817,15 +817,16 @@ ant_value_t js_delete_prop_ordinary(ant_t *js, ant_value_t obj, const char *key,
   ant_value_t original_obj = obj;
   obj = js_as_obj(obj);
   
-  ant_object_t *ptr = js_obj_ptr(obj);
-  if (!ptr) return Ant_Value_True;
+  ant_object_t *ptr = (ant_object_t *)vptr(obj);
+  bool elements = ptr->type_tag == kTypeArray;
+  bool array = elements && ant_object_is_array(ptr);
   
   if (is_proxy(obj)) {
     ant_value_t result = proxy_delete(js, obj, key, len);
     return is_err(result) ? result : Ant_Value_FromBool(js_truthy(js, result));
   }
 
-  if (string_wrapper_owns_key(js, obj, key, len)) return Ant_Value_False;
+  if (js_has_string_elements(obj) && string_wrapper_owns_key(js, obj, key, len)) return Ant_Value_False;
 
   bool settled = ptr->flags.frozen || ptr->flags.sealed;
   if (settled && ant_array_is_shared(ptr)) {
@@ -837,13 +838,13 @@ ant_value_t js_delete_prop_ordinary(ant_t *js, ant_value_t obj, const char *key,
     bool own = 
       lkp(js, obj, key, len).obj || 
       arr_own_dense_element(js, original_obj, key, len, NULL) ||
-      (real_array_obj_ptr(original_obj) && is_length_key(key, len));
+      (array && is_length_key(key, len));
     return Ant_Value_FromBool(!own);
   }
 
-  if (real_array_obj_ptr(original_obj) && is_length_key(key, len)) return Ant_Value_False;
+  if (array && is_length_key(key, len)) return Ant_Value_False;
 
-  if (array_obj_ptr(original_obj)) {
+  if (elements) {
     ant_offset_t doff = get_dense_buf(original_obj);
     unsigned long del_idx = 0;
     
