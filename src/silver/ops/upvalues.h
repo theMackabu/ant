@@ -65,17 +65,12 @@ static inline ant_value_t sv_get_current_closure_module_ctx(ant_t *js, ant_value
   return js_module_eval_active_ctx(js);
 }
 
-static inline void sv_init_closure_function_object(
-  ant_t *js,
-  sv_closure_t *closure,
-  ant_value_t func_val,
-  ant_value_t module_ctx
-) {
+static inline void sv_init_closure_function_object(ant_t *js, sv_closure_t *closure, ant_value_t func_val, ant_value_t module_ctx) {
   sv_func_t *child = closure->func;
-  gc_remember_closure(js, closure);
-  
   ant_value_t func_obj = mkobj(js, 0);
+  
   closure->func_obj = func_obj;
+  gc_remember_closure(js, closure);
   if (is_err(func_obj) || !child) return;
 
   js_mark_constructor(
