@@ -1825,19 +1825,20 @@ void opt_build_release(ant_t *js, ir_graph_t *graph) {
 
 static constexpr uint32_t OPT_CALL_PLAIN_FLAGS = SV_CALL_IS_ARROW | SV_CALL_HAS_SUPER;
 
-static ant_value_t opt_plain_getter(const ant_shape_prop_t *prop) {
-  if (!prop->has_getter || vtype(prop->getter) != kTypeFunction) return 0;
-  sv_closure_t *closure = js_func_closure(prop->getter);
+static ant_value_t opt_plain_accessor(const ant_shape_prop_t *prop, bool store) {
+  ant_value_t accessor = store ? prop->setter : prop->getter;
+  if (!(store ? prop->has_setter : prop->has_getter) || vtype(accessor) != kTypeFunction) return 0;
+  sv_closure_t *closure = js_func_closure(accessor);
   if (!closure || !closure->func || (closure->call_flags & ~OPT_CALL_PLAIN_FLAGS) || closure->func->is_async || closure->func->is_generator
-    || closure->func->code_len <= 0) return 0;
-  return prop->getter;
+    || closure->func->code_len <= 0 || closure->func->code[0] == OP_CHECK_CTOR) return 0;
+  return accessor;
 }
 
 static bool opt_field_prop_ok(ant_t *js, ant_shape_t *shape, uint32_t index, const sv_atom_t *atom, bool store, ant_value_t *getter) {
   const ant_shape_prop_t *prop = ant_shape_prop_at(shape, index);
   if (!prop || prop->type != ANT_SHAPE_KEY_STRING || prop->key.interned != atom->str) return false;
   if (prop->has_getter || prop->has_setter) {
-    if (store || !getter || !(*getter = opt_plain_getter(prop))) return false;
+    if (store || !getter || !(*getter = opt_plain_accessor(prop, false))) return false;
   }
   if (!atom->len || (atom->str[0] >= '0' && atom->str[0] <= '9')) return false;
   if (index > 0xffff) return false;
@@ -2019,7 +2020,7 @@ typedef struct {
   ant_value_t values[OPT_MAX_PROTOTYPE_DEPTH];
   ant_object_t *links[OPT_MAX_PROTOTYPE_DEPTH];
   uint32_t age;
-  ant_value_t getter;
+  ant_value_t accessor;
 } opt_field_case_t;
 
 static void opt_field_case_add(opt_field_case_t *cases, uint32_t *count, const opt_field_case_t *entry) {
@@ -2056,11 +2057,47 @@ static bool opt_prototype_case(ant_t *js, ant_shape_t *shape, ant_object_t *hold
     out->values[depth] = value;
     out->links[depth] = object;
     out->depth = depth + 1;
-    if (object == holder) return index < holder->prop_count && opt_field_slot_ok(js, holder->shape, index, atom, false, &out->getter);
+    if (object == holder) return index < holder->prop_count && opt_field_slot_ok(js, holder->shape, index, atom, false, &out->accessor);
     if (ant_shape_lookup_interned(object->shape, atom->str) >= 0) return false;
     value = ant_object_proto(object);
   }
   return false;
+}
+
+static ant_value_t opt_setter_chain(ant_t *js, ant_value_t base, const sv_atom_t *atom, opt_field_case_t *out) {
+  *out = (opt_field_case_t){0};
+  ant_value_t value = base;
+  for (uint32_t depth = 0; depth < OPT_MAX_PROTOTYPE_DEPTH; depth++) {
+    ant_object_t *object = opt_prototype_object(js, value);
+    if (!object || object->flags.is_exotic || !object->shape) return 0;
+    out->values[depth] = value;
+    out->links[depth] = object;
+    out->depth = depth + 1;
+    int32_t slot = ant_shape_lookup_interned(object->shape, atom->str);
+    if (slot >= 0) {
+      const ant_shape_prop_t *prop = ant_shape_prop_at(object->shape, (uint32_t)slot);
+      if (!prop || prop->type != ANT_SHAPE_KEY_STRING) return 0;
+      out->index = (uint32_t)slot;
+      return out->accessor = opt_plain_accessor(prop, true);
+    }
+    value = ant_object_proto(object);
+  }
+  return 0;
+}
+
+static bool opt_setter_case(ant_t *js, ant_shape_t *shape, const sv_atom_t *atom, opt_field_case_t *out) {
+  if (atom->str == js->intern.length || !atom->len || (atom->str[0] >= '0' && atom->str[0] <= '9')) return false;
+  int32_t slot = ant_shape_lookup_interned(shape, atom->str);
+  if (slot < 0 && !opt_setter_chain(js, ant_shape_proto(shape), atom, out)) return false;
+  if (slot >= 0) *out = (opt_field_case_t){.index = (uint32_t)slot, .accessor = opt_plain_accessor(ant_shape_prop_at(shape, (uint32_t)slot), true)};
+  out->shape = shape;
+  return out->accessor != 0;
+}
+
+static bool opt_store_case(ant_t *js, ant_shape_t *shape, uint32_t index, const sv_atom_t *atom, opt_field_case_t *out) {
+  if (index == SV_PUT_IC_ACCESSOR) return opt_setter_case(js, shape, atom, out);
+  *out = (opt_field_case_t){.shape = shape, .index = index};
+  return opt_field_ok(js, shape, index, atom, true);
 }
 
 static uint32_t opt_field_cases(opt_builder_t *b, const sv_ic_entry_t *ic, const sv_atom_t *atom, bool store, opt_field_case_t *cases) {
@@ -2068,20 +2105,20 @@ static uint32_t opt_field_cases(opt_builder_t *b, const sv_ic_entry_t *ic, const
   ant_t *js = b->js;
   opt_field_case_t entry;
   if (ic->shape_ref_mask & SV_IC_POLY_MEGA) return 0;
-  bool own = store || sv_gf_kind_is_own(ic->get_kind);
   bool held = ic->epoch == js->ic.epoch || (ic->shape_ref_mask & SV_IC_SHAPE_REF_CACHED);
-  ant_value_t getter = 0;
-  if (ic->cached_shape && own && held && opt_field_slot_ok(js, ic->cached_shape, ic->cached_index, atom, store, &getter))
-    opt_field_case_add(cases, &count, &(opt_field_case_t){.shape = ic->cached_shape, .index = ic->cached_index, .getter = getter});
   if (store) {
+    if (ic->cached_shape && held && opt_store_case(js, ic->cached_shape, ic->cached_index, atom, &entry)) opt_field_case_add(cases, &count, &entry);
     const sv_pf_poly_t *poly = (ic->shape_ref_mask & SV_IC_HAS_PUT_POLY) ? ic->put_poly : NULL;
     for (uint32_t i = 0; poly && i < SV_GF_POLY_WAYS; i++) {
       const sv_pf_poly_entry_t *e = &poly->entries[i];
-      if (e->add || !e->shape || e->epoch != js->ic.epoch || !opt_field_ok(js, e->shape, e->index, atom, true)) continue;
-      opt_field_case_add(cases, &count, &(opt_field_case_t){.shape = e->shape, .index = e->index});
+      if (e->add || !e->shape || e->epoch != js->ic.epoch || !opt_store_case(js, e->shape, e->index, atom, &entry)) continue;
+      opt_field_case_add(cases, &count, &entry);
     }
     return count;
   }
+  ant_value_t getter = 0;
+  if (ic->cached_shape && sv_gf_kind_is_own(ic->get_kind) && held && opt_field_slot_ok(js, ic->cached_shape, ic->cached_index, atom, false, &getter))
+    opt_field_case_add(cases, &count, &(opt_field_case_t){.shape = ic->cached_shape, .index = ic->cached_index, .accessor = getter});
   if (ic->cached_shape && sv_gf_kind_is_proto(ic->get_kind)
     && opt_prototype_case(js, ic->cached_shape, ic->cached_holder, ic->guard.get.receiver_proto, ic->cached_index, atom, &entry))
     opt_field_case_add(cases, &count, &entry);
@@ -2091,7 +2128,7 @@ static uint32_t opt_field_cases(opt_builder_t *b, const sv_ic_entry_t *ic, const
     if (!e->shape || e->shape == SV_IC_SHAPE_SLOT_DEAD || e->epoch != js->ic.epoch) continue;
     getter = 0;
     if (sv_gf_kind_is_own(e->kind) && opt_field_slot_ok(js, e->shape, e->index, atom, false, &getter))
-      opt_field_case_add(cases, &count, &(opt_field_case_t){.shape = e->shape, .index = e->index, .getter = getter});
+      opt_field_case_add(cases, &count, &(opt_field_case_t){.shape = e->shape, .index = e->index, .accessor = getter});
     else if (sv_gf_kind_is_proto(e->kind) && opt_prototype_case(js, e->shape, e->holder, e->receiver_proto, e->index, atom, &entry))
       opt_field_case_add(cases, &count, &entry);
   }
@@ -2105,10 +2142,14 @@ static uint32_t opt_field_memo_merge(opt_builder_t *b, const sv_atom_t *atom, bo
   for (uint32_t i = 0; i < known && count < OPT_MAX_FIELD_SHAPES; i++) {
     const opt_field_memo_case_t *seen = &memo[i];
     ant_value_t getter = 0;
-    if (!seen->holder) {
-      if (opt_field_slot_ok(b->js, seen->shape, seen->index, atom, store, &getter))
-        opt_field_case_add(cases, &count, &(opt_field_case_t){.shape = seen->shape, .index = seen->index, .age = seen->age + 1, .getter = getter});
-    } else if (!store && opt_prototype_case(b->js, seen->shape, seen->holder, seen->proto, seen->index, atom, &entry)) {
+    if (store) {
+      if (!opt_store_case(b->js, seen->shape, seen->index, atom, &entry)) continue;
+      entry.age = seen->age + 1;
+      opt_field_case_add(cases, &count, &entry);
+    } else if (!seen->holder) {
+      if (opt_field_slot_ok(b->js, seen->shape, seen->index, atom, false, &getter))
+        opt_field_case_add(cases, &count, &(opt_field_case_t){.shape = seen->shape, .index = seen->index, .age = seen->age + 1, .accessor = getter});
+    } else if (opt_prototype_case(b->js, seen->shape, seen->holder, seen->proto, seen->index, atom, &entry)) {
       entry.age = seen->age + 1;
       opt_field_case_add(cases, &count, &entry);
     }
@@ -2136,7 +2177,7 @@ static uint32_t opt_own_length_cases(opt_builder_t *b, const sv_ic_entry_t *ic, 
   return count;
 }
 
-static void opt_field_memo_store(opt_builder_t *b, const opt_field_case_t *cases, uint32_t count) {
+static void opt_field_memo_store(opt_builder_t *b, const opt_field_case_t *cases, uint32_t count, bool store) {
   opt_field_memo_case_t memo[OPT_FIELD_MEMO_CASES];
   uint32_t kept = 0;
   for (uint32_t i = 0; i < count && kept < OPT_FIELD_MEMO_CASES; i++) {
@@ -2144,7 +2185,7 @@ static void opt_field_memo_store(opt_builder_t *b, const opt_field_case_t *cases
     if (access->depth && access->age > OPT_FIELD_MEMO_MAX_AGE) continue;
     memo[kept++] = (opt_field_memo_case_t){
       .shape = access->shape,
-      .index = access->index,
+      .index = store && access->accessor ? SV_PUT_IC_ACCESSOR : access->index,
       .holder = access->depth ? access->links[access->depth - 1] : NULL,
       .proto = access->depth ? access->values[0] : 0,
       .age = access->age,
@@ -2464,7 +2505,7 @@ static bool opt_field_add_site(opt_builder_t *b, opt_field_plan_t *plan) {
 static bool opt_retain_field_plan(opt_builder_t *b, opt_field_plan_t *plan) {
   for (uint32_t i = 0; i < plan->count; i++)
     if (!opt_field_case_retain(b, &plan->cases[i])) return false;
-  opt_field_memo_store(b, plan->cases, plan->count);
+  opt_field_memo_store(b, plan->cases, plan->count, plan->store);
   opt_drop_known_runtime_adds(b, plan);
   return opt_field_add_site(b, plan);
 }
@@ -2491,7 +2532,7 @@ static bool opt_field_cases_share_slot(const opt_field_plan_t *plan) {
   if (plan->add_count || plan->count < 2 || plan->count > OPT_SHAPE_SET_MAX) return false;
   for (uint32_t i = 0; i < plan->count; i++) {
     const opt_field_case_t *access = &plan->cases[i];
-    if (access->depth || access->getter || access->index >= ant_shape_get_inobj_limit(access->shape)) return false;
+    if (access->depth || access->accessor || access->index >= ant_shape_get_inobj_limit(access->shape)) return false;
     if (access->index != plan->cases[0].index) return false;
   }
   return true;
@@ -2623,24 +2664,24 @@ static void opt_drop_superseded_cases(opt_builder_t *b, opt_field_plan_t *plan) 
   plan->count = kept;
 }
 
-static bool opt_getter_plan(opt_builder_t *b, opt_field_plan_t *plan, bool speculate) {
-  uint32_t getters = 0;
-  for (uint32_t i = 0; i < plan->count; i++) getters += plan->cases[i].getter != 0;
-  if (!getters) return false;
-  bool usable = getters == plan->count && speculate;
+static bool opt_accessor_plan(opt_builder_t *b, opt_field_plan_t *plan, bool speculate) {
+  uint32_t accessors = 0;
+  for (uint32_t i = 0; i < plan->count; i++) accessors += plan->cases[i].accessor != 0;
+  if (!accessors) return false;
+  bool usable = accessors == plan->count && !plan->add_count && speculate;
   for (uint32_t i = 0; usable && i < plan->count; i++)
     for (uint32_t j = 0; j < plan->count; j++)
       if (i != j && !plan->cases[i].depth && plan->cases[i].shape == plan->cases[j].shape) usable = false;
-  for (uint32_t i = 0; usable && i < plan->count; i++) usable = opt_retain(b, plan->cases[i].getter);
+  for (uint32_t i = 0; usable && i < plan->count; i++) usable = opt_retain(b, plan->cases[i].accessor);
   if (usable) return true;
   uint32_t kept = 0;
   for (uint32_t i = 0; i < plan->count; i++)
-    if (!plan->cases[i].getter) plan->cases[kept++] = plan->cases[i];
+    if (!plan->cases[i].accessor) plan->cases[kept++] = plan->cases[i];
   plan->count = kept;
   return false;
 }
 
-static opt_flow_t opt_build_getter_field(opt_builder_t *b, const opt_field_plan_t *plan, ir_node_id_t object, ir_node_id_t address);
+static opt_flow_t opt_build_accessor_field(opt_builder_t *b, const opt_field_plan_t *plan, ir_node_id_t object, ir_node_id_t address, ir_node_id_t value);
 
 static opt_flow_t opt_build_named_field(opt_builder_t *b, sv_op_t opcode, const sv_atom_t *atom, sv_ic_entry_t *ic, uint16_t ic_index);
 
@@ -2701,7 +2742,7 @@ static opt_flow_t opt_build_planned_field(opt_builder_t *b, opt_field_plan_t *pl
   bool speculate = opt_may_speculate(b, OPT_EXIT_BAD_SHAPE);
   bool megamorphic = saturated && ir_node_vec_contains(&b->ctx->megamorphic, receiver);
   if (saturated && !speculate && !megamorphic) opt_vec_push(&b->graph->arena, &b->ctx->megamorphic, receiver);
-  bool getters = opt_getter_plan(b, plan, speculate && !megamorphic);
+  bool accessors = opt_accessor_plan(b, plan, speculate && !megamorphic);
   if (!plan->count && !plan->add_count) return opt_build_field_without_cases(b, ic, plan->ic_index, store, plan->opcode);
   if (!opt_retain_field_plan(b, plan)) return OPT_FLOW_GENERIC;
 
@@ -2711,7 +2752,7 @@ static opt_flow_t opt_build_planned_field(opt_builder_t *b, opt_field_plan_t *pl
   if (address == IR_NONE) return opt_build_access_call(b, false);
   if (store && ant_property_key_breaks_protector(b->js, atom->str) && ir_node(b->graph, object)->op.code != IR_OP_ALLOCATE_OBJECT)
     opt_exit_unless(b, ir_cond(IR_COND_NO_SIDECAR), &address, 1, OPT_EXIT_SLOW_PATH);
-  if (getters) return opt_build_getter_field(b, plan, object, address);
+  if (accessors) return opt_build_accessor_field(b, plan, object, address, value);
   bool fallback = plan->add_count || megamorphic || !speculate;
   if (!fallback) opt_vec_push(&b->graph->arena, &b->ctx->object_like, object);
   if (plan->count == 1 && !fallback) return opt_build_monomorphic_field(b, plan, object, address, value);
@@ -4341,7 +4382,7 @@ static opt_flow_t opt_emit_call(opt_builder_t *b, bool construct, sv_func_t *tar
 
 static constexpr uint32_t OPT_MAX_CALL_ARMS = OPT_MAX_CALL_CANDIDATES + 1;
 
-static_assert(OPT_MAX_FIELD_SHAPES <= OPT_MAX_CALL_ARMS, "getter arms fit the call arm table");
+static_assert(OPT_MAX_FIELD_SHAPES <= OPT_MAX_CALL_ARMS, "accessor arms fit the call arm table");
 
 typedef struct {
   opt_frame_t before;
@@ -4442,8 +4483,8 @@ static bool opt_try_polymorphic_call(opt_builder_t *b, sv_op_t op, uint32_t argc
   return true;
 }
 
-static opt_flow_t opt_build_getter_field(opt_builder_t *b, const opt_field_plan_t *plan, ir_node_id_t object, ir_node_id_t address) {
-  uint32_t operands = plan->opcode == OP_GET_FIELD ? 1 : 0;
+static opt_flow_t opt_build_accessor_field(opt_builder_t *b, const opt_field_plan_t *plan, ir_node_id_t object, ir_node_id_t address, ir_node_id_t value) {
+  uint32_t operands = plan->store ? 2 : plan->opcode == OP_GET_FIELD ? 1 : 0;
   opt_shape_groups_t groups = {0};
   for (uint32_t i = 0; i < plan->count; i++) opt_shape_groups_add(&groups, plan->cases[i].shape, i);
   ir_block_id_t blocks[OPT_MAX_FIELD_SHAPES];
@@ -4481,12 +4522,14 @@ static opt_flow_t opt_build_getter_field(opt_builder_t *b, const opt_field_plan_
         ir_node_id_t holder, holder_address;
         opt_holder_chain(b, last ? prototype : IR_NONE, access, true, NULL, NULL, &holder, &holder_address);
       }
-      ir_node_id_t inputs[3] = {IR_NONE, object, IR_NONE};
-      opt_call_arm_end(b, &arms, opt_call_known(b, OP_CALL_METHOD, access->getter, inputs, 0, operands));
+      ir_node_id_t inputs[3] = {IR_NONE, object, value};
+      opt_call_arm_end(b, &arms, opt_call_known(b, OP_CALL_METHOD, access->accessor, inputs, plan->store, operands));
       b->block = next;
     }
   }
-  return opt_join_call_arms(b, &arms);
+  opt_flow_t flow = opt_join_call_arms(b, &arms);
+  if (plan->store && flow == OPT_FLOW_CONTINUE) opt_drop(b, 1);
+  return flow;
 }
 
 static bool opt_try_builtin_call(opt_builder_t *b, ir_node_id_t *inputs, uint32_t argc, uint32_t operands, bool tail, opt_flow_t *flow) {
@@ -5023,7 +5066,7 @@ static bool opt_super_chain(const opt_builder_t *b, ant_value_t base, const sv_a
     int32_t slot = ant_shape_lookup_interned(object->shape, atom->str);
     if (slot >= 0) {
       out->index = (uint32_t)slot;
-      return (uint32_t)slot < object->prop_count && opt_field_slot_ok(js, object->shape, (uint32_t)slot, atom, false, &out->getter);
+      return (uint32_t)slot < object->prop_count && opt_field_slot_ok(js, object->shape, (uint32_t)slot, atom, false, &out->accessor);
     }
     value = ant_object_proto(object);
   }
@@ -5056,15 +5099,15 @@ static bool opt_try_super_get(opt_builder_t *b, bool field, opt_flow_t *flow) {
   opt_super_home_t site;
   opt_field_case_t access;
   if (!opt_super_home(b, home, &site) || !opt_super_chain(b, site.base, &atom, &access)) return false;
-  if ((site.by_identity && !opt_retain(b, site.home)) || (access.getter && !opt_retain(b, access.getter))) return false;
+  if ((site.by_identity && !opt_retain(b, site.home)) || (access.accessor && !opt_retain(b, access.accessor))) return false;
   if (!opt_field_links_retain(b, &access)) return false;
 
   opt_super_guard(b, home, &site);
-  if (access.getter) {
+  if (access.accessor) {
     ir_node_id_t holder, holder_address;
     opt_holder_chain(b, IR_NONE, &access, true, NULL, NULL, &holder, &holder_address);
     ir_node_id_t inputs[3] = {IR_NONE, receiver, IR_NONE};
-    *flow = opt_call_known(b, OP_CALL_METHOD, access.getter, inputs, 0, operands);
+    *flow = opt_call_known(b, OP_CALL_METHOD, access.accessor, inputs, 0, operands);
     return true;
   }
   ir_node_id_t loaded = opt_holder_load(b, IR_NONE, &access, NULL, NULL);
@@ -5074,37 +5117,12 @@ static bool opt_try_super_get(opt_builder_t *b, bool field, opt_flow_t *flow) {
   return true;
 }
 
-static ant_value_t opt_super_setter_chain(const opt_builder_t *b, ant_value_t base, const sv_atom_t *atom, opt_field_case_t *out) {
-  ant_t *js = b->js;
-  *out = (opt_field_case_t){0};
-  ant_value_t value = base;
-  for (uint32_t depth = 0; depth < OPT_MAX_PROTOTYPE_DEPTH; depth++) {
-    ant_object_t *object = opt_prototype_object(js, value);
-    if (!object || object->flags.is_exotic || !object->shape) return 0;
-    out->values[depth] = value;
-    out->links[depth] = object;
-    out->depth = depth + 1;
-    int32_t slot = ant_shape_lookup_interned(object->shape, atom->str);
-    if (slot >= 0) {
-      const ant_shape_prop_t *prop = ant_shape_prop_at(object->shape, (uint32_t)slot);
-      if (!prop || prop->type != ANT_SHAPE_KEY_STRING || !prop->has_setter || vtype(prop->setter) != kTypeFunction) return 0;
-      sv_closure_t *closure = js_func_closure(prop->setter);
-      if (!closure || !closure->func || (closure->call_flags & ~OPT_CALL_PLAIN_FLAGS) || closure->func->is_async || closure->func->is_generator
-        || closure->func->code_len <= 0 || closure->func->code[0] == OP_CHECK_CTOR) return 0;
-      out->index = (uint32_t)slot;
-      return prop->setter;
-    }
-    value = ant_object_proto(object);
-  }
-  return 0;
-}
-
 static bool opt_try_super_setter(opt_builder_t *b, const sv_atom_t *atom, opt_flow_t *flow) {
   if (!opt_super_may_speculate(b)) return false;
   ir_node_id_t receiver = opt_tagged(b, opt_peek(b, 2)), home = opt_tagged(b, opt_peek(b, 1)), value = opt_tagged(b, opt_peek(b, 0));
   opt_super_home_t site;
   opt_field_case_t chain;
-  ant_value_t setter = opt_super_home(b, home, &site) ? opt_super_setter_chain(b, site.base, atom, &chain) : 0;
+  ant_value_t setter = opt_super_home(b, home, &site) ? opt_setter_chain(b->js, site.base, atom, &chain) : 0;
   if (!setter || (site.by_identity && !opt_retain(b, site.home)) || !opt_retain(b, setter) || !opt_field_links_retain(b, &chain)) return false;
 
   opt_super_guard(b, home, &site);
@@ -5238,7 +5256,7 @@ static bool opt_build_super_store(opt_builder_t *b, const sv_ic_entry_t *ic, con
 static bool opt_build_super_load(opt_builder_t *b, const sv_ic_entry_t *ic, const sv_atom_t *atom) {
   if (!opt_super_may_inline(b, ic)) return false;
   opt_field_case_t cases[OPT_MAX_FIELD_SHAPES];
-  if (opt_field_cases(b, ic, atom, false, cases) != 1 || cases[0].getter || !opt_field_case_retain(b, &cases[0])) return false;
+  if (opt_field_cases(b, ic, atom, false, cases) != 1 || cases[0].accessor || !opt_field_case_retain(b, &cases[0])) return false;
   
   ir_node_id_t base_address, base = opt_super_base(b, opt_tagged(b, opt_peek(b, 0)), &base_address);
   if (base == IR_NONE) return false;
@@ -5848,7 +5866,7 @@ static bool opt_build_import_slot(opt_builder_t *b, const uint8_t *ip, const sv_
   opt_field_plan_t plan = {.opcode = OP_GET_FIELD, .ic_index = ic_index};
   if (ic->get_kind != SV_GF_IC_OWN) return false;
   plan.count = opt_field_cases(b, ic, atom, false, plan.cases);
-  if (plan.count != 1 || plan.cases[0].getter || plan.cases[0].depth || !opt_retain_field_plan(b, &plan)) return false;
+  if (plan.count != 1 || plan.cases[0].accessor || plan.cases[0].depth || !opt_retain_field_plan(b, &plan)) return false;
 
   ir_node_id_t ns = opt_tagged(b, opt_peek(b, 0)), object = ns;
   ir_node_id_t address = opt_object_address(b, &object);

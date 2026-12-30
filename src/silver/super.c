@@ -157,7 +157,7 @@ static bool Super_TryBindPut(
   ant_object_t *base = Super_ObjectOf(parent);
   if (!base || !base->shape || ant_shape_is_dictionary(base->shape)) return false;
   
-  sv_chain_key_t found = sv_proto_chain_find_key(parent, atom->str);
+  sv_chain_key_t found = sv_proto_chain_find_key(parent, atom->str, true);
   if (found.state == SV_CHAIN_KEY_UNKNOWN) return false;
   
   if (found.state == SV_CHAIN_KEY_HELD) {

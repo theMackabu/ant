@@ -1300,7 +1300,7 @@ typedef struct {
   uint32_t depth;
 } sv_chain_key_t;
 
-static inline sv_chain_key_t sv_proto_chain_find_key(ant_value_t start, const char *interned) {
+static inline sv_chain_key_t sv_proto_chain_find_key(ant_value_t start, const char *interned, bool guards_absence) {
   ant_value_t cur = start;
   uint32_t depth = 0;
   
@@ -1314,7 +1314,7 @@ static inline sv_chain_key_t sv_proto_chain_find_key(ant_value_t start, const ch
     int32_t slot = ptr->shape ? ant_shape_lookup_interned(ptr->shape, interned) : -1;
     if (slot >= 0) return (sv_chain_key_t){SV_CHAIN_KEY_HELD, ptr, (uint32_t)slot, depth};
     
-    ant_object_guard_absence(ptr);
+    if (guards_absence) ant_object_guard_absence(ptr);
     ant_value_t next = ant_object_proto(ptr);
     
     if (!is_object_type(next) && vtype(next) != kTypeNull && vtype(cur) != kTypeObject) return (sv_chain_key_t){SV_CHAIN_KEY_UNKNOWN, NULL, 0, 0};
@@ -1327,7 +1327,7 @@ static inline sv_chain_key_t sv_proto_chain_find_key(ant_value_t start, const ch
 }
 
 static inline bool sv_add_proto_chain_admits(ant_value_t proto, const char *interned) {
-  sv_chain_key_t found = sv_proto_chain_find_key(proto, interned);
+  sv_chain_key_t found = sv_proto_chain_find_key(proto, interned, true);
   if (found.state != SV_CHAIN_KEY_HELD) return found.state == SV_CHAIN_KEY_ABSENT;
   
   const ant_shape_prop_t *prop = ant_shape_prop_at(found.holder->shape, found.slot);
@@ -1475,19 +1475,46 @@ static inline bool sv_put_field_try_cached(
   return false;
 }
 
+static inline const ant_shape_prop_t *sv_put_field_accessor(ant_t *js, ant_value_t obj, const ant_object_t *ptr, const sv_atom_t *a) {
+  if (a->str == js->intern.length && (ptr->type_tag != kTypeObject || ptr->extra_slots)) return NULL;
+  if (ptr->flags.is_exotic || !sv_field_can_cache_absence(a->str)) return NULL;
+  
+  sv_chain_key_t found = sv_proto_chain_find_key(obj, a->str, false);
+  if (found.state != SV_CHAIN_KEY_HELD) return NULL;
+  
+  const ant_shape_prop_t *prop = ant_shape_prop_at(found.holder->shape, found.slot);
+  return prop && (prop->has_getter || prop->has_setter) ? prop : NULL;
+}
+
+static __attribute__((noinline)) void sv_put_field_bind_accessor(ant_t *js, sv_ic_entry_t *ic, ant_object_t *ptr) {
+  if (ic->cached_shape && ic->cached_shape != ptr->shape && ic->epoch == js->ic.epoch)
+    sv_pf_poly_keep(js, ic, ic->cached_shape, NULL, ic->cached_index, ic->epoch, 0, false);
+  
+  sv_ic_set_cached_shape(js, ic, ptr->shape);
+  ic->cached_index = SV_PUT_IC_ACCESSOR;
+  ic->epoch = js->ic.epoch;
+  ic->put_meets_accessor = true;
+}
+
 static inline void sv_put_field_miss_cache(
-  ant_t *js, sv_ic_entry_t *ic, ant_object_t *ptr, const sv_atom_t *a,
+  ant_t *js, sv_ic_entry_t *ic, ant_value_t obj, ant_object_t *ptr, const sv_atom_t *a,
   ant_shape_t *old_shape, bool keep_existing, bool keep_add
 ) {
   int32_t slot = ant_shape_lookup_interned(ptr->shape, a->str);
-  if (slot < 0) return;
+  if (slot < 0) {
+    if (ptr->flags.extensible && sv_put_field_accessor(js, obj, ptr, a)) sv_put_field_bind_accessor(js, ic, ptr);
+    return;
+  }
 
   uint32_t prop_idx = (uint32_t)slot;
   if (prop_idx >= ptr->prop_count) return;
 
   const ant_shape_prop_t *prop = ant_shape_prop_at(ptr->shape, prop_idx);
   if (!prop || prop->type != ANT_SHAPE_KEY_STRING || prop->key.interned != a->str) return;
-  if (prop->has_getter || prop->has_setter) return;
+  if (prop->has_getter || prop->has_setter) {
+    if (sv_put_field_accessor(js, obj, ptr, a)) sv_put_field_bind_accessor(js, ic, ptr);
+    return;
+  }
   if ((prop->attrs & ANT_PROP_ATTR_WRITABLE) == 0) return;
 
   bool adding = old_shape && old_shape != ptr->shape;
@@ -2199,14 +2226,35 @@ __attribute__((noinline, cold)) void sv_pf_poly_keep(
   };
 }
 
+static __attribute__((noinline)) bool sv_try_put_field_accessor(
+  ant_t *js, ant_value_t obj, ant_object_t *ptr, ant_value_t val,
+  const sv_atom_t *a, sv_ic_entry_t *ic, ant_value_t *out
+) {
+  const ant_shape_prop_t *prop = ptr->shape ? sv_put_field_accessor(js, obj, ptr, a) : NULL;
+  if (!prop) return false;
+  
+  *out = val;
+  if (!prop->has_setter) return !sv_is_strict_context(js);
+  if (!is_callable(prop->setter)) return false;
+  
+  bool bound = ic->cached_shape == ptr->shape && ic->cached_index == SV_PUT_IC_ACCESSOR && ic->epoch == js->ic.epoch;
+  if (!bound && !(ic->shape_ref_mask & SV_IC_POLY_MEGA)) sv_put_field_bind_accessor(js, ic, ptr);
+  
+  ant_value_t result = sv_vm_call(js->vm, js, prop->setter, obj, &val, 1, NULL, Ant_Value_Undefined);
+  if (is_err(result)) *out = result;
+  return true;
+}
+
 ant_value_t sv_put_field_miss(
   ant_t *js, ant_value_t obj, ant_value_t val, const sv_atom_t *a, sv_ic_entry_t *ic
 ) {
   ant_object_t *ptr = is_object_type(obj) ? js_obj_ptr(js_as_obj(obj)) : NULL;
   bool live = ic && ptr;
 
+  ant_value_t called;
+  if (live && ic->put_meets_accessor && sv_try_put_field_accessor(js, obj, ptr, val, a, ic, &called)) return called;
+
   bool keep_existing = live && ic->cached_shape && ic->epoch == js->ic.epoch && ic->cached_shape != ptr->shape;
-  bool keep_add = live && ic->guard.add.from_shape && ic->guard.add.to_shape && ic->guard.add.epoch == js->ic.epoch;
 
   uint32_t fast_idx = 0;
   if (sv_try_put_field_fast(js, obj, a, val, &fast_idx)) {
@@ -2219,6 +2267,7 @@ ant_value_t sv_put_field_miss(
     return val;
   }
 
+  bool keep_add = live && ic->guard.add.from_shape && ic->guard.add.to_shape && ic->guard.add.epoch == js->ic.epoch;
   ant_shape_t *old_shape = NULL;
   if (ptr && ptr->shape && !ant_shape_is_dictionary(ptr->shape)) {
     old_shape = ptr->shape;
@@ -2232,7 +2281,7 @@ ant_value_t sv_put_field_miss(
   }
 
   if (ic && ptr && !ptr->flags.is_exotic && ptr->shape)
-    sv_put_field_miss_cache(js, ic, ptr, a, old_shape, keep_existing, keep_add);
+    sv_put_field_miss_cache(js, ic, obj, ptr, a, old_shape, keep_existing, keep_add);
 
   if (old_shape) ant_shape_release(old_shape);
 

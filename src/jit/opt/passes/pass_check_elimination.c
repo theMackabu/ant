@@ -175,6 +175,10 @@ static void pass_visit_block(pass_check_elimination_t *pass, ir_block_id_t block
       if (possible[i].check.shape) possible[kept++] = possible[i];
     possible_count = kept;
   }
+  if (!possible_count) {
+    possible_count = op.cases.len;
+    memcpy(possible, op.cases.items, possible_count * sizeof *possible);
+  }
   if (possible_count == 1 && covers_known) {
     pass_control_decision_t decision = {.node = control, .op = ir_op(IR_OP_JUMP)};
     decision.op.target = possible[0].block;

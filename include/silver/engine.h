@@ -354,6 +354,7 @@ typedef struct {
   union {
     sv_get_field_ic_kind_t get_kind;
     uint8_t eval_depth;
+    bool put_meets_accessor;
     sv_super_put_ic_kind_t super_put_kind;
   };
   
@@ -426,6 +427,7 @@ typedef struct {
 } sv_ic_entry_t;
 
 static constexpr uint16_t SV_INIT_FIELD_FILL_LIMIT = 16;
+static constexpr uint32_t SV_PUT_IC_ACCESSOR = UINT32_MAX;
 
 static inline bool sv_init_field_ic_full(const sv_ic_entry_t *ic, uint32_t epoch) {
   return ic->fill_epoch == epoch && ic->slow_hits >= SV_INIT_FIELD_FILL_LIMIT;

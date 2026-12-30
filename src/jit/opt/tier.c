@@ -837,7 +837,8 @@ ant_value_t opt_rt_exit_frames(sv_vm_t *vm, opt_code_t *code, const opt_site_t *
       } else {
         if (frames[k - 1].site->construct && !sv_is_construct_result(result)) result = frames[k - 1].this_val;
         if (at->mode == OPT_RESUME_RETURN) continue;
-        frame->stack[at->depth - 1] = result;
+        if (frame->func->code[at->call_off] == OP_PUT_FIELD) depth--;
+        else frame->stack[at->depth - 1] = result;
         if (opt_is_super_call(frame->func, at->call_off)) {
           frame->this_val = result;
           if (k == count - 1) root_this = result;
