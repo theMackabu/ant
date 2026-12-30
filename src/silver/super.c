@@ -46,7 +46,7 @@ ant_value_t Silver_Super_Get(
   
   ant_offset_t klen;
   ant_offset_t koff = vstr(js, key, &klen);
-  return js_getprop_super(js, base, receiver, (const char *)(uintptr_t)koff);
+  return js_getprop_super(js, base, receiver, (const char *)(uintptr_t)koff, klen);
 }
 
 ant_value_t Silver_Super_Put(
@@ -94,7 +94,7 @@ ant_value_t Silver_Super_GetField(ant_t *js, sv_func_t *func, ant_value_t receiv
   if (ic && !exotic_base && sv_try_prop_get_ic_lookup(js, base, atom, ic, true, &cached, &getter))
     return vtype(getter) == kTypeUndefined ? cached : js_call_getter(js, receiver, getter);
   
-  return js_getprop_super(js, base, receiver, atom->str);
+  return js_getprop_super(js, base, receiver, atom->str, atom->len);
 }
 
 static constexpr uint16_t SUPER_PUT_FILL_LIMIT = 16;

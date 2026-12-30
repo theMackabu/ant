@@ -892,19 +892,6 @@ static ant_value_t proxy_check_delete(ant_t *js, ant_value_t target, proxy_key_t
   return result;
 }
 
-static ant_value_t proxy_get_from_target(ant_t *js, ant_value_t target, const char *key, size_t key_len, ant_value_t receiver) {
-  char key_buf[256];
-  char *key_cstr = key_len < sizeof(key_buf) ? key_buf : malloc(key_len + 1);
-  if (!key_cstr) return js_mkerr(js, "oom");
-
-  memcpy(key_cstr, key, key_len);
-  key_cstr[key_len] = '\0';
-
-  ant_value_t result = js_getprop_super(js, target, receiver, key_cstr);
-  if (key_cstr != key_buf) free(key_cstr);
-  return result;
-}
-
 ant_value_t proxy_get_with_receiver(ant_t *js, ant_value_t proxy, const char *key, size_t key_len, ant_value_t receiver) {
   if (sv_check_c_stack_overflow(js)) return Ant_Error_CreateStackOverflow(js);
   ant_proxy_state_t *data = get_proxy_data(proxy);
@@ -916,7 +903,7 @@ ant_value_t proxy_get_with_receiver(ant_t *js, ant_value_t proxy, const char *ke
   ant_value_t target = data->target;
   ant_value_t get_trap = proxy_trap(js, data, PROXY_TRAP_GET);
   if (is_err(get_trap)) return get_trap;
-  if (vtype(get_trap) == kTypeUndefined) return proxy_get_from_target(js, target, key, key_len, receiver);
+  if (vtype(get_trap) == kTypeUndefined) return js_getprop_super(js, target, receiver, key, key_len);
 
   ant_value_t args[3] = { target, js_mkstr(js, key, key_len), receiver };
   ant_value_t result = proxy_call_trap(js, data, get_trap, args, 3);
@@ -1304,7 +1291,7 @@ ant_value_t proxy_get_val_with_receiver(ant_t *js, ant_value_t proxy, ant_value_
 
   if (vtype(get_trap) == kTypeUndefined) return key.is_sym
     ? js_get_sym_with_receiver(js, target, prop_key, receiver)
-    : proxy_get_from_target(js, target, key.str, key.len, receiver);
+    : js_getprop_super(js, target, receiver, key.str, key.len);
 
   ant_value_t args[3] = { target, prop_key, receiver };
   ant_value_t result = proxy_call_trap(js, data, get_trap, args, 3);

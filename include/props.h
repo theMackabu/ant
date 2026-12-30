@@ -54,11 +54,6 @@ ant_value_t mkprop_symbol_attrs_impl(
   uint8_t attrs, mkprop_mode_t mode
 );
 
-ant_value_t call_proto_accessor(
-  ant_t *js, ant_value_t prim, ant_value_t accessor, bool has_accessor,
-  ant_value_t *arg, int arg_count, bool is_setter
-);
-
 ant_value_t property_key_view_init(
   ant_t *js, ant_value_t value, property_key_view_t *key,
   char *stack_buf, size_t stack_capacity

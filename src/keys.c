@@ -157,9 +157,15 @@ static inline __attribute__((always_inline)) void object_enum_emit(ant_t *js, ob
   else object_enum_emit_spilled(js, sink, val);
 }
 
-// TODO: struct
-static ant_value_t object_enum_props_from(ant_t *js, ant_value_t receiver, ant_object_t *ptr, enum obj_enum_mode mode, object_enum_sink_t *sink, uint32_t start);
-static ant_value_t object_enum_props(ant_t *js, ant_value_t receiver, ant_object_t *ptr, enum obj_enum_mode mode, object_enum_sink_t *sink);
+typedef struct {
+  ant_value_t receiver;
+  ant_object_t *ptr;
+  object_enum_sink_t *sink;
+  enum obj_enum_mode mode;
+} object_enum_walk_t;
+
+static ant_value_t object_enum_props_from(ant_t *js, object_enum_walk_t walk, uint32_t start);
+static ant_value_t object_enum_props(ant_t *js, object_enum_walk_t walk);
 
 ant_value_t object_enum(ant_t *js, ant_value_t receiver, enum obj_enum_mode mode) {
   ant_value_t obj = vtype(receiver) == kTypeBuiltin ? js_cfunc_lookup_promoted(js, receiver) : receiver;
@@ -187,7 +193,7 @@ ant_value_t object_enum(ant_t *js, ant_value_t receiver, enum obj_enum_mode mode
     
     if (fill == OBJECT_FILL_RESUME) {
       sink.spilled = true;
-      ant_value_t result = object_enum_props_from(js, receiver, ptr, mode, &sink, resume);
+      ant_value_t result = object_enum_props_from(js, (object_enum_walk_t){ receiver, ptr, &sink, mode }, resume);
       if (is_err(result)) return result;
       return is_err(sink.error) ? sink.error : sink.arr;
     }
@@ -223,7 +229,7 @@ ant_value_t object_enum(ant_t *js, ant_value_t receiver, enum obj_enum_mode mode
     object_enum_emit(js, &sink, object_enum_item(js, mode, idxstr, idxlen, v));
   }
 
-  ant_value_t result = object_enum_props(js, receiver, ptr, mode, &sink);
+  ant_value_t result = object_enum_props(js, (object_enum_walk_t){ receiver, ptr, &sink, mode });
   if (is_err(result)) return result;
   if (is_err(sink.error)) return sink.error;
   
@@ -1951,10 +1957,8 @@ static inline bool object_enum_enumerable(ant_t *js, ant_object_t *ptr, const an
   return !desc || desc->enumerable;
 }
 
-static ant_value_t object_enum_visit(
-  ant_t *js, ant_value_t receiver, ant_object_t *ptr, enum obj_enum_mode mode,
-  object_enum_sink_t *sink, const copy_key_snapshot_t *snap
-) {
+static ant_value_t object_enum_visit(ant_t *js, object_enum_walk_t walk, const copy_key_snapshot_t *snap) {
+  ant_object_t *ptr = walk.ptr;
   for (uint32_t k = 0; k < snap->count; k++) {
     copy_key_t ck = snap->keys[k];
     if (copy_key_is_sym(ck)) continue;
@@ -1966,16 +1970,17 @@ static ant_value_t object_enum_visit(
     if (!object_enum_enumerable(js, ptr, prop)) continue;
     
     ant_value_t val = !(prop->has_getter || prop->has_setter) ? ant_object_prop_get_unchecked(ptr, (uint32_t)slot)
-      : prop->has_getter ? js_call_getter(js, receiver, prop->getter) : Ant_Value_Undefined;
+      : prop->has_getter ? js_call_getter(js, walk.receiver, prop->getter) : Ant_Value_Undefined;
     
     if (is_err(val)) return val;
-    object_enum_emit(js, sink, object_enum_interned_item(js, mode, ck.interned, val));
+    object_enum_emit(js, walk.sink, object_enum_interned_item(js, walk.mode, ck.interned, val));
   }
   
   return Ant_Value_Undefined;
 }
 
-static ant_value_t object_enum_props_from(ant_t *js, ant_value_t receiver, ant_object_t *ptr, enum obj_enum_mode mode, object_enum_sink_t *sink, uint32_t start) {
+static ant_value_t object_enum_props_from(ant_t *js, object_enum_walk_t walk, uint32_t start) {
+  ant_object_t *ptr = walk.ptr;
   uint32_t count = ant_shape_count(ptr->shape);
   uint32_t limit = count < ptr->prop_count ? count : ptr->prop_count;
   uint32_t n = limit > start ? limit - start : 0;
@@ -1997,13 +2002,14 @@ static ant_value_t object_enum_props_from(ant_t *js, ant_value_t receiver, ant_o
     snap.slots[snap.count++] = i;
   }
   
-  ant_value_t result = object_enum_visit(js, receiver, ptr, mode, sink, &snap);
+  ant_value_t result = object_enum_visit(js, walk, &snap);
   copy_key_snapshot_free(&snap);
   
   return result;
 }
 
-static ant_value_t object_enum_props_ordered(ant_t *js, ant_value_t receiver, ant_object_t *ptr, enum obj_enum_mode mode, object_enum_sink_t *sink) {
+static ant_value_t object_enum_props_ordered(ant_t *js, object_enum_walk_t walk) {
+  ant_object_t *ptr = walk.ptr;
   ant_shape_t *shape = ptr->shape;
   uint32_t count = ant_shape_count(shape);
   
@@ -2018,7 +2024,7 @@ static ant_value_t object_enum_props_ordered(ant_t *js, ant_value_t receiver, an
       own_index_list_free(&indices);
       copy_key_snapshot_t snap;
       if (!copy_key_snapshot_take(ptr, &snap, true)) return Ant_Error_CreateOutOfMemory(js);
-      ant_value_t result = object_enum_visit(js, receiver, ptr, mode, sink, &snap);
+      ant_value_t result = object_enum_visit(js, walk, &snap);
       copy_key_snapshot_free(&snap);
       return result;
     }
@@ -2035,7 +2041,7 @@ static ant_value_t object_enum_props_ordered(ant_t *js, ant_value_t receiver, an
   for (uint32_t k = 0; k < indices.count; k++) {
     uint32_t slot = indices.items[k].slot;
     const char *key = ant_shape_prop_at(shape, slot)->key.interned;
-    object_enum_emit(js, sink, object_enum_interned_item(js, mode, key, ant_object_prop_get_unchecked(ptr, slot)));
+    object_enum_emit(js, walk.sink, object_enum_interned_item(js, walk.mode, key, ant_object_prop_get_unchecked(ptr, slot)));
   }
   own_index_list_free(&indices);
   
@@ -2045,15 +2051,17 @@ static ant_value_t object_enum_props_ordered(ant_t *js, ant_value_t receiver, an
     
     const char *key = prop->key.interned;
     if (own_key_is_array_index(key, intern_length(key), NULL)) continue;
-    object_enum_emit(js, sink, object_enum_interned_item(js, mode, key, ant_object_prop_get_unchecked(ptr, i)));
+    object_enum_emit(js, walk.sink, object_enum_interned_item(js, walk.mode, key, ant_object_prop_get_unchecked(ptr, i)));
   }
   
   return Ant_Value_Undefined;
 }
 
-static ant_value_t object_enum_props(ant_t *js, ant_value_t receiver, ant_object_t *ptr, enum obj_enum_mode mode, object_enum_sink_t *sink) {
+static ant_value_t object_enum_props(ant_t *js, object_enum_walk_t walk) {
+  ant_object_t *ptr = walk.ptr;
+  object_enum_sink_t *sink = walk.sink;
   ant_shape_t *shape = ptr->shape;
-  if (ant_shape_may_have_index_keys(shape)) return object_enum_props_ordered(js, receiver, ptr, mode, sink);
+  if (ant_shape_may_have_index_keys(shape)) return object_enum_props_ordered(js, walk);
   
   uint32_t count = ant_shape_count(shape);
   uint32_t n = sink->count;
@@ -2064,11 +2072,11 @@ static ant_value_t object_enum_props(ant_t *js, ant_value_t receiver, ant_object
     
     if (prop->has_getter || prop->has_setter) {
       sink->count = n;
-      return object_enum_props_from(js, receiver, ptr, mode, sink, i);
+      return object_enum_props_from(js, walk, i);
     }
     
     const char *key = prop->key.interned;
-    ant_value_t item = object_enum_interned_item(js, mode, key, ant_object_prop_get_unchecked(ptr, i));
+    ant_value_t item = object_enum_interned_item(js, walk.mode, key, ant_object_prop_get_unchecked(ptr, i));
     if (!sink->spilled && n < OBJECT_ENUM_SINK_STACK) { sink->items[n++] = item; continue; }
     
     sink->count = n;

@@ -215,11 +215,8 @@ bool try_accessor_getter(ant_t *js, ant_value_t obj, const char *key, size_t key
   ant_value_t getter = Ant_Value_Undefined;
   bool has_getter = false;
   lkp_with_getter(js, obj, key, key_len, &getter, &has_getter);
-
-  ant_value_t result = call_proto_accessor(js, obj, getter, has_getter, NULL, 0, false);
-  if (!has_getter && vtype(result) == kTypeUndefined) return false;
-
-  *out = result;
+  if (!has_getter) return false;
+  *out = js_call_getter(js, obj, getter);
   return true;
 }
 
@@ -524,119 +521,55 @@ ant_value_t js_get(ant_t *js, ant_value_t obj, const char *key) {
   return js_getprop_fallback_len(js, obj, key, strlen(key));
 }
 
-static bool js_try_get(ant_t *js, ant_value_t obj, const char *key, ant_value_t *out) {
-  return js_try_get_len(js, obj, key, strlen(key), out);
-}
-
-ant_value_t js_getprop_fallback_len(ant_t *js, ant_value_t obj, const char *name, size_t key_len) {
-  ant_value_t val;
-  if (js_try_get_len(js, obj, name, key_len, &val)) return val;
-
-  ant_value_t cur = obj;
+static ant_value_t js_getprop_chain(ant_t *js, ant_value_t cur, ant_value_t receiver, const char *name, size_t key_len) {
   uint8_t t = vtype(cur);
   const char *interned = intern_find(js, name, key_len);
   proto_walk_overflow_guard_t guard;
   proto_walk_overflow_guard_init(&guard);
 
-  while (proto_walk_next(js, &cur, &t, PROTO_WALK_F_LOOKUP)) {
+  do {
     if (is_object_type(cur)) {
       ant_value_t cur_obj = js_as_obj(cur);
+      ant_object_t *ptr = (ant_object_t *)vptr(cur_obj);
       if (is_proxy(cur_obj))
-        return proxy_get_with_receiver(js, cur_obj, name, key_len, obj);
-      ant_prop_loc_t off = interned ? lkp_interned(cur_obj, interned) : ANT_PROP_LOC_NONE;
-      if (off.obj) return js_prop_load_from(js, obj, off);
+        return proxy_get_with_receiver(js, cur_obj, name, key_len, receiver);
+      int32_t slot = interned ? ant_shape_lookup_interned(ptr->shape, interned) : -1;
+      if (slot >= 0) return js_prop_load_from(js, receiver, (ant_prop_loc_t){ ptr, (uint32_t)slot });
       ant_value_t element;
       if (own_element_value(js, cur_obj, name, key_len, &element)) return element;
-      ant_value_t exotic = exotic_own_get(js, cur_obj, (const ant_object_t *)vptr(cur_obj), name, key_len);
+      ant_value_t exotic = exotic_own_get(js, cur_obj, ptr, name, key_len);
       if (vtype(exotic) != kTypeUndefined) return exotic == T_EMPTY ? Ant_Value_Undefined : exotic;
     } else if (t == kTypeBuiltin) {
       ant_value_t promoted = js_cfunc_lookup_promoted(js, cur);
       if (interned && vtype(promoted) == kTypeFunction) {
         ant_prop_loc_t off = lkp_interned(js_func_obj(promoted), interned);
-        if (off.obj) return js_prop_load_from(js, obj, off);
+        if (off.obj) return js_prop_load_from(js, receiver, off);
       }
     }
     if (proto_walk_overflow_guard_hit_cycle(js, &guard, cur, t, PROTO_WALK_F_LOOKUP)) break;
-  }
+  } while (proto_walk_next(js, &cur, &t, PROTO_WALK_F_LOOKUP));
 
   return Ant_Value_Undefined;
+}
+
+ant_value_t js_getprop_fallback_len(ant_t *js, ant_value_t obj, const char *name, size_t key_len) {
+  ant_value_t val;
+  if (js_try_get_len(js, obj, name, key_len, &val)) return val;
+  
+  ant_value_t parent = obj;
+  uint8_t t = vtype(obj);
+  
+  return proto_walk_next(js, &parent, &t, PROTO_WALK_F_LOOKUP)
+    ? js_getprop_chain(js, parent, obj, name, key_len)
+    : Ant_Value_Undefined;
 }
 
 ant_value_t js_getprop_fallback(ant_t *js, ant_value_t obj, const char *name) {
   return js_getprop_fallback_len(js, obj, name, strlen(name));
 }
 
-// TODO: cleanup
-ant_value_t js_getprop_super(ant_t *js, ant_value_t super_obj, ant_value_t receiver, const char *name) {
-  if (!name) return Ant_Value_Undefined;
-
-  size_t key_len = strlen(name);
-                                                                        // TODO: cursed
-  if (vtype(super_obj) == kTypeArray && (is_length_key(name, key_len) || (name[0] >= '0' && name[0] <= '9'))) {
-    ant_value_t own_value;
-    if (js_arguments_state(super_obj)
-      ? js_try_get(js, super_obj, name, &own_value)
-      : own_element_value(js, super_obj, name, key_len, &own_value)) return own_value;
-  }
-
-  if (vtype(super_obj) == kTypeFunction) super_obj = js_func_obj(super_obj);
-  if (!is_object_type(super_obj)) return Ant_Value_Undefined;
-
-  if (is_proxy(super_obj)) return proxy_get_with_receiver(js, super_obj, name, key_len, receiver);
-  
-  const char *key_intern = intern_string(js, name, key_len);
-  if (!key_intern) return Ant_Value_Undefined;
-
-  ant_value_t cur = super_obj;
-  proto_overflow_guard_t guard;
-  proto_overflow_guard_init(&guard);
-  while (is_object_type(cur)) {
-    ant_value_t cur_obj = js_as_obj(cur);
-    ant_object_t *cur_ptr = js_obj_ptr(cur_obj);
-    bool handled = false;
-    
-    if (cur_ptr && cur_ptr->shape) {
-      int32_t slot = ant_shape_lookup_interned(cur_ptr->shape, key_intern);
-      if (slot >= 0) {
-        const ant_shape_prop_t *prop = ant_shape_prop_at(cur_ptr->shape, (uint32_t)slot);
-        if (prop && prop->has_getter) {
-          ant_value_t getter = prop->getter;
-          if (vtype(getter) == kTypeFunction || vtype(getter) == kTypeBuiltin)
-            return sv_vm_call(js->vm, js, getter, receiver, NULL, 0, NULL, Ant_Value_Undefined);
-          return Ant_Value_Undefined;
-        }
-        if (prop && prop->has_setter) return Ant_Value_Undefined;
-        handled = true;
-      }
-    }
-
-    ant_value_t element;
-    if (!handled && own_element_value(js, cur_obj, name, key_len, &element)) return element;
-
-    if (!handled && cur_ptr && cur_ptr->flags.is_exotic) {
-      if (is_proxy(cur_obj)) return proxy_get_with_receiver(js, cur_obj, name, key_len, receiver);
-      ant_value_t exotic = exotic_own_get(js, cur_obj, cur_ptr, name, key_len);
-      if (vtype(exotic) != kTypeUndefined) return exotic == T_EMPTY ? Ant_Value_Undefined : exotic;
-      descriptor_entry_t *desc = lookup_descriptor(js, cur_obj, name, key_len);
-      if (desc) {
-        if (desc->has_getter) {
-          ant_value_t getter = desc->getter;
-          if (vtype(getter) == kTypeFunction || vtype(getter) == kTypeBuiltin)
-            return sv_vm_call(js->vm, js, getter, receiver, NULL, 0, NULL, Ant_Value_Undefined);
-          return Ant_Value_Undefined;
-        }
-        if (desc->has_setter) return Ant_Value_Undefined;
-      }
-    }
-
-    ant_prop_loc_t prop_off = lkp_interned(cur_obj, key_intern);
-    if (prop_off.obj) return js_prop_load(prop_off);
-
-    ant_value_t proto = get_proto(js, cur_obj);
-    if (!is_object_type(proto)) break;
-    cur = proto;
-    if (proto_overflow_guard_hit_cycle(js, &guard, cur)) break;
-  }
-
-  return Ant_Value_Undefined;
+ant_value_t js_getprop_super(ant_t *js, ant_value_t super_obj, ant_value_t receiver, const char *name, size_t key_len) {
+  ant_value_t element;
+  if (vtype(super_obj) == kTypeArray && own_element_value(js, super_obj, name, key_len, &element)) return element;
+  return js_getprop_chain(js, super_obj, receiver, name, key_len);
 }

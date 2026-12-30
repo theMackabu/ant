@@ -10,7 +10,6 @@
 #include "protectors.h"
 #include "silver/call.h"
 #include "modules/bigint.h"
-#include "modules/symbol.h"
 #include "modules/proxy.h"
 
 bool is_const_prop(ant_prop_loc_t loc) {
@@ -429,33 +428,16 @@ bool js_try_get_own_data_prop(ant_t *js, ant_value_t obj, const char *key, size_
   return false;
 }
 
-ant_value_t call_proto_accessor(
-  ant_t *js, ant_value_t prim, ant_value_t accessor, bool has_accessor,
-  ant_value_t *arg, int arg_count, bool is_setter
-) {
-  if (!has_accessor || !is_callable(accessor)) return Ant_Value_Undefined;
-  
-  if (!is_setter && js_is_symbol_description_getter(accessor)) {
-    ant_value_t symbol = prim;
-    if (is_object_type(symbol)) symbol = js_get_slot(symbol, SLOT_PRIMITIVE);
-    if (vtype(symbol) == kTypeSymbol) return js_symbol_description_value(js, symbol);
-  }
-
-  ant_value_t result = sv_vm_call(js->vm, js, accessor, prim, arg, arg_count, NULL, Ant_Value_Undefined);
-  if (is_setter) return is_err(result) ? result : (arg ? *arg : Ant_Value_Undefined);
-
-  return result;
+ant_value_t js_call_getter(ant_t *js, ant_value_t receiver, ant_value_t getter) {
+  if (vtype(getter) == kTypeBuiltin) return sv_invoke_builtin(js, getter, receiver, getter, NULL, 0, Ant_Value_Undefined);
+  if (!is_callable(getter)) return Ant_Value_Undefined;
+  return sv_vm_call(js->vm, js, getter, receiver, NULL, 0, NULL, Ant_Value_Undefined);
 }
 
 ant_value_t js_prop_load_from(ant_t *js, ant_value_t receiver, ant_prop_loc_t off) {
   const ant_shape_prop_t *meta = prop_shape_meta(off);
   if (!meta || !(meta->has_getter || meta->has_setter)) return js_prop_load(off);
-  return call_proto_accessor(js, receiver, meta->getter, meta->has_getter, NULL, 0, false);
-}
-
-ant_value_t js_call_getter(ant_t *js, ant_value_t receiver, ant_value_t getter) {
-  if (vtype(getter) != kTypeBuiltin) return call_proto_accessor(js, receiver, getter, true, NULL, 0, false);
-  return sv_invoke_builtin(js, getter, receiver, getter, NULL, 0, Ant_Value_Undefined);
+  return meta->has_getter ? js_call_getter(js, receiver, meta->getter) : Ant_Value_Undefined;
 }
 
 ant_prop_loc_t lkp_interned(ant_value_t obj, const char *search_intern) {

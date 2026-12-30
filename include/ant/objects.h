@@ -29,7 +29,7 @@ const char *get_str_prop(ant_t *js, ant_value_t obj, const char *key, ant_offset
 ant_value_t js_get(ant_t *, ant_value_t, const char *);
 ant_value_t js_getprop_fallback(ant_t *js, ant_value_t obj, const char *name);
 ant_value_t js_getprop_fallback_len(ant_t *js, ant_value_t obj, const char *name, size_t key_len);
-ant_value_t js_getprop_super(ant_t *js, ant_value_t super_obj, ant_value_t receiver, const char *name);
+ant_value_t js_getprop_super(ant_t *js, ant_value_t super_obj, ant_value_t receiver, const char *name, size_t key_len);
 
 ant_value_t js_get_sym(ant_t *, ant_value_t obj, ant_value_t sym);
 ant_value_t js_get_symbol(ant_t *, ant_value_t obj, const char *key);

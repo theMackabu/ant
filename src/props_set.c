@@ -167,10 +167,15 @@ static ant_value_t setprop_primitive_symbol_setter(ant_t *js, uint8_t ot, ant_of
   return Ant_Value_Undefined;
 }
 
+static ant_value_t setprop_call_setter(ant_t *js, ant_value_t obj, ant_value_t setter, ant_value_t v) {
+  ant_value_t result = sv_vm_call(js->vm, js, setter, obj, &v, 1, NULL, Ant_Value_Undefined);
+  return is_err(result) ? result : v;
+}
+
 static ant_value_t setprop_primitive(ant_t *js, ant_value_t obj, uint8_t ot, ant_value_t k, ant_value_t v) {
   if (vtype(k) == kTypeSymbol) {
     ant_value_t setter = setprop_primitive_symbol_setter(js, ot, (ant_offset_t)vdata(k));
-    if (is_callable(setter)) return call_proto_accessor(js, obj, setter, true, &v, 1, true);
+    if (is_callable(setter)) return setprop_call_setter(js, obj, setter, v);
     if (sv_is_strict_context(js)) return Ant_Error_CreatePropertyOnPrimitive(js, obj, k);
     return v;
   }
@@ -185,7 +190,7 @@ static ant_value_t setprop_primitive(ant_t *js, ant_value_t obj, uint8_t ot, ant
   if (is_object_type(proto)) lkp_with_setter(js, proto, key, klen, &setter, &has_setter);
   
   if (has_setter && is_callable(setter))
-    return call_proto_accessor(js, obj, setter, true, &v, 1, true);
+    return setprop_call_setter(js, obj, setter, v);
 
   if (!sv_is_strict_context(js)) return v;
 
@@ -204,11 +209,6 @@ typedef enum {
   SETPROP_DESC_HIT,
   SETPROP_DESC_DONE,
 } setprop_desc_t;
-
-static ant_value_t setprop_call_setter(ant_t *js, ant_value_t obj, ant_value_t setter, ant_value_t v) {
-  ant_value_t result = sv_vm_call(js->vm, js, setter, obj, &v, 1, NULL, Ant_Value_Undefined);
-  return is_err(result) ? result : v;
-}
 
 static bool setprop_desc_blocks(
   ant_t *js, ant_value_t obj, ant_value_t receiver, ant_value_t holder, ant_value_t key,

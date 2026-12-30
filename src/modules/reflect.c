@@ -41,12 +41,13 @@ static ant_value_t reflect_get(ant_params_t) {
     if (is_err(prop_key)) return prop_key;
   }
 
-  char *key_str = js_getstr(js, prop_key, NULL);
+  size_t key_len = 0;
+  char *key_str = js_getstr(js, prop_key, &key_len);
   if (!key_str) return Ant_Value_Undefined;
 
   if (!has_receiver || strict_eq_values(js, target, receiver))
-    return js_getprop_fallback(js, target, key_str);
-  return js_getprop_super(js, target, receiver, key_str);
+    return js_getprop_fallback_len(js, target, key_str, key_len);
+  return js_getprop_super(js, target, receiver, key_str, key_len);
 }
 
 static ant_value_t reflect_set(ant_params_t) {

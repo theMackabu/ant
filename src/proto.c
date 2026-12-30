@@ -48,11 +48,10 @@ bool proto_walk_next(ant_t *js, ant_value_t *cur, uint8_t *t, proto_walk_flags_t
   }
 
   if (T_FLAG_FIND(ct) & T_OBJECT_MASK) {
-    ant_value_t as_obj = js_as_obj(*cur);
-    ant_value_t proto = js_get_slot(as_obj, SLOT_PROTO);
-    
+    ant_value_t proto = ant_object_proto(js_obj_ptr(js_as_obj(*cur)));
     uint8_t pt = vtype(proto);
-    if (pt == kTypeObject || pt == kTypeArray || pt == kTypeFunction) {
+    
+    if (is_object_type(proto)) {
       *cur = proto;
       *t = pt;
       return true;
