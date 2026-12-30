@@ -1399,6 +1399,19 @@ ant_value_t sv_closure_materialize_func_obj(ant_t *js, sv_closure_t *c, ant_valu
   return c->func_obj;
 }
 
+ant_value_t sv_closure_generator_prototype(ant_t *js, sv_closure_t *c) {
+  if (is_object_type(c->generator_prototype)) return c->generator_prototype;
+
+  ant_value_t parent = c->func->is_async ? js->sym.async_generator_proto : js->sym.generator_proto;
+  ant_value_t prototype = js_mkobj_with_proto(js, parent);
+  if (is_err(prototype)) return prototype;
+  
+  c->generator_prototype = prototype;
+  gc_remember_closure(js, c);
+  
+  return prototype;
+}
+
 ant_value_t sv_execute_entry(
   sv_vm_t *vm, sv_func_t *func, ant_value_t this_val, ant_value_t *args, int argc
 ) {

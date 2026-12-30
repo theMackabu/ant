@@ -753,7 +753,12 @@ ant_value_t sv_call_generator_closure_dispatch(
     memcpy(copied_args, args, sizeof(*copied_args) * (size_t)argc);
   }
 
-  ant_value_t proto = js_get(js, js_resolve_bound_target(callee_func), "prototype");
+  sv_closure_t *target = js_func_closure(js_resolve_bound_target(callee_func));
+  
+  ant_value_t proto = target->func_obj
+    ? js_prop_load(lkp_interned(target->func_obj, js->intern.prototype))
+    : sv_closure_generator_prototype(js, target);
+
   if (!is_object_type(proto)) proto = closure->func->is_async ? js->sym.async_generator_proto : js->sym.generator_proto;
 
   ant_value_t gen = js_mkgenerator(js, proto);

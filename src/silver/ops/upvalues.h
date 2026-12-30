@@ -26,30 +26,17 @@ static inline ant_value_t sv_define_function_length(ant_t *js, ant_value_t func_
   );
 }
 
-static inline ant_value_t sv_setup_function_prototype_with_parent(
-  ant_t *js, ant_value_t func_obj,
-  ant_value_t func_val, ant_value_t parent_proto
-) {
-  ant_value_t proto_obj = js_mkobj_with_proto(js, parent_proto);
+static inline ant_value_t sv_create_function_prototype(ant_t *js, ant_value_t func_val) {
+  ant_value_t proto_obj = js_mkobj_with_proto(js, js->sym.object_proto);
   if (is_err(proto_obj)) return proto_obj;
 
-  if (!js_func_closure(func_val)->func->is_generator) {
-    ant_value_t set_ctor = sv_mkprop_interned_exact_key(
-      js, proto_obj,
-      js->intern.constructor, "constructor", 11,
-      func_val, ANT_PROP_ATTR_WRITABLE | ANT_PROP_ATTR_CONFIGURABLE
-    );
-    if (is_err(set_ctor)) return set_ctor;
-  }
-
-  ant_value_t set_proto = sv_mkprop_interned_exact_key(
-    js, func_obj,
-    js->intern.prototype, "prototype", 9,
-    proto_obj, ANT_PROP_ATTR_WRITABLE
+  ant_value_t set_ctor = sv_mkprop_interned_exact_key(
+    js, proto_obj,
+    js->intern.constructor, "constructor", 11,
+    func_val, ANT_PROP_ATTR_WRITABLE | ANT_PROP_ATTR_CONFIGURABLE
   );
   
-  if (is_err(set_proto)) return set_proto;
-  return Ant_Value_Undefined;
+  return is_err(set_ctor) ? set_ctor : proto_obj;
 }
 
 static inline ant_value_t sv_get_current_closure_module_ctx(ant_t *js, ant_value_t parent_func) {
@@ -89,10 +76,17 @@ static inline void sv_init_closure_function_object(ant_t *js, sv_closure_t *clos
   if (is_object_type(module_ctx)) js_set_slot_wb(js, func_obj, SLOT_MODULE_CTX, module_ctx);
 
   if (child->is_generator || (!child->is_arrow && !child->is_method && !child->is_async)) {
-    ant_value_t parent_proto = child->is_async
-      ? js->sym.async_generator_proto
-      : (child->is_generator ? js->sym.generator_proto : js->sym.object_proto);
-    (void)sv_setup_function_prototype_with_parent(js, func_obj, func_val, parent_proto);
+    ant_value_t prototype = child->is_generator
+      ? sv_closure_generator_prototype(js, closure)
+      : sv_create_function_prototype(js, func_val);
+    
+    if (!is_err(prototype)) (void)sv_mkprop_interned_exact_key(
+      js, func_obj,
+      js->intern.prototype, "prototype", 9,
+      prototype, ANT_PROP_ATTR_WRITABLE
+    );
+    
+    if (child->is_generator) closure->generator_prototype = Ant_Value_Undefined;
   }
 
   if (child->is_async && child->is_generator) {

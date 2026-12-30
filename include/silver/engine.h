@@ -1136,7 +1136,11 @@ typedef struct sv_closure {
     } native;
   };
   
-  ant_value_t bound_this;
+  union {
+    ant_value_t bound_this;
+    ant_value_t generator_prototype;
+  };
+  
   ant_value_t super_val;
   ant_value_t func_obj;
 
@@ -1232,6 +1236,7 @@ static inline sv_closure_t *js_func_closure(ant_value_t func) {
 ant_value_t sv_string_builder_read_value(ant_t *js, ant_value_t value);
 ant_value_t sv_async_entry_finish(sv_vm_t *vm, int entry_fp, ant_value_t result);
 ant_value_t sv_closure_materialize_func_obj(ant_t *js, sv_closure_t *c, ant_value_t func_val);
+ant_value_t sv_closure_generator_prototype(ant_t *js, sv_closure_t *c);
 
 static inline ant_value_t js_func_obj(ant_value_t func) {
   sv_closure_t *c = js_func_closure(func);
