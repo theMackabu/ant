@@ -1266,6 +1266,7 @@ static void net_socket_on_write(ant_conn_t *conn, int status, void *user_data) {
 
   if (status < 0) {
     net_socket_write_error(socket, status, Ant_Value_Undefined);
+    js_maybe_drain_microtasks(socket->js);
     return;
   }
 
