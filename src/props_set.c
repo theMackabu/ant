@@ -502,10 +502,9 @@ static ant_value_t setprop_through_proxy(
 }
 
 static setprop_desc_t setprop_find_desc(
-  ant_t *js, ant_value_t obj, ant_value_t k, const char *key, ant_offset_t klen, ant_value_t v,
+  ant_t *js, ant_value_t obj, ant_value_t k, const char *key, ant_offset_t klen, const char *interned, ant_value_t v,
   bool *declined, prop_meta_t *meta, bool *on_receiver, ant_value_t *holder, ant_value_t *done
 ) {
-  const char *interned_key = intern_string(js, key, (size_t)klen);
   ant_value_t cur = obj;
   
   proto_overflow_guard_t guard;
@@ -522,7 +521,7 @@ static setprop_desc_t setprop_find_desc(
     ant_object_t *cur_ptr = js_obj_ptr(cur_obj);
     if (!cur_ptr) break;
 
-    setprop_desc_t found = setprop_own_desc(js, cur_obj, cur_ptr, key, klen, interned_key, *on_receiver, meta);
+    setprop_desc_t found = setprop_own_desc(js, cur_obj, cur_ptr, key, klen, interned, *on_receiver, meta);
     if (found == SETPROP_DESC_HIT) *holder = cur_obj;
     if (found == SETPROP_DESC_DONE) *done = v;
     if (found != SETPROP_DESC_MISS) return found;
@@ -545,13 +544,13 @@ static ant_value_t setprop_string(ant_t *js, ant_value_t obj, ant_value_t receiv
   ant_value_t done;
   if (setprop_string_special(js, obj, k, key, klen, v, declined, &done)) return done;
 
-  ant_prop_loc_t existing = lkp(js, obj, key, klen);
+  const char *interned = intern_find_flat(js, key, (size_t)klen);
   prop_meta_t meta;
   
   bool on_receiver = true;
   ant_value_t holder = obj;
   
-  setprop_desc_t found = setprop_find_desc(js, obj, k, key, klen, v, declined, &meta, &on_receiver, &holder, &done);
+  setprop_desc_t found = setprop_find_desc(js, obj, k, key, klen, interned, v, declined, &meta, &on_receiver, &holder, &done);
   if (found == SETPROP_DESC_DONE) return done;
 
   if (found == SETPROP_DESC_HIT) {
@@ -560,6 +559,7 @@ static ant_value_t setprop_string(ant_t *js, ant_value_t obj, ant_value_t receiv
     if (!inherited_data && setprop_desc_blocks(js, obj, receiver, holder, k, &meta, v, declined, &done)) return done;
   }
 
+  ant_prop_loc_t existing = lkp_interned(obj, interned);
   if (existing.obj) {
     if (is_const_prop(existing)) return js_mkerr(js, "assignment to constant");
     js_prop_store(js, existing, v);
@@ -569,12 +569,12 @@ static ant_value_t setprop_string(ant_t *js, ant_value_t obj, ant_value_t receiv
 
   if (setprop_refuse_new(check_object_extensibility(js, obj, key, (size_t)klen), v, declined, &done)) return done;
 
-  const char *interned_key = intern_string(js, key, (size_t)klen);
-  if (!interned_key) return js_mkerr(js, "oom");
+  if (!interned) interned = intern_string(js, key, (size_t)klen);
+  if (!interned) return js_mkerr(js, "oom");
   
   ant_value_t result = keyed
-    ? mkprop_interned_keyed(js, obj, interned_key, v)
-    : mkprop_interned_exact(js, obj, interned_key, v, 0);
+    ? mkprop_interned_keyed(js, obj, interned, v)
+    : mkprop_interned_exact(js, obj, interned, v, 0);
   
   if (is_err(result)) return result;
   array_define_or_set_index(js, obj, key, (size_t)klen);
