@@ -156,6 +156,9 @@ set_iterator_state_t *get_set_iter_state(ant_value_t obj);
 map_entry_t *Ant_Map_Find(ant_t *js, collection_table_t *map, ant_value_t key);
 set_entry_t *Ant_Set_Find(ant_t *js, collection_table_t *set, ant_value_t value);
 
+bool Ant_Map_Remove(ant_t *js, collection_table_t *map, ant_value_t key);
+void Ant_Collection_Clear(collection_table_t *table);
+
 void collections_map_iter_open(map_iterator_state_t *st, collection_table_t *map, iter_type_t type);
 void collections_set_iter_open(set_iterator_state_t *st, collection_table_t *set, iter_type_t type);
 void collections_map_iter_close(map_iterator_state_t *st);

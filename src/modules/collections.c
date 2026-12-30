@@ -345,7 +345,7 @@ static void collection_remove(collection_table_t *table, collection_slot_t *slot
     (void)collection_resize(table, table->capacity / 2, stride);
 }
 
-static void collection_clear(collection_table_t *table) {
+void Ant_Collection_Clear(collection_table_t *table) {
   if (table == &collection_empty_table) return;
   for (collection_iter_state_t *it = table->iters; it; it = it->next) it->index = 0;
   free(table->entries);
@@ -556,7 +556,7 @@ static bool set_store(ant_t *js, collection_table_t *set, ant_value_t value) {
   return set_append(js, set, probe.key, probe.hash);
 }
 
-static bool map_remove_key(ant_t *js, collection_table_t *map, ant_value_t key) {
+bool Ant_Map_Remove(ant_t *js, collection_table_t *map, ant_value_t key) {
   map_entry_t *entry = map_lookup(js, map, key);
   if (!entry) return false;
   collection_remove(map, (collection_slot_t *)entry, MAP_STRIDE);
@@ -1095,13 +1095,13 @@ static ant_value_t map_get_or_insert_computed(ant_params_t) {
 static ant_value_t map_delete(ant_params_t) {
   collection_table_t *map = get_map_from_obj(call_this);
   if (!map) return collection_receiver_error(js, "Map.prototype.delete");
-  return Ant_Value_FromBool(map_remove_key(js, map, collection_arg(args, nargs, 0)));
+  return Ant_Value_FromBool(Ant_Map_Remove(js, map, collection_arg(args, nargs, 0)));
 }
 
 static ant_value_t map_clear(ant_params_t) {
   collection_table_t *map = get_map_from_obj(call_this);
   if (!map) return collection_receiver_error(js, "Map.prototype.clear");
-  collection_clear(map);
+  Ant_Collection_Clear(map);
   return Ant_Value_Undefined;
 }
 
@@ -1253,7 +1253,7 @@ static ant_value_t set_delete(ant_params_t) {
 static ant_value_t set_clear(ant_params_t) {
   collection_table_t *set = get_set_from_obj(call_this);
   if (!set) return collection_receiver_error(js, "Set.prototype.clear");
-  collection_clear(set);
+  Ant_Collection_Clear(set);
   return Ant_Value_Undefined;
 }
 
