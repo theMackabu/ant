@@ -168,6 +168,8 @@ static ant_large_string_alloc_t *large_string_reuse_candidate(ant_large_string_s
 }
 
 static __attribute__((noinline)) ant_flat_string_t *string_large_space_alloc(ant_t *js, size_t flat_size) {
+  if (flat_size > sizeof(ant_flat_string_t) + ANT_STRING_MAX_LENGTH + 1) return NULL;
+  
   ant_large_string_space_t *space = &js->pool.string.large;
   ant_large_string_alloc_t *alloc = large_string_reuse_candidate(space, flat_size);
 

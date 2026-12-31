@@ -452,6 +452,10 @@ __attribute__((noinline, cold)) ant_value_t js_mkerr_code(ant_t *js, js_err_type
   return js_mkerr_props(js, type, props, "%s", message);
 }
 
+__attribute__((noinline, cold)) ant_value_t Ant_Error_CreateInvalidStringLength(ant_t *js) {
+  return js_mkerr_typed(js, JS_ERR_RANGE, "Invalid string length");
+}
+
 void js_describe_received(ant_t *js, ant_value_t value, char *out, size_t out_len) {
   ant_value_type_t type = vtype(value);
 

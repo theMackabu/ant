@@ -591,6 +591,11 @@ void mir_emit_string_concat_fastpath(
                     MIR_new_insn(ctx, MIR_JMP, MIR_new_label_op(ctx, slow)));
   } else {
     MIR_append_insn(ctx, fn,
+                    MIR_new_insn(ctx, MIR_URSH, MIR_new_reg_op(ctx, tmp),
+                                 MIR_new_reg_op(ctx, len), MIR_new_int_op(ctx, 31)));
+    MIR_append_insn(ctx, fn,
+                    MIR_new_insn(ctx, MIR_BT, MIR_new_label_op(ctx, slow), MIR_new_reg_op(ctx, tmp)));
+    MIR_append_insn(ctx, fn,
                     MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, count),
                                  MIR_new_mem_op(ctx, MIR_T_U64,
                                                 (MIR_disp_t)offsetof(ant_t, rope_gc.young_alloc), r_js, 0, 1)));

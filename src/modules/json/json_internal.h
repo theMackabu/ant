@@ -41,8 +41,7 @@ static constexpr size_t JSON_NUMERIC_ARRAY_MIN = 4;
 static constexpr size_t JSON_CYCLE_BYTES = 64 * 1024;
 static constexpr size_t JSON_CURSOR_ROOM = 160;
 static constexpr size_t JSON_CURSOR_KEY_MAX = 32;
-static constexpr size_t JSON_OUT_MAX_UNITS = (size_t)ANT_STRING_MAX_LENGTH;
-static constexpr size_t JSON_OUT_MAX_BYTES = JSON_OUT_MAX_UNITS * 3;
+static constexpr size_t JSON_OUT_MAX_BYTES = ANT_STRING_MAX_LENGTH;
 
 static constexpr uint32_t JSON_RAW_NATIVE_TAG = Ant_NativeTag("RAWJ");
 

@@ -2773,6 +2773,7 @@ static void opt_cg_concat_strings(opt_cg_t *cg, const opt_cg_concat_t *c, const 
   masm_branch64_imm(m, ASM_COND_BELOW, total, STR_SHORT_CONS_NON_ASCII_THRESHOLD, slow);
 
   masm_bind(m, rope);
+  masm_branch_test64(m, ASM_COND_NON_ZERO, total, ~(int64_t)INT32_MAX, slow);
   asm_label_t deeper = masm_new_label(m), saturated = masm_new_label(m);
   opt_cg_concat_depth(cg, lhs, left_len, left);
   opt_cg_concat_depth(cg, rhs, right_len, right);

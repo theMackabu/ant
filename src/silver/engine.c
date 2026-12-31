@@ -917,6 +917,9 @@ static ant_value_t sv_builder_append_flat(
     return Ant_Value_Undefined;
   }
 
+  if (__builtin_expect(builder->len + flat->len > ANT_STRING_MAX_LENGTH - STR_BUILDER_TAIL_CAP, 0)) 
+    return Ant_Error_CreateInvalidStringLength(js);
+  
   ant_value_t flush = sv_builder_flush_tail(js, builder);
   if (is_err(flush)) return flush;
   ant_value_t push = sv_builder_push_chunk_value(js, builder, chunk);

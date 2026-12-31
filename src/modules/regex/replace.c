@@ -28,14 +28,9 @@ static inline bool regexp_ovector_list_push(
   return true;
 }
 
-static __attribute__((noinline, cold)) bool regexp_out_units_exceeded(const regexp_out_t *out) {
-  size_t units = out->ascii ? out->len : utf16_strlen(out->buf, out->len);
-  return units > (size_t)ANT_STRING_MAX_LENGTH;
-}
-
 __attribute__((noinline, cold)) bool regexp_out_grow(repl_buf_t *sink, size_t needed) {
   regexp_out_t *out = (regexp_out_t *)sink;
-  size_t limit = (out->ascii ? (size_t)ANT_STRING_MAX_LENGTH : REGEXP_OUT_MAX_BYTES) + 1;
+  static constexpr size_t limit = ANT_STRING_MAX_LENGTH + 1;
   if (needed > limit) return false;
   size_t cap = needed > limit / 2 ? limit : needed * 2;
   char *buf = realloc(out->buf, cap);
@@ -50,7 +45,7 @@ __attribute__((noinline, cold)) bool regexp_out_grow(repl_buf_t *sink, size_t ne
 
 bool regexp_out_begin(ant_t *js, regexp_out_t *out, size_t need) {
   ant_regex_state_t *state = js->regex_state;
-  if (need > (size_t)ANT_STRING_MAX_LENGTH + 1) need = (size_t)ANT_STRING_MAX_LENGTH + 1;
+  if (need > ANT_STRING_MAX_LENGTH + 1) need = ANT_STRING_MAX_LENGTH + 1;
   *out = (regexp_out_t){ .cap = need };
   if (state->out_busy) {
     out->buf = malloc(need);
@@ -105,9 +100,7 @@ static ant_value_t regexp_out_joined(ant_t *js, const regexp_out_t *out) {
 }
 
 ant_value_t regexp_out_finish(ant_t *js, regexp_out_t *out, const char *tail, size_t tail_len) {
-  bool ok = regexp_out_append(out, tail, tail_len);
-  if (ok && __builtin_expect(out->len > (size_t)ANT_STRING_MAX_LENGTH, 0)) ok = !regexp_out_units_exceeded(out);
-  ant_value_t result = !ok
+  ant_value_t result = !regexp_out_append(out, tail, tail_len)
     ? regexp_out_error(js, out)
     : out->ascii ? js_mkstr_ascii(js, out->buf, out->len)
     : out->pairs && out->len ? regexp_out_joined(js, out)
@@ -293,24 +286,11 @@ static __attribute__((always_inline)) inline regexp_replace_parts_t regexp_repla
   };
 }
 
-static __attribute__((noinline, cold)) bool regexp_replace_units_exceeded(
-  regexp_replace_parts_t parts, const size_t *spans, size_t count
-) {
-  size_t matches = count / 2;
-  double units = (double)utf16_strlen(parts.str_ptr, parts.str_len);
-  units += (double)matches * (double)utf16_strlen(parts.repl_ptr, parts.repl_len);
-  for (size_t i = 0; i < count; i += 2)
-    units -= (double)utf16_strlen(parts.str_ptr + spans[i], spans[i + 1] - spans[i]);
-  return units > ANT_STRING_MAX_LENGTH;
-}
-
 static __attribute__((noinline)) ant_value_t regexp_replace_build(
   ant_t *js, regexp_replace_parts_t parts, const size_t *spans, size_t count, size_t removed
 ) {
   size_t out_len = parts.str_len - removed + (count / 2) * parts.repl_len;
   if (out_len == 0) return js_mkstr(js, "", 0);
-  if (__builtin_expect(out_len > (size_t)ANT_STRING_MAX_LENGTH, 0) && regexp_replace_units_exceeded(parts, spans, count))
-    return regexp_out_too_long(js);
 
   GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, parts.subject);

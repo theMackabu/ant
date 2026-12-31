@@ -1387,8 +1387,7 @@ static ant_value_t builtin_string_repeat(ant_params_t) {
   const char *str_ptr = (char *)(uintptr_t)(str_off);
   
   if (count_d == 0 || str_len == 0) return js_mkstr(js, "", 0);
-  if (count_d * (double)str_utf16_len(js, str) > ANT_STRING_MAX_LENGTH)
-    return js_mkerr_typed(js, JS_ERR_RANGE, "Invalid string length");
+  if (count_d * (double)str_len > ANT_STRING_MAX_LENGTH) return Ant_Error_CreateInvalidStringLength(js);
   ant_offset_t count = (ant_offset_t)count_d;
   
   ant_value_t result = js_mkstr(js, NULL, str_len * count);
@@ -1433,9 +1432,7 @@ static ant_value_t string_pad_impl(ant_native_params_t, ant_value_t call_this, b
 
   size_t pad_units = (size_t)str_utf16_len(js, pad_val);
   if (pad_units == 0) return result;
-  if (max_length > ANT_STRING_MAX_LENGTH) {
-    return js_mkerr_typed(js, JS_ERR_RANGE, "Invalid string length");
-  }
+  if (max_length > ANT_STRING_MAX_LENGTH) return Ant_Error_CreateInvalidStringLength(js);
 
   ant_offset_t pad_len, pad_off = vstr(js, pad_val, &pad_len);
   const char *pad_str = (const char *)(uintptr_t)pad_off;

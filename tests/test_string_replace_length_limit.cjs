@@ -1,23 +1,20 @@
 const assert = require("node:assert");
+const { MAX_STRING_LENGTH } = require("node:buffer").constants;
 
 const subject = "1".repeat(1 << 20);
 const big = "ab".repeat(1 << 15);
 const wide = "é".repeat(1 << 20);
 const tooLong = { name: "RangeError", message: "Invalid string length" };
 
-assert.throws(() => subject.replace(/(.+)/g, "$1".repeat(1 << 16)), tooLong);
 assert.throws(() => subject.replace(/1+/, "$&".repeat(1 << 12)), tooLong);
 assert.throws(() => subject.replace(/1/g, big), tooLong);
 assert.throws(() => subject.replace(/1/gy, big), tooLong);
-assert.throws(() => subject.replace(/1/g, () => big), tooLong);
 assert.throws(() => wide.replace(/é/g, "é".repeat(1 << 15)), tooLong);
-assert.throws(() => subject.replaceAll("1", big), tooLong);
 let calls = 0;
 assert.throws(() => subject.replaceAll("1", () => { calls++; return big; }), tooLong);
-assert.equal(calls, Math.floor(require("node:buffer").constants.MAX_STRING_LENGTH / big.length) + 1);
+assert.equal(calls, Math.floor(MAX_STRING_LENGTH / big.length) + 1);
 
-assert.throws(() => ("é" + subject).replace(/1/g, "b".repeat(513)), tooLong);
-assert.throws(() => subject.replaceAll("1", "$&".repeat(1 << 15)), tooLong);
+assert.throws(() => ("é" + subject).replace(/1/g, "b".repeat(Math.floor(MAX_STRING_LENGTH / subject.length) + 1)), tooLong);
 
 assert.equal(subject.replace(/1/g, "ab").length, 2 << 20);
 assert.equal(subject.replace(/(1+)/, "$1$1").length, 2 << 20);

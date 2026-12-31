@@ -602,7 +602,7 @@ ant_value_t mkstr_with_ascii(ant_t *js, const void *ptr, size_t len, bool known_
     _Alignof(ant_flat_string_t)
   );
   
-  if (!flat) return js_mkerr(js, "oom");
+  if (!flat) return len > ANT_STRING_MAX_LENGTH ? Ant_Error_CreateInvalidStringLength(js) : js_mkerr(js, "oom");
   flat->len = (ant_offset_t)len;
   
   if (ptr && len > 0) memcpy(flat->bytes, ptr, len);
@@ -753,6 +753,8 @@ static bool rope_part_ascii(ant_value_t part) {
 }
 
 ant_value_t js_mkrope(ant_t *js, ant_value_t left, ant_value_t right, ant_offset_t total_len, uint16_t depth) {
+  if (__builtin_expect(total_len > ANT_STRING_MAX_LENGTH, 0)) return Ant_Error_CreateInvalidStringLength(js);
+  
   if (js->rope_gc.young_alloc >= GC_ROPE_NURSERY_THRESHOLD) {
     GC_ROOT_SCOPE(root_mark, js);
     GC_ROOT_PIN(js, left);

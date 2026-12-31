@@ -743,7 +743,7 @@ static ant_value_t builtin_array_slice(ant_params_t) {
 
 static __attribute__((noinline, cold)) ant_value_t array_join_too_long(ant_t *js, ant_offset_t len) {
   if (len > UINT32_MAX) return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid array length");
-  return js_mkerr_typed(js, JS_ERR_RANGE, "Invalid string length");
+  return Ant_Error_CreateInvalidStringLength(js);
 }
 
 static ant_value_t array_join_body(ant_params_t) {
@@ -777,7 +777,7 @@ static ant_value_t array_join_body(ant_params_t) {
     ant_value_t empty = js_mkstr(js, "", 0);
     return empty;
   }
-  if (__builtin_expect(len > (ant_offset_t)ANT_STRING_MAX_LENGTH && (len > UINT32_MAX || sep_len > 0), 0)) {
+  if (__builtin_expect(len > ANT_STRING_MAX_LENGTH && (len > UINT32_MAX || sep_len > 0), 0)) {
     return array_join_too_long(js, len);
   }
 
@@ -2892,19 +2892,16 @@ static ant_value_t array_to_locale_string_body(ant_params_t) {
     ant_value_t len_result = proxy_aware_length(js, arr, &len);
     if (is_err(len_result)) return len_result;
   }
+  
   if (len == 0) {
     ant_value_t empty = js_mkstr(js, "", 0);
     return empty;
   }
-  if (__builtin_expect(len > (ant_offset_t)ANT_STRING_MAX_LENGTH, 0)) return array_join_too_long(js, len);
+  
+  if (__builtin_expect(len > ANT_STRING_MAX_LENGTH, 0)) return array_join_too_long(js, len);
   
   ant_value_t string_result;
-  if (
-    input_is_array &&
-    array_try_builtin_string_locale(js, arr, len, &string_result)
-  ) {
-    return string_result;
-  }
+  if (input_is_array && array_try_builtin_string_locale(js, arr, len, &string_result)) return string_result;
 
   char static_buf[1024];
   string_builder_t sb;

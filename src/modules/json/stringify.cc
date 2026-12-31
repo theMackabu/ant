@@ -3,10 +3,6 @@
 using ant::json::Defer;
 using ant::json::SlotKeys;
 
-static ant_value_t json_too_long(ant_t *js) {
-  return js_mkerr_typed(js, JS_ERR_RANGE, "Invalid string length");
-}
-
 static ant_value_t json_cycle_error(ant_t *js, const json_cycle_ctx *ctx) {
   const char *ctor = ctx->cycle_start == js->global ? "global" : "Object";
   char message[384];
@@ -569,16 +565,11 @@ ant_value_t js_json_stringify(ant_params_t) {
   }
 
   if (ctx.has_cycle) return json_cycle_error(js, &ctx);
-  if (out.too_long) return json_too_long(js);
+  if (out.too_long) return Ant_Error_CreateInvalidStringLength(js);
   if (out.oom) return json_stringify_oom(js);
   if (root == JSON_W_SKIP) return Ant_Value_Undefined;
-
-  if (out.len > JSON_OUT_MAX_UNITS) {
-    bool ascii = !(out.high & 0x80);
-    if (ascii || utf16_strlen(out.buf, out.len) > JSON_OUT_MAX_UNITS) return json_too_long(js);
-  }
-
   if (out.len == 0) return js_mkstr(js, out.buf, 0);
+  
   return (out.high & 0x80) ? js_mkstr(js, out.buf, out.len) : js_mkstr_ascii(js, out.buf, out.len);
 }
 
