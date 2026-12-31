@@ -1074,6 +1074,7 @@ ant_value_t sv_string_builder_append_at(
       
       rhs_str = sv_builder_normalize_chunk(js, rhs_str);
       if (is_err(rhs_str)) return rhs_str;
+      *slot = lhs;
     }
     
     ant_value_t append_err = sv_builder_append_flat(js, builder, rhs_str);

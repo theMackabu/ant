@@ -47,7 +47,7 @@ static bool match_self_append_local(
 
   int local = resolve_local(c, ast_str(ast_left(node)), ast_len(ast_left(node)));
   if (local < 0 || c->locals[local].is_const) return false;
-  if (c->locals[local].is_tdz) return false;
+  if (c->locals[local].is_tdz || c->locals[local].append_pending) return false;
   if (c->locals[local].depth == -1 && c->arguments_local >= 0) return false;
 
   sv_ast_t *rhs = NULL;
@@ -103,7 +103,7 @@ static bool is_self_append_inplace_safe_ident(sv_compiler_t *c, sv_ast_t *node) 
   return false;
 }
 
-static bool is_self_append_inplace_safe_expr(sv_compiler_t *c, sv_ast_t *node) {
+static bool is_self_append_inplace_safe_expr(sv_compiler_t *c, int local, sv_ast_t *node) {
   if (!node) return false;
 
   switch (node->type) {
@@ -119,13 +119,15 @@ static bool is_self_append_inplace_safe_expr(sv_compiler_t *c, sv_ast_t *node) {
       return is_self_append_inplace_safe_ident(c, node);
 
     case N_BINARY: return 
-      is_self_append_inplace_safe_expr(c, ast_left(node)) &&
-      is_self_append_inplace_safe_expr(c, ast_right(node));
+      is_self_append_inplace_safe_expr(c, local, ast_left(node)) &&
+      is_self_append_inplace_safe_expr(c, local, ast_right(node)) &&
+      !local_written_by_closure(c, local);
       
     case N_UNARY:
     case N_TYPEOF:
-    case N_VOID:
-      return is_self_append_inplace_safe_expr(c, ast_left(node));
+    case N_VOID: return
+      is_self_append_inplace_safe_expr(c, local, ast_left(node)) &&
+      !local_written_by_closure(c, local);
 
     default:
       return false;
@@ -148,10 +150,12 @@ void compile_template_items(sv_compiler_t *c, sv_ast_t *node, int start) {
 static void compile_self_append_rhs(
   sv_compiler_t *c, const self_append_match_t *match
 ) {
+  c->locals[match->local].append_pending = true;
   if (match->rhs_kind == SELF_APPEND_TEMPLATE_REST)
     compile_template_items(c, match->rhs, 2);
   else
     compile_expr(c, match->rhs);
+  c->locals[match->local].append_pending = false;
 }
 
 static void compile_self_append(
@@ -165,7 +169,7 @@ static void compile_self_append(
     set_local_inferred_type(c, match->local, SV_TI_STR);
     return;
   }
-  if (is_self_append_inplace_safe_expr(c, match->rhs)) {
+  if (is_self_append_inplace_safe_expr(c, match->local, match->rhs)) {
     compile_self_append_rhs(c, match);
     emit_slot_op(c, OP_STR_APPEND_LOCAL, match->slot);
   } else {

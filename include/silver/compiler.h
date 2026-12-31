@@ -47,10 +47,10 @@ typedef enum {
 } sv_import_bind_kind_t;
 
 typedef struct {
-  uint8_t import_kind;
   const char *import_name;
-  uint32_t import_name_len;
   sv_export_name_t *exports;
+  uint32_t import_name_len;
+  uint8_t import_kind;
   bool may_tdz;
 } sv_binding_meta_t;
 
@@ -86,16 +86,17 @@ typedef struct {
   uint32_t name_hash;
   int lookup_next;
   int depth;
-  bool is_const;
-  bool captured;
-  bool is_tdz;
-  uint8_t eval_flags;
-  bool char_code_at_hint;
-  bool str_accumulating;
-  bool type_derived;
-  uint8_t inferred_type;
   uint32_t type_fact;
   int type_use_head;
+  uint8_t inferred_type;
+  uint8_t eval_flags;
+  bool is_const: 1;
+  bool captured: 1;
+  bool is_tdz: 1;
+  bool char_code_at_hint: 1;
+  bool str_accumulating: 1;
+  bool append_pending: 1;
+  bool type_derived: 1;
   sv_binding_meta_t binding;
 } sv_local_t;
 

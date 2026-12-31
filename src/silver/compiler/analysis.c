@@ -203,10 +203,14 @@ static const sv_write_count_t *local_write_count(sv_compiler_t *c, int local) {
   return write_count_slot(c->write_counts, c->write_count_cap, loc->name, loc->name_len);
 }
 
+bool local_written_by_closure(sv_compiler_t *c, int local) {
+  const sv_write_count_t *entry = local_write_count(c, local);
+  return !entry || entry->nested;
+}
+
 bool local_written_only_by_owner(sv_compiler_t *c, int local) {
   if (local < c->param_locals && !c->is_strict) return false;
-  const sv_write_count_t *entry = local_write_count(c, local);
-  return entry && !entry->nested;
+  return !local_written_by_closure(c, local);
 }
 
 bool local_written_once(sv_compiler_t *c, int local) {
