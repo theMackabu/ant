@@ -186,7 +186,9 @@ static char *trace_darwin_arch_spec(const char *spec) {
 }
 
 static bool trace_dep_resolves_native(trace_ctx_t *ctx, const char *parent_path, const trace_dep_t *dep) {
-  char *resolved = esm_resolve(ctx->js, dep->spec, parent_path, dep->is_require ? esm_resolve_path_require : esm_resolve_path);
+  char *resolved = dep->is_require
+    ? esm_resolve(ctx->js, dep->spec, parent_path, esm_resolve_path_require)
+    : esm_resolve_import(ctx->js, dep->spec, parent_path, NULL);
   if (!resolved) return false;
   bool native = trace_has_suffix(resolved, ".node");
   free(resolved);

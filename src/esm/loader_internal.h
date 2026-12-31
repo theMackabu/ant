@@ -78,6 +78,8 @@ char *esm_path_dirname(const char *path);
 char *esm_get_base_dir(ant_t *js, const char *base_path);
 char *esm_resolve_path(ant_t *js, const char *specifier, const char *base_path);
 char *esm_resolve_path_require(ant_t *js, const char *specifier, const char *base_path);
+char *esm_resolve_import(ant_t *js, const char *specifier, const char *base_path, char **url);
+char *esm_module_url(ant_t *js, const char *path, const char *suffix);
 char *esm_resolve_node_module_cond(ant_t *js, const char *specifier, const char *base_path, bool prefer_require);
 
 yyjson_doc *esm_find_nearest_package_json(

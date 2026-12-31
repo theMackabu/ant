@@ -299,10 +299,10 @@ static int trace_resolve_dep(trace_ctx_t *ctx, uint32_t parent_idx, const trace_
     return -1;
   }
 
-  char *resolved = esm_resolve(
-    ctx->js, file_url_path ? file_url_path : spec, parent_path,
-    dep->is_require ? esm_resolve_path_require : esm_resolve_path
-  );
+  const char *name = file_url_path ? file_url_path : spec;
+  char *resolved = dep->is_require || file_url_path
+    ? esm_resolve(ctx->js, name, parent_path, dep->is_require ? esm_resolve_path_require : esm_resolve_path)
+    : esm_resolve_import(ctx->js, name, parent_path, NULL);
   free(file_url_path);
   if (!resolved) return trace_resolve_missing(ctx, parent_path, dep);
 

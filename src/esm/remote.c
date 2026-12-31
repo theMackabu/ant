@@ -49,7 +49,7 @@ bool esm_is_data_url(const char *spec) {
   return strncmp(spec, "data:", 5) == 0;
 }
 
-static char *esm_percent_decode(const char *src, size_t src_len, size_t *out_len) {
+char *esm_percent_decode(const char *src, size_t src_len, size_t *out_len) {
   char *out = malloc(src_len + 1);
   if (!out) return NULL;
 

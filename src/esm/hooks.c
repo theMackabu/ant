@@ -240,44 +240,35 @@ static ant_value_t esm_run_resolve_chain(ant_t *js, const esm_chain_t *chain, in
     char **cond_override = NULL;
     int cond_count = esm_extract_condition_override(js, ctx, is_require, &cond_override);
     ant_esm_state_t *st = cond_override ? esm_state(js) : NULL;
+    
     if (st) {
       st->active_conditions = cond_override;
       st->active_condition_count = cond_count;
     }
 
-    char *resolved = esm_resolve(js, spec_copy, base_path, is_require ? esm_resolve_path_require : esm_resolve_path);
+    char *url = NULL;
+    char *resolved = is_require || url_suffix
+      ? esm_resolve(js, spec_copy, base_path, is_require ? esm_resolve_path_require : esm_resolve_path)
+      : esm_resolve_import(js, spec_copy, base_path, &url);
 
     if (st) {
       st->active_conditions = NULL;
       st->active_condition_count = 0;
     }
+    
     esm_free_condition_override(cond_override, cond_count);
 
     if (resolved) {
-      char *url = esm_path_to_file_url(resolved);
+      if (!url && url_suffix) url = esm_module_url(js, resolved, url_suffix);
+      if (!url) url = esm_path_to_file_url(resolved);
+      
       free(resolved);
       free(spec_copy);
-      if (!url) {
-        free(url_suffix);
-        return js_mkerr(js, "oom");
-      }
-
-      if (url_suffix) {
-        size_t url_len = strlen(url);
-        size_t suffix_len = strlen(url_suffix);
-        char *full = realloc(url, url_len + suffix_len + 1);
-        if (!full) {
-          free(url);
-          free(url_suffix);
-          return js_mkerr(js, "oom");
-        }
-        memcpy(full + url_len, url_suffix, suffix_len + 1);
-        url = full;
-      }
-      js_set(js, out, "url", js_mkstr(js, url, strlen(url)));
-
-      free(url);
       free(url_suffix);
+      if (!url) return js_mkerr(js, "oom");
+      
+      js_set(js, out, "url", js_mkstr(js, url, strlen(url)));
+      free(url);
       return out;
     }
   }
@@ -285,6 +276,7 @@ static ant_value_t esm_run_resolve_chain(ant_t *js, const esm_chain_t *chain, in
   js_set(js, out, "url", spec);
   free(spec_copy);
   free(url_suffix);
+  
   return out;
 }
 

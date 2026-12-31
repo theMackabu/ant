@@ -240,6 +240,7 @@ void js_arguments_sync_slot(ant_t *js, ant_value_t obj, uint32_t idx, ant_value_
 void js_arguments_rebind_frame(ant_t *js, ant_value_t obj, int frame_index);
 void js_arguments_bind_direct(ant_t *js, ant_value_t obj, struct sv_frame *frame);
 void ant_object_set_proto(ant_t *js, ant_object_t *obj, ant_value_t proto);
+void js_module_ctx_set_url(ant_t *js, ant_value_t module_ctx, const char *url);
 
 ant_value_t coerce_to_str(ant_t *js, ant_value_t v);
 ant_value_t coerce_to_str_concat(ant_t *js, ant_value_t v);

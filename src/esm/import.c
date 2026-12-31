@@ -372,6 +372,11 @@ ant_value_t js_create_module_context(ant_t *js, const char *filename, bool is_ma
   return module_ctx;
 }
 
+void js_module_ctx_set_url(ant_t *js, ant_value_t module_ctx, const char *url) {
+  ant_value_t import_meta = js_get_module_ctx_import_meta(module_ctx);
+  if (vtype(import_meta) == kTypeObject) setprop_cstr(js, import_meta, "url", 3, js_mkstr(js, url, strlen(url)));
+}
+
 ant_value_t js_get_module_import_binding(ant_t *js, ant_value_t call_func) {
   GC_ROOT_SCOPE(root_mark, js);
   
