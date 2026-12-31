@@ -13,6 +13,7 @@
     if (is_err(_len_result)) return _len_result;                              \
   } while (0)
 
+static constexpr ant_offset_t ARRAY_LIKE_MAX_LENGTH = 9007199254740991;
 static constexpr ant_offset_t ARRAY_DENSE_GAP = 1024;
 static constexpr ant_offset_t ARRAY_DENSE_MAX_JUMP = 1 << 18;
 static constexpr ant_value_t JS_SETPROP_ARRAY_NOT_HANDLED = Ant_SentinelTag("SPNH");

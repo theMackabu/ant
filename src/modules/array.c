@@ -77,7 +77,7 @@ static ant_value_t array_copy_spliced(
 ) {
   ant_offset_t out_len = len - skip + item_count;
   
-  if (out_len > (ant_offset_t)9007199254740991) return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid array length");
+  if (out_len > ARRAY_LIKE_MAX_LENGTH) return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid array length");
   if (out_len > UINT32_MAX) return js_mkerr_typed(js, JS_ERR_RANGE, "Invalid array length");
   if (out_len == 0) return Ant_Array_Create(js);
   
@@ -140,10 +140,6 @@ static bool array_refuses_add(ant_value_t arr, int nargs) {
   if (nargs <= 0 || is_proxy(arr)) return false;
   ant_object_t *ptr = js_obj_ptr(js_as_obj(arr));
   return ptr && (ptr->flags.frozen || ptr->flags.sealed || !ptr->flags.extensible);
-}
-
-static __attribute__((noinline, cold)) ant_value_t array_add_refused_error(ant_t *js, ant_offset_t idx) {
-  return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot add property %llu, object is not extensible", (unsigned long long)idx);
 }
 
 static __attribute__((noinline, cold)) ant_value_t array_delete_refused(ant_t *js, ant_value_t obj, ant_offset_t idx) {
@@ -230,7 +226,19 @@ static inline __attribute__((always_inline)) ant_value_t array_relative_arg(
   *out = (ant_offset_t)relative;
   return Ant_Value_Undefined;
 }
-static ant_value_t array_set_index_throw(ant_t *js, ant_value_t obj, ant_offset_t idx, ant_value_t value);
+
+static ant_value_t array_push_generic(ant_t *js, ant_value_t arr, ant_offset_t len, ant_value_t *args, int nargs) {
+  if (len > ARRAY_LIKE_MAX_LENGTH - (ant_offset_t)nargs)
+    return js_mkerr_typed(js, JS_ERR_TYPE, "Pushing %d elements on an array-like of length %.0f is disallowed by its maximum length", nargs, (double)len);
+
+  for (int i = 0; i < nargs; i++, len++) {
+    ant_value_t stored = array_set_index_throw(js, arr, len, args[i]);
+    if (is_err(stored)) return stored;
+  }
+
+  ant_value_t set = array_set_length_throw(js, arr, len);
+  return is_err(set) ? set : Ant_Value_FromNumber((double)len);
+}
 
 static ant_value_t builtin_array_push(ant_params_t) {
   ant_value_t arr = array_method_receiver(js, call_this, "push");
@@ -239,34 +247,21 @@ static ant_value_t builtin_array_push(ant_params_t) {
   ant_offset_t string_len;
   if (array_string_wrapper_length(js, arr, &string_len)) return array_string_wrapper_write_error(js, "length");
 
-  if (is_proxy(arr)) {
-    PROXY_AWARE_LENGTH_OR_RETURN(arr, len);
-    if (len > (ant_offset_t)9007199254740991 - (ant_offset_t)nargs)
-      return js_mkerr_typed(js, JS_ERR_TYPE, "Pushing %d elements on an array-like of length %.0f is disallowed by its maximum length", nargs, (double)len);
-    for (int i = 0; i < nargs; i++, len++) {
-      ant_value_t set = array_set_index_throw(js, arr, len, args[i]);
-      if (is_err(set)) return set;
-    }
-    
-    ant_value_t set_len = array_set_length_throw(js, arr, len);
-    if (is_err(set_len)) return set_len;
-    return Ant_Value_FromNumber((double) len);
-  }
-  
   PROXY_AWARE_LENGTH_OR_RETURN(arr, len);
+  if (is_proxy(arr)) return array_push_generic(js, arr, len, args, nargs);
 
   ant_object_t *target = js_obj_ptr(js_as_obj(arr));
   if (array_refuses_add(arr, nargs)) {
     if (!Ant_Array_UnshareForAppend(js, arr, (uint32_t)nargs)) return js_mkerr(js, "oom");
-    if (array_refuses_add(arr, nargs)) return array_add_refused_error(js, len);
+    if (array_refuses_add(arr, nargs)) return array_push_generic(js, arr, len, args, nargs);
   }
   if (target && ((target->flags.frozen && ant_object_is_frozen(target)) || array_length_readonly(js, arr)))
-    return array_length_readonly_error(js);
+    return array_elements_proto_plain(js, target) ? array_length_readonly_error(js) : array_push_generic(js, arr, len, args, nargs);
   
   ant_offset_t doff = js_is_arguments(arr) ? 0 : get_dense_buf(arr);
   if (doff) {
     ant_object_t *dense = target;
-    bool plain = array_proto_chain_plain(js, dense);
+    bool plain = array_elements_proto_plain(js, dense);
     int i = 0;
     for (; i < nargs && (plain || !array_store_reaches_proto_slow(js, arr, len)); i++) {
       ant_offset_t cap = dense->u.array.cap;
@@ -281,28 +276,11 @@ static ant_value_t builtin_array_push(ant_params_t) {
     }
     array_len_set(js, arr, len);
     if (i == nargs) return Ant_Value_FromNumber((double) len);
-
-    for (; i < nargs; i++) {
-      ant_value_t stored = array_set_index_throw(js, arr, len, args[i]);
-      if (is_err(stored)) return stored;
-      len++;
-    }
-    ant_value_t len_val = Ant_Value_FromNumber((double) len);
-    ant_value_t set = js_setprop_throw(js, arr, js->length_str, false, 0, len_val);
-    return is_err(set) ? set : len_val;
+    args += i;
+    nargs -= i;
   }
   
-  if (len > (ant_offset_t)9007199254740991 - (ant_offset_t)nargs)
-    return js_mkerr_typed(js, JS_ERR_TYPE, "Pushing %d elements on an array-like of length %.0f is disallowed by its maximum length", nargs, (double)len);
-
-  for (int i = 0; i < nargs; i++, len++) {
-    ant_value_t stored = array_set_index_throw(js, arr, len, args[i]);
-    if (is_err(stored)) return stored;
-  }
-
-  ant_value_t new_len = Ant_Value_FromNumber((double) len);
-  ant_value_t set = js_setprop_throw(js, arr, js->length_str, false, 0, new_len);
-  return is_err(set) ? set : new_len;
+  return array_push_generic(js, arr, len, args, nargs);
 }
 
 static ant_value_t array_set_index_throw(ant_t *js, ant_value_t obj, ant_offset_t idx, ant_value_t value) {
@@ -410,7 +388,7 @@ static ant_value_t array_shift_generic(ant_t *js, ant_value_t arr) {
 
 static ant_value_t array_unshift_generic(ant_t *js, ant_value_t arr, ant_offset_t len, ant_value_t *args, int nargs) {
   if (nargs > 0) {
-    if (len > (ant_offset_t)9007199254740991 - (ant_offset_t)nargs)
+    if (len > ARRAY_LIKE_MAX_LENGTH - (ant_offset_t)nargs)
       return js_mkerr_typed(js, JS_ERR_TYPE, "Unshifting %d elements on an array-like of length %.0f is disallowed by its maximum length", nargs, (double)len);
     ant_value_t done = array_move_range_throw(js, arr, 0, (ant_offset_t)nargs, len, true);
     if (is_err(done)) return done;
@@ -1460,7 +1438,6 @@ static __attribute__((noinline, cold)) bool proxy_wraps_array(ant_t *js, ant_val
   return real_array_obj_ptr(target) != NULL;
 }
 
-static constexpr ant_offset_t ARRAY_MAX_SAFE_INDEX_COUNT = 9007199254740991ULL;
 static constexpr size_t ARRAY_SAFE_INDEX_DIGITS = 16;
 
 static bool array_concat_index_key(ant_t *js, ant_value_t key, ant_offset_t limit, ant_offset_t *index) {
@@ -1610,7 +1587,7 @@ static __attribute__((noinline, cold)) ant_value_t array_concat_after_long(
     ant_value_t status = spreadable ? array_like_length_checked(js, arg, &arg_len) : Ant_Value_Undefined;
     
     if (is_err(status)) return status;
-    if (result_idx + arg_len > ARRAY_MAX_SAFE_INDEX_COUNT) return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid array length");
+    if (result_idx + arg_len > ARRAY_LIKE_MAX_LENGTH) return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid array length");
 
     if (!spreadable) 
       status = js_create_data_property_or_throw(js, result, Ant_Value_FromNumber((double)result_idx), arg);
@@ -1660,7 +1637,7 @@ static ant_value_t builtin_array_concat(ant_params_t) {
       ant_object_t *src = array_dense_source(js, arg);
       if (src && (arg_len > src->u.array.len || arg_len > src->u.array.cap)) src = NULL;
       if (__builtin_expect(arg_len > UINT32_MAX, 0)) {
-        if (result_idx + arg_len > ARRAY_MAX_SAFE_INDEX_COUNT) return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid array length");
+        if (result_idx + arg_len > ARRAY_LIKE_MAX_LENGTH) return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid array length");
         ant_value_t copied = array_concat_long(js, result, intrinsic, arg, result_idx, arg_len);
         if (is_err(copied)) return copied;
         return array_concat_after_long(js, result, intrinsic, args, nargs, a + 1, result_idx + arg_len);
@@ -2084,13 +2061,14 @@ static ant_value_t builtin_array_unshift(ant_params_t) {
   if (is_err(arr)) return arr;
   ant_offset_t string_len;
   if (array_string_wrapper_length(js, arr, &string_len)) return array_string_wrapper_write_error(js, "length");
-  if (array_length_readonly(js, arr) && !array_refuses_add(arr, nargs)) return array_length_readonly_error(js);
 
   PROXY_AWARE_LENGTH_OR_RETURN(arr, len);
   if (array_refuses_add(arr, nargs)) {
     if (!Ant_Array_UnshareForAppend(js, arr, (uint32_t)nargs)) return js_mkerr(js, "oom");
-    if (array_refuses_add(arr, nargs)) return array_add_refused_error(js, len ? len - 1 + (ant_offset_t)nargs : 0);
+    if (array_refuses_add(arr, nargs)) return array_unshift_generic(js, arr, len, args, nargs);
   }
+  if (array_length_readonly(js, arr))
+    return array_elements_proto_plain(js, array_obj_ptr(arr)) ? array_length_readonly_error(js) : array_unshift_generic(js, arr, len, args, nargs);
 
   if (is_proxy(arr)) {
     ant_value_t target;
@@ -2392,7 +2370,7 @@ static __attribute__((noinline)) ant_value_t array_splice_large(
   }
 
   ant_offset_t insert_count = nargs > 2 ? (ant_offset_t)(nargs - 2) : 0;
-  if ((double)len + (double)insert_count - (double)delete_count > 9007199254740991.0)
+  if ((double)len + (double)insert_count - (double)delete_count > (double)ARRAY_LIKE_MAX_LENGTH)
     return js_mkerr_typed(js, JS_ERR_TYPE, "Splicing would exceed the maximum array-like length");
 
   bool intrinsic = false;

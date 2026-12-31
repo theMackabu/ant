@@ -116,7 +116,7 @@ ant_offset_t get_array_length(ant_t *js, ant_value_t arr) {
 
 static ant_offset_t to_length_offset(double d) {
   if (!(d > 0)) return 0;
-  return d > 9007199254740991.0 ? (ant_offset_t)9007199254740991.0 : (ant_offset_t)d;
+  return d > (double)ARRAY_LIKE_MAX_LENGTH ? ARRAY_LIKE_MAX_LENGTH : (ant_offset_t)d;
 }
 
 __attribute__((noinline)) 
@@ -1044,52 +1044,6 @@ void array_length_set_unguarded(ant_t *js, ant_value_t obj, ant_offset_t new_len
   array_len_set(js, obj, new_len);
 }
 
-typedef enum {
-  PROTO_INDEX_ABSENT,
-  PROTO_INDEX_WRITABLE,
-  PROTO_INDEX_INTERCEPTS,
-} proto_index_property_t;
-
-static proto_index_property_t proto_index_property(ant_t *js, ant_value_t proto, uint64_t idx) {
-  if (is_proxy(proto)) return PROTO_INDEX_INTERCEPTS;
-  ant_value_t proto_obj = js_as_obj(proto);
-  ant_object_t *ptr = js_obj_ptr(proto_obj);
-
-  char key[24];
-  size_t klen = uint_to_str(key, sizeof(key), idx);
-  if (string_wrapper_owns_key(js, proto_obj, key, klen)) return PROTO_INDEX_INTERCEPTS;
-  
-  const char *interned = intern_find(js, key, klen);
-  int32_t slot = interned && ptr->shape ? ant_shape_lookup_interned(ptr->shape, interned) : -1;
-  if (slot >= 0) {
-    const ant_shape_prop_t *prop = ant_shape_prop_at(ptr->shape, (uint32_t)slot);
-    return !prop || prop->has_getter || prop->has_setter || !(prop->attrs & ANT_PROP_ATTR_WRITABLE)
-      ? PROTO_INDEX_INTERCEPTS : PROTO_INDEX_WRITABLE;
-  }
-
-  descriptor_entry_t *desc = ptr->flags.is_exotic ? lookup_descriptor(js, proto_obj, key, klen) : NULL;
-  if (!desc) return PROTO_INDEX_ABSENT;
-  return desc->has_getter || desc->has_setter || !desc->writable
-    ? PROTO_INDEX_INTERCEPTS : PROTO_INDEX_WRITABLE;
-}
-
-__attribute__((noinline)) bool array_store_reaches_proto_slow(ant_t *js, ant_value_t arr, uint64_t idx) {
-  ant_value_t cur = get_proto(js, arr);
-
-  for (int depth = 0; is_object_type(cur); depth++) {
-    ant_object_t *ptr = js_obj_ptr(js_as_obj(cur));
-    if (!ptr || depth >= MAX_PROTO_CHAIN_DEPTH) return true;
-    if (ptr->flags.is_exotic || ant_shape_index_keys(ptr->shape)) {
-      proto_index_property_t found = proto_index_property(js, cur, idx);
-      if (found != PROTO_INDEX_ABSENT) return found == PROTO_INDEX_INTERCEPTS;
-    }
-    ant_value_t next = ant_object_proto(ptr);
-    cur = is_object_type(next) || vtype(next) == kTypeNull ? next : get_proto(js, cur);
-  }
-
-  return false;
-}
-
 static __attribute__((noinline)) bool array_chain_revalidate(ant_t *js) {
   ant_object_t *array_proto = (ant_object_t *)vptr(js->sym.array_proto);
   ant_object_t *object_proto = (ant_object_t *)vptr(js->sym.object_proto);
@@ -1164,7 +1118,7 @@ bool array_search_eq(ant_t *js, ant_value_t elem, ant_value_t search) {
 }
 
 bool array_store_reaches_proto(ant_t *js, ant_value_t arr, ant_object_t *ptr, uint64_t idx) {
-  return !array_proto_chain_plain(js, ptr) && array_store_reaches_proto_slow(js, arr, idx);
+  return !array_elements_proto_plain(js, ptr) && array_store_reaches_proto_slow(js, arr, idx);
 }
 
 const ant_value_t *Ant_Array_DenseView(ant_value_t arr, int *len_out) {

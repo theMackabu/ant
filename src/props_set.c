@@ -36,10 +36,11 @@ static ant_value_t js_setprop_array_fast(
   if (doff) {
     ant_offset_t dense_len = dense_iterable_length(js, obj);
     if (idx < dense_len) {
+      bool missing = is_empty_slot(dense_get(doff, (ant_offset_t)idx));
+      if (missing && array_store_reaches_proto(js, obj, ptr, idx)) return JS_SETPROP_ARRAY_NOT_HANDLED;
       if (ptr && ptr->flags.frozen && !Ant_Array_TryUnshare(js, ptr)) 
         return sv_is_strict_context(js) ? Ant_Error_CreateReadOnlyProperty(js, obj, Ant_Value_FromNumber((double)idx)) : set_declined(declined, v);
-      if (is_empty_slot(dense_get(doff, (ant_offset_t)idx))) {
-        if (array_store_reaches_proto(js, obj, ptr, idx)) return JS_SETPROP_ARRAY_NOT_HANDLED;
+      if (missing) {
         ant_value_t extensibility_error = check_object_extensibility_index(js, obj, idx);
         if (is_err(extensibility_error)) return extensibility_error;
         if (extensibility_error == Ant_Value_False) return set_declined(declined, v);
@@ -458,8 +459,10 @@ static setprop_desc_t setprop_own_desc(
   }
 
   if (!on_receiver) {
-    if (js_has_string_elements(cur_obj) && string_wrapper_owns_key(js, cur_obj, key, (size_t)klen)) {
-      *meta = (prop_meta_t){0};
+    ant_value_t element;
+    if (own_element_value(js, cur_obj, key, (size_t)klen, &element)) {
+      bool writable = cur_ptr->type_tag == kTypeArray && !ant_object_is_frozen(cur_ptr);
+      *meta = (prop_meta_t){ .writable = writable && !(is_length_key(key, klen) && array_length_readonly(js, cur_obj)) };
       return SETPROP_DESC_HIT;
     }
     
@@ -484,6 +487,36 @@ static setprop_desc_t setprop_own_desc(
   };
   
   return SETPROP_DESC_HIT;
+}
+
+static __attribute__((noinline)) setprop_desc_t setprop_own_index_desc(
+  ant_t *js, ant_value_t obj, ant_object_t *ptr, uint64_t idx, prop_meta_t *meta
+) {
+  char key[24];
+  size_t klen = uint_to_str(key, sizeof(key), idx);
+  return setprop_own_desc(js, obj, ptr, key, (ant_offset_t)klen, intern_find(js, key, klen), false, meta);
+}
+
+__attribute__((noinline)) bool array_store_reaches_proto_slow(ant_t *js, ant_value_t arr, uint64_t idx) {
+  ant_value_t cur = get_proto(js, arr);
+
+  for (int depth = 0; is_object_type(cur); depth++) {
+    ant_value_t cur_obj = js_as_obj(cur);
+    ant_object_t *ptr = js_obj_ptr(cur_obj);
+    if (!ptr || depth >= MAX_PROTO_CHAIN_DEPTH || is_proxy(cur)) return true;
+    
+    if (ptr->flags.is_exotic || (ptr->type_tag == kTypeArray && ptr->u.array.len) || ant_shape_index_keys(ptr->shape)) {
+      prop_meta_t meta;
+      setprop_desc_t found = setprop_own_index_desc(js, cur_obj, ptr, idx, &meta);
+      if (found == SETPROP_DESC_HIT) return meta.has_getter || meta.has_setter || !meta.writable;
+      if (found == SETPROP_DESC_DONE) return true;
+    }
+    
+    ant_value_t next = ant_object_proto(ptr);
+    cur = is_object_type(next) || vtype(next) == kTypeNull ? next : get_proto(js, cur);
+  }
+
+  return false;
 }
 
 static ant_value_t setprop_through_proxy(

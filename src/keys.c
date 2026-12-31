@@ -1363,7 +1363,7 @@ bool chain_lacks_plain_keys(ant_value_t start, const char *first, const char *se
   for (int depth = 0; depth < MAX_PROTO_CHAIN_DEPTH; depth++) {
     if (!is_object_type(start)) return true;
     ant_object_t *ptr = js_obj_ptr(js_as_obj(start));
-    if (!ptr || ptr->flags.is_exotic) return false;
+    if (!ptr || ptr->flags.is_exotic || ptr->type_tag == kTypeArray || ant_shape_has_index_chars(ptr->shape)) return false;
     if (ptr->shape && ant_shape_lookup_interned(ptr->shape, first) >= 0) return false;
     if (second && ptr->shape && ant_shape_lookup_interned(ptr->shape, second) >= 0) return false;
     start = ant_object_proto(ptr);
