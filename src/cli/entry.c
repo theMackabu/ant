@@ -27,12 +27,20 @@
 
 _Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
 
+static char *absolute_entry_path(const char *path) {
+#ifdef _WIN32
+  return compat_realpath_full(path, NULL);
+#else
+  return esm_make_absolute_path(path);
+#endif
+}
+
 ant_argv_t ant_entry_process_argv(const char *argv0, const char *first, bool resolve, ant_argv_t tail) {
   int lead = first ? 2 : 1;
   int total = lead + tail.argc;
   
   char **out = try_oom(sizeof(char *) * (size_t)(total + 1));
-  char *resolved = first && resolve && !esm_is_url(first) ? realpath(first, NULL) : NULL;
+  char *resolved = first && resolve && !esm_is_url(first) ? absolute_entry_path(first) : NULL;
 
   out[0] = (char *)argv0;
   if (first) out[1] = resolved ? resolved : (char *)first;
