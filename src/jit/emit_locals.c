@@ -106,6 +106,25 @@ static bool jit_param_counter_use(jit_compile_t *c, uint16_t idx) {
   return jit_integer_consumer(c, ip, false);
 }
 
+static void jit_store_captured_local(jit_compile_t *c, int idx) {
+  if (!c->has_captures || !c->captured_locals || !c->captured_locals[idx]) return;
+  MIR_append_insn(c->ctx, c->jit_func, MIR_new_insn(c->ctx, MIR_MOV,
+    MIR_new_mem_op(c->ctx, MIR_T_I64, (MIR_disp_t)(idx * (int)sizeof(ant_value_t)), c->r_lbuf, 0, 1),
+    MIR_new_reg_op(c->ctx, c->local_regs[idx])));
+}
+
+static void jit_emit_exit_unless_numeric_addend(jit_compile_t *c, MIR_reg_t value, int pre_op_sp) {
+  static const uint8_t numeric[] = {kTypeBool, kTypeNull, kTypeUndefined};
+  const sv_asm_t *a = &c->as;
+  sv_asm_label_t stays = sv_asm_new_label(a);
+  
+  sv_asm_i64_ursh_imm(a, c->r_bool, value, NANBOX_TYPE_SHIFT);
+  for (size_t i = 0; i < sizeof numeric; i++) sv_asm_i64_beq_imm(a, stays, c->r_bool, mkval(numeric[i], 0) >> NANBOX_TYPE_SHIFT);
+  
+  mir_emit_bailout_jump_typed(c->ctx, c->jit_func, c->bc_off, pre_op_sp, &c->bailout_ctx, -1, false, -1, false);
+  sv_asm_bind(a, stays);
+}
+
 void jit_emit_locals(jit_compile_t *c) {
   switch (c->op) {
     case OP_DEC_LOCAL: {
@@ -142,12 +161,7 @@ void jit_emit_locals(jit_compile_t *c) {
                                      MIR_new_reg_op(c->ctx, fd2)));
       if (!(c->dnum_locals && c->dnum_locals[idx]))
         mir_d_to_i64(c->ctx, c->jit_func, c->local_regs[idx], fd2, c->r_d_slot);
-      if (c->has_captures && c->captured_locals && c->captured_locals[idx])
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_MOV,
-                                     MIR_new_mem_op(c->ctx, MIR_T_I64,
-                                                    (MIR_disp_t)((int)idx * (int)sizeof(ant_value_t)), c->r_lbuf, 0, 1),
-                                     MIR_new_reg_op(c->ctx, c->local_regs[idx])));
+      jit_store_captured_local(c, idx);
       break;
     }
 
@@ -208,13 +222,17 @@ void jit_emit_locals(jit_compile_t *c) {
         break;
       }
 
+      int pre_op_sp = c->vs.sp;
+      bool unboxed = c->dnum_locals && c->dnum_locals[idx];
+      bool mirrored = !unboxed && c->local_d_regs && c->known_type_locals && c->known_type_locals[idx] == SV_TI_NUM;
+      
       vstack_ensure_boxed(&c->vs, c->vs.sp - 1, c->ctx, c->jit_func, c->r_d_slot);
       MIR_reg_t rr = vstack_pop(&c->vs);
 
       MIR_label_t slow = MIR_new_label(c->ctx);
       MIR_label_t done = MIR_new_label(c->ctx);
 
-      if (c->dnum_locals && c->dnum_locals[idx])
+      if (unboxed)
         mir_d_to_i64(c->ctx, c->jit_func,
                      c->local_regs[idx], c->local_d_regs[idx], c->r_d_slot);
       jit_reload_captured_local(c, idx);
@@ -246,6 +264,7 @@ void jit_emit_locals(jit_compile_t *c) {
                       MIR_new_insn(c->ctx, MIR_JMP, MIR_new_label_op(c->ctx, done)));
 
       MIR_append_insn(c->ctx, c->jit_func, slow);
+      if (unboxed) jit_emit_exit_unless_numeric_addend(c, rr, pre_op_sp);
       mir_call_helper2(c->ctx, c->jit_func, c->r_bailout_val,
                        c->helper2_proto, c->imp_add,
                        c->r_vm, c->r_js, c->local_regs[idx], rr);
@@ -254,14 +273,16 @@ void jit_emit_locals(jit_compile_t *c) {
                       MIR_new_insn(c->ctx, MIR_MOV,
                                    MIR_new_reg_op(c->ctx, c->local_regs[idx]),
                                    MIR_new_reg_op(c->ctx, c->r_bailout_val)));
+      if (unboxed) mir_i64_to_d(c->ctx, c->jit_func, c->local_d_regs[idx], c->local_regs[idx], c->r_d_slot);
+      if (mirrored) {
+        jit_store_captured_local(c, idx);
+        mir_emit_numeric_local_store_mirror(
+          c->ctx, c->jit_func, c->local_d_regs[idx], c->local_regs[idx], 0, false,
+          c->r_bool, c->bc_off + c->sz, c->vs.sp, &c->bailout_ctx);
+      }
 
       MIR_append_insn(c->ctx, c->jit_func, done);
-      if (c->has_captures && c->captured_locals && c->captured_locals[idx])
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_MOV,
-                                     MIR_new_mem_op(c->ctx, MIR_T_I64,
-                                                    (MIR_disp_t)((int)idx * (int)sizeof(ant_value_t)), c->r_lbuf, 0, 1),
-                                     MIR_new_reg_op(c->ctx, c->local_regs[idx])));
+      jit_store_captured_local(c, idx);
       break;
     }
 
@@ -855,12 +876,7 @@ void jit_emit_locals(jit_compile_t *c) {
                                      MIR_new_reg_op(c->ctx, fd2)));
       if (!(c->dnum_locals && c->dnum_locals[idx]))
         mir_d_to_i64(c->ctx, c->jit_func, c->local_regs[idx], fd2, c->r_d_slot);
-      if (c->has_captures && c->captured_locals && c->captured_locals[idx])
-        MIR_append_insn(c->ctx, c->jit_func,
-                        MIR_new_insn(c->ctx, MIR_MOV,
-                                     MIR_new_mem_op(c->ctx, MIR_T_I64,
-                                                    (MIR_disp_t)((int)idx * (int)sizeof(ant_value_t)), c->r_lbuf, 0, 1),
-                                     MIR_new_reg_op(c->ctx, c->local_regs[idx])));
+      jit_store_captured_local(c, idx);
       break;
     }
 

@@ -178,4 +178,30 @@ function keepsValue(value, n) {
 }
 for (let i = 0; i < 3; i++) assert.deepStrictEqual(keepsValue(noisy('value', new Error('stop')), 2000), [true, 4000]);
 
+{
+  const plus = (a, b) => a + b;
+  const addends = ['true', 'false', 'null', 'undefined', 'i > 3', 'i % 3 ? true : i', 'i % 5 ? 1 : null', 'i * 0.5'];
+  const late = ['true', '"x"', '{ valueOf: () => 2 }', '[3]', '{ valueOf() { converted++; return true; } }'];
+  const shapes = {
+    local: ['n += v;', ''],
+    used: ['last = (n += v) + n;', ''],
+    captured: ['n += v;', 'const read = () => n; n = read();'],
+    mixed: ['n += v; n++; if (i % 50 === 0) n = 7;', ''],
+  };
+  for (const [name, [step, capture]] of Object.entries(shapes)) for (const start of ['7', '0.5', '-0', 'null', 'true']) for (const addend of addends) for (const end of late) {
+    const run = (rounds, body) => new Function('plus', `
+      let n = ${start}, last = 0, converted = 0; ${capture}
+      for (let i = 0; i < ${rounds}; i++) { const v = i < ${rounds} - 3 ? ${addend} : ${end}; ${body} }
+      return [n, last, converted];
+    `)(plus);
+    for (const rounds of [150, 1500]) assert.deepStrictEqual(run(rounds, step), run(rounds, step.replace('n += v', 'n = plus(n, v)')), `${name} ${start} ${addend} ${end} ${rounds}`);
+  }
+}
+
+if (process.versions.ant && !process.env.ANT_DEBUG) {
+  const { spawnSync } = require('node:child_process');
+  const { status, stderr } = spawnSync(process.execPath, [__filename], { env: { ...process.env, ANT_DEBUG: 'opt:off' }, encoding: 'utf8' });
+  assert.strictEqual(status, 0, stderr.slice(0, 2000));
+}
+
 console.log('ok');
