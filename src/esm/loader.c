@@ -2895,7 +2895,8 @@ static ant_value_t esm_load_module(ant_t *js, esm_module_t *mod, ant_value_t req
     mod->status = ESM_MODULE_UNLOADED;
     ant_esm_state_t *state = js->modules.state;
     if (state && state->require_async) return result;
-    return is_esm ? esm_record_evaluation_failure(js, ns, result) : result;
+    bool remembered = is_esm || vtype(require_module) == kTypeUndefined;
+    return remembered ? esm_record_evaluation_failure(js, ns, result) : result;
   }
   
   return deferred ? ns : esm_complete_namespace_module(js, mod, ns);
@@ -3130,11 +3131,18 @@ static ant_value_t esm_require_async_module_error(ant_t *js) {
   );
 }
 
-static bool esm_require_reloads(const esm_module_t *existing) {
-  if (!existing || existing->status == ESM_MODULE_UNLOADED) return false;
-  return existing->format == MODULE_EVAL_FORMAT_CJS
-    || existing->kind == ESM_MODULE_KIND_JSON
-    || existing->kind == ESM_MODULE_KIND_NATIVE;
+static bool esm_require_reloads(ant_t *js, const esm_module_t *existing) {
+  if (!existing) return false;
+  
+  ant_value_t failure = Ant_Value_Undefined;
+  bool failed = esm_evaluation_settlement(js, existing->namespace_obj, &failure) == JS_PROMISE_REJECTED;
+  
+  if (existing->status == ESM_MODULE_UNLOADED && !failed) return false;
+  
+  return 
+    existing->format == MODULE_EVAL_FORMAT_CJS || 
+    existing->kind == ESM_MODULE_KIND_JSON     || 
+    existing->kind == ESM_MODULE_KIND_NATIVE;
 }
 
 static char *esm_require_reload_key(ant_t *js, const char *resolved_path) {
@@ -3157,9 +3165,9 @@ static ant_value_t esm_require_file(ant_t *js, const char *specifier, const char
 
   esm_module_t *existing = esm_find_module(js, resolved_path);
   if (existing) esm_forget_required_module(existing);
-  bool reload = esm_require_reloads(existing);
-  char *reload_key = reload ? esm_require_reload_key(js, resolved_path) : NULL;
   
+  bool reload = esm_require_reloads(js, existing);
+  char *reload_key = reload ? esm_require_reload_key(js, resolved_path) : NULL;
   if (reload && !reload_key) return js_mkerr(js, "Cannot allocate require cache key");
 
   const char *module_key = reload_key ? reload_key : resolved_path;
