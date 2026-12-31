@@ -429,6 +429,29 @@ static bool esm_is_relative_specifier(const char *specifier) {
     strncmp(specifier, "..\\", 3) == 0;
 }
 
+static char *esm_follow_linked_folder(ant_t *js, char *path) {
+#ifndef _WIN32
+  char *slash = path ? strrchr(path, '/') : NULL;
+  if (!slash || slash == path) return path;
+
+  *slash = '\0';
+  char *folder = esm_get_base_dir(js, path);
+  bool linked = folder && strcmp(folder, path) != 0;
+  *slash = '/';
+  defer free(folder);
+  if (!linked) return path;
+
+  size_t size = strlen(folder) + strlen(slash) + 1;
+  char *real = malloc(size);
+  if (real) snprintf(real, size, "%s%s", folder, slash);
+  
+  free(path);
+  return real;
+#else
+  return path;
+#endif
+}
+
 static char *esm_try_resolve(ant_t *js, const char *dir, const char *spec, const char *suffix) {
   char path[PATH_MAX];
   if (!dir || !dir[0]) snprintf(path, PATH_MAX, "%s%s", spec, suffix);
@@ -437,7 +460,7 @@ static char *esm_try_resolve(ant_t *js, const char *dir, const char *spec, const
   char *cached = NULL;
   if (esm_path_resolve_cache_get(js, path, &cached)) return cached;
 
-  char *resolved = esm_resolve_lexical_path(path);
+  char *resolved = esm_follow_linked_folder(js, esm_resolve_lexical_path(path));
   if (resolved) {
     esm_path_resolve_cache_put(js, path, resolved);
     return resolved;
@@ -812,27 +835,15 @@ char *esm_get_base_dir(ant_t *js, const char *base_path) {
     snprintf(candidate, sizeof(candidate), "%s/%s", cwd, base_path);
   }
 
-  char *resolved = realpath(candidate, NULL);
-  const char *resolved_or_candidate = resolved ? resolved : candidate;
-
+  char *out = realpath(candidate, NULL);
   struct stat st;
-  if (stat(resolved_or_candidate, &st) == 0 && S_ISDIR(st.st_mode)) {
-    char *out = realpath(resolved_or_candidate, NULL);
-    if (!out) out = strdup(resolved_or_candidate);
-    if (resolved) free(resolved);
-    if (can_cache && out) esm_base_dir_cache_put(js, base_path, out);
-    return out;
-  }
-
-  char *tmp = strdup(resolved_or_candidate);
-  if (resolved) free(resolved);
-  if (!tmp) return NULL;
-
-  char *dir = dirname(tmp);
-  char *out = realpath(dir, NULL);
-  if (!out) out = strdup(dir);
   
-  free(tmp);
+  if (!out) {
+    char *dir = dirname(candidate);
+    out = realpath(dir, NULL);
+    if (!out) out = strdup(dir);
+  } else if (stat(out, &st) != 0 || !S_ISDIR(st.st_mode)) esm_path_ascend(out);
+
   if (can_cache && out) esm_base_dir_cache_put(js, base_path, out);
   return out;
 }
