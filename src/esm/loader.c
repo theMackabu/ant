@@ -353,6 +353,28 @@ static char *esm_resolve_existing_directory_path(const char *path) {
   return S_ISDIR(st.st_mode) ? esm_make_absolute_path(path) : NULL;
 }
 
+static bool esm_path_has_dot_component(const char *path) {
+  for (const char *dot = strchr(path, '.'); dot; dot = strchr(dot + 1, '.')) {
+    if (dot != path && !esm_is_path_sep(dot[-1])) continue;
+    const char *end = dot + (dot[1] == '.' ? 2 : 1);
+    if (!*end || esm_is_path_sep(*end)) return true;
+  }
+  return false;
+}
+
+static char *esm_resolve_lexical_path(const char *path) {
+  if (!esm_path_has_dot_component(path)) return esm_resolve_existing_regular_path(path);
+  
+  const char *slash = esm_path_last_sep_const(path), *name = slash ? slash + 1 : path;
+  if (!name[0] || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return NULL;
+
+  char *lexical = esm_make_absolute_path(path);
+  char *resolved = lexical ? esm_resolve_existing_regular_path(lexical) : NULL;
+  
+  free(lexical);
+  return resolved;
+}
+
 static bool esm_path_is_canonical(const char *path) {
   if (path[0] != '/') return false;
   
@@ -415,7 +437,7 @@ static char *esm_try_resolve(ant_t *js, const char *dir, const char *spec, const
   char *cached = NULL;
   if (esm_path_resolve_cache_get(js, path, &cached)) return cached;
 
-  char *resolved = esm_resolve_existing_regular_path(path);
+  char *resolved = esm_resolve_lexical_path(path);
   if (resolved) {
     esm_path_resolve_cache_put(js, path, resolved);
     return resolved;
@@ -1068,13 +1090,19 @@ static char *esm_resolve_package_main_entry(ant_t *js, yyjson_val *root, const c
 static char *esm_try_resolve_folder_main(ant_t *js, const char *dir, const char *spec, const char *const *exts) {
   char folder[PATH_MAX], pkg_json_path[PATH_MAX];
   if (!dir[0]) snprintf(folder, sizeof(folder), "%s", spec);
+  
   else snprintf(folder, sizeof(folder), "%s/%s", dir, spec);
   if (snprintf(pkg_json_path, sizeof(pkg_json_path), "%s/package.json", folder) >= PATH_MAX) return NULL;
 
+  char *lexical = esm_path_has_dot_component(pkg_json_path) ? esm_make_absolute_path(pkg_json_path) : NULL;
+  defer free(lexical);
+
   bool doc_owned = false;
-  yyjson_doc *doc = esm_package_json_cache_read(js, pkg_json_path, &doc_owned);
+  yyjson_doc *doc = esm_package_json_cache_read(js, lexical ? lexical : pkg_json_path, &doc_owned);
+  
   char *resolved = esm_resolve_package_main_entry(js, doc ? yyjson_doc_get_root(doc) : NULL, folder, exts);
   if (doc_owned && doc) yyjson_doc_free(doc);
+  
   return resolved;
 }
 
@@ -1325,15 +1353,47 @@ static char *esm_resolve_package_self_reference(
   return esm_resolve_package_entrypoint(js, scope_dir, subpath, base_path, prefer_require);
 }
 
-static char *esm_find_node_module_file(ant_t *js, const char *start_dir, const char *specifier) {
-  char current[PATH_MAX], modules[PATH_MAX];
+static bool esm_package_ends_lookup(ant_t *js, const char *package_dir) {
+  char pkg_json_path[PATH_MAX];
+  if (snprintf(pkg_json_path, sizeof(pkg_json_path), "%s/package.json", package_dir) >= PATH_MAX) return false;
+
+  bool doc_owned = false;
+  yyjson_doc *doc = esm_package_json_cache_read(js, pkg_json_path, &doc_owned);
+  if (!doc) {
+    struct stat st;
+    return esm_lstat_path(pkg_json_path, &st);
+  }
+
+  yyjson_val *root = yyjson_doc_get_root(doc);
+  bool names_entry = yyjson_obj_get(root, "exports") || yyjson_get_len(yyjson_obj_get(root, "main")) > 0;
+  
+  if (doc_owned) yyjson_doc_free(doc);
+  return names_entry;
+}
+
+static char *esm_find_required_module(
+  ant_t *js, const char *start_dir, const char *specifier,
+  const char *package_name, const char *subpath, const char *base_path, bool has_folder
+) {
+  char current[PATH_MAX], modules[PATH_MAX], candidate[PATH_MAX];
   snprintf(current, sizeof(current), "%s", start_dir);
 
   do {
     if (snprintf(modules, sizeof(modules), "%s/node_modules", current) >= PATH_MAX) return NULL;
     char *resolved = esm_try_resolve_with_exts(js, modules, specifier, esm_node_extensions);
     if (resolved) return resolved;
+    if (!has_folder) continue;
+
+    if (snprintf(candidate, sizeof(candidate), "%s/%s", modules, package_name) >= PATH_MAX) return NULL;
+    char *package_dir = esm_resolve_existing_directory_path(candidate);
+    if (!package_dir) continue;
+
+    resolved = esm_resolve_package_entrypoint(js, package_dir, subpath, base_path, true);
+    bool settled = resolved || esm_package_ends_lookup(js, package_dir);
+    free(package_dir);
+    if (settled) return resolved;
   } while (esm_path_ascend(current));
+  
   return NULL;
 }
 
@@ -1352,10 +1412,14 @@ char *esm_resolve_node_module_cond(ant_t *js, const char *specifier, const char 
 
   if (!resolved && !self_matched) {
     char *package_dir = esm_find_node_module_dir(js, start_dir, package_name);
-    if (package_dir) {
-      resolved = esm_resolve_package_entrypoint(js, package_dir, subpath, base_path, prefer_require);
-      free(package_dir);
-    } else if (prefer_require) resolved = esm_find_node_module_file(js, start_dir, specifier);
+    if (package_dir) resolved = esm_resolve_package_entrypoint(js, package_dir, subpath, base_path, prefer_require);
+    
+    if (!resolved && prefer_require) resolved = esm_find_required_module(
+      js, start_dir, specifier, package_name, 
+      subpath, base_path, package_dir != NULL
+    );
+    
+    free(package_dir);
   }
 
   free(start_dir);
