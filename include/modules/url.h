@@ -24,6 +24,7 @@ void init_url_module(ant_t *js);
 void url_state_clear(url_state_t *s);
 void url_free_state(url_state_t *s);
 bool usp_is_urlsearchparams(ant_t *js, ant_value_t obj);
+bool url_path_needs_escape(unsigned char c);
 
 size_t form_urlencode_into(char *out, const char *str, size_t len);
 size_t form_urldecode_into(char *out, const char *str, size_t len);

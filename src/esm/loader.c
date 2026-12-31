@@ -15,6 +15,7 @@
 #include "modules/json.h"
 #include "modules/napi.h"
 #include "modules/uri.h"
+#include "modules/url.h"
 
 #include "silver/ast.h"
 #include "silver/compiler.h"
@@ -203,32 +204,27 @@ char *esm_file_url_to_path(ant_t *js, const char *specifier) {
 
 char *esm_path_to_file_url(const char *path) {
   if (!path) return NULL;
-
-  size_t len = strlen(path);
-  char *out = malloc(len * 3 + 9);
-  if (!out) return NULL;
-
-  char *dst = out;
-  memcpy(dst, "file://", 7);
-  dst += 7;
+  const char *scheme = "file://";
 
 #ifdef _WIN32
-  *dst++ = '/';
+  if (esm_has_windows_drive_letter(path)) scheme = "file:///";
+  else if (esm_is_path_sep(path[0]) && esm_is_path_sep(path[1])) scheme = "file:";
 #endif
 
+  size_t prefix = strlen(scheme);
+  char *out = malloc(prefix + strlen(path) * 3 + 1);
+  if (!out) return NULL;
+
+  memcpy(out, scheme, prefix);
+  char *dst = out + prefix;
+  
   for (const char *p = path; *p; p++) {
     unsigned char c = (unsigned char)*p;
 #ifdef _WIN32
-    if (c == '\\') {
-      *dst++ = '/';
-      continue;
-    }
+    if (c == '\\') c = '/';
 #endif
-    if (c == '%' || c == '#' || c == '?' || c == ' ' || c < 0x20 || c >= 0x80) {
-      dst += snprintf(dst, 4, "%%%02X", c);
-    } else {
-      *dst++ = (char)c;
-    }
+    if (url_path_needs_escape(c)) dst += snprintf(dst, 4, "%%%02X", c);
+    else *dst++ = (char)c;
   }
 
   *dst = '\0';
@@ -3424,43 +3420,11 @@ ant_value_t js_esm_import_dynamic_ex(ant_t *js, ant_value_t specifier, const cha
 }
 
 ant_value_t js_esm_make_file_url(ant_t *js, const char *path) {
-  size_t path_len = strlen(path);
-  size_t raw_len = 7 + path_len;
-
-#ifdef _WIN32
-  char *url_path = strdup(path);
-  if (!url_path) return js_mkerr(js, "oom");
-
-  for (char *ch = url_path; *ch; ch++) {
-    if (*ch == '\\') *ch = '/';
-  }
-
-  bool has_drive = esm_has_windows_drive_letter(url_path);
-  bool is_unc = url_path[0] == '/' && url_path[1] == '/';
-  raw_len = strlen(url_path) + (has_drive ? 8 : (is_unc ? 5 : 7));
-#endif
-
-  char *raw = malloc(raw_len + 1);
-  if (!raw) {
-#ifdef _WIN32
-    free(url_path);
-#endif
-    return js_mkerr(js, "oom");
-  }
-
-#ifdef _WIN32
-  if (has_drive) snprintf(raw, raw_len + 1, "file:///%s", url_path);
-  else if (is_unc) snprintf(raw, raw_len + 1, "file:%s", url_path);
-  else snprintf(raw, raw_len + 1, "file://%s", url_path);
-  free(url_path);
-#else
-  snprintf(raw, raw_len + 1, "file://%s", path);
-#endif
-
-  ant_value_t raw_val = js_mkstr(js, raw, raw_len);
-  free(raw);
-
-  return js_encodeURI(js, &raw_val, 1, Ant_Value_Undefined, Ant_Value_Undefined, Ant_Value_Undefined);
+  char *url = esm_path_to_file_url(path);
+  if (!url) return Ant_Error_CreateOutOfMemory(js);
+  ant_value_t result = js_mkstr(js, url, strlen(url));
+  free(url);
+  return result;
 }
 
 void gc_mark_esm(ant_t *js, gc_mark_fn mark) {

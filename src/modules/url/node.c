@@ -121,7 +121,7 @@ static ant_value_t builtin_fileURLToPath(ant_params_t) {
   return Ant_URL_FileURLToPath(js, nargs > 0 ? args[0] : Ant_Value_Undefined);
 }
 
-static bool url_path_needs_escape(unsigned char c) {
+bool url_path_needs_escape(unsigned char c) {
   if (c <= 0x20 || c >= 0x7f) return true;
   switch (c) {
     case '"': case '#': case '%': case '<': case '>': case '?': case '[': case '\\':
