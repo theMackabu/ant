@@ -1731,9 +1731,8 @@ static opt_flow_t opt_build_bitwise(opt_builder_t *b, sv_op_t op) {
   return OPT_FLOW_CONTINUE;
 }
 
-static ir_node_id_t opt_truthiness(opt_builder_t *b, ir_node_id_t value, bool negate) {
+static ir_node_id_t opt_not(opt_builder_t *b, ir_node_id_t value) {
   const ir_node_t *node = ir_node(b->graph, value);
-  if (node->op.code == IR_OP_BOX_BOOL && !negate) return node->inputs.items[0];
   if (node->op.code == IR_OP_BOX_BOOL) {
     ir_op_t op = ir_op(IR_OP_TAGGED_EQUALS);
     op.equal = true;
@@ -1741,7 +1740,7 @@ static ir_node_id_t opt_truthiness(opt_builder_t *b, ir_node_id_t value, bool ne
   }
   if (node->repr == OPT_REPR_INT32) {
     ir_op_t op = ir_op(IR_OP_INT32_COMPARE);
-    op.comparison = negate ? IR_CMP_STRICTLY_EQUALS : IR_CMP_STRICTLY_INEQUALS;
+    op.comparison = IR_CMP_EQUALS_OR_UNORDERED;
     return opt_emit(b, op, (ir_node_id_t[]){value, opt_int32_constant(b, 0)}, 2, OPT_REPR_BOOL);
   }
   value = opt_tagged(b, value);
@@ -1759,7 +1758,7 @@ static ir_node_id_t opt_truthiness(opt_builder_t *b, ir_node_id_t value, bool ne
   ir_node_id_t boolean = opt_emit1(b, IR_OP_TO_BOOLEAN, value, OPT_REPR_BOOL);
   opt_branch_both_ways(b, ir_cond(IR_COND_BOOL), &boolean, 1, &blocks[2], &blocks[3]);
   opt_join_blocks(b, blocks, 4);
-  ir_node_id_t yes = opt_typed_constant(b, negate ? 0 : 1, OPT_REPR_BOOL), no = opt_typed_constant(b, negate ? 1 : 0, OPT_REPR_BOOL);
+  ir_node_id_t yes = opt_typed_constant(b, 0, OPT_REPR_BOOL), no = opt_typed_constant(b, 1, OPT_REPR_BOOL);
   return opt_bool_phi(b, (ir_node_id_t[]){yes, no, yes, no}, 4);
 }
 
@@ -7251,7 +7250,7 @@ static opt_flow_t opt_build_instruction(opt_builder_t *b) {
     case OP_FOR_IN_NEXT:
       return opt_build_for_in_next(b);
     case OP_NOT:
-      opt_poke(b, 0, opt_box_bool(b, opt_truthiness(b, opt_peek(b, 0), true)));
+      opt_poke(b, 0, opt_box_bool(b, opt_not(b, opt_peek(b, 0))));
       return OPT_FLOW_CONTINUE;
 
     case OP_JMP: case OP_JMP_FALSE: case OP_JMP_TRUE:

@@ -63,7 +63,7 @@ static void ir_elements_text(ir_elements_kind_t kind, opt_text_t *out) {
 static const char *ir_comparison_name(ir_comparison_t comparison) {
   static const char *const names[] = {
     "LessThan", "LessThanEquals", "GreaterThan", "GreaterThanEquals",
-    "StrictlyEquals", "StrictlyInequals", "LooselyEquals", "LooselyInequals",
+    "StrictlyEquals", "StrictlyInequals", "EqualsOrUnordered",
     "Below", "BelowOrEqual", "Above", "AboveOrEqual",
   };
   return comparison < sizeof names / sizeof *names ? names[comparison] : "?";

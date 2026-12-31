@@ -85,9 +85,8 @@ static bool pass_fold_int32_compare(ir_comparison_t comparison, int32_t lhs, int
     case IR_CMP_GREATER_THAN: return lhs > rhs;
     case IR_CMP_GREATER_THAN_EQUALS: return lhs >= rhs;
     case IR_CMP_STRICTLY_EQUALS:
-    case IR_CMP_LOOSELY_EQUALS: return lhs == rhs;
-    case IR_CMP_STRICTLY_INEQUALS:
-    case IR_CMP_LOOSELY_INEQUALS: return lhs != rhs;
+    case IR_CMP_EQUALS_OR_UNORDERED: return lhs == rhs;
+    case IR_CMP_STRICTLY_INEQUALS: return lhs != rhs;
     case IR_CMP_BELOW: return (uint32_t)lhs < (uint32_t)rhs;
     case IR_CMP_BELOW_OR_EQUAL: return (uint32_t)lhs <= (uint32_t)rhs;
     case IR_CMP_ABOVE: return (uint32_t)lhs > (uint32_t)rhs;
