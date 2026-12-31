@@ -17,7 +17,7 @@ const server = http.createServer(async (req, res) => {
   res.end(payload);
 });
 
-server.listen(0, async () => {
+server.listen(0, '127.0.0.1', async () => {
   const { port } = server.address();
   const url = `http://127.0.0.1:${port}/echo`;
 

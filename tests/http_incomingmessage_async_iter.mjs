@@ -9,7 +9,7 @@ const server = createServer(async (req, res) => {
   res.end(Buffer.concat(chunks).toString('utf8'));
 });
 
-server.listen(0, async () => {
+server.listen(0, '127.0.0.1', async () => {
   const address = server.address();
   const response = await fetch(`http://127.0.0.1:${address.port}/`, {
     method: 'POST',

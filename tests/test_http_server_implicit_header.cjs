@@ -13,7 +13,7 @@ const server = http.createServer((req, res) => {
   sent = res._header;
 });
 
-server.listen(0, async () => {
+server.listen(0, '127.0.0.1', async () => {
   try {
     const response = await fetch(`http://127.0.0.1:${server.address().port}/`);
     assert.strictEqual(response.status, 404);

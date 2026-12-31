@@ -24,6 +24,8 @@ This guide keeps validation proportional to the change while still protecting ru
 - Run the most specific `tests/test_<name>.cjs` coverage you can find or add.
 - Run `./build/ant examples/spec/run.js <spec_name>` when the change affects shared runtime
   semantics or built-ins used broadly across the platform.
+- Test servers listen on one address: `server.listen(0, '127.0.0.1', ...)`. Without it
+  macOS can pick a port that another app holds for `127.0.0.1`, and that app answers.
 
 ### Engine behavior in `src/silver/`, `src/jit/`, `src/gc/`, or runtime core files
 

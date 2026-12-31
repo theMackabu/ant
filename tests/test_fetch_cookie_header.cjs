@@ -10,7 +10,7 @@ const server = http.createServer((req, res) => {
   }));
 });
 
-server.listen(0, async () => {
+server.listen(0, '127.0.0.1', async () => {
   const { port } = server.address();
 
   try {

@@ -72,7 +72,7 @@ async function main() {
     await rejected(result, reason);
   }
 
-  const server = Ant.serve({ port: 0, fetch() { return bad(reason, new Response('unused')); } });
+  const server = Ant.serve({ hostname: '127.0.0.1', port: 0, fetch() { return bad(reason, new Response('unused')); } });
   try {
     const response = await fetch(`http://127.0.0.1:${server.port}`);
     assert.strictEqual(response.status, 500, 'server did not finish failed response');

@@ -17,7 +17,7 @@ const server = http.createServer((req, res) => {
   }
 });
 
-server.listen(0, async () => {
+server.listen(0, '127.0.0.1', async () => {
   const { port } = server.address();
   try {
     await (await fetch(`http://127.0.0.1:${port}/explicit`)).text();

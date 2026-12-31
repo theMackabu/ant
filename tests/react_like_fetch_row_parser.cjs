@@ -165,7 +165,7 @@ const server = http.createServer((_req, res) => {
   res.end();
 });
 
-server.listen(0, async () => {
+server.listen(0, '127.0.0.1', async () => {
   const { port } = server.address();
   try {
     const res = await fetch(`http://127.0.0.1:${port}/`);

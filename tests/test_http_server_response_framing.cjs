@@ -28,7 +28,7 @@ const routes = {
 
 const server = http.createServer((req, res) => routes[req.url](res));
 
-server.listen(0, async () => {
+server.listen(0, '127.0.0.1', async () => {
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
     for (let round = 0; round < 2; round++) {
