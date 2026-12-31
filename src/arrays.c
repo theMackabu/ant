@@ -1134,8 +1134,21 @@ bool array_like_lacks_elements(ant_t *js, ant_value_t obj) {
     !ant_shape_may_have_index_keys(ptr->shape) && arguments_proto_chain_plain(js, ptr);
 }
 
+static __attribute__((noinline)) bool array_protos_lack_elements(ant_t *js, ant_object_t *ptr) {
+  do {
+    ant_value_t proto = ant_object_proto(ptr);
+    if (!is_object_type(proto)) return true;
+    
+    ptr = js_obj_ptr(js_as_obj(proto));
+    if (!ptr || ptr->flags.is_exotic || ant_shape_index_keys(ptr->shape)) return false;
+    if (ptr->type_tag == kTypeArray && ptr->u.array.len) return false;
+  } while (!array_proto_chain_plain(js, ptr));
+  
+  return true;
+}
+
 bool array_elements_proto_plain(ant_t *js, ant_object_t *ptr) {
-  return ptr->flags.arguments_object ? arguments_proto_chain_plain(js, ptr) : array_proto_chain_plain(js, ptr);
+  return array_proto_chain_plain(js, ptr) || array_protos_lack_elements(js, ptr);
 }
 
 ant_object_t *array_dense_source(ant_t *js, ant_value_t arr) {

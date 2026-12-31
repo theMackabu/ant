@@ -114,34 +114,6 @@ static ant_value_t array_copy_spliced(
   return result;
 }
 
-static ant_value_t arguments_get_index(ant_t *js, ant_value_t obj, ant_offset_t idx) {
-  char key[24];
-  uint_to_str(key, sizeof(key), (uint64_t)idx);
-  return js_getprop_fallback(js, obj, key);
-}
-
-static ant_value_t arguments_delete_index(ant_t *js, ant_value_t obj, ant_offset_t idx) {
-  char key[24];
-  size_t key_len = uint_to_str(key, sizeof(key), (uint64_t)idx);
-  return js_delete_prop(js, obj, key, key_len);
-}
-
-static ant_value_t arguments_move_index(ant_t *js, ant_value_t obj, ant_offset_t from, ant_offset_t to) {
-  if (!arr_has(js, obj, from)) return arguments_delete_index(js, obj, to);
-  ant_value_t value = arguments_get_index(js, obj, from);
-  if (is_err(value)) return value;
-  return js_setprop_index(js, obj, (uint32_t)to, value);
-}
-
-static ant_value_t arguments_set_length(ant_t *js, ant_value_t obj, ant_offset_t len) {
-  ant_value_t result = js_setprop(js, obj, js->length_str, Ant_Value_FromNumber((double)len));
-  if (is_err(result)) return result;
-  ant_value_t stored = lkp_interned_val(js, obj, js->intern.length);
-  if (vtype(stored) != kTypeNumber || Ant_Value_AsNumberUnchecked(stored) != (double)len)
-    return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot assign to read only property 'length' of object");
-  return Ant_Value_FromNumber((double)len);
-}
-
 static inline bool array_dense_writable(ant_t *js, ant_object_t *dense) {
   if (!dense->flags.extensible) return false;
   return (!dense->flags.sealed && !dense->flags.frozen) || Ant_Array_TryUnshare(js, dense);
@@ -149,6 +121,10 @@ static inline bool array_dense_writable(ant_t *js, ant_object_t *dense) {
 
 static bool array_keeps_holes(ant_t *js, ant_object_t *dense) {
   return dense->flags.extensible && !dense->flags.sealed && array_elements_proto_plain(js, dense);
+}
+
+static inline bool array_owns_stores(ant_t *js, ant_object_t *dense, bool grows) {
+  return (!grows && !dense->flags.may_have_holes) || array_elements_proto_plain(js, dense);
 }
 
 static inline bool callback_accepts(ant_t *js, ant_value_t result) {
@@ -170,91 +146,12 @@ static __attribute__((noinline, cold)) ant_value_t array_add_refused_error(ant_t
   return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot add property %llu, object is not extensible", (unsigned long long)idx);
 }
 
-static bool arguments_refuses_add(ant_value_t obj) {
-  ant_object_t *ptr = js_obj_ptr(obj);
-  return ptr->flags.frozen || ptr->flags.sealed || !ptr->flags.extensible;
-}
-
-static bool arguments_refuses_delete(ant_value_t obj) {
-  ant_object_t *ptr = js_obj_ptr(obj);
-  return ptr->flags.frozen || ptr->flags.sealed;
-}
-
 static __attribute__((noinline, cold)) ant_value_t array_delete_refused(ant_t *js, ant_value_t obj, ant_offset_t idx) {
   ant_value_t described = Ant_Value_Describe(js, obj);
   if (is_err(described)) return described;
   size_t len = 0;
   const char *bytes = js_getstr(js, described, &len);
   return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot delete property '%llu' of %.*s", (unsigned long long)idx, (int)len, bytes);
-}
-
-static ant_value_t arguments_push(ant_t *js, ant_value_t obj, ant_args_t) {
-  ant_offset_t len = 0;
-  ant_value_t result = array_like_length_checked(js, obj, &len);
-  if (is_err(result)) return result;
-  
-  if (nargs > 0 && arguments_refuses_add(obj)) return array_add_refused_error(js, len);
-  for (int i = 0; i < nargs; i++, len++) {
-    result = js_setprop_index(js, obj, (uint32_t)len, args[i]);
-    if (is_err(result)) return result;
-  }
-  
-  return arguments_set_length(js, obj, len);
-}
-
-static ant_value_t arguments_pop(ant_t *js, ant_value_t obj) {
-  ant_offset_t len = 0;
-  ant_value_t result = array_like_length_checked(js, obj, &len);
-  if (is_err(result)) return result;
-  
-  if (len == 0) {
-    result = arguments_set_length(js, obj, 0);
-    return is_err(result) ? result : Ant_Value_Undefined;
-  }
-  
-  if (arguments_refuses_delete(obj)) return array_delete_refused(js, obj, len - 1);
-  ant_value_t value = arguments_get_index(js, obj, len - 1);
-  if (is_err(value)) return value;
-  
-  if (is_err(result = arguments_delete_index(js, obj, len - 1))) return result;
-  if (is_err(result = arguments_set_length(js, obj, len - 1))) return result;
-  
-  return value;
-}
-
-static ant_value_t arguments_shift(ant_t *js, ant_value_t obj) {
-  ant_offset_t len = 0;
-  ant_value_t result = array_like_length_checked(js, obj, &len);
-  if (is_err(result)) return result;
-  if (len == 0) {
-    result = arguments_set_length(js, obj, 0);
-    return is_err(result) ? result : Ant_Value_Undefined;
-  }
-  if (js_obj_ptr(obj)->flags.frozen && len > 1) return Ant_Error_CreateReadOnlyProperty(js, obj, Ant_Value_FromNumber(0));
-  ant_value_t first = arguments_get_index(js, obj, 0);
-  if (is_err(first)) return first;
-  for (ant_offset_t k = 1; k < len; k++)
-    if (is_err(result = arguments_move_index(js, obj, k, k - 1))) return result;
-  if (arguments_refuses_delete(obj)) return array_delete_refused(js, obj, len - 1);
-  if (is_err(result = arguments_delete_index(js, obj, len - 1))) return result;
-  if (is_err(result = arguments_set_length(js, obj, len - 1))) return result;
-  return first;
-}
-
-static ant_value_t arguments_unshift(ant_t *js, ant_value_t obj, ant_args_t) {
-  ant_offset_t len = 0;
-  ant_value_t result = array_like_length_checked(js, obj, &len);
-  if (is_err(result)) return result;
-  
-  if (nargs > 0) {
-    if (arguments_refuses_add(obj)) return array_add_refused_error(js, len ? len - 1 + (ant_offset_t)nargs : 0);
-    for (ant_offset_t k = len; k > 0; k--)
-      if (is_err(result = arguments_move_index(js, obj, k - 1, k - 1 + (ant_offset_t)nargs))) return result;
-    for (int i = 0; i < nargs; i++)
-      if (is_err(result = js_setprop_index(js, obj, (uint32_t)i, args[i]))) return result;
-  }
-  
-  return arguments_set_length(js, obj, len + (ant_offset_t)nargs);
 }
 
 static inline bool array_string_wrapper_length(ant_t *js, ant_value_t arr, ant_offset_t *len) {
@@ -356,7 +253,6 @@ static ant_value_t builtin_array_push(ant_params_t) {
     return Ant_Value_FromNumber((double) len);
   }
   
-  if (js_is_arguments(arr)) return arguments_push(js, arr, args, nargs);
   PROXY_AWARE_LENGTH_OR_RETURN(arr, len);
 
   ant_object_t *target = js_obj_ptr(js_as_obj(arr));
@@ -367,7 +263,7 @@ static ant_value_t builtin_array_push(ant_params_t) {
   if (target && ((target->flags.frozen && ant_object_is_frozen(target)) || array_length_readonly(js, arr)))
     return array_length_readonly_error(js);
   
-  ant_offset_t doff = get_dense_buf(arr);
+  ant_offset_t doff = js_is_arguments(arr) ? 0 : get_dense_buf(arr);
   if (doff) {
     ant_object_t *dense = target;
     bool plain = array_proto_chain_plain(js, dense);
@@ -599,8 +495,7 @@ static ant_value_t builtin_array_pop(ant_params_t) {
   if (array_string_wrapper_length(js, arr, &string_len)) return array_string_wrapper_write_error(js, "length");
 
   if (is_proxy(arr)) return array_pop_proxy(js, arr);
-  
-  if (js_is_arguments(arr)) return arguments_pop(js, arr);
+  if (js_is_arguments(arr)) return array_pop_generic(js, arr);
 
   ant_offset_t doff = get_dense_buf(arr);
   if (doff) {
@@ -1855,7 +1750,7 @@ static ant_value_t builtin_array_fill(ant_params_t) {
   }
   
   ant_object_t *dense = real_array_obj_ptr(arr);
-  if (!is_proxy(arr) && array_dense_covers(dense, end) && array_dense_writable(js, dense)) {
+  if (!is_proxy(arr) && array_dense_covers(dense, end) && array_dense_writable(js, dense) && array_owns_stores(js, dense, false)) {
     ant_offset_t doff = get_dense_buf(arr);
     for (ant_offset_t i = start; i < end; i++) dense_set_owned(js, doff, i, value);
     return arr;
@@ -2151,9 +2046,9 @@ static ant_value_t builtin_array_shift(ant_params_t) {
   if (is_err(arr)) return arr;
   ant_offset_t string_len;
   if (array_string_wrapper_length(js, arr, &string_len)) return array_string_wrapper_write_error(js, "length");
-  if (js_is_arguments(arr)) return arguments_shift(js, arr);
 
   if (array_receiver_is_proxy(arr)) return array_shift_proxy(js, arr);
+  if (js_is_arguments(arr)) return array_shift_generic(js, arr);
 
   PROXY_AWARE_LENGTH_OR_RETURN(arr, len);
   if (len == 0) {
@@ -2190,7 +2085,6 @@ static ant_value_t builtin_array_unshift(ant_params_t) {
   ant_offset_t string_len;
   if (array_string_wrapper_length(js, arr, &string_len)) return array_string_wrapper_write_error(js, "length");
   if (array_length_readonly(js, arr) && !array_refuses_add(arr, nargs)) return array_length_readonly_error(js);
-  if (js_is_arguments(arr)) return arguments_unshift(js, arr, args, nargs);
 
   PROXY_AWARE_LENGTH_OR_RETURN(arr, len);
   if (array_refuses_add(arr, nargs)) {
@@ -2205,14 +2099,14 @@ static ant_value_t builtin_array_unshift(ant_params_t) {
     return array_unshift_generic(js, arr, len, args, nargs);
   }
 
-  ant_offset_t doff = get_dense_buf(arr);
+  ant_offset_t doff = js_is_arguments(arr) ? 0 : get_dense_buf(arr);
   if (doff) {
     ant_offset_t d_len = dense_iterable_length(js, arr);
     ant_object_t *dense = dense_obj(doff);
-    if (dense->flags.may_have_holes && !array_proto_chain_plain(js, dense)) goto unshift_slow;
+    if (!array_owns_stores(js, dense, nargs > 0)) goto unshift_slow;
     if (len != d_len) {
       bool trailing_holes = len > d_len && len <= (ant_offset_t)UINT32_MAX - (ant_offset_t)nargs && !dense->flags.sealed &&
-        array_proto_chain_plain(js, dense) && !array_includes_object_may_have_indexed_props(js, arr, false);
+        array_elements_proto_plain(js, dense) && !array_includes_object_may_have_indexed_props(js, arr, false);
       if (!trailing_holes) goto unshift_slow;
     }
     ant_offset_t new_len = len + nargs;
@@ -2282,11 +2176,12 @@ static inline int sort_string_cmp(ant_t *js, ant_value_t a, ant_value_t b) {
   return str_compare_utf16(sa, (size_t)len_a, sb, (size_t)len_b);
 }
 
-static inline bool array_sort_writes_dense(ant_value_t arr, ant_offset_t len) {
+static inline bool array_sort_writes_dense(ant_t *js, ant_value_t arr, ant_offset_t len) {
   ant_object_t *ptr = real_array_obj_ptr(arr);
   return
     !is_proxy(arr) && array_dense_storage(ptr) &&
-    ptr->u.array.len == len && ptr->u.array.cap >= len && ptr->flags.extensible && !ptr->flags.sealed;
+    ptr->u.array.len == len && ptr->u.array.cap >= len && ptr->flags.extensible && !ptr->flags.sealed &&
+    array_owns_stores(js, ptr, false);
 }
 
 __attribute__((noinline)) 
@@ -2473,7 +2368,7 @@ static ant_value_t builtin_array_sort(ant_params_t) {
   
 writeback:;
   ant_offset_t filled = count + undef_count;
-  if (array_sort_writes_dense(arr, len)) {
+  if (array_sort_writes_dense(js, arr, len)) {
     ant_offset_t doff = get_dense_buf(arr);
     for (ant_offset_t i = 0; i < len; i++)
       dense_set_owned(js, doff, i, i < count ? vals[i] : i < filled ? Ant_Value_Undefined : T_EMPTY);
@@ -2543,15 +2438,16 @@ static ant_value_t builtin_array_splice(ant_params_t) {
   if (is_err(removed)) return removed;
 
   ant_offset_t doff = get_dense_buf(arr);
-  if (doff && !is_proxy(arr) && !js_is_arguments(arr)) {
+  if (doff && !is_proxy(arr) && !js_is_arguments(arr) && (intrinsic || array_result_plain(removed))) {
     ant_offset_t d_len = dense_iterable_length(js, arr);
     const uint16_t mutable_mask =
       ANT_OBJECT_FLAG_EXTENSIBLE | ANT_OBJECT_FLAG_FROZEN | ANT_OBJECT_FLAG_SEALED | ANT_OBJECT_FLAG_EXOTIC;
     if (d_len != len || ((dense_obj(doff)->flags.raw & mutable_mask) != ANT_OBJECT_FLAG_EXTENSIBLE && !Ant_Array_TryUnshare(js, dense_obj(doff)))) goto splice_slow;
+    if (!array_owns_stores(js, dense_obj(doff), insertCount > deleteCount)) goto splice_slow;
     bool skipped = false;
     for (int i = 0; i < deleteCount; i++) {
-      if (!arr_has(js, arr, (ant_offset_t)(start + i))) { skipped = true; continue; }
-      ant_value_t elem = arr_get(js, arr, (ant_offset_t)(start + i));
+      ant_value_t elem;
+      if (!array_dense_read(dense_obj(doff), (ant_offset_t)(start + i), &elem)) { skipped = true; continue; }
       ant_value_t set = array_result_set(js, removed, intrinsic, (ant_offset_t)i, elem);
       if (is_err(set)) return set;
     }
