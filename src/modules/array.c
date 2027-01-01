@@ -886,13 +886,7 @@ static ant_value_t array_includes_get_index_value(
   ant_t *js, ant_value_t arr, ant_offset_t idx, char *idxstr, size_t idxlen
 ) {
   if (is_proxy(arr)) return proxy_get(js, arr, idxstr, idxlen);
-
-  if (array_obj_ptr(arr)) {
-    if (arr_has(js, arr, idx)) return arr_get(js, arr, idx);
-    if (!lkp_proto(js, arr, idxstr, idxlen).obj) return Ant_Value_Undefined;
-    return js_getprop_super(js, get_proto(js, arr), arr, idxstr, idxlen);
-  }
-
+  if (array_obj_ptr(arr)) return arr_get(js, arr, idx);
   return js_getprop_fallback_len(js, arr, idxstr, idxlen);
 }
 
@@ -1304,7 +1298,7 @@ static constexpr int FLAT_UNCHECKED_DEPTH = 1024;
 static inline ant_value_t flat_helper(ant_t *js, ant_value_t arr, ant_value_t result, bool fresh, ant_offset_t *result_idx, int depth);
 
 static inline __attribute__((always_inline)) ant_value_t flat_into(
-  ant_t *js, ant_value_t arr, bool input_is_array, ant_offset_t len,
+  ant_t *js, ant_value_t arr, ant_offset_t len,
   ant_value_t result, bool fresh, ant_offset_t *result_idx, int depth
 ) {
   if (len == 0) return Ant_Value_Undefined;
@@ -1329,17 +1323,13 @@ static inline __attribute__((always_inline)) ant_value_t flat_into(
     return Ant_Value_Undefined;
   }
 
+  ant_object_t *elems = array_method_elements(arr);
   for (ant_offset_t i = 0; i < len; i++) {
-    if (input_is_array) {
-      if (!arr_has(js, arr, i)) continue;
-    } else {
-      ant_value_t has = array_method_has_index(js, arr, i);
-      if (is_err(has)) return has;
-      if (!js_truthy(js, has)) continue;
-    }
-
-    ant_value_t val = input_is_array ? arr_get(js, arr, i) : array_method_get_index(js, arr, i);
-    if (is_err(val)) return val;
+    ant_value_t val;
+    ant_value_t has = array_method_element(js, arr, elems, i, &val);
+    
+    if (is_err(has)) return has;
+    if (has != Ant_Value_True) continue;
 
     bool spread = false;
     ant_value_t spread_res = flat_should_spread(js, val, depth, &spread);
@@ -1366,7 +1356,7 @@ static inline ant_value_t flat_helper(ant_t *js, ant_value_t arr, ant_value_t re
     ant_value_t len_result = proxy_aware_length(js, arr, &len);
     if (is_err(len_result)) return len_result;
   }
-  return flat_into(js, arr, input_is_array, len, result, fresh, result_idx, depth);
+  return flat_into(js, arr, len, result, fresh, result_idx, depth);
 }
 
 static inline ant_value_t flat_append_mapped_value(ant_t *js, ant_value_t mapped, ant_value_t result, bool fresh, ant_offset_t *result_idx) {
@@ -1408,7 +1398,7 @@ static __attribute__((noinline)) ant_value_t array_flat_generic(ant_t *js, ant_v
   if (is_err(result)) return result;
   ant_offset_t result_idx = 0;
 
-  ant_value_t flat_res = flat_into(js, arr, false, len, result, intrinsic, &result_idx, depth);
+  ant_value_t flat_res = flat_into(js, arr, len, result, intrinsic, &result_idx, depth);
   if (is_err(flat_res)) return flat_res;
   return result;
 }
@@ -1873,11 +1863,10 @@ static bool array_search_get_first(ant_t *js, ant_value_t arr) {
 
 static ant_value_t array_search_element(ant_t *js, ant_value_t arr, ant_offset_t idx, bool get_first, ant_value_t *out) {
   if (!get_first) return array_method_ordered_element(js, arr, idx, out);
-
   *out = array_method_get_index(js, arr, idx);
   if (is_err(*out)) return *out;
   if (vtype(*out) != kTypeUndefined) return Ant_Value_True;
-  return Ant_Value_FromBool(arr_has(js, arr, idx));
+  return Ant_Value_FromBool(arr_has_own(js, arr, idx));
 }
 
 static ant_value_t builtin_array_indexOf(ant_params_t) {

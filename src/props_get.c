@@ -210,15 +210,6 @@ bool exotic_delete_allowed(ant_t *js, ant_value_t obj, const char *key, size_t k
   return ant_object_exotic_ops(ptr)->deleter(js, obj, key, key_len);
 }
 
-bool try_accessor_getter(ant_t *js, ant_value_t obj, const char *key, size_t key_len, ant_value_t *out) {
-  ant_value_t getter = Ant_Value_Undefined;
-  bool has_getter = false;
-  lkp_with_getter(js, obj, key, key_len, &getter, &has_getter);
-  if (!has_getter) return false;
-  *out = js_call_getter(js, obj, getter);
-  return true;
-}
-
 static __attribute__((noinline)) ant_value_t js_get_cached_miss(
   ant_t *js, ant_value_t obj, ant_object_t *ptr,
   const char *key, size_t key_len, ant_get_cache_t *cache
@@ -383,31 +374,24 @@ ant_value_t js_get_symbol(ant_t *js, ant_value_t obj, const char *key) {
   return js_get_sym(js, obj, sym);
 }
 
-static bool js_try_get_len(ant_t *js, ant_value_t obj, const char *key, size_t key_len, ant_value_t *out) {
-  if (vtype(obj) == kTypeFunction) {
-    ant_value_t func_obj = js_func_obj(obj);
-    if (key_len == 4 && memcmp(key, "meta", 4) == 0 &&
-      js_try_import_meta(js, func_obj, out)) return true;
-
-    ant_prop_loc_t off = lkp(js, func_obj, key, key_len);
-    if (!off.obj) {
-      ant_value_t accessor_result;
-      if (try_accessor_getter(js, obj, key, key_len, &accessor_result)) {
-        *out = accessor_result;
-        return true;
-      }
-      off = lkp_proto(js, obj, key, key_len);
-      if (off.obj) {
-        *out = js_prop_load_from(js, obj, off);
-        return true;
-      }
-      return false;
-    }
-
-    *out = js_prop_load_from(js, obj, off);
+static bool js_try_get_own(ant_t *js, ant_value_t obj, const char *key, size_t key_len, ant_value_t *out) {
+  uint8_t t = vtype(obj);
+  
+  if (is_boxable_primitive_type(t)) {
+    if (t != kTypeString) return false;
+    if (!is_length_key(key, key_len)) return js_try_get_string_index(js, obj, key, key_len, out);
+    *out = Ant_Value_FromNumber((double)str_utf16_len(js, obj));
     return true;
   }
   
+  if (!is_object_type(obj)) return false;
+  if (t == kTypeObject && is_proxy(obj)) {
+    *out = proxy_get(js, obj, key, key_len);
+    return true;
+  }
+  
+  if (t == kTypeFunction && key_len == 4 && memcmp(key, "meta", 4) == 0 && js_try_import_meta(js, js_func_obj(obj), out)) return true;
+
   if (array_obj_ptr(obj)) {
     if (real_array_obj_ptr(obj) && is_length_key(key, key_len)) {
       *out = Ant_Value_FromNumber((double)get_array_length(js, obj));
@@ -415,89 +399,25 @@ static bool js_try_get_len(ant_t *js, ant_value_t obj, const char *key, size_t k
     }
     
     unsigned long idx;
-    ant_offset_t arr_len = get_array_length(js, obj);
-    
-    if (parse_array_index(key, key_len, arr_len, &idx)) {
-      if (js_arguments_state(obj)) {
-        *out = js_arguments_getter(js, obj, key, key_len);
-        return true;
-      }
-      
-      if (arr_has(js, obj, (ant_offset_t)idx)) {
-        *out = arr_get(js, obj, (ant_offset_t)idx);
-        return true;
-      } 
-      
-      return false;
+    if (parse_array_index(key, key_len, get_array_length(js, obj), &idx)) {
+      *out = js_arguments_state(obj) ? js_arguments_getter(js, obj, key, key_len) : arr_get(js, obj, (ant_offset_t)idx);
+      return true;
     }
-    
-    ant_prop_loc_t off = lkp(js, obj, key, key_len);
-    if (!off.obj) {
-      ant_value_t accessor_result;
-      if (try_accessor_getter(js, obj, key, key_len, &accessor_result)) {
-        *out = accessor_result; return true;
-      }
-      
-      return false;
-    }
-    
+  }
+
+  ant_prop_loc_t off = lkp(js, obj, key, key_len);
+  if (off.obj) {
     *out = js_prop_load_from(js, obj, off);
     return true;
   }
-
-  uint8_t t = vtype(obj);
-  if (t == kTypeObject && is_proxy(obj)) {
-    *out = proxy_get(js, obj, key, key_len);
-    return true;
-  }
   
-  if (is_boxable_primitive_type(t)) {
-    if (t == kTypeString && is_length_key(key, key_len)) {
-      *out = Ant_Value_FromNumber((double)str_utf16_len(js, obj));
-      return true;
-    }
-    
-    if (t == kTypeString && js_try_get_string_index(js, obj, key, key_len, out)) return true;
-
-    ant_value_t prim_proto = js_primitive_prototype(js, t);
-    if (is_object_type(prim_proto)) {
-      ant_prop_loc_t poff = lkp_proto(js, prim_proto, key, key_len);
-      if (poff.obj) {
-        *out = js_prop_load_from(js, obj, poff);
-        return true;
-      }
-    }
-
-    return false;
-  }
+  if (t != kTypeObject) return false;
+  if (js_try_get_string_own_exotic(js, obj, key, key_len, out, NULL)) return true;
   
-  if (!is_object_type(obj)) return false;
-  ant_prop_loc_t off = lkp(js, obj, key, key_len);
+  ant_value_t exotic = try_dynamic_getter(js, obj, key, key_len);
+  if (vtype(exotic) == kTypeUndefined) return false;
   
-  if (!off.obj && t == kTypeObject && js_try_get_string_own_exotic(js, obj, key, key_len, out, NULL)) return true;
-  if (!off.obj) {
-    ant_value_t result = try_dynamic_getter(js, obj, key, key_len);
-    if (result == T_EMPTY) { *out = Ant_Value_Undefined; return true; }
-    if (vtype(result) != kTypeUndefined) { *out = result; return true; }
-  }
-  
-  if (!off.obj) {
-    off = lkp_proto(js, obj, key, key_len);
-    if (off.obj) {
-      *out = js_prop_load_from(js, obj, off);
-      return true;
-    }
-  }
-  
-  if (!off.obj) {
-    ant_value_t accessor_result;
-    if (try_accessor_getter(js, obj, key, key_len, &accessor_result)) {
-      *out = accessor_result; return true;
-    }
-    return false;
-  }
-  
-  *out = js_prop_load_from(js, obj, off);
+  *out = exotic == T_EMPTY ? Ant_Value_Undefined : exotic;
   return true;
 }
 
@@ -505,7 +425,7 @@ ant_value_t js_get(ant_t *js, ant_value_t obj, const char *key) {
   return js_getprop_fallback_len(js, obj, key, strlen(key));
 }
 
-static ant_value_t js_getprop_chain(ant_t *js, ant_value_t cur, ant_value_t receiver, const char *name, size_t key_len) {
+ant_value_t js_getprop_super(ant_t *js, ant_value_t cur, ant_value_t receiver, const char *name, size_t key_len) {
   uint8_t t = vtype(cur);
   const char *interned = intern_find(js, name, key_len);
   proto_walk_overflow_guard_t guard;
@@ -540,31 +460,25 @@ static ant_value_t js_getprop_chain(ant_t *js, ant_value_t cur, ant_value_t rece
 __attribute__((noinline))
 static ant_value_t js_getprop_builtin(ant_t *js, ant_value_t func, const char *name, size_t key_len) {
   ant_value_t promoted = js_cfunc_lookup_promoted(js, func), own;
-  if (vtype(promoted) == kTypeFunction) return js_getprop_chain(js, promoted, func, name, key_len);
+  if (vtype(promoted) == kTypeFunction) return js_getprop_super(js, promoted, func, name, key_len);
   if (js_cfunc_try_get_own(js, func, name, key_len, &own)) return own;
-  return js_getprop_chain(js, ant_realm_function_proto(js, ant_realm_of_builtin(js, func)), func, name, key_len);
+  return js_getprop_super(js, ant_realm_function_proto(js, ant_realm_of_builtin(js, func)), func, name, key_len);
 }
 
 ant_value_t js_getprop_fallback_len(ant_t *js, ant_value_t obj, const char *name, size_t key_len) {
   if (vtype(obj) == kTypeBuiltin) return js_getprop_builtin(js, obj, name, key_len);
   
   ant_value_t val;
-  if (js_try_get_len(js, obj, name, key_len, &val)) return val;
+  if (js_try_get_own(js, obj, name, key_len, &val)) return val;
   
   ant_value_t parent = obj;
   uint8_t t = vtype(obj);
   
   return proto_walk_next(js, &parent, &t, PROTO_WALK_F_LOOKUP)
-    ? js_getprop_chain(js, parent, obj, name, key_len)
+    ? js_getprop_super(js, parent, obj, name, key_len)
     : Ant_Value_Undefined;
 }
 
 ant_value_t js_getprop_fallback(ant_t *js, ant_value_t obj, const char *name) {
   return js_getprop_fallback_len(js, obj, name, strlen(name));
-}
-
-ant_value_t js_getprop_super(ant_t *js, ant_value_t super_obj, ant_value_t receiver, const char *name, size_t key_len) {
-  ant_value_t element;
-  if (vtype(super_obj) == kTypeArray && own_element_value(js, super_obj, name, key_len, &element)) return element;
-  return js_getprop_chain(js, super_obj, receiver, name, key_len);
 }

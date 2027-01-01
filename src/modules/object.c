@@ -347,7 +347,7 @@ static ant_value_t legacy_lookup_accessor(ant_t *js, ant_value_t this_val, ant_v
         unsigned long idx = 0;
         if (
           parse_array_index(key_str, key_len, get_array_length(js, cur), &idx) &&
-          arr_has(js, cur, (ant_offset_t)idx)
+          arr_has_own(js, cur, (ant_offset_t)idx)
         ) return Ant_Value_Undefined;
       }
       if (lkp(js, cur, key_str, key_len).obj) return Ant_Value_Undefined;

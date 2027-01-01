@@ -47,8 +47,6 @@ ant_value_t mkprop_bytes(
   ant_value_t v, uint8_t attrs
 );
 
-ant_value_t mkprop_define_data(ant_t *js, ant_value_t obj, const char *key, size_t key_len, ant_value_t v);
-
 ant_value_t mkprop_symbol_attrs_impl(
   ant_t *js, ant_value_t obj, ant_value_t k, ant_value_t v,
   uint8_t attrs, mkprop_mode_t mode
@@ -58,6 +56,9 @@ ant_value_t property_key_view_init(
   ant_t *js, ant_value_t value, property_key_view_t *key,
   char *stack_buf, size_t stack_capacity
 );
+
+ant_value_t mkprop_define_data(ant_t *js, ant_value_t obj, const char *key, size_t key_len, ant_value_t v);
+uintptr_t lkp_with_setter(ant_t *js, ant_value_t obj, const char *buf, size_t len, ant_value_t *setter_out, bool *has_setter_out);
 
 ant_value_t js_mk_ascii_char_cached(ant_t *js, unsigned char ch);
 ant_value_t js_prop_load_from(ant_t *js, ant_value_t receiver, ant_prop_loc_t off);
@@ -84,12 +85,8 @@ ant_value_t lkp_val(ant_t *js, ant_value_t obj, const char *buf, size_t len);
 ant_value_t lkp_sym_proto_val(ant_t *js, ant_value_t obj, ant_offset_t sym_off);
 ant_value_t mkprop_interned_keyed(ant_t *js, ant_value_t obj, const char *interned_key, ant_value_t v);
 
-uintptr_t lkp_with_getter(ant_t *js, ant_value_t obj, const char *buf, size_t len, ant_value_t *getter_out, bool *has_getter_out);
-uintptr_t lkp_with_setter(ant_t *js, ant_value_t obj, const char *buf, size_t len, ant_value_t *setter_out, bool *has_setter_out);
-
 bool try_dynamic_setter(ant_t *js, ant_value_t obj, const char *key, size_t key_len, ant_value_t value);
 bool exotic_delete_allowed(ant_t *js, ant_value_t obj, const char *key, size_t key_len);
-bool try_accessor_getter(ant_t *js, ant_value_t obj, const char *key, size_t key_len, ant_value_t *out);
 bool property_key_view_requires_pin(const property_key_view_t *key, bool may_materialize);
 
 bool js_try_get_sym_with_receiver(

@@ -11,10 +11,13 @@
 #include "numbers.h"
 #include "operators.h"
 
-#include "silver/call.h"
+#include "silver/vm.h"
+#include "silver/engine.h"
 #include "modules/array.h"
 #include "modules/function.h"
 #include "modules/proxy.h"
+#include "modules/object.h"
+#include "modules/promise.h"
 
 ant_value_t do_string_num_concat(ant_t *js, ant_value_t str, ant_value_t num, bool num_first) {
   bool flat_str = !str_is_heap_rope(str) && !str_is_heap_builder(str);
@@ -283,11 +286,7 @@ ant_value_t do_instanceof(ant_t *js, ant_value_t l, ant_value_t r) {
 
 
 static inline bool try_array_key_membership(
-  ant_t *js,
-  ant_value_t array,
-  const char *name,
-  ant_offset_t name_len,
-  ant_value_t *result
+  ant_t *js, ant_value_t array, const char *name, ant_offset_t name_len, ant_value_t *result
 ) {
   if (is_length_key(name, name_len) && real_array_obj_ptr(array)) {
     *result = Ant_Value_True;
@@ -298,7 +297,7 @@ static inline bool try_array_key_membership(
   ant_offset_t array_len = get_array_length(js, array);
   if (!parse_array_index(name, name_len, array_len, &index)) return false;
 
-  if (!arr_has(js, array, (ant_offset_t)index)) return false;
+  if (!arr_has_own(js, array, (ant_offset_t)index)) return false;
   *result = Ant_Value_True;
   
   return true;

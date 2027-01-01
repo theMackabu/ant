@@ -78,11 +78,13 @@ ant_offset_t dense_grow(ant_t *js, ant_value_t arr, ant_offset_t needed);
 
 ant_value_t arr_get(ant_t *js, ant_value_t arr, ant_offset_t idx);
 void arr_set_owned(ant_t *js, ant_value_t arr, ant_offset_t idx, ant_value_t val);
+
 static inline void arr_set(ant_t *js, ant_value_t arr, ant_offset_t idx, ant_value_t val) {
   if (Ant_Array_UnshareValue(js, arr)) arr_set_owned(js, arr, idx, val);
 }
+
 bool arr_own_dense_element(ant_t *js, ant_value_t arr, const char *key, size_t klen, ant_value_t *out);
-bool arr_has(ant_t *js, ant_value_t arr, ant_offset_t idx);
+bool arr_has_own(ant_t *js, ant_value_t arr, ant_offset_t idx);
 
 bool array_length_readonly(ant_t *js, ant_value_t arr);
 bool array_result_extensible(ant_value_t result);

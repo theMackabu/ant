@@ -472,7 +472,7 @@ static size_t strarr_body(ant_t *js, ant_value_t obj, char *buf, size_t len) {
   
   bool printed_first = false;
   if (arguments) for (ant_offset_t i = 0; i < iter_len; i++) {
-    if (!arr_has(js, obj, i)) continue;
+    if (!arr_has_own(js, obj, i)) continue;
     if (printed_first) n += cpy(buf + n, Ant_Remaining(n, len), inline_mode ? ", " : ",\n", 2);
     if (!inline_mode) n += add_indent(buf + n, Ant_Remaining(n, len), js->stringify->indent);
 

@@ -521,50 +521,6 @@ ant_value_t lkp_sym_proto_val(ant_t *js, ant_value_t obj, ant_offset_t sym_off) 
   return Ant_Value_Undefined;
 }
 
-uintptr_t lkp_with_getter(ant_t *js, ant_value_t obj, const char *buf, size_t len, ant_value_t *getter_out, bool *has_getter_out) {
-  *has_getter_out = false;
-  *getter_out = Ant_Value_Undefined;
-  const char *search_intern = intern_find(js, buf, len);
-  
-  ant_value_t current = obj;
-  proto_overflow_guard_t guard;
-  proto_overflow_guard_init(&guard);
-  
-  while (is_object_type(current)) {
-    current = js_as_obj(current);
-    uintptr_t current_id = (uintptr_t)vdata(current);
-
-    ant_object_t *ptr = js_obj_ptr(current);
-    if (ptr && ptr->shape && search_intern) {
-      int32_t slot = ant_shape_lookup_interned(ptr->shape, search_intern);
-      if (slot >= 0) {
-        const ant_shape_prop_t *prop = ant_shape_prop_at(ptr->shape, (uint32_t)slot);
-        if (prop && prop->has_getter) {
-          *getter_out = prop->getter;
-          *has_getter_out = true;
-        }
-        return current_id;
-      }
-    }
-
-    if (ptr && ptr->flags.is_exotic) {
-      descriptor_entry_t *desc = lookup_descriptor(js, current, buf, len);
-      if (desc && desc->has_getter) {
-        *getter_out = desc->getter;
-        *has_getter_out = true;
-        return current_id;
-      }
-    }
-    
-    ant_value_t proto = get_proto(js, current);
-    if (!is_object_type(proto)) break;
-    current = proto;
-    if (proto_overflow_guard_hit_cycle(js, &guard, current)) break;
-  }
-  
-  return 0;
-}
-
 uintptr_t lkp_with_setter(ant_t *js, ant_value_t obj, const char *buf, size_t len, ant_value_t *setter_out, bool *has_setter_out) {
   *has_setter_out = false;
   *setter_out = Ant_Value_Undefined;
