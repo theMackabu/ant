@@ -4,6 +4,7 @@
 
 #include "internal.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stddefer.h>
 #include <stdlib.h>
@@ -278,6 +279,49 @@ void esm_package_dir_cache_put(ant_t *js, const char *start_dir, const char *pac
   HASH_ADD_STR(st->package_dir_cache, key, entry);
 }
 
+const esm_failure_t *esm_failure(ant_t *js) {
+  static const esm_failure_t none = {0};
+  ant_esm_state_t *st = esm_state(js);
+  return st ? &st->failure : &none;
+}
+
+void esm_forget_failure(ant_t *js) {
+  ant_esm_state_t *st = js ? js->modules.state : NULL;
+  if (!st || (!st->failure.code && !st->failure.missing_path)) return;
+  
+  free(st->failure.message);
+  free(st->failure.missing_path);
+  st->failure = (esm_failure_t){0};
+}
+
+void esm_fail(ant_t *js, js_err_type_t type, const char *code, const char *format, ...) {
+  va_list args, sizing;
+  va_start(args, format);
+  va_copy(sizing, args);
+  int length = vsnprintf(NULL, 0, format, sizing);
+  va_end(sizing);
+
+  char *message = length < 0 ? NULL : malloc((size_t)length + 1);
+  if (message) vsnprintf(message, (size_t)length + 1, format, args);
+  va_end(args);
+
+  ant_esm_state_t *st = esm_state(js);
+  esm_forget_failure(js);
+  if (st) st->failure = (esm_failure_t){ .code = code, .message = message, .type = type };
+  else free(message);
+}
+
+void esm_fail_missing(ant_t *js, const char *dir, const char *name) {
+  size_t size = strlen(dir) + strlen(name) + 2;
+  char *path = malloc(size);
+  if (path) snprintf(path, size, "%s/%s", dir, name);
+
+  ant_esm_state_t *st = esm_state(js);
+  esm_forget_failure(js);
+  if (st) st->failure.missing_path = path;
+  else free(path);
+}
+
 static yyjson_doc *esm_package_json_read(const char *path, bool *invalid) {
   FILE *file = fopen(path, "rb");
   if (!file) return NULL;
@@ -324,14 +368,14 @@ yyjson_doc *esm_package_json_cache_read(ant_t *js, const char *pkg_json_path, bo
     HASH_ADD_STR(st->package_json_cache, path, entry);
   }
 
-  if (entry->invalid) st->invalid_package = entry->path;
+  if (entry->invalid) esm_fail(js, JS_ERR_GENERIC, "ERR_INVALID_PACKAGE_CONFIG", "Invalid package config %s.", entry->path);
   return entry->doc;
 }
 
 void esm_loader_cache_cleanup(ant_t *js) {
   ant_esm_state_t *st = js ? js->modules.state : NULL;
   if (!st) return;
-  st->invalid_package = NULL;
+  esm_forget_failure(js);
 
   esm_package_json_cache_entry_t *pkg_current, *pkg_tmp;
   HASH_ITER(hh, st->package_json_cache, pkg_current, pkg_tmp) {

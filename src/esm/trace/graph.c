@@ -10,6 +10,7 @@
 #include "esm/builtin_bundle.h"
 #include "esm/loader.h"
 #include "esm/remote.h"
+#include "../loader_cache.h"
 #include "../loader_internal.h"
 
 #include "internal.h"
@@ -147,6 +148,7 @@ int ant_trace_default_root(const char *entry_abs_path, char *out, size_t out_len
 }
 
 static char *trace_virtual_key(trace_ctx_t *ctx, const char *abs_path) {
+  if (esm_has_builtin_scheme(abs_path)) return strdup(abs_path);
   char key[PATH_MAX];
   size_t rl = ctx->root_len;
   bool under_root = strncmp(abs_path, ctx->root, rl) == 0 && (rl == 1 || abs_path[rl] == '/');
@@ -261,9 +263,10 @@ static int trace_resolve_missing(trace_ctx_t *ctx, const char *parent_path, cons
     return 0;
   }
 
-  const char *invalid = esm_invalid_package(ctx->js);
-  if (invalid) trace_set_error(ctx->result, "invalid package config %s", invalid);
-  else trace_set_error(ctx->result, "%s:%u: cannot resolve module \"%s\"", parent_path, trace_source_line(ctx, dep->offset), dep->spec);
+  const esm_failure_t *failure = esm_failure(ctx->js);
+  uint32_t line = trace_source_line(ctx, dep->offset);
+  if (failure->code) trace_set_error(ctx->result, "%s:%u: %s", parent_path, line, failure->message);
+  else trace_set_error(ctx->result, "%s:%u: cannot resolve module \"%s\"", parent_path, line, dep->spec);
   return -1;
 }
 
@@ -355,6 +358,11 @@ static sv_ast_t *trace_parse_cjs_wrapped(ant_t *js, const char *code, size_t len
 
 static int trace_read_module(trace_ctx_t *ctx, uint32_t idx, char **content, size_t *size) {
   ant_trace_module_t *m = &ctx->result->modules[idx];
+  if (esm_has_builtin_scheme(m->abs_path)) {
+    m->kind = (uint8_t)ESM_MODULE_KIND_ASSET;
+    return 0;
+  }
+
   esm_module_kind_t kind = m->kind == (uint8_t)ESM_MODULE_KIND_ASSET
     ? ESM_MODULE_KIND_ASSET : esm_classify_kind_for_path(m->abs_path);
 
@@ -385,7 +393,7 @@ static int trace_read_module(trace_ctx_t *ctx, uint32_t idx, char **content, siz
 
 static sv_ast_t *trace_parse_module(trace_ctx_t *ctx, ant_trace_module_t *m, const char *code, size_t len, bool *wrapped) {
   ant_module_format_t format = esm_decide_module_format(ctx->js, m->abs_path);
-  if (esm_invalid_package(ctx->js)) return NULL;
+  if (esm_failure(ctx->js)->code) return NULL;
   sv_ast_t *program = trace_parse(ctx->js, code, len,
     format == MODULE_EVAL_FORMAT_ESM ? SV_PARSE_MODULE :
     format == MODULE_EVAL_FORMAT_CJS ? SV_PARSE_SCRIPT : SV_PARSE_DETECT);
@@ -498,8 +506,9 @@ static int trace_process_module(trace_ctx_t *ctx, uint32_t idx) {
   free(original);
 
   if (!program) {
-    const char *invalid = esm_invalid_package(ctx->js);
-    trace_set_error(r, invalid ? "invalid package config %s" : "failed to parse module %s", invalid ? invalid : m->abs_path);
+    const esm_failure_t *failure = esm_failure(ctx->js);
+    if (failure->code) trace_set_error(r, "%s: %s", m->abs_path, failure->message);
+    else trace_set_error(r, "failed to parse module %s", m->abs_path);
     parse_arena_rewind(ctx->js, mark);
     return -1;
   }

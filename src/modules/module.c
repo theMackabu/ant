@@ -64,7 +64,7 @@ static ant_value_t builtin_resolveFilename(ant_params_t) {
     }
   }
 
-  ant_value_t resolved = js_esm_resolve_specifier(js, args[0], base_path);
+  ant_value_t resolved = js_esm_resolve_specifier_require(js, args[0], base_path);
   return resolve_strip_file_url(js, resolved);
 }
 

@@ -1,17 +1,25 @@
 #pragma once
 
 #include "types.h"
+#include "errors.h"
 
 #include <stdbool.h>
 #include <yyjson.h>
 
 struct ant_bundle;
 
+typedef struct {
+  const char *code;
+  char *message;
+  char *missing_path;
+  js_err_type_t type;
+} esm_failure_t;
+
 struct ant_esm_state {
   const struct ant_bundle *bundle;
   struct esm_module *modules;
   char **active_conditions;
-  const char *invalid_package;
+  esm_failure_t failure;
 
   #define ESM_CACHE(entry, name) struct entry *name;
   #include "loader_caches.h"
@@ -26,6 +34,13 @@ struct ant_esm_state {
 };
 
 ant_esm_state_t *esm_state(ant_t *js);
+
+const esm_failure_t *esm_failure(ant_t *js);
+void esm_forget_failure(ant_t *js);
+void esm_fail_missing(ant_t *js, const char *dir, const char *name);
+
+__attribute__((format(printf, 4, 5)))
+void esm_fail(ant_t *js, js_err_type_t type, const char *code, const char *format, ...);
 
 char *esm_resolve_cache_get(ant_t *js, const char *specifier, const char *base_key, bool prefer_require);
 void esm_resolve_cache_put(ant_t *js, const char *specifier, const char *base_key, bool prefer_require, const char *resolved_path);

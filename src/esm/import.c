@@ -253,7 +253,7 @@ static ant_value_t builtin_import_meta_resolve(ant_params_t) {
   if (!is_object_type(module_ctx))
     module_ctx = js_get_import_owner_module_ctx(js, call_func);
 
-  return js_esm_resolve_specifier(js, args[0], js_import_base_path(js, module_ctx));
+  return js_esm_resolve_url(js, args[0], js_import_base_path(js, module_ctx));
 }
 
 static inline void js_set_import_meta_special_dirname(

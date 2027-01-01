@@ -54,6 +54,7 @@ enum {
   ESM_LOCATE_REQUIRE     = 1 << 0,
   ESM_LOCATE_NOT_BUILTIN = 1 << 1,
   ESM_LOCATE_TRUSTED     = 1 << 2,
+  ESM_LOCATE_MISSING_OK  = 1 << 3,
 };
 
 typedef struct {
@@ -89,12 +90,12 @@ yyjson_doc *esm_find_nearest_package_json(
 );
 
 ant_module_format_t esm_decide_module_format(ant_t *js, const char *resolved_path);
-const char *esm_invalid_package(ant_t *js);
 bool esm_compile_commonjs_only(ant_t *js, const char *code, size_t code_len);
 esm_module_kind_t esm_classify_kind_for_path(const char *resolved_path);
 esm_module_t *esm_find_module(ant_t *js, const char *module_key);
 ant_value_t esm_import_required_module(ant_t *js, esm_module_t *mod);
 esm_builtin_t esm_find_builtin(ant_t *js, const char *specifier, size_t spec_len);
+ant_value_t esm_failure_error(ant_t *js);
 
 ant_value_t esm_require_load_builtin(ant_t *js, const char *specifier, esm_builtin_t builtin);
 ant_value_t esm_require_cstr(ant_t *js, const char *specifier, size_t spec_len, const char *base_path, int flags);

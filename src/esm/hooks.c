@@ -258,9 +258,16 @@ static ant_value_t esm_run_resolve_chain(ant_t *js, const esm_chain_t *chain, in
     
     esm_free_condition_override(cond_override, cond_count);
 
+    if (!resolved && esm_failure(js)->code) {
+      free(spec_copy);
+      free(url_suffix);
+      return esm_failure_error(js);
+    }
+
     if (resolved) {
-      if (!url && url_suffix) url = esm_module_url(js, resolved, url_suffix);
-      if (!url) url = esm_path_to_file_url(resolved);
+      bool builtin = esm_has_builtin_scheme(resolved);
+      if (!url && url_suffix && !builtin) url = esm_module_url(js, resolved, url_suffix);
+      if (!url) url = builtin ? strdup(resolved) : esm_path_to_file_url(resolved);
       
       free(resolved);
       free(spec_copy);

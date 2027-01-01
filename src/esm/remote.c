@@ -11,6 +11,7 @@
 #include "escape.h"
 #include "ascii.h"
 #include "esm/remote.h"
+#include "loader_cache.h"
 #include "registry.h"
 #include "modules/http.h"
 #include "reactor.h"
@@ -404,6 +405,7 @@ char *esm_resolve_url(const char *specifier, const char *base_url) {
 }
 
 char *esm_resolve(ant_t *js, const char *specifier, const char *base_path, char FILE_RESOLVER) {
+  esm_forget_failure(js);
   if (esm_is_data_url(specifier)) return strdup(specifier);
   
   if (esm_registry_specifier(specifier)) {
