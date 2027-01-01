@@ -11,6 +11,7 @@ struct ant_esm_state {
   const struct ant_bundle *bundle;
   struct esm_module *modules;
   char **active_conditions;
+  const char *invalid_package;
 
   #define ESM_CACHE(entry, name) struct entry *name;
   #include "loader_caches.h"

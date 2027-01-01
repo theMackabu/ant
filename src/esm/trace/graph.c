@@ -261,7 +261,9 @@ static int trace_resolve_missing(trace_ctx_t *ctx, const char *parent_path, cons
     return 0;
   }
 
-  trace_set_error(ctx->result, "%s:%u: cannot resolve module \"%s\"", parent_path, trace_source_line(ctx, dep->offset), dep->spec);
+  const char *invalid = esm_invalid_package(ctx->js);
+  if (invalid) trace_set_error(ctx->result, "invalid package config %s", invalid);
+  else trace_set_error(ctx->result, "%s:%u: cannot resolve module \"%s\"", parent_path, trace_source_line(ctx, dep->offset), dep->spec);
   return -1;
 }
 
@@ -383,6 +385,7 @@ static int trace_read_module(trace_ctx_t *ctx, uint32_t idx, char **content, siz
 
 static sv_ast_t *trace_parse_module(trace_ctx_t *ctx, ant_trace_module_t *m, const char *code, size_t len, bool *wrapped) {
   ant_module_format_t format = esm_decide_module_format(ctx->js, m->abs_path);
+  if (esm_invalid_package(ctx->js)) return NULL;
   sv_ast_t *program = trace_parse(ctx->js, code, len,
     format == MODULE_EVAL_FORMAT_ESM ? SV_PARSE_MODULE :
     format == MODULE_EVAL_FORMAT_CJS ? SV_PARSE_SCRIPT : SV_PARSE_DETECT);
@@ -495,7 +498,8 @@ static int trace_process_module(trace_ctx_t *ctx, uint32_t idx) {
   free(original);
 
   if (!program) {
-    trace_set_error(r, "failed to parse module %s", m->abs_path);
+    const char *invalid = esm_invalid_package(ctx->js);
+    trace_set_error(r, invalid ? "invalid package config %s" : "failed to parse module %s", invalid ? invalid : m->abs_path);
     parse_arena_rewind(ctx->js, mark);
     return -1;
   }

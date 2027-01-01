@@ -5,6 +5,7 @@
 #include "internal.h"
 
 #include <stdio.h>
+#include <stddefer.h>
 #include <stdlib.h>
 #include <string.h>
 #include "uthash_keyed.h"
@@ -12,6 +13,7 @@
 typedef struct esm_package_json_cache_entry {
   char *path;
   yyjson_doc *doc;
+  bool invalid;
   UT_hash_handle hh;
 } esm_package_json_cache_entry_t;
 
@@ -276,42 +278,60 @@ void esm_package_dir_cache_put(ant_t *js, const char *start_dir, const char *pac
   HASH_ADD_STR(st->package_dir_cache, key, entry);
 }
 
+static yyjson_doc *esm_package_json_read(const char *path, bool *invalid) {
+  FILE *file = fopen(path, "rb");
+  if (!file) return NULL;
+  defer fclose(file);
+
+  char mark[3];
+  bool marked = fread(mark, 1, sizeof(mark), file) == sizeof(mark) && memcmp(mark, "\xEF\xBB\xBF", sizeof(mark)) == 0;
+  if (!marked) rewind(file);
+  
+  yyjson_read_err error;
+  yyjson_doc *doc = yyjson_read_fp(file, 0, NULL, &error);
+  if (!doc) {
+    *invalid = error.code != YYJSON_READ_ERROR_FILE_READ && error.code != YYJSON_READ_ERROR_MEMORY_ALLOCATION;
+    return NULL;
+  }
+  
+  if (yyjson_is_obj(yyjson_doc_get_root(doc))) return doc;
+  *invalid = true;
+  yyjson_doc_free(doc);
+  return NULL;
+}
+
 yyjson_doc *esm_package_json_cache_read(ant_t *js, const char *pkg_json_path, bool *out_owned) {
   *out_owned = false;
   if (!pkg_json_path || !pkg_json_path[0]) return NULL;
 
   ant_esm_state_t *st = esm_state(js);
-  if (!st) {
-    *out_owned = true;
-    return yyjson_read_file(pkg_json_path, 0, NULL, NULL);
-  }
-
   esm_package_json_cache_entry_t *entry = NULL;
-  HASH_FIND_STR(st->package_json_cache, pkg_json_path, entry);
-  if (entry) return entry->doc;
-
-  entry = (esm_package_json_cache_entry_t *)calloc(1, sizeof(*entry));
+  if (st) HASH_FIND_STR(st->package_json_cache, pkg_json_path, entry);
+  
   if (!entry) {
-    *out_owned = true;
-    return yyjson_read_file(pkg_json_path, 0, NULL, NULL);
+    entry = st ? calloc(1, sizeof(*entry)) : NULL;
+    char *path = entry ? strdup(pkg_json_path) : NULL;
+    bool invalid = false;
+    
+    if (!path) {
+      free(entry);
+      *out_owned = true;
+      return esm_package_json_read(pkg_json_path, &invalid);
+    }
+    
+    entry->path = path;
+    entry->doc = esm_package_json_read(path, &entry->invalid);
+    HASH_ADD_STR(st->package_json_cache, path, entry);
   }
 
-  entry->path = strdup(pkg_json_path);
-  if (!entry->path) {
-    free(entry);
-    *out_owned = true;
-    return yyjson_read_file(pkg_json_path, 0, NULL, NULL);
-  }
-
-  entry->doc = yyjson_read_file(pkg_json_path, 0, NULL, NULL);
-  HASH_ADD_STR(st->package_json_cache, path, entry);
-
+  if (entry->invalid) st->invalid_package = entry->path;
   return entry->doc;
 }
 
 void esm_loader_cache_cleanup(ant_t *js) {
   ant_esm_state_t *st = js ? js->modules.state : NULL;
   if (!st) return;
+  st->invalid_package = NULL;
 
   esm_package_json_cache_entry_t *pkg_current, *pkg_tmp;
   HASH_ITER(hh, st->package_json_cache, pkg_current, pkg_tmp) {
