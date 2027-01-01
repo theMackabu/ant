@@ -1365,7 +1365,8 @@ static char *esm_resolve_package_self_reference(
   return esm_resolve_package_entrypoint(js, scope_dir, subpath, base_path, prefer_require);
 }
 
-static bool esm_package_ends_lookup(ant_t *js, const char *package_dir) {
+static bool esm_package_ends_lookup(ant_t *js, const char *package_dir, bool *exports) {
+  *exports = false;
   char pkg_json_path[PATH_MAX];
   if (snprintf(pkg_json_path, sizeof(pkg_json_path), "%s/package.json", package_dir) >= PATH_MAX) return false;
 
@@ -1377,7 +1378,8 @@ static bool esm_package_ends_lookup(ant_t *js, const char *package_dir) {
   }
 
   yyjson_val *root = yyjson_doc_get_root(doc);
-  bool names_entry = yyjson_obj_get(root, "exports") || yyjson_get_len(yyjson_obj_get(root, "main")) > 0;
+  *exports = yyjson_obj_get(root, "exports") != NULL;
+  bool names_entry = *exports || yyjson_get_len(yyjson_obj_get(root, "main")) > 0;
   
   if (doc_owned) yyjson_doc_free(doc);
   return names_entry;
@@ -1392,18 +1394,17 @@ static char *esm_find_required_module(
 
   do {
     if (snprintf(modules, sizeof(modules), "%s/node_modules", current) >= PATH_MAX) return NULL;
-    char *resolved = esm_try_resolve_with_exts(js, modules, specifier, esm_node_extensions);
-    if (resolved) return resolved;
-    if (!has_folder) continue;
-
-    if (snprintf(candidate, sizeof(candidate), "%s/%s", modules, package_name) >= PATH_MAX) return NULL;
-    char *package_dir = esm_resolve_existing_directory_path(candidate);
-    if (!package_dir) continue;
-
-    resolved = esm_resolve_package_entrypoint(js, package_dir, subpath, base_path, true);
-    bool settled = resolved || esm_package_ends_lookup(js, package_dir);
-    free(package_dir);
-    if (settled) return resolved;
+    if (has_folder && snprintf(candidate, sizeof(candidate), "%s/%s", modules, package_name) >= PATH_MAX) return NULL;
+    
+    char *package_dir = has_folder ? esm_resolve_existing_directory_path(candidate) : NULL;
+    defer free(package_dir);
+    
+    bool exports = false;
+    bool ends = package_dir && esm_package_ends_lookup(js, package_dir, &exports);
+    
+    char *resolved = exports ? NULL : esm_try_resolve_with_exts(js, modules, specifier, esm_node_extensions);
+    if (!resolved && package_dir) resolved = esm_resolve_package_entrypoint(js, package_dir, subpath, base_path, true);
+    if (resolved || ends) return resolved;
   } while (esm_path_ascend(current));
   
   return NULL;
