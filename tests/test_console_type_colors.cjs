@@ -30,4 +30,21 @@ assert.strictEqual(captureColored(new Vec3()), `Vec3 ${braces}`);
 assert.strictEqual(captureColored(new MyMap()), `MyMap ${braces}`);
 assert.strictEqual(captureColored(new Settings()), `Settings ${braces}`);
 
+const colored = (value) => captureColored(value).replace(/\x1b\[([\d;]*)m/g, '<$1>').trimEnd();
+const custom = require('node:util').inspect.custom;
+assert.strictEqual(colored(new String('a]b')), "<32>[String: 'a]b']<0>");
+assert.strictEqual(colored(new (class Name extends String {})("it's")), '<32>[String (Name): "it\'s"]<0>');
+assert.strictEqual(colored(new Number(3)), '<33>[Number: 3]<0>');
+assert.strictEqual(colored(Object(5n)), '<33>[BigInt: 5n]<0>');
+assert.strictEqual(colored(new Boolean(false)), '<35>[Boolean: false]<0>');
+assert.strictEqual(colored(Object(Symbol('q'))), '<36>[Symbol: Symbol(q)]<0>');
+assert.strictEqual(colored(new Set([1]).values()), '<34>[Set Iterator]<0> <37>{<0> <33>1<0> <37>}<0>');
+assert.strictEqual(colored(/a[/]b/gi), '<31>/a[/]b/gi<0>');
+assert.strictEqual(colored([, , 1]), '<37>[<0> <90><2 empty items><0>, <33>1<0> <37>]<0>');
+assert.ok(colored({ a: { b: { c: { d: 1 } } } }).includes('<0>c<0>: <36>[Object]<0>'));
+assert.ok(colored({ s: 'x'.repeat(10005) }).endsWith("x'<0>... 5 more characters <37>}<0>"));
+assert.strictEqual(colored({ [custom]: () => '\x1b[31mred 5 {x}\x1b[39m plain 7' }), '<31>red 5 {x}<39> plain <33>7<0>');
+assert.strictEqual(colored({ [custom]: (depth, options) => options.stylize('Box', 'special') }), '<36>Box<39>');
+assert.strictEqual(colored({ [custom]: () => 'a / b, /usr/lib/x' }), 'a / b, /usr/lib/x');
+
 console.log('console type colors OK');

@@ -1577,6 +1577,7 @@ static void gc_mark_roots(ant_t *js) {
   }
   
   gc_mark_value(js, js->modules.hooks);
+  for (ant_stringify_ctx_t *ctx = js->stringify; ctx; ctx = ctx->next) gc_mark_value(js, ctx->results);
   gc_mark_value(js, js->modules.import_meta);
   
   gc_mark_value(js, js->sym.object_proto);

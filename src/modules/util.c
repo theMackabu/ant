@@ -14,7 +14,6 @@
 #include "cfunc.h"
 #include "ascii.h"
 #include "errors.h"
-#include "builder.h"
 #include "internal.h"
 #include "numbers.h"
 #include "esm/library.h"
@@ -34,12 +33,6 @@ typedef struct {
   size_t cap;
 } util_sb_t;
 
-typedef struct {
-  const char *name;
-  const char *open;
-  const char *close;
-} util_style_entry_t;
-
 typedef enum {
   UTIL_PARSE_ARG_TYPE_BOOLEAN = 0,
   UTIL_PARSE_ARG_TYPE_STRING,
@@ -52,35 +45,6 @@ typedef struct {
   bool multiple;
   ant_value_t default_value;
 } util_parse_arg_option_t;
-
-// TODO: migrate to crprintf
-static const util_style_entry_t util_styles[] = {
-  {"bold", "\x1b[1m", "\x1b[22m"},
-  {"dim", "\x1b[2m", "\x1b[22m"},
-  {"italic", "\x1b[3m", "\x1b[23m"},
-  {"underline", "\x1b[4m", "\x1b[24m"},
-  {"inverse", "\x1b[7m", "\x1b[27m"},
-  {"hidden", "\x1b[8m", "\x1b[28m"},
-  {"strikethrough", "\x1b[9m", "\x1b[29m"},
-  {"black", "\x1b[30m", "\x1b[39m"},
-  {"red", "\x1b[31m", "\x1b[39m"},
-  {"green", "\x1b[32m", "\x1b[39m"},
-  {"yellow", "\x1b[33m", "\x1b[39m"},
-  {"blue", "\x1b[34m", "\x1b[39m"},
-  {"magenta", "\x1b[35m", "\x1b[39m"},
-  {"cyan", "\x1b[36m", "\x1b[39m"},
-  {"white", "\x1b[37m", "\x1b[39m"},
-  {"gray", "\x1b[90m", "\x1b[39m"},
-  {"grey", "\x1b[90m", "\x1b[39m"},
-  {"bgBlack", "\x1b[40m", "\x1b[49m"},
-  {"bgRed", "\x1b[41m", "\x1b[49m"},
-  {"bgGreen", "\x1b[42m", "\x1b[49m"},
-  {"bgYellow", "\x1b[43m", "\x1b[49m"},
-  {"bgBlue", "\x1b[44m", "\x1b[49m"},
-  {"bgMagenta", "\x1b[45m", "\x1b[49m"},
-  {"bgCyan", "\x1b[46m", "\x1b[49m"},
-  {"bgWhite", "\x1b[47m", "\x1b[49m"},
-};
 
 static bool util_sb_reserve(util_sb_t *sb, size_t extra) {
   size_t need = sb->len + extra + 1;
@@ -106,6 +70,11 @@ static bool util_sb_append_n(util_sb_t *sb, const char *s, size_t n) {
   return true;
 }
 
+static bool util_sb_append_code(util_sb_t *sb, int code) {
+  char text[8];
+  return util_sb_append_n(sb, text, (size_t)snprintf(text, sizeof(text), "\x1b[%dm", code));
+}
+
 static bool util_sb_append_c(util_sb_t *sb, char c) {
   if (!util_sb_reserve(sb, 1)) return false;
   sb->buf[sb->len++] = c;
@@ -113,23 +82,20 @@ static bool util_sb_append_c(util_sb_t *sb, char c) {
   return true;
 }
 
-static bool util_sb_append_jsval(ant_t *js, util_sb_t *sb, ant_value_t v) {
+static bool util_sb_append_inspect(ant_t *js, util_sb_t *sb, ant_value_t v, const ant_inspect_options_t *options) {
   char cbuf[512];
-  js_cstr_t cstr = js_to_cstr(js, v, cbuf, sizeof(cbuf));
-  size_t len = strlen(cstr.ptr);
-  bool ok = util_sb_append_n(sb, cstr.ptr, len);
+  js_cstr_t cstr = js_inspect_cstr_opts(js, v, cbuf, sizeof(cbuf), options);
+  bool ok = util_sb_append_n(sb, cstr.ptr, cstr.len);
   if (cstr.needs_free) free((void *)cstr.ptr);
   return ok;
 }
 
-static bool util_sb_append_inspect(ant_t *js, util_sb_t *sb, ant_value_t v, bool show_hidden) {
-  char cbuf[512];
-  js_cstr_t cstr = show_hidden
-    ? js_inspect_cstr_opts(js, v, cbuf, sizeof(cbuf), 4, ANT_INSPECT_SHOW_HIDDEN)
-    : js_inspect_cstr(js, v, cbuf, sizeof(cbuf));
-  bool ok = util_sb_append_n(sb, cstr.ptr, strlen(cstr.ptr));
-  if (cstr.needs_free) free((void *)cstr.ptr);
-  return ok;
+static bool util_sb_append_jsval(ant_t *js, util_sb_t *sb, ant_value_t v, const ant_inspect_options_t *options) {
+  if (vtype(v) != kTypeString) return util_sb_append_inspect(js, sb, v, options);
+  
+  size_t len = 0;
+  const char *text = js_getstr(js, v, &len);
+  return util_sb_append_n(sb, text ? text : "", len);
 }
 
 static bool util_set_named_value(
@@ -510,6 +476,7 @@ int ant_format_walk(
 typedef struct {
   ant_t *js;
   util_sb_t *sb;
+  const ant_inspect_options_t *options;
 } util_format_ctx_t;
 
 static bool util_format_text(void *ctx, const char *s, size_t len) {
@@ -518,9 +485,11 @@ static bool util_format_text(void *ctx, const char *s, size_t len) {
 
 static bool util_format_value(void *ctx, ant_value_t value, char spec) {
   util_format_ctx_t *c = (util_format_ctx_t *)ctx;
-  return spec == 's'
-    ? util_sb_append_jsval(c->js, c->sb, value)
-    : util_sb_append_inspect(c->js, c->sb, value, spec == 'o');
+  if (spec == 's') return util_sb_append_jsval(c->js, c->sb, value, c->options);
+  if (spec != 'o') return util_sb_append_inspect(c->js, c->sb, value, c->options);
+  
+  ant_inspect_options_t options = ant_inspect_options_detailed(c->options);
+  return util_sb_append_inspect(c->js, c->sb, value, &options);
 }
 
 static const ant_format_sink_t util_format_sink = { 
@@ -528,78 +497,34 @@ static const ant_format_sink_t util_format_sink = {
   util_format_value 
 };
 
-static ant_value_t util_format_impl(ant_native_params_t, int fmt_index) {
+static ant_value_t util_format_impl(ant_native_params_t, int fmt_index, const ant_inspect_options_t *options) {
   util_sb_t sb = {0};
-  util_format_ctx_t ctx = { js, &sb };
+  util_format_ctx_t ctx = { js, &sb, options };
   
   int start = ant_format_walk(js, args, nargs, fmt_index, &util_format_sink, &ctx);
   ant_value_t out;
 
   for (int i = start; i < nargs; i++) {
     if (i > fmt_index) util_sb_append_c(&sb, ' ');
-    util_sb_append_jsval(js, &sb, args[i]);
+    util_sb_append_jsval(js, &sb, args[i], options);
   }
 
-  out = js_mkstr(js, sb.buf ? sb.buf : "", sb.len);
+  out = Ant_Exception_Pending(js) ? Ant_Exception_Current(js) : js_mkstr(js, sb.buf ? sb.buf : "", sb.len);
   free(sb.buf);
 
   return out;
 }
 
 static ant_value_t util_format(ant_params_t) {
-  return util_format_impl(js, args, nargs, 0);
+  ant_inspect_options_t options = ant_inspect_options(js, Ant_Value_Undefined);
+  return util_format_impl(js, args, nargs, 0, &options);
 }
 
 static ant_value_t util_format_with_options(ant_params_t) {
-  if (nargs <= 1) return js_mkstr(js, "", 0);
-  return util_format_impl(js, args, nargs, 1);
-}
-
-static int util_inspect_depth(ant_native_params_t) {
-  ant_value_t depth = Ant_Value_Undefined;
-  
-  if (nargs > 1 && is_object_type(args[1])) depth = js_get(js, args[1], "depth");
-  else if (nargs > 2) depth = args[2];
-
-  if (vtype(depth) == kTypeNull) return MAX_STRINGIFY_DEPTH;
-  if (vtype(depth) != kTypeNumber) return ANT_INSPECT_MAX_DEPTH;
-  
-  double d = Ant_Value_AsNumberUnchecked(depth);
-  if (!(d >= 0)) return ANT_INSPECT_MAX_DEPTH;
-  
-  return d >= MAX_STRINGIFY_DEPTH ? MAX_STRINGIFY_DEPTH : (int)d;
-}
-
-static ant_value_t util_inspect_option(ant_t *js, ant_value_t options, const char *key, size_t key_len) {
-  bool present = is_proxy(options) || lkp_proto(js, options, key, key_len).obj;
-  return present ? js_get(js, options, key) : Ant_Value_Undefined;
-}
-
-static uint8_t util_inspect_flags(ant_native_params_t) {
-  if (nargs < 2) return 0;
-  if (!is_object_type(args[1])) return vtype(args[1]) == kTypeBool && js_truthy(js, args[1]) ? ANT_INSPECT_SHOW_HIDDEN : 0;
-
-  ant_value_t options = args[1];
-  uint8_t flags = 0;
-  
-  if (js_truthy(js, util_inspect_option(js, options, "showHidden", 10))) flags |= ANT_INSPECT_SHOW_HIDDEN;
-  if (js_truthy(js, util_inspect_option(js, options, "showProxy", 9))) flags |= ANT_INSPECT_SHOW_PROXY;
-  if (util_inspect_option(js, options, "compact", 7) == Ant_Value_False) flags |= ANT_INSPECT_EXPAND;
-  if (util_inspect_option(js, options, "sorted", 6) == Ant_Value_True) flags |= ANT_INSPECT_SORTED;
-  
-  return flags;
-}
-
-static ant_value_t util_inspect(ant_params_t) {
-  if (nargs < 1) return js_mkstr(js, "undefined", 9);
-  char cbuf[512];
-  js_cstr_t cstr = js_inspect_cstr_opts(
-    js, args[0], cbuf, sizeof(cbuf),
-    util_inspect_depth(js, args, nargs), util_inspect_flags(js, args, nargs)
-  );
-  ant_value_t out = js_mkstr(js, cstr.ptr, strlen(cstr.ptr));
-  if (cstr.needs_free) free((void *)cstr.ptr);
-  return out;
+  if (nargs < 1) return js_mkstr(js, "", 0);
+  if (!is_object_type(args[0])) return Ant_Error_CreateInvalidArgType(js, "inspectOptions", "of type object", args[0]);
+  ant_inspect_options_t options = ant_inspect_options(js, args[0]);
+  return util_format_impl(js, args, nargs, 1, &options);
 }
 
 static bool util_has_proto_in_chain(ant_t *js, ant_value_t value, ant_value_t proto) {
@@ -1107,13 +1032,6 @@ skip_line:
   return out;
 }
 
-static const util_style_entry_t *util_find_style(const char *name) {
-  for (size_t i = 0; i < sizeof(util_styles) / sizeof(util_styles[0]); i++) {
-    if (strcmp(name, util_styles[i].name) == 0) return &util_styles[i];
-  }
-  return NULL;
-}
-
 static bool util_style_should_colorize(ant_t *js, ant_value_t options) {
   ant_value_t stream = Ant_Value_Undefined;
   if (is_object_type(options)) {
@@ -1145,12 +1063,12 @@ static ant_value_t util_style_text(ant_params_t) {
   char text_buf[512];
   js_cstr_t text_cstr = js_to_cstr(js, args[1], text_buf, sizeof(text_buf));
 
-  const util_style_entry_t *picked[16];
+  const ant_inspect_color_t *picked[16];
   int picked_n = 0;
 
   if (vtype(args[0]) == kTypeString) {
     const char *name = js_getstr(js, args[0], NULL);
-    const util_style_entry_t *e = name ? util_find_style(name) : NULL;
+    const ant_inspect_color_t *e = name ? ant_inspect_find_color(name) : NULL;
     if (e) picked[picked_n++] = e;
   } else if (js_is_array(args[0])) {
     ant_offset_t len = js_arr_len(js, args[0]);
@@ -1158,7 +1076,7 @@ static ant_value_t util_style_text(ant_params_t) {
       ant_value_t item = js_arr_get(js, args[0], i);
       if (vtype(item) != kTypeString) continue;
       const char *name = js_getstr(js, item, NULL);
-      const util_style_entry_t *e = name ? util_find_style(name) : NULL;
+      const ant_inspect_color_t *e = name ? ant_inspect_find_color(name) : NULL;
       if (e) picked[picked_n++] = e;
     }
   }
@@ -1170,13 +1088,9 @@ static ant_value_t util_style_text(ant_params_t) {
   }
 
   util_sb_t sb = {0};
-  for (int i = 0; i < picked_n; i++) {
-    util_sb_append_n(&sb, picked[i]->open, strlen(picked[i]->open));
-  }
+  for (int i = 0; i < picked_n; i++) util_sb_append_code(&sb, picked[i]->open);
   util_sb_append_n(&sb, text_cstr.ptr, strlen(text_cstr.ptr));
-  for (int i = picked_n - 1; i >= 0; i--) {
-    util_sb_append_n(&sb, picked[i]->close, strlen(picked[i]->close));
-  }
+  for (int i = picked_n - 1; i >= 0; i--) util_sb_append_code(&sb, picked[i]->close);
 
   ant_value_t out = js_mkstr(js, sb.buf ? sb.buf : "", sb.len);
   if (text_cstr.needs_free) free((void *)text_cstr.ptr);
@@ -1440,7 +1354,7 @@ ant_value_t util_library(ant_t *js) {
   js_set(js, lib, "promisify", promisify);
   
   js_set(js, lib, "format", Ant_Function_Create(util_format));
-  js_set(js, lib, "inspect", Ant_Function_CreateWithArity(util_inspect, 2));
+  js_set(js, lib, "inspect", ant_inspect_function(js));
   js_set(js, lib, "aborted", Ant_Function_Create(util_aborted));
   js_set(js, lib, "debuglog", Ant_Function_CreateWithArity(util_debuglog, 2));
   js_set(js, lib, "inherits", Ant_Function_CreateWithArity(util_inherits, 2));

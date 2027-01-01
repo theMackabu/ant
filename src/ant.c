@@ -8,7 +8,6 @@
 #include "cfunc.h"
 #include "output.h"
 #include "utils.h"
-#include "builder.h"
 #include "list.h"
 #include "props.h"
 #include "gc/bigints.h"
@@ -102,7 +101,8 @@ static ant_t *isolate_init(void *buf, size_t len, const ant_isolate_options_t *o
   memset(buf, 0, len);
   
   js = (ant_t *)buf;
-  js->stringify_root.max_depth = ANT_INSPECT_MAX_DEPTH;
+  js->stringify_root.options = ANT_INSPECT_DEFAULTS;
+  js->stringify_root.results = Ant_Value_Undefined;
   Ant_List_Insert(&js->stringify, &js->stringify_root);
   
   js->exception = Ant_Value_Undefined;

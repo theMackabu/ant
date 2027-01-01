@@ -6,6 +6,7 @@
 
 #include "cfunc.h"
 #include "proto.h"
+#include "convert.h"
 #include "numbers.h"
 #include "silver/lexer.h"
 #include "modules/number.h"
@@ -488,7 +489,7 @@ ant_value_t builtin_number_toLocaleString(ant_params_t) {
 }
 
 static ant_value_t builtin_parseInt(ant_params_t) {
-  ant_value_t str_val = coerce_to_str(js, nargs > 0 ? args[0] : Ant_Value_Undefined);
+  ant_value_t str_val = coerce_to_str_hint(js, nargs > 0 ? args[0] : Ant_Value_Undefined, 1);
   if (is_err(str_val)) return str_val;
   
   int32_t radix = 0;
@@ -515,11 +516,8 @@ static ant_value_t builtin_parseInt(ant_params_t) {
 static ant_value_t builtin_parseFloat(ant_params_t) {
   if (nargs < 1) return Ant_Value_FromNumber(ANT_NAN);
   
-  ant_value_t str_val = args[0];
-  if (vtype(str_val) != kTypeString) {
-    const char *str = js_str(js, str_val);
-    str_val = js_mkstr(js, str, strlen(str));
-  }
+  ant_value_t str_val = coerce_to_str_hint(js, args[0], 1);
+  if (is_err(str_val)) return str_val;
   
   ant_offset_t str_len, str_off = vstr(js, str_val, &str_len);
   const char *str = (char *)(uintptr_t)(str_off);

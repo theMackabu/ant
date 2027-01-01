@@ -2,6 +2,7 @@
 
 #include "pool.h"
 #include "value.h"
+#include "inspect.h"
 #include <stdbool.h>
 #include <string.h>
 
@@ -436,7 +437,7 @@ size_t intern_length(const char *interned);
 
 js_cstr_t js_to_cstr(ant_t *js, ant_value_t value, char *stack_buf, size_t stack_size);
 js_cstr_t js_inspect_cstr(ant_t *js, ant_value_t value, char *stack_buf, size_t stack_size);
-js_cstr_t js_inspect_cstr_opts(ant_t *js, ant_value_t value, char *stack_buf, size_t stack_size, int max_depth, uint8_t flags);
+js_cstr_t js_inspect_cstr_opts(ant_t *js, ant_value_t value, char *stack_buf, size_t stack_size, const ant_inspect_options_t *options);
 
 ant_offset_t rope_len(ant_value_t value);
 ant_offset_t vstr(ant_t *js, ant_value_t value, ant_offset_t *len);

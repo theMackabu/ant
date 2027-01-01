@@ -4,6 +4,7 @@
 #include <errors.h>
 
 #include "string_window.h"
+#include "inspect.h"
 #include "arena.h"
 #include "shapes.h"
 #include "pool.h"
@@ -92,13 +93,6 @@ typedef struct {
   const char *interned;
 } ant_intern_memo_entry_t;
 
-typedef enum {
-  ANT_INSPECT_SHOW_HIDDEN = 1 << 0,
-  ANT_INSPECT_EXPAND      = 1 << 1,
-  ANT_INSPECT_SORTED      = 1 << 2,
-  ANT_INSPECT_SHOW_PROXY  = 1 << 3,
-} ant_inspect_flags_t;
-
 typedef enum: uint8_t {
   ANT_CODEGEN_NO_STRINGS = 1 << 0,
   ANT_CODEGEN_NO_WASM    = 1 << 1,
@@ -107,17 +101,16 @@ typedef enum: uint8_t {
 typedef struct ant_stringify_ctx {
   struct ant_stringify_ctx *next;
   struct ant_stringify_ctx **pprev;
-
+  ant_value_t results;
+  ant_inspect_options_t options;
   int depth;
   int indent;
-  int max_depth;
-  int multiref_count;
-  int multiref_next_id;
-  uint8_t flags;
-
+  uint32_t result_index;
+  uint8_t multiref_count;
+  bool keeps_results: 1;
+  bool failed: 1;
   ant_value_t stack[MAX_STRINGIFY_DEPTH];
   ant_value_t multiref_objs[MAX_MULTIREF_OBJS];
-  int multiref_ids[MAX_MULTIREF_OBJS];
 } ant_stringify_ctx_t;
 
 typedef struct {
@@ -415,6 +408,7 @@ struct ant_isolate_t {
     ant_value_t generator_proto;
     ant_value_t async_generator_proto;
     ant_value_t async_iterator_proto;
+    ant_value_t inspect_custom;
 
     #define ANT_SYMBOL(name, _desc) ant_value_t name##_sym;
     #include "symbol_list.h"

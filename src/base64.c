@@ -5,6 +5,7 @@
 #include "utf8.h"
 #include "cfunc.h"
 #include "base64.h"
+#include "convert.h"
 
 char *ant_base64_encode(const uint8_t *data, size_t len, size_t *out_len) {
   size_t encoded_len = 4 * ((len + 2) / 3);
@@ -216,11 +217,8 @@ bool ant_base64_decode_into(
 static ant_value_t builtin_btoa(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "btoa requires 1 argument");
   
-  ant_value_t str_val = args[0];
-  if (vtype(str_val) != kTypeString) {
-    const char *str = js_str(js, str_val);
-    str_val = js_mkstr(js, str, strlen(str));
-  }
+  ant_value_t str_val = coerce_to_str_hint(js, args[0], 1);
+  if (is_err(str_val)) return str_val;
   
   ant_offset_t str_len, str_off = vstr(js, str_val, &str_len);
   const char *str = (char *)(uintptr_t)(str_off);
@@ -247,11 +245,8 @@ static ant_value_t builtin_btoa(ant_params_t) {
 static ant_value_t builtin_atob(ant_params_t) {
   if (nargs < 1) return js_mkerr(js, "atob requires 1 argument");
   
-  ant_value_t str_val = args[0];
-  if (vtype(str_val) != kTypeString) {
-    const char *str = js_str(js, str_val);
-    str_val = js_mkstr(js, str, strlen(str));
-  }
+  ant_value_t str_val = coerce_to_str_hint(js, args[0], 1);
+  if (is_err(str_val)) return str_val;
   
   ant_offset_t str_len, str_off = vstr(js, str_val, &str_len);
   const char *str = (char *)(uintptr_t)(str_off);

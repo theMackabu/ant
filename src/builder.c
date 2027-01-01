@@ -1,16 +1,18 @@
-#include "builder.h"
-
-#include "internal.h"
-#include "silver/engine.h"
-#include "errors.h"
-#include "gc/roots.h"
-#include "modules/collections.h"
-
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "errors.h"
+#include "builder.h"
+#include "arrays.h"
+#include "internal.h"
+#include "stringify.h"
+
+#include "gc/roots.h"
+#include "silver/engine.h"
+#include "modules/collections.h"
 
 static bool is_valid_identifier(const char *str, ant_offset_t slen) {
   if (slen == 0) return false;
@@ -24,15 +26,17 @@ static bool is_valid_identifier(const char *str, ant_offset_t slen) {
 }
 
 static size_t strkey_interned(ant_t *js, const char *key, size_t klen, char *buf, size_t len) {
-  if (is_valid_identifier(key, (ant_offset_t)klen)) {
-    return cpy(buf, len, key, klen);
-  }
+  if (is_valid_identifier(key, (ant_offset_t)klen)) return cpy(buf, len, key, klen);
+  
   ant_value_t key_str = js_mkstr(js, key, klen);
-  return strstring(js, key_str, buf, len);
+  size_t n = stringify_style(js, INSPECT_STYLE_STRING, true, buf, len);
+  n += strstring(js, key_str, buf + n, Ant_Remaining(n, len));
+  
+  return n + stringify_style(js, INSPECT_STYLE_STRING, false, buf + n, Ant_Remaining(n, len));
 }
 
 static inline bool js_inspect_has_flag(ant_t *js, ant_inspect_flags_t flag) {
-  return js->stringify && (js->stringify->flags & flag);
+  return js->stringify && (js->stringify->options.flags & flag);
 }
 
 static bool js_inspect_showing_hidden(ant_t *js) {
@@ -40,7 +44,7 @@ static bool js_inspect_showing_hidden(ant_t *js) {
 }
 
 typedef bool (*js_inspect_hidden_visit_t)(
-  void *ctx, ant_value_t key, ant_value_t desc
+  void *ctx, ant_value_t obj, ant_value_t key, ant_value_t desc
 );
 
 static bool js_inspect_each_hidden(ant_t *js, ant_value_t obj, js_inspect_hidden_visit_t visit, void *ctx) {
@@ -50,8 +54,10 @@ static bool js_inspect_each_hidden(ant_t *js, ant_value_t obj, js_inspect_hidden
 
   GC_ROOT_SCOPE(mark, js);
   GC_ROOT_PIN(js, obj);
+  
   ant_value_t keys = js_own_property_keys(js, obj, true, false);
   GC_ROOT_PIN(js, keys);
+  
   if (is_err(keys)) {
     Ant_Exception_Clear(js);
     return true;
@@ -71,7 +77,7 @@ static bool js_inspect_each_hidden(ant_t *js, ant_value_t obj, js_inspect_hidden
     
     if (!is_object_type(desc) || js_truthy(js, js_get(js, desc, "enumerable"))) continue;
     GC_ROOT_PIN(js, desc);
-    ok = visit(ctx, args[1], desc);
+    ok = visit(ctx, obj, args[1], desc);
   }
 
   return ok;
@@ -83,9 +89,8 @@ typedef struct {
   bool has_nested;
 } js_inspect_hidden_tally_t;
 
-static bool js_inspect_tally_hidden(void *ctx, ant_value_t key, ant_value_t desc) {
+static bool js_inspect_tally_hidden(void *ctx, ant_value_t obj, ant_value_t key, ant_value_t desc) {
   js_inspect_hidden_tally_t *tally = ctx;
-  (void)key;
   tally->count++;
   ant_value_t value = js_get(tally->js, desc, "value");
   uint8_t t = vtype(value);
@@ -141,6 +146,8 @@ static bool is_small_object(ant_t *js, ant_value_t obj, int *prop_count) {
   has_nested |= hidden_nested;
 
   if (prop_count) *prop_count = count;
+  if (js_inspect_has_flag(js, ANT_INSPECT_INLINE)) return true;
+  
   return count <= 4 && !has_nested && !js_inspect_has_flag(js, ANT_INSPECT_EXPAND);
 }
 
@@ -270,65 +277,69 @@ static bool js_inspect_append_indent(js_inspect_builder_t *builder, int indent) 
 }
 
 static bool js_inspect_append_tostr(js_inspect_builder_t *builder, ant_value_t value) {
-  if (!builder->growable) {
+  ant_t *js = builder->js;
+  uint32_t results = js->stringify->result_index;
+  
+  while (true) {
     size_t avail = 0;
     char *dst = js_inspect_builder_write_ptr(builder, &avail);
-    builder->n += tostr(builder->js, value, dst, avail);
-    return true;
-  }
-
-  size_t cap = 128;
-  char *tmp = malloc(cap);
-  if (!tmp) return false;
-
-  for (;;) {
-    size_t written = tostr(builder->js, value, tmp, cap);
-    if (written < cap) {
-      bool ok = js_inspect_append(builder, tmp, written);
-      free(tmp);
-      return ok;
+    size_t written = tostr(js, value, dst, avail);
+    
+    if (!builder->growable || written < avail) {
+      builder->n += written;
+      return true;
     }
     
-    size_t new_cap = written + 1;
-    char *new_tmp = realloc(tmp, new_cap);
-    if (!new_tmp) {
-      free(tmp);
-      return false;
-    }
-    tmp = new_tmp;
-    cap = new_cap;
+    if (!js_inspect_builder_reserve(builder, written)) return false;
+    js->stringify->result_index = results;
   }
 }
 
-static bool js_inspect_append_key_interned(js_inspect_builder_t *builder, const char *key, size_t klen) {
-  if (!builder->growable) {
-    size_t avail = 0;
-    char *dst = js_inspect_builder_write_ptr(builder, &avail);
-    builder->n += strkey_interned(builder->js, key, klen, dst, avail);
-    return true;
-  }
+static bool js_inspect_append_key(js_inspect_builder_t *builder, const char *key, size_t klen) {
+  if (!js_inspect_builder_reserve(builder, klen * 6 + 32)) return false;
+  size_t avail = 0;
+  char *dst = js_inspect_builder_write_ptr(builder, &avail);
+  builder->n += strkey_interned(builder->js, key, klen, dst, avail);
+  return true;
+}
 
-  size_t cap = klen + 16;
-  char *tmp = malloc(cap);
-  if (!tmp) return false;
+static bool js_inspect_append_special(js_inspect_builder_t *builder, const char *text, size_t text_len) {
+  char styled[48];
+  size_t len = stringify_styled(builder->js, INSPECT_STYLE_SPECIAL, text, text_len, styled, sizeof(styled));
+  return js_inspect_append(builder, styled, len);
+}
 
-  for (;;) {
-    size_t written = strkey_interned(builder->js, key, klen, tmp, cap);
-    if (written < cap) {
-      bool ok = js_inspect_append(builder, tmp, written);
-      free(tmp);
-      return ok;
-    }
-    
-    size_t new_cap = written + 1;
-    char *new_tmp = realloc(tmp, new_cap);
-    if (!new_tmp) {
-      free(tmp);
-      return false;
-    }
-    tmp = new_tmp;
-    cap = new_cap;
-  }
+static bool js_inspect_getter_value(js_inspect_builder_t *builder, ant_value_t value, bool failed) {
+  if (!failed) return js_inspect_append_tostr(builder, value);
+  size_t len = 0;
+  const char *message = js_getstr(builder->js, value, &len);
+  return js_inspect_appendf(builder, "<Inspection threw (%.*s)>", (int)len, message);
+}
+
+bool js_inspect_accessor(js_inspect_builder_t *builder, ant_value_t obj, ant_value_t getter, ant_value_t setter) {
+  ant_t *js = builder->js;
+  bool pair = vtype(setter) != kTypeUndefined;
+  if (vtype(getter) == kTypeUndefined) return js_inspect_append_special(builder, "[Setter]", 8);
+  
+  const char *label = pair ? "[Getter/Setter]" : "[Getter]";
+  size_t len = strlen(label);
+  if (!js_inspect_has_flag(js, pair ? ANT_INSPECT_GETTER_PAIRS : ANT_INSPECT_GETTERS)) return js_inspect_append_special(builder, label, len);
+
+  GC_ROOT_SCOPE(mark, js);
+  bool failed = false;
+  ant_value_t value = stringify_read_getter(js, obj, getter, &failed);
+  GC_ROOT_PIN(js, value);
+  
+  if (!failed && is_object_type(value)) return 
+    js_inspect_append_special(builder, label, len) &&
+    js_inspect_append(builder, " ", 1) &&
+    js_inspect_append_tostr(builder, value);
+  
+  return 
+    js_inspect_append_special(builder, pair ? "[Getter/Setter:" : "[Getter:", len) &&
+    js_inspect_append(builder, " ", 1) &&
+    js_inspect_getter_value(builder, value, failed) &&
+    js_inspect_append_special(builder, "]", 1);
 }
 
 static bool js_inspect_open_body(js_inspect_builder_t *builder, bool spaced, bool empty, bool inline_mode) {
@@ -480,11 +491,11 @@ static bool js_inspect_error_key_in_stack(js_inspect_builder_t *builder, const c
 }
 
 static bool js_inspect_append_prop_key(js_inspect_builder_t *builder, const ant_shape_prop_t *prop, const char *key, size_t klen) {
-  if (prop->type != ANT_SHAPE_KEY_SYMBOL) return js_inspect_append_key_interned(builder, key, klen);
+  if (prop->type != ANT_SHAPE_KEY_SYMBOL) return js_inspect_append_key(builder, key, klen);
   return js_inspect_append_tostr(builder, mkval(kTypeSymbol, prop->key.sym_off));
 }
 
-static bool js_inspect_emit_hidden(void *ctx, ant_value_t key, ant_value_t desc) {
+static bool js_inspect_emit_hidden(void *ctx, ant_value_t obj, ant_value_t key, ant_value_t desc) {
   js_inspect_builder_t *builder = ctx;
   ant_t *js = builder->js;
   if (!js_inspect_property_prefix(builder)) return false;
@@ -500,11 +511,10 @@ static bool js_inspect_emit_hidden(void *ctx, ant_value_t key, ant_value_t desc)
   }
   if (!js_inspect_append(builder, "]: ", 3)) return false;
 
-  bool getter = vtype(js_get(js, desc, "get")) != kTypeUndefined;
-  bool setter = vtype(js_get(js, desc, "set")) != kTypeUndefined;
-  if (getter && setter) return js_inspect_append(builder, "[Getter/Setter]", 15);
-  if (getter) return js_inspect_append(builder, "[Getter]", 8);
-  if (setter) return js_inspect_append(builder, "[Setter]", 8);
+  ant_value_t getter = js_get(js, desc, "get"), setter = js_get(js, desc, "set");
+  bool accessor = vtype(getter) != kTypeUndefined || vtype(setter) != kTypeUndefined;
+  if (accessor) return js_inspect_accessor(builder, obj, getter, setter);
+  
   return js_inspect_append_tostr(builder, js_get(js, desc, "value"));
 }
 
@@ -518,8 +528,8 @@ bool js_inspect_hidden_trailer(js_inspect_builder_t *builder, ant_value_t obj) {
   bool nested = false;
   if (js_inspect_hidden_count(builder->js, obj, &nested) == 0) return true;
 
-  if (!js_inspect_append(builder, nested ? " {\n" : " { ", 3)) return false;
-  builder->inline_mode = !nested;
+  builder->inline_mode = !nested || js_inspect_has_flag(builder->js, ANT_INSPECT_INLINE);
+  if (!js_inspect_append(builder, builder->inline_mode ? " { " : " {\n", 3)) return false;
   builder->first = true;
   builder->closed = false;
   builder->did_indent = false;
@@ -550,12 +560,9 @@ static bool js_inspect_shape_entry(js_inspect_builder_t *builder, ant_value_t as
     if (!js_inspect_property_prefix(builder)) return false;
     if (!js_inspect_append_prop_key(builder, prop, key, (size_t)klen)) return false;
     if (!js_inspect_append(builder, ": ", 2)) return false;
-    if (prop->has_getter && prop->has_setter) {
-      if (!js_inspect_append(builder, "[Getter/Setter]", 15)) return false;
-    } else if (prop->has_getter) {
-      if (!js_inspect_append(builder, "[Getter]", 8)) return false;
-    } else if (!js_inspect_append(builder, "[Setter]", 8)) return false;
-    return true;
+    ant_value_t getter = prop->has_getter ? prop->getter : Ant_Value_Undefined;
+    ant_value_t setter = prop->has_setter ? prop->setter : Ant_Value_Undefined;
+    return js_inspect_accessor(builder, as_obj, getter, setter);
   }
 
   if (is_sym) {
@@ -581,41 +588,70 @@ static bool js_inspect_shape_entry(js_inspect_builder_t *builder, ant_value_t as
   }
 
   if (!is_special_global) {
-    if (!js_inspect_append_key_interned(builder, key, (size_t)klen)) return false;
+    if (!js_inspect_append_key(builder, key, (size_t)klen)) return false;
     if (!js_inspect_append(builder, ": ", 2)) return false;
   }
   
   return js_inspect_append_tostr(builder, val);
 }
 
-typedef struct {
-  const char *key;
-  uint32_t index;
-} js_inspect_sorted_key_t;
+typedef enum: uint8_t {
+  INSPECT_KEY_INDEX,
+  INSPECT_KEY_NAME,
+  INSPECT_KEY_SYMBOL,
+} js_inspect_key_rank_t;
 
-static int js_inspect_sorted_key_cmp(const void *a, const void *b) {
-  const js_inspect_sorted_key_t *x = a, *y = b;
-  if (!x->key != !y->key) return x->key ? -1 : 1;
-  int c = x->key ? strcmp(x->key, y->key) : 0;
-  return c ? c : (x->index > y->index) - (x->index < y->index);
+typedef struct {
+  const char *name;
+  unsigned long order;
+  uint32_t slot;
+  js_inspect_key_rank_t rank;
+} js_inspect_key_t;
+
+static int js_inspect_key_cmp(const void *a, const void *b) {
+  const js_inspect_key_t *x = a, *y = b;
+  if (x->rank != y->rank) return x->rank < y->rank ? -1 : 1;
+  int c = x->name ? strcmp(x->name, y->name) : 0;
+  return c ? c : (x->order > y->order) - (x->order < y->order);
 }
 
-static bool js_inspect_shape_sorted(js_inspect_builder_t *builder, ant_value_t as_obj, ant_object_t *ptr, uint32_t count) {
-  js_inspect_sorted_key_t stack_keys[32];
-  js_inspect_sorted_key_t *keys = count <= 32 ? stack_keys : malloc(count * sizeof(*keys));
+static bool js_inspect_shape_ordered(js_inspect_builder_t *builder, ant_value_t as_obj, ant_object_t *ptr, uint32_t count) {
+  js_inspect_key_t stack_keys[32];
+  js_inspect_key_t *keys = count <= 32 ? stack_keys : malloc(count * sizeof(*keys));
   if (!keys) return false;
 
+  bool sorted = js_inspect_has_flag(builder->js, ANT_INSPECT_SORTED);
   for (uint32_t i = 0; i < count; i++) {
     const ant_shape_prop_t *prop = ant_shape_prop_at(ptr->shape, i);
-    bool named = prop && prop->type != ANT_SHAPE_KEY_SYMBOL;
-    keys[i] = (js_inspect_sorted_key_t){ named ? prop->key.interned : NULL, i };
+    js_inspect_key_t *key = &keys[i];
+    *key = (js_inspect_key_t){ .order = i, .slot = i, .rank = INSPECT_KEY_SYMBOL };
+    if (!prop || prop->type == ANT_SHAPE_KEY_SYMBOL) continue;
+    
+    const char *name = prop->key.interned;
+    bool index = !sorted && parse_array_index(name, intern_length(name), UINT32_MAX, &key->order);
+    key->rank = index ? INSPECT_KEY_INDEX : INSPECT_KEY_NAME;
+    if (sorted) key->name = name;
   }
-  qsort(keys, count, sizeof(*keys), js_inspect_sorted_key_cmp);
+  qsort(keys, count, sizeof(*keys), js_inspect_key_cmp);
 
   bool ok = true;
-  for (uint32_t i = 0; ok && i < count; i++) ok = js_inspect_shape_entry(builder, as_obj, ptr, keys[i].index);
+  for (uint32_t i = 0; ok && i < count; i++) ok = js_inspect_shape_entry(builder, as_obj, ptr, keys[i].slot);
   if (keys != stack_keys) free(keys);
   return ok;
+}
+
+static bool js_inspect_needs_order(ant_t *js, const ant_shape_t *shape, uint32_t count) {
+  if (count < 2) return false;
+  if (js_inspect_has_flag(js, ANT_INSPECT_SORTED) || ant_shape_may_have_index_keys(shape)) return true;
+  
+  bool symbols = false;
+  for (uint32_t i = 0; i < count; i++) {
+    const ant_shape_prop_t *prop = ant_shape_prop_at(shape, i);
+    if (prop && prop->type == ANT_SHAPE_KEY_SYMBOL) symbols = true;
+    else if (symbols) return true;
+  }
+  
+  return false;
 }
 
 bool js_inspect_object_body(js_inspect_builder_t *builder, ant_value_t obj) {
@@ -629,8 +665,8 @@ bool js_inspect_object_body(js_inspect_builder_t *builder, ant_value_t obj) {
   uintptr_t obj_off = (uintptr_t)vdata(as_obj);
   uint32_t shape_count = (ptr && ptr->shape) ? ant_shape_count(ptr->shape) : 0;
 
-  if (shape_count > 1 && js_inspect_has_flag(js, ANT_INSPECT_SORTED)) {
-    if (!js_inspect_shape_sorted(builder, as_obj, ptr, shape_count)) return false;
+  if (js_inspect_needs_order(js, ptr ? ptr->shape : NULL, shape_count)) {
+    if (!js_inspect_shape_ordered(builder, as_obj, ptr, shape_count)) return false;
   } else for (uint32_t i = 0; i < shape_count; i++)
     if (!js_inspect_shape_entry(builder, as_obj, ptr, i)) return false;
 
@@ -645,11 +681,9 @@ bool js_inspect_object_body(js_inspect_builder_t *builder, ant_value_t obj) {
       if (!js_inspect_append(builder, desc->prop_name, desc->prop_len)) return false;
       if (!js_inspect_append(builder, ": ", 2)) return false;
 
-      if (desc->has_getter && desc->has_setter) {
-        if (!js_inspect_append(builder, "[Getter/Setter]", 15)) return false;
-      } else if (desc->has_getter) {
-        if (!js_inspect_append(builder, "[Getter]", 8)) return false;
-      } else if (!js_inspect_append(builder, "[Setter]", 8)) return false;
+      ant_value_t getter = desc->has_getter ? desc->getter : Ant_Value_Undefined;
+      ant_value_t setter = desc->has_setter ? desc->setter : Ant_Value_Undefined;
+      if (!js_inspect_accessor(builder, as_obj, getter, setter)) return false;
     }
   }
 
@@ -709,14 +743,13 @@ static bool js_inspect_collection_header(
   
   int prop_count = 0;
   bool small = is_small_object(builder->js, obj, &prop_count);
-  bool inline_mode = small && !nested && count + (size_t)prop_count <= 4;
+  bool inline_mode = js_inspect_has_flag(builder->js, ANT_INSPECT_INLINE) || (small && !nested && count + (size_t)prop_count <= 4);
   
   return js_inspect_open_body(builder, true, count == 0 && prop_count == 0, inline_mode);
 }
 
-static bool js_inspect_more_items(js_inspect_builder_t *builder, size_t count) {
-  if (count <= ANT_INSPECT_MAX_ENTRIES) return true;
-  size_t more = count - ANT_INSPECT_MAX_ENTRIES;
+static bool js_inspect_more_items(js_inspect_builder_t *builder, size_t more) {
+  if (!more) return true;
   return js_inspect_property_prefix(builder) &&
     js_inspect_appendf(builder, "... %zu more item%s", more, more == 1 ? "" : "s");
 }
@@ -724,14 +757,16 @@ static bool js_inspect_more_items(js_inspect_builder_t *builder, size_t count) {
 static bool js_inspect_collection(js_inspect_builder_t *builder, ant_value_t obj, collection_table_t *table, bool map) {
   ant_t *js = builder->js;
   
-  size_t count = table->size;
+  size_t count = table->size, max = js->stringify->options.max_entries;
+  size_t shown = count < max ? count : max;
   uint32_t width = map ? 2 : 1, len = 0;
   
   gc_temp_root_scope_t roots;
   ant_value_t root_storage[ANT_INSPECT_MAX_ENTRIES * 2];
   
   gc_temp_root_scope_begin_with(js, &roots, root_storage, ANT_INSPECT_MAX_ENTRIES * 2);
-  ant_value_t *items = collections_snapshot(&roots, (collections_snapshot_t){ .table = table, .map = map, .limit = ANT_INSPECT_MAX_ENTRIES }, &len);
+  ant_value_t *items = collections_snapshot(&roots, (collections_snapshot_t){ .table = table, .map = map, .limit = (uint32_t)shown }, &len);
+  if (!shown) len = 0;
   
   bool ok = items != NULL;
   bool nested = false;
@@ -744,7 +779,52 @@ static bool js_inspect_collection(js_inspect_builder_t *builder, ant_value_t obj
       ok = js_inspect_property_prefix(builder) && js_inspect_append_tostr(builder, items[i]);
       if (ok && map) ok = js_inspect_append(builder, " => ", 4) && js_inspect_append_tostr(builder, items[i + 1]);
     }
-    ok = ok && js_inspect_more_items(builder, count) && js_inspect_object_body(builder, obj) && js_inspect_close(builder);
+    ok = ok && js_inspect_more_items(builder, count - shown) && js_inspect_object_body(builder, obj) && js_inspect_close(builder);
+  }
+  
+  gc_temp_root_scope_end(&roots);
+  return ok;
+}
+
+static bool js_inspect_iterator_item(js_inspect_builder_t *builder, const collection_iter_state_t *state, const ant_value_t *item) {
+  if (state->type == ITER_TYPE_MAP_KEYS || state->type == ITER_TYPE_SET_VALUES) return js_inspect_append_tostr(builder, item[0]);
+  if (state->type == ITER_TYPE_MAP_VALUES) return js_inspect_append_tostr(builder, item[1]);
+  
+  return js_inspect_append(builder, "[ ", 2)
+    && js_inspect_append_tostr(builder, item[0])
+    && js_inspect_append(builder, ", ", 2)
+    && js_inspect_append_tostr(builder, item[state->type == ITER_TYPE_MAP_ENTRIES])
+    && js_inspect_append(builder, " ]", 2);
+}
+
+bool js_inspect_iterator(js_inspect_builder_t *builder, ant_value_t obj, const collection_iter_state_t *state) {
+  ant_t *js = builder->js;
+  bool map = state->type <= ITER_TYPE_MAP_ENTRIES;
+  bool entries = state->type == ITER_TYPE_MAP_ENTRIES || state->type == ITER_TYPE_SET_ENTRIES;
+  uint32_t width = map ? 2 : 1, len = 0;
+  
+  gc_temp_root_scope_t roots;
+  gc_temp_root_scope_begin(js, &roots);
+  ant_value_t *items = NULL;
+  if (state->table) items = collections_snapshot(&roots, (collections_snapshot_t){ .table = state->table, .map = map, .start = state->index }, &len);
+  
+  size_t count = items ? len / width : 0, max = js->stringify->options.max_entries;
+  size_t shown = count < max ? count : max;
+  
+  bool nested = false;
+  for (size_t i = 0; i < shown * width && !nested; i++) nested = js_inspect_is_nested(items[i]);
+  
+  int prop_count = 0;
+  bool small = is_small_object(js, obj, &prop_count);
+  bool flat = js_inspect_has_flag(js, ANT_INSPECT_INLINE) || (small && !nested && count + (size_t)prop_count <= 4);
+  
+  bool ok = js_inspect_appendf(builder, "[%s %s]", map ? "Map" : "Set", entries ? "Entries" : "Iterator");
+  ok = ok && js_inspect_open_body(builder, true, count == 0 && prop_count == 0, flat);
+  
+  if (ok && !builder->closed) {
+    js_inspect_begin_body(builder);
+    for (size_t i = 0; ok && i < shown; i++) ok = js_inspect_property_prefix(builder) && js_inspect_iterator_item(builder, state, items + i * width);
+    ok = ok && js_inspect_more_items(builder, count - shown) && js_inspect_object_body(builder, obj) && js_inspect_close(builder);
   }
   
   gc_temp_root_scope_end(&roots);

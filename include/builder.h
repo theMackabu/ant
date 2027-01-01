@@ -6,9 +6,7 @@
 #include <stddef.h>
 
 struct collection_table;
-
-static constexpr size_t ANT_INSPECT_MAX_ENTRIES = 100;
-static constexpr int ANT_INSPECT_MAX_DEPTH = 2;
+struct collection_iter_state;
 
 typedef struct {
   ant_t *js;
@@ -53,6 +51,7 @@ bool js_inspect_tagged_header(js_inspect_builder_t *builder, ant_value_t obj, co
 bool js_inspect_object_body(js_inspect_builder_t *builder, ant_value_t obj);
 bool js_inspect_field(js_inspect_builder_t *builder, const char *key, ant_value_t value);
 bool js_inspect_close(js_inspect_builder_t *builder);
+bool js_inspect_accessor(js_inspect_builder_t *builder, ant_value_t obj, ant_value_t getter, ant_value_t setter);
 bool js_inspect_trailing_props(js_inspect_builder_t *builder, ant_value_t obj);
 bool js_inspect_hidden_props(js_inspect_builder_t *builder, ant_value_t obj);
 bool js_inspect_hidden_trailer(js_inspect_builder_t *builder, ant_value_t obj);
@@ -72,6 +71,7 @@ bool js_inspect_plain_header(js_inspect_builder_t *builder, ant_value_t obj);
 bool string_builder_append(string_builder_t *sb, const char *data, size_t len);
 bool js_inspect_map(js_inspect_builder_t *builder, ant_value_t obj, struct collection_table *map);
 bool js_inspect_set(js_inspect_builder_t *builder, ant_value_t obj, struct collection_table *set);
+bool js_inspect_iterator(js_inspect_builder_t *builder, ant_value_t obj, const struct collection_iter_state *state);
 
 bool string_builder_append_value(
   ant_t *js, string_builder_t *sb, 

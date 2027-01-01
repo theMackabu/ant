@@ -314,6 +314,73 @@ static size_t io_namespaced_type_len(const char *p) {
   return n;
 }
 
+static size_t io_styled_run_len(const char *p) {
+  size_t i = 0;
+  int open = 0;
+  
+  while (p[i]) {
+    if (p[i] != '\x1b' || p[i + 1] != '[') { i++; continue; }
+    
+    int code = atoi(p + i + 2);
+    i += 2 + strspn(p + i + 2, "0123456789;:");
+    if (p[i]) i++;
+    
+    bool closes = (code >= 22 && code <= 29) || code == 39 || code == 49 || code == 54 || code == 55;
+    open = code == 0 ? 0 : closes ? open - 1 : open + 1;
+    if (open <= 0) break;
+  }
+  
+  return i;
+}
+
+static size_t io_regexp_len(const char *p) {
+  if (p[1] == '/' || p[1] == '*' || p[1] == ' ') return 0;
+  bool in_class = false;
+  
+  for (size_t i = 1; p[i] && p[i] != '\n'; i++) {
+    if (p[i] == '\\' && p[i + 1]) i++;
+    else if (p[i] == '[') in_class = true;
+    else if (p[i] == ']') in_class = false;
+    else if (p[i] == '/' && !in_class) {
+      i += 1 + strspn(p + i + 1, "dgimsuvy");
+      return strchr(" \n,]})", p[i]) ? i : 0;
+    }
+  }
+  
+  return 0;
+}
+
+static size_t io_bracketed_len(const char *p) {
+  char quote = 0;
+  for (size_t i = 1; p[i]; i++) {
+    if (quote && p[i] == '\\' && p[i + 1]) i++;
+    else if (quote) quote = p[i] == quote ? 0 : quote;
+    else if (p[i] == '\'' || p[i] == '"' || p[i] == '`') quote = p[i];
+    else if (p[i] == ']') return i + 1;
+  }
+  return 0;
+}
+
+static const char *io_bracketed_color(const char *p) {
+  static const struct { const char *name, *color; } boxed[] = {
+    {"String", JSON_STRING}, {"Number", JSON_NUMBER}, {"BigInt", JSON_NUMBER},
+    {"Boolean", JSON_BOOL}, {"Symbol", JSON_FUNC},
+  };
+  
+  if (!isupper((unsigned char)p[1])) return NULL;
+  size_t len = 1;
+  while (io_is_ident_char(p[1 + len])) len++;
+  
+  const char *rest = p + 1 + len;
+  if (*rest == ']') return rest[1] == ':' ? NULL : JSON_FUNC;
+  if (strncmp(rest, " Entries]", 9) == 0 || strncmp(rest, " Iterator]", 10) == 0) return JSON_TAG;
+  if (*rest != ':' && strncmp(rest, " (", 2) != 0) return NULL;
+  
+  for (size_t i = 0; i < sizeof(boxed) / sizeof(boxed[0]); i++)
+    if (strlen(boxed[i].name) == len && memcmp(p + 1, boxed[i].name, len) == 0) return boxed[i].color;
+  return NULL;
+}
+
 #include "modules/io_macros.h"
 
 static void print_value_colored_to_output(
@@ -387,6 +454,10 @@ lbrack:
         memcmp(p + 2, "etter]", 6) == 0 ||
         memcmp(p + 2, "eneratorFunction", 16) == 0
       ) { EMIT_UNTIL(']', JSON_FUNC) }
+      if (strncmp(p + 2, "etter: ", 7) == 0 || strncmp(p + 2, "etter/Setter: ", 14) == 0) {
+        array_depth++; is_key = false;
+        EMIT_UNTIL(':', JSON_FUNC)
+      }
       break;
     case 'S': if (memcmp(p + 2, "etter]", 6) == 0) { EMIT_UNTIL(']', JSON_FUNC) } break;
     case 'O': if (memcmp(p + 2, "bject: null prototype]", 22) == 0) { EMIT_UNTIL(']', JSON_TAG) } break;
@@ -394,6 +465,17 @@ lbrack:
     case 'U': if (memcmp(p + 2, "int8Contents]", 13) == 0) { EMIT_UNTIL(']', JSON_FUNC) } break;
     case 'P': if (memcmp(p + 2, "romise]", 7) == 0) { EMIT_UNTIL(']', JSON_TAG) } break;
   }
+  
+  const char *bracketed = io_bracketed_color(p);
+  size_t bracketed_len = bracketed ? io_bracketed_len(p) : 0;
+  if (bracketed_len > 0) {
+    ant_output_stream_append_cstr(out, bracketed);
+    ant_output_stream_append(out, p, bracketed_len);
+    ant_output_stream_append_cstr(out, C(RESET));
+    p += bracketed_len;
+    goto next;
+  }
+  
   ant_output_stream_append_cstr(out, JSON_BRACE); 
   ant_output_stream_putc(out, *p++);
   ant_output_stream_append_cstr(out, C(RESET));
@@ -457,6 +539,7 @@ minus: {
   ant_output_stream_putc(out, *p++); goto next;
 
 lt:
+  if (strncmp(p + 1 + strspn(p + 1, "0123456789"), " empty item", 11) == 0) { EMIT_UNTIL('>', JSON_NULL) }
   if (memcmp(p, "<ref", 4) == 0) { EMIT_UNTIL('>', JSON_REF) }
   if (memcmp(p, "<pen", 4) == 0) { is_key = false; EMIT_UNTIL('>', C(CYAN)) }
   if (memcmp(p, "<rej", 4) == 0) { is_key = false; EMIT_UNTIL('>', C(CYAN)) }
@@ -557,6 +640,31 @@ ident:
   goto next;
 
 other:
+  if (*p == '\x1b' && p[1] == '[') {
+    size_t run = io_styled_run_len(p);
+    ant_output_stream_append(out, p, run);
+    p += run;
+    goto next;
+  }
+  
+  if (*p == '/' && (p == str || strchr(" \n", p[-1]))) {
+    size_t regexp_len = io_regexp_len(p);
+    if (regexp_len > 0) {
+      ant_output_stream_append_cstr(out, C(RED));
+      ant_output_stream_append(out, p, regexp_len);
+      ant_output_stream_append_cstr(out, C(RESET));
+      p += regexp_len;
+      goto next;
+    }
+  }
+  
+  if (strncmp(p, "... ", 4) == 0) {
+    size_t digits = strspn(p + 4, "0123456789");
+    ant_output_stream_append(out, p, 4 + digits);
+    p += 4 + digits;
+    goto next;
+  }
+  
   if (*p == '+') {
     int iso_len = io_iso_utc_token_len(p);
     if (iso_len > 0) {
@@ -610,8 +718,12 @@ void print_repl_value(ant_t *js, ant_value_t val, FILE *stream) {
     }
   }
 
+  ant_inspect_options_t options = ant_inspect_options(js, Ant_Value_Undefined);
+  options.flags &= (uint16_t)~ANT_INSPECT_THROWS;
+  if (!io_no_color) options.flags |= ANT_INSPECT_STYLIZE;
+  
   char cbuf[512];
-  js_cstr_t cstr = js_to_cstr(js, val, cbuf, sizeof(cbuf));
+  js_cstr_t cstr = js_inspect_cstr_opts(js, val, cbuf, sizeof(cbuf), &options);
 
   if (vtype(val) == kTypeError) {
     ant_output_stream_t *err_out = ant_output_stream(stderr);
@@ -721,7 +833,19 @@ typedef struct {
   ant_output_stream_t *out;
   bool color_values;
   bool ok;
+  const ant_inspect_options_t *options;
 } console_format_ctx_t;
+
+static bool console_emit_inspected(console_format_ctx_t *c, ant_value_t value, const ant_inspect_options_t *options, bool color) {
+  char cbuf[256];
+  js_cstr_t cstr = js_inspect_cstr_opts(c->js, value, cbuf, sizeof(cbuf), options);
+
+  if (color && !(options->flags & ANT_INSPECT_COLORS)) print_value_colored_to_output(cstr.ptr, c->out, io_no_color || !c->color_values);
+  else c->ok = io_print_to_output(cstr.ptr, c->out, io_no_color);
+  if (cstr.needs_free) free((void *)cstr.ptr);
+  
+  return c->ok;
+}
 
 static bool console_emit_value(console_format_ctx_t *c, ant_value_t value, bool plain) {
   if (plain && vtype(value) == kTypeString) {
@@ -729,14 +853,7 @@ static bool console_emit_value(console_format_ctx_t *c, ant_value_t value, bool 
     return c->ok;
   }
 
-  char cbuf[512];
-  js_cstr_t cstr = js_to_cstr(c->js, value, cbuf, sizeof(cbuf));
-
-  if (plain) c->ok = io_print_to_output_n(cstr.ptr, cstr.len, c->out, io_no_color);
-  else print_value_colored_to_output(cstr.ptr, c->out, io_no_color || !c->color_values);
-
-  if (cstr.needs_free) free((void *)cstr.ptr);
-  return c->ok;
+  return console_emit_inspected(c, value, c->options, true);
 }
 
 static bool console_format_text(void *ctx, const char *s, size_t len) {
@@ -745,23 +862,14 @@ static bool console_format_text(void *ctx, const char *s, size_t len) {
   return c->ok;
 }
 
-static bool console_emit_inspected(console_format_ctx_t *c, ant_value_t value, bool show_hidden) {
-  char cbuf[256];
-  
-  js_cstr_t cstr = show_hidden
-    ? js_inspect_cstr_opts(c->js, value, cbuf, sizeof(cbuf), 4, ANT_INSPECT_SHOW_HIDDEN)
-    : js_inspect_cstr(c->js, value, cbuf, sizeof(cbuf));
-
-  c->ok = io_print_to_output(cstr.ptr, c->out, io_no_color);
-  if (cstr.needs_free) free((void *)cstr.ptr);
-  
-  return c->ok;
-}
-
 static bool console_format_value(void *ctx, ant_value_t value, char spec) {
   console_format_ctx_t *c = (console_format_ctx_t *)ctx;
-  if (spec == 'o') return console_emit_inspected(c, value, true);
-  if (spec == 'O' && vtype(value) == kTypeString) return console_emit_inspected(c, value, false);
+  if (spec == 'o') {
+    ant_inspect_options_t options = ant_inspect_options_detailed(c->options);
+    return console_emit_inspected(c, value, &options, false);
+  }
+  
+  if (spec == 'O' && vtype(value) == kTypeString) return console_emit_inspected(c, value, c->options, false);
   return console_emit_value(c, value, spec == 's' && vtype(value) == kTypeString);
 }
 
@@ -856,7 +964,8 @@ bool io_print_error_props(ant_t *js, ant_output_stream_t *out, ant_value_t err, 
   }
 
   ant_stringify_ctx_t ctx;
-  ant_stringify_enter(js, &ctx, ANT_INSPECT_MAX_DEPTH);
+  ant_stringify_enter(js, &ctx, &ANT_INSPECT_DEFAULTS);
+  ctx.keeps_results = true;
   ctx.stack[ctx.depth++] = err;
 
   bool ok = js_inspect_object_body(&builder, err);
@@ -873,7 +982,10 @@ static bool console_write_args_to_stream(
   ant_t *js, ant_output_stream_t *out,
   ant_args_t, bool color_values
 ) {
-  console_format_ctx_t ctx = { js, out, color_values, true };
+  ant_inspect_options_t options = ant_inspect_options(js, Ant_Value_Undefined);
+  if (color_values && !io_no_color) options.flags |= ANT_INSPECT_STYLIZE;
+  
+  console_format_ctx_t ctx = { js, out, color_values, true, &options };
   int start = ant_format_walk(js, args, nargs, 0, &console_format_sink, &ctx);
   if (!ctx.ok) return false;
 
@@ -897,7 +1009,7 @@ static bool console_write_args_to_stream(
 
 static ant_value_t console_emit_to_output(
   ant_t *js, ant_value_t this_obj,
-  const char *prefix, ant_args_t,
+  const char *prefix, const ant_inspect_options_t *dir, ant_args_t,
   ant_output_stream_t *out, bool use_stderr
 ) {
   bool color_values = io_should_color_fd(use_stderr ? STDERR_FILENO : STDOUT_FILENO);
@@ -909,7 +1021,14 @@ static ant_value_t console_emit_to_output(
   if (!console_output_put_indent(out, total_indent)) goto oom;
   if (prefix && !ant_output_stream_append_cstr(out, prefix)) goto oom;
   if (prefix && nargs > 0 && !ant_output_stream_putc(out, ' ')) goto oom;
-  if (!console_write_args_to_stream(js, out, args, nargs, color_values)) goto oom;
+  
+  console_format_ctx_t ctx = { js, out, color_values, true, dir };
+  bool written = dir 
+    ? console_emit_inspected(&ctx, args[0], dir, true) 
+    : console_write_args_to_stream(js, out, args, nargs, color_values);
+  
+  if (Ant_Exception_Pending(js)) return Ant_Exception_Current(js);
+  if (!written) goto oom;
   if (!ant_output_stream_putc(out, '\n')) goto oom;
 
   return Ant_Value_Undefined;
@@ -918,14 +1037,14 @@ static ant_value_t console_emit_to_output(
 
 static inline ant_value_t console_emit_with_this(
   ant_t *js, ant_value_t this_obj,
-  bool use_stderr, const char *prefix, ant_args_t
+  bool use_stderr, const char *prefix, const ant_inspect_options_t *dir, ant_args_t
 ) {
   this_obj = console_get_effective_this(js, this_obj);
   ant_output_stream_t out = {0};
   ant_output_stream_begin(&out);
 
   ant_value_t result = console_emit_to_output(
-    js, this_obj, prefix, args, nargs, 
+    js, this_obj, prefix, dir, args, nargs, 
     &out, use_stderr
   );
   
@@ -939,11 +1058,11 @@ static inline ant_value_t console_emit_with_this(
 }
 
 ant_value_t console_emit(ant_t *js, bool use_stderr, const char *prefix, ant_args_t) {
-  return console_emit_with_this(js, Ant_Value_Undefined, use_stderr, prefix, args, nargs);
+  return console_emit_with_this(js, Ant_Value_Undefined, use_stderr, prefix, NULL, args, nargs);
 }
 
 ant_value_t console_emit_current(ant_t *js, ant_value_t call_this, bool use_stderr, const char *prefix, ant_args_t) {
-  return console_emit_with_this(js, call_this, use_stderr, prefix, args, nargs);
+  return console_emit_with_this(js, call_this, use_stderr, prefix, NULL, args, nargs);
 }
 
 static ant_value_t js_console_log(ant_params_t) {
@@ -1514,12 +1633,17 @@ ant_value_t js_console_inspect(ant_params_t) {
   return Ant_Value_Undefined;
 }
 
-// TODO: replace stub with real
 static ant_value_t js_console_dir(ant_params_t) {
-  return js_console_log(js, args, nargs, Ant_Value_Undefined, call_this, call_func);
+  ant_value_t value = nargs > 0 ? args[0] : Ant_Value_Undefined;
+  ant_inspect_options_t options = ant_inspect_options(js, nargs > 1 ? args[1] : Ant_Value_Undefined);
+  if (!io_no_color && io_should_color_fd(STDOUT_FILENO)) options.flags |= ANT_INSPECT_STYLIZE;
+  
+#ifndef ANT_WASM_EMBED
+  ant_inspector_console_api_called(js, "dir", &value, 1);
+#endif
+  return console_emit_with_this(js, call_this, false, NULL, &options, &value, 1);
 }
 
-// TODO: replace stub with real
 static ant_value_t js_console_dirxml(ant_params_t) {
   return js_console_log(js, args, nargs, Ant_Value_Undefined, call_this, call_func);
 }

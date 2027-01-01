@@ -268,6 +268,8 @@ ant_value_t js_mksym_for(ant_t *js, const char *key) {
     HASH_ADD_PTR(reg, key, entry);
     js->sym.registry = reg;
   }
+  
+  if (strcmp(key, "nodejs.util.inspect.custom") == 0) js->sym.inspect_custom = sym;
 
   return sym;
 }

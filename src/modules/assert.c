@@ -92,8 +92,14 @@ static constexpr size_t ASSERT_MYERS_TRACE_LIMIT = (size_t)64 << 20;
 
 static bool assert_inspect(ant_t *js, ant_value_t value, bool expand, assert_inspected_t *out) {
   char stack[256];
-  uint8_t flags = expand ? ANT_INSPECT_EXPAND | ANT_INSPECT_SORTED : 0;
-  js_cstr_t cstr = js_inspect_cstr_opts(js, value, stack, sizeof(stack), MAX_STRINGIFY_DEPTH, flags);
+  
+  js_cstr_t cstr = js_inspect_cstr_opts(js, value, stack, sizeof(stack), &(ant_inspect_options_t){
+    .source = Ant_Value_Undefined,
+    .max_entries = ANT_INSPECT_UNLIMITED,
+    .max_string = ANT_INSPECT_UNLIMITED,
+    .max_depth = MAX_STRINGIFY_DEPTH,
+    .flags = ANT_INSPECT_NO_CUSTOM | (expand ? ANT_INSPECT_EXPAND | ANT_INSPECT_SORTED : 0),
+  });
   
   *out = (assert_inspected_t){ 0 };
   out->len = strlen(cstr.ptr);

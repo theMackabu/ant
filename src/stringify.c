@@ -1,3 +1,5 @@
+// TODO: split module into smaller files
+
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
@@ -21,6 +23,46 @@
 #include "convert.h"
 #include "props.h"
 
+static inline bool stringify_has(ant_t *js, int flags) {
+  return js->stringify->options.flags & flags;
+}
+
+size_t stringify_style(ant_t *js, ant_inspect_style_t style, bool open, char *buf, size_t len) {
+  if (!stringify_has(js, ANT_INSPECT_COLORS)) return 0;
+  ant_inspect_color_t color = js->stringify->options.palette[style];
+  if (!color.open && !color.close) return 0;
+  return (size_t)snprintf(buf, len, "\x1b[%dm", open ? color.open : color.close);
+}
+
+size_t stringify_styled(ant_t *js, ant_inspect_style_t style, const char *text, size_t text_len, char *buf, size_t len) {
+  size_t n = stringify_style(js, style, true, buf, len);
+  n += cpy(buf + n, Ant_Remaining(n, len), text, text_len);
+  return n + stringify_style(js, style, false, buf + n, Ant_Remaining(n, len));
+}
+
+static bool stringify_recall(ant_t *js, ant_value_t source, ant_value_t *result) {
+  ant_stringify_ctx_t *ctx = js->stringify;
+  if (vtype(ctx->results) != kTypeArray || ctx->result_index + 1 >= js_arr_len(js, ctx->results)) return false;
+  if (js_arr_get(js, ctx->results, ctx->result_index) != source) return false;
+  
+  *result = js_arr_get(js, ctx->results, ctx->result_index + 1);
+  ctx->result_index += 2;
+  return true;
+}
+
+static void stringify_remember(ant_t *js, ant_value_t source, ant_value_t result) {
+  ant_stringify_ctx_t *ctx = js->stringify;
+  if (!ctx->keeps_results) return;
+  if (vtype(ctx->results) != kTypeArray) ctx->results = Ant_Array_Create(js);
+  
+  ctx->keeps_results = ctx->result_index == js_arr_len(js, ctx->results);
+  if (!ctx->keeps_results) return;
+  
+  js_arr_push(js, ctx->results, source);
+  js_arr_push(js, ctx->results, result);
+  ctx->result_index += 2;
+}
+
 static size_t stringify_hex_bytes(const uint8_t *data, size_t count, bool lead_space, char *buf, size_t len) {
   size_t n = 0;
   for (size_t i = 0; i < count; i++) {
@@ -35,7 +77,7 @@ static size_t stringify_hex_bytes(const uint8_t *data, size_t count, bool lead_s
 static size_t stringify_typed_element(ant_t *js, const TypedArrayData *ta, size_t i, char *buf, size_t len) {
   ant_value_t value;
   if (!buffer_typedarray_data_read_index(js, ta, i, &value)) return 0;
-  if (vtype(value) == kTypeNumber && Ant_Value_AsNumberUnchecked(value) == 0 && signbit(Ant_Value_AsNumberUnchecked(value))) return cpy(buf, len, "-0", 2);
+  if (vtype(value) == kTypeNumber && Ant_Value_AsNumberUnchecked(value) == 0 && signbit(Ant_Value_AsNumberUnchecked(value))) return stringify_styled(js, INSPECT_STYLE_NUMBER, "-0", 2, buf, len);
   return tostr(js, value, buf, len);
 }
 
@@ -69,43 +111,56 @@ size_t stringify_typedarray(ant_t *js, ant_value_t obj, const TypedArrayData *ta
   n += (size_t)snprintf(buf + n, Ant_Remaining(n, len), "(%zu) [", length);
   if (length == 0) return n + cpy(buf + n, Ant_Remaining(n, len), "]", 1);
   
-  size_t shown = length < ANT_INSPECT_MAX_ENTRIES ? length : ANT_INSPECT_MAX_ENTRIES;
+  size_t max = js->stringify->options.max_entries;
+  size_t shown = length < max ? length : max, more = length - shown;
+  
   for (size_t i = 0; i < shown; i++) {
     n += cpy(buf + n, Ant_Remaining(n, len), i ? ", " : " ", i ? 2 : 1);
     n += stringify_typed_element(js, ta, i, buf + n, Ant_Remaining(n, len));
   }
   
-  if (shown < length) n += cpy(buf + n, Ant_Remaining(n, len), ", ...", 5);
+  if (more) n += (size_t)snprintf(buf + n, Ant_Remaining(n, len), "%s... %zu more item%s", shown ? ", " : " ", more, more == 1 ? "" : "s");
   return n + cpy(buf + n, Ant_Remaining(n, len), " ]", 2);
 }
 
-static size_t stringify_arraybuffer_body(const ArrayBufferData *ab, const char *indent, char *buf, size_t len) {
+static size_t stringify_arraybuffer_body(ant_t *js, const ArrayBufferData *ab, const char *indent, char *buf, size_t len) {
   const char *name = ab->is_shared ? "SharedArrayBuffer" : "ArrayBuffer";
   if (ab->is_detached) return (size_t)snprintf(buf, len, "%s { (detached), [byteLength]: 0 }", name);
   
-  size_t shown = ab->length < ANT_INSPECT_MAX_ENTRIES ? ab->length : ANT_INSPECT_MAX_ENTRIES;
-  size_t n = (size_t)snprintf(buf, len, "%s {\n%s  [Uint8Contents]: <", name, indent);
+  bool flat = stringify_has(js, ANT_INSPECT_INLINE);
+  const char *line = flat ? " " : "\n", *step = flat ? "" : "  ";
+  if (flat) indent = "";
+  
+  size_t max = js->stringify->options.max_entries;
+  size_t shown = ab->length < max ? ab->length : max;
+  size_t n = (size_t)snprintf(buf, len, "%s {%s%s%s[Uint8Contents]: <", name, line, indent, step);
   
   if (ab->data) n += stringify_hex_bytes(ab->data, shown, false, buf + n, Ant_Remaining(n, len));
   if (shown < ab->length) n += stringify_more_bytes(ab->length - shown, buf + n, Ant_Remaining(n, len));
   
-  return n + (size_t)snprintf(buf + n, Ant_Remaining(n, len), ">,\n%s  [byteLength]: %zu\n%s}", indent, ab->length, indent);
+  return n + (size_t)snprintf(
+    buf + n, Ant_Remaining(n, len), ">,%s%s%s[byteLength]: %zu%s%s}", 
+    line, indent, step, ab->length, line, indent
+  );
 }
 
-size_t stringify_arraybuffer(const ArrayBufferData *ab, char *buf, size_t len) {
-  return stringify_arraybuffer_body(ab, "", buf, len);
+size_t stringify_arraybuffer(ant_t *js, const ArrayBufferData *ab, char *buf, size_t len) {
+  return stringify_arraybuffer_body(js, ab, "", buf, len);
 }
 
-size_t stringify_dataview(const DataViewData *dv, char *buf, size_t len) {
+size_t stringify_dataview(ant_t *js, const DataViewData *dv, char *buf, size_t len) {
+  bool flat = stringify_has(js, ANT_INSPECT_INLINE);
+  const char *line = flat ? " " : "\n  ";
+  
   size_t n = !Ant_Buffer_ViewIsLive(dv)
-    ? (size_t)snprintf(buf, len, "DataView {\n  [byteLength]: 0,\n  [byteOffset]: undefined,\n  [buffer]: ")
+    ? (size_t)snprintf(buf, len, "DataView {%s[byteLength]: 0,%s[byteOffset]: undefined,%s[buffer]: ", line, line, line)
     : (size_t)snprintf(
-      buf, len, "DataView {\n  [byteLength]: %zu,\n  [byteOffset]: %zu,\n  [buffer]: ",
-      dv->byte_length, dv->byte_offset
+      buf, len, "DataView {%s[byteLength]: %zu,%s[byteOffset]: %zu,%s[buffer]: ",
+      line, dv->byte_length, line, dv->byte_offset, line
     );
   
-  n += stringify_arraybuffer_body(dv->buffer, "  ", buf + n, Ant_Remaining(n, len));
-  return n + cpy(buf + n, Ant_Remaining(n, len), "\n}", 2);
+  n += stringify_arraybuffer_body(js, dv->buffer, "  ", buf + n, Ant_Remaining(n, len));
+  return n + cpy(buf + n, Ant_Remaining(n, len), flat ? " }" : "\n}", 2);
 }
 
 size_t stringify_blob(const blob_data_t *bd, bool is_file, char *buf, size_t len) {
@@ -120,7 +175,7 @@ size_t stringify_blob(const blob_data_t *bd, bool is_file, char *buf, size_t len
 
 static int find_multiref(ant_t *js, ant_value_t obj) {
   for (int i = 0; i < js->stringify->multiref_count; i++)
-    if (js->stringify->multiref_objs[i] == obj) return js->stringify->multiref_ids[i];
+    if (js->stringify->multiref_objs[i] == obj) return i + 1;
   return 0;
 }
 
@@ -133,26 +188,25 @@ static bool is_on_stack(ant_t *js, ant_value_t obj) {
 static void mark_multiref(ant_t *js, ant_value_t obj) {
   if (find_multiref(js, obj)) return;
   
-  if (js->stringify->multiref_count < MAX_MULTIREF_OBJS) {
-    js->stringify->multiref_objs[js->stringify->multiref_count] = obj;
-    js->stringify->multiref_ids[js->stringify->multiref_count] = ++js->stringify->multiref_next_id;
-    js->stringify->multiref_count++;
-  }
+  if (js->stringify->multiref_count < MAX_MULTIREF_OBJS) 
+    js->stringify->multiref_objs[js->stringify->multiref_count++] = obj;
 }
 
 static void stringify_begin_pass(ant_t *js) {
   js->stringify->depth = 0;
   js->stringify->indent = 0;
   js->stringify->multiref_count = 0;
-  js->stringify->multiref_next_id = 0;
+  js->stringify->result_index = 0;
 }
 
 static size_t stringify_ref_label(ant_t *js, ant_value_t obj, char *buf, size_t len, size_t n) {
   int id = find_multiref(js, obj);
   if (!id) return n;
 
-  char label[24];
-  size_t label_len = (size_t)snprintf(label, sizeof(label), "<ref *%d> ", id);
+  char text[24], label[48];
+  size_t text_len = (size_t)snprintf(text, sizeof(text), "<ref *%d>", id);
+  size_t label_len = stringify_styled(js, INSPECT_STYLE_SPECIAL, text, text_len, label, sizeof(label));
+  label_len += cpy(label + label_len, sizeof(label) - label_len, " ", 1);
   if (len == 0) return n + label_len;
 
   size_t cap = len - 1;
@@ -175,17 +229,26 @@ static bool stringify_has_shown_props(ant_value_t obj) {
 }
 
 static bool stringify_too_deep(ant_t *js) {
-  return js->stringify->depth - 1 > js->stringify->max_depth;
+  return js->stringify->depth - 1 > js->stringify->options.max_depth;
 }
 
 static size_t stringify_depth_marker(ant_t *js, ant_value_t obj, const char *fallback, char *buf, size_t len) {
-  if (vtype(get_proto(js, obj)) == kTypeNull) return cpy(buf, len, "[Object: null prototype]", 24);
+  if (vtype(get_proto(js, obj)) == kTypeNull) return stringify_styled(js, INSPECT_STYLE_SPECIAL, "[Object: null prototype]", 24, buf, len);
   ant_offset_t name_len = 0;
   const char *name = get_class_name(js, obj, &name_len, NULL);
   if (!name) { name = fallback; name_len = (ant_offset_t)strlen(fallback); }
-  size_t n = cpy(buf, len, "[", 1);
+  
+  size_t n = stringify_style(js, INSPECT_STYLE_SPECIAL, true, buf, len);
+  n += cpy(buf + n, Ant_Remaining(n, len), "[", 1);
   n += cpy(buf + n, Ant_Remaining(n, len), name, name_len);
-  return n + cpy(buf + n, Ant_Remaining(n, len), "]", 1);
+  n += cpy(buf + n, Ant_Remaining(n, len), "]", 1);
+  return n + stringify_style(js, INSPECT_STYLE_SPECIAL, false, buf + n, Ant_Remaining(n, len));
+}
+
+static size_t stringify_circular(ant_t *js, int ref, char *buf, size_t len) {
+  char text[32];
+  size_t text_len = ref > 0 ? (size_t)snprintf(text, sizeof(text), "[Circular *%d]", ref) : cpy(text, sizeof(text), "[Circular]", 10);
+  return stringify_styled(js, INSPECT_STYLE_SPECIAL, text, text_len, buf, len);
 }
 
 static int get_circular_ref(ant_t *js, ant_value_t obj) {
@@ -301,19 +364,16 @@ ant_offset_t dense_iterable_length(ant_t *js, ant_value_t obj) {
 }
 
 typedef struct {
-  ant_offset_t index;
   ant_value_t value;
-  const char *accessor;
+  ant_value_t setter;
+  uint32_t index;
+  bool accessor;
 } arr_sparse_entry_t;
 
 typedef bool (*arr_entry_fn)(
   ant_t *js, void *ctx, ant_offset_t index, 
-  ant_offset_t holes, ant_value_t value, const char *accessor
+  ant_offset_t holes, ant_value_t value, const arr_sparse_entry_t *accessor
 );
-
-static const char *const arr_accessor_labels[] = {
-  NULL, "[Getter]", "[Setter]", "[Getter/Setter]",
-};
 
 static int arr_sparse_entry_cmp(const void *a, const void *b) {
   ant_offset_t x = ((const arr_sparse_entry_t *)a)->index;
@@ -350,10 +410,12 @@ static void arr_for_each_entry(ant_t *js, ant_value_t obj, arr_entry_fn fn, void
       sparse_cap = cap;
     }
     
+    bool accessor = prop->has_getter || prop->has_setter;
+    ant_value_t value = i < ptr->prop_count ? ant_object_prop_get_unchecked(ptr, i) : Ant_Value_Undefined;
     sparse[sparse_len++] = (arr_sparse_entry_t){
-      (ant_offset_t)idx,
-      i < ptr->prop_count ? ant_object_prop_get_unchecked(ptr, i) : Ant_Value_Undefined,
-      arr_accessor_labels[(prop->has_getter ? 1 : 0) | (prop->has_setter ? 2 : 0)],
+      .index = (uint32_t)idx, .accessor = accessor,
+      .value = !accessor ? value : prop->has_getter ? prop->getter : Ant_Value_Undefined,
+      .setter = prop->has_setter ? prop->setter : Ant_Value_Undefined,
     };
   }
   
@@ -366,11 +428,11 @@ static void arr_for_each_entry(ant_t *js, ant_value_t obj, arr_entry_fn fn, void
     while (k < sparse_len && sparse[k].index < pos) k++;
     
     ant_value_t value = T_EMPTY;
-    const char *accessor = NULL;
+    const arr_sparse_entry_t *accessor = NULL;
     if (pos < iter_len && doff) value = dense_get(doff, pos);
     if (is_empty_slot(value) && k < sparse_len && sparse[k].index == pos) {
-      value = sparse[k].accessor ? Ant_Value_Undefined : sparse[k].value;
-      accessor = sparse[k].accessor;
+      value = sparse[k].value;
+      accessor = sparse[k].accessor ? &sparse[k] : NULL;
     }
     
     if (!is_empty_slot(value)) {
@@ -397,16 +459,16 @@ typedef struct {
 
 static bool arr_small_entry(
   ant_t *js, void *ctx, ant_offset_t index, 
-  ant_offset_t holes, ant_value_t value, const char *accessor
+  ant_offset_t holes, ant_value_t value, const arr_sparse_entry_t *accessor
 ) {
   arr_small_ctx_t *small = ctx;
   uint8_t t = vtype(value);
-  if (!holes && (t == kTypeObject || t == kTypeArray || t == kTypeFunction)) small->nested = true;
+  if (!holes && !accessor && (t == kTypeObject || t == kTypeArray || t == kTypeFunction)) small->nested = true;
   return ++small->count <= 4 && !small->nested;
 }
 
 static bool is_small_array(ant_t *js, ant_value_t obj) {
-  if (js->stringify && (js->stringify->flags & ANT_INSPECT_EXPAND)) return false;
+  if (stringify_has(js, ANT_INSPECT_EXPAND | ANT_INSPECT_INLINE)) return stringify_has(js, ANT_INSPECT_INLINE);
   arr_small_ctx_t small = {0};
   arr_for_each_entry(js, obj, arr_small_entry, &small);
   return small.count <= 4 && !small.nested;
@@ -416,27 +478,45 @@ typedef struct {
   char *buf;
   size_t len;
   size_t n;
+  size_t room;
+  ant_value_t array;
+  ant_offset_t length;
   bool inline_mode;
   bool printed_first;
 } arr_print_ctx_t;
 
+__attribute__((noinline)) static size_t arr_print_accessor(ant_t *js, const arr_print_ctx_t *p, ant_value_t getter, ant_value_t setter) {
+  js_inspect_builder_t builder;
+  js_inspect_builder_init_fixed(&builder, js, p->buf, p->len, p->n);
+  js_inspect_accessor(&builder, p->array, getter, setter);
+  return builder.n;
+}
+
+__attribute__((noinline)) static size_t arr_print_holes(ant_t *js, ant_offset_t holes, char *buf, size_t len) {
+  char text[48];
+  size_t text_len = (size_t) snprintf(text, sizeof(text), "<%llu empty item%s>", (unsigned long long)holes, holes == 1 ? "" : "s");
+  return stringify_styled(js, INSPECT_STYLE_UNDEFINED, text, text_len, buf, len);
+}
+
 static bool arr_print_entry(
   ant_t *js, void *ctx, ant_offset_t index, 
-  ant_offset_t holes, ant_value_t value, const char *accessor
+  ant_offset_t holes, ant_value_t value, const arr_sparse_entry_t *accessor
 ) {
   arr_print_ctx_t *p = ctx;
   if (p->printed_first) p->n += cpy(p->buf + p->n, Ant_Remaining(p->n, p->len), p->inline_mode ? ", " : ",\n", 2);
   if (!p->inline_mode) p->n += add_indent(p->buf + p->n, Ant_Remaining(p->n, p->len), js->stringify->indent);
+  p->printed_first = true;
   
-  if (holes) p->n += (size_t) snprintf(
-    p->buf + p->n, Ant_Remaining(p->n, p->len), "<%llu empty item%s>", 
-    (unsigned long long)holes, holes == 1 ? "" : "s"
-  );
+  if (p->room-- == 0) {
+    unsigned long long more = p->length - index;
+    p->n += (size_t) snprintf(p->buf + p->n, Ant_Remaining(p->n, p->len), "... %llu more item%s", more, more == 1 ? "" : "s");
+    return false;
+  }
   
-  else if (accessor) p->n += cpy(p->buf + p->n, Ant_Remaining(p->n, p->len), accessor, strlen(accessor));
+  if (holes) p->n += arr_print_holes(js, holes, p->buf + p->n, Ant_Remaining(p->n, p->len));
+  else if (accessor) p->n = arr_print_accessor(js, p, value, accessor->setter);
   else p->n += tostr(js, value, p->buf + p->n, Ant_Remaining(p->n, p->len));
     
-  p->printed_first = true;
   return true;
 }
 
@@ -480,7 +560,11 @@ static size_t strarr_body(ant_t *js, ant_value_t obj, char *buf, size_t len) {
     n += tostr(js, arr_get(js, obj, i), buf + n, Ant_Remaining(n, len));
     printed_first = true;
   } else {
-    arr_print_ctx_t print = { buf, len, n, inline_mode, false };
+    arr_print_ctx_t print = {
+      .buf = buf, .len = len, .n = n, .array = obj, .length = length,
+      .room = js->stringify->options.max_entries, .inline_mode = inline_mode,
+    };
+    
     arr_for_each_entry(js, obj, arr_print_entry, &print);
     n = print.n;
     printed_first = print.printed_first;
@@ -537,7 +621,7 @@ static size_t strarr_body(ant_t *js, ant_value_t obj, char *buf, size_t len) {
 
 static size_t strarr(ant_t *js, ant_value_t obj, char *buf, size_t len) {
   int ref = get_circular_ref(js, obj);
-  if (ref) return ref > 0 ? (size_t) snprintf(buf, len, "[Circular *%d]", ref) : cpy(buf, len, "[Circular]", 10);
+  if (ref) return stringify_circular(js, ref, buf, len);
 
   push_stringify(js, obj);
   bool arguments = js_obj_ptr(js_as_obj(obj))->flags.arguments_object;
@@ -554,16 +638,16 @@ static size_t strarr(ant_t *js, ant_value_t obj, char *buf, size_t len) {
 static size_t strdate(ant_t *js, ant_value_t obj, char *buf, size_t len) {
   ant_value_t time_val = js_get_slot(obj, SLOT_DATA);
   if (vtype(time_val) != kTypeNumber || !isfinite(Ant_Value_AsNumberUnchecked(time_val)))
-    return cpy(buf, len, "Invalid Date", 12);
+    return stringify_styled(js, INSPECT_STYLE_DATE, "Invalid Date", 12, buf, len);
 
   static const date_string_spec_t kSpec = {DATE_STRING_FMT_ISO, DATE_STRING_PART_ALL};
   ant_value_t iso = get_date_string(js, obj, kSpec);
-  if (is_err(iso) || vtype(iso) != kTypeString) return cpy(buf, len, "Invalid Date", 12);
+  if (is_err(iso) || vtype(iso) != kTypeString) return stringify_styled(js, INSPECT_STYLE_DATE, "Invalid Date", 12, buf, len);
 
   ant_offset_t slen;
   ant_offset_t soff = vstr(js, iso, &slen);
   
-  return cpy(buf, len, (const char *)(uintptr_t)(soff), slen);
+  return stringify_styled(js, INSPECT_STYLE_DATE, (const char *)(uintptr_t)(soff), slen, buf, len);
 }
 
 static size_t strobj(ant_t *js, ant_value_t obj, char *buf, size_t len);
@@ -662,15 +746,72 @@ static size_t strregexp(ant_t *js, ant_value_t obj, char *buf, size_t len) {
   const char *flags_str = vtype(flags) == kTypeString ? js_getstr(js, flags, &flags_len) : "";
   if (vtype(source) != kTypeString) source_len = 4;
 
-  size_t n = cpy(buf, len, "/", 1);
+  size_t n = stringify_style(js, INSPECT_STYLE_REGEXP, true, buf, len);
+  n += cpy(buf + n, Ant_Remaining(n, len), "/", 1);
   n += cpy(buf + n, Ant_Remaining(n, len), source_str, source_len);
   n += cpy(buf + n, Ant_Remaining(n, len), "/", 1);
+  n += cpy(buf + n, Ant_Remaining(n, len), flags_str, flags_len);
   
-  return n + cpy(buf + n, Ant_Remaining(n, len), flags_str, flags_len);
+  return n + stringify_style(js, INSPECT_STYLE_REGEXP, false, buf + n, Ant_Remaining(n, len));
+}
+
+static size_t tostr_plain(ant_t *js, ant_value_t value, char *buf, size_t len);
+
+static ant_inspect_style_t stringify_value_style(ant_value_t value) {
+  switch (vtype(value)) {
+    case kTypeUndefined: return INSPECT_STYLE_UNDEFINED;
+    case kTypeNull:      return INSPECT_STYLE_NULL;
+    case kTypeBool:      return INSPECT_STYLE_BOOLEAN;
+    case kTypeNumber:    return INSPECT_STYLE_NUMBER;
+    case kTypeBigInt:    return INSPECT_STYLE_BIGINT;
+    case kTypeString:    return INSPECT_STYLE_STRING;
+    case kTypeSymbol:    return INSPECT_STYLE_SYMBOL;
+    default:             return INSPECT_STYLE_SPECIAL;
+  }
+}
+
+static size_t strobj_boxed(ant_t *js, ant_value_t obj, ant_value_t primitive, char *buf, size_t len) {
+  static const char *const names[] = {
+    [kTypeString] = "String", [kTypeNumber] = "Number", [kTypeBool] = "Boolean",
+    [kTypeSymbol] = "Symbol", [kTypeBigInt] = "BigInt",
+  };
+  
+  const char *name = names[vtype(primitive)];
+  ant_offset_t class_len = 0;
+  const char *class_name = get_class_name(js, obj, &class_len, name);
+  if (vtype(get_proto(js, obj)) == kTypeNull) {
+    class_name = "null prototype";
+    class_len = 14;
+  }
+  
+  ant_inspect_style_t style = stringify_value_style(primitive);
+  size_t n = stringify_style(js, style, true, buf, len);
+  n += (size_t)snprintf(buf + n, Ant_Remaining(n, len), "[%s", name);
+  if (class_name) n += (size_t)snprintf(buf + n, Ant_Remaining(n, len), " (%.*s)", (int)class_len, class_name);
+  
+  n += cpy(buf + n, Ant_Remaining(n, len), ": ", 2);
+  n += tostr_plain(js, primitive, buf + n, Ant_Remaining(n, len));
+  n += cpy(buf + n, Ant_Remaining(n, len), "]", 1);
+  return n + stringify_style(js, style, false, buf + n, Ant_Remaining(n, len));
+}
+
+static size_t strobj_iterator(ant_t *js, ant_value_t obj, const collection_iter_state_t *state, char *buf, size_t len, size_t n) {
+  js_inspect_builder_t builder;
+  js_inspect_builder_init_fixed(&builder, js, buf, len, n);
+  js_inspect_iterator(&builder, obj, state);
+  return builder.n;
+}
+
+static size_t strobj_plain(ant_t *js, ant_value_t obj, char *buf, size_t len, size_t n) {
+  if (!stringify_too_deep(js) || !stringify_has_shown_props(obj)) return strobj_inspect(js, obj, buf, len, n);
+  return n + stringify_depth_marker(js, obj, "Object", buf + n, Ant_Remaining(n, len));
 }
 
 static size_t strobj_body(ant_t *js, ant_value_t obj, char *buf, size_t len, size_t n) {
   if (Ant_Error_IsInstance(js, obj)) return strobj_error(js, obj, buf, len, n);
+  
+  const ant_object_t *ptr = js_obj_ptr(obj);
+  if (!ptr->native_tag && !ptr->extra_slots && !ptr->flags.regexp_brand) return strobj_plain(js, obj, buf, len, n);
   
   if (is_date_instance(obj)) 
     return strobj_trailing_props(js, obj, buf, len, n + strdate(js, obj, buf + n, Ant_Remaining(n, len)));
@@ -679,54 +820,43 @@ static size_t strobj_body(ant_t *js, ant_value_t obj, char *buf, size_t len, siz
     return strobj_trailing_props(js, obj, buf, len, n + strregexp(js, obj, buf + n, Ant_Remaining(n, len)));
   
   TypedArrayData *ta = buffer_get_typedarray_data(obj);
-  if (ta && ta->buffer) return n + stringify_typedarray(js, obj, ta, buf + n, Ant_Remaining(n, len));
+  if (ta && ta->buffer) {
+    bool hidden = stringify_too_deep(js) && ta->length && !stringify_is_buffer(js, obj);
+    if (hidden) return n + stringify_depth_marker(js, obj, "TypedArray", buf + n, Ant_Remaining(n, len));
+    return n + stringify_typedarray(js, obj, ta, buf + n, Ant_Remaining(n, len));
+  }
   
   ArrayBufferData *ab = buffer_get_arraybuffer_data(obj);
-  if (ab) return n + stringify_arraybuffer(ab, buf + n, Ant_Remaining(n, len));
+  if (ab) return n + stringify_arraybuffer(js, ab, buf + n, Ant_Remaining(n, len));
   
   DataViewData *dv = buffer_get_dataview_data(obj);
-  if (dv && dv->buffer) return n + stringify_dataview(dv, buf + n, Ant_Remaining(n, len));
+  if (dv && dv->buffer) return n + stringify_dataview(js, dv, buf + n, Ant_Remaining(n, len));
   
   blob_data_t *bd = blob_get_data(obj);
   if (bd) return n + stringify_blob(bd, js_brand_id(obj) == BRAND_FILE, buf + n, Ant_Remaining(n, len));
   
   bool too_deep = stringify_too_deep(js);
   collection_table_t *map = get_map_from_obj(obj);
-  if (map) return too_deep && map->size ? n + cpy(buf + n, Ant_Remaining(n, len), "[Map]", 5) : strobj_map(js, obj, map, buf, len, n);
+  if (map) return too_deep && map->size ? n + stringify_styled(js, INSPECT_STYLE_SPECIAL, "[Map]", 5, buf + n, Ant_Remaining(n, len)) : strobj_map(js, obj, map, buf, len, n);
   
   collection_table_t *set = get_set_from_obj(obj);
-  if (set) return too_deep && set->size ? n + cpy(buf + n, Ant_Remaining(n, len), "[Set]", 5) : strobj_set(js, obj, set, buf, len, n);
-  if (too_deep && stringify_has_shown_props(obj)) return n + stringify_depth_marker(js, obj, "Object", buf + n, Ant_Remaining(n, len));
+  if (set) return too_deep && set->size ? n + stringify_styled(js, INSPECT_STYLE_SPECIAL, "[Set]", 5, buf + n, Ant_Remaining(n, len)) : strobj_set(js, obj, set, buf, len, n);
   
-  return strobj_inspect(js, obj, buf, len, n);
-}
-
-static ant_value_t strobj_call_custom_inspect(ant_t *js, ant_value_t obj) {
-  ant_value_t inspect_sym = js->sym.inspect_sym;
-  if (vtype(inspect_sym) != kTypeSymbol) return Ant_Value_Undefined;
-
-  ant_value_t inspect_fn = lkp_sym_proto_val(js, obj, (ant_offset_t)vdata(inspect_sym));
-  if (!is_callable(inspect_fn)) return Ant_Value_Undefined;
-
-  GC_ROOT_SCOPE(exception_mark, js);
-  ant_value_t saved = Ant_Exception_Peek(js);
-  GC_ROOT_PIN(js, saved);
-
-  ant_value_t depth_arg = Ant_Value_FromNumber((double)(MAX_STRINGIFY_DEPTH - js->stringify->depth));
-  ant_value_t result = sv_call_value(js, inspect_fn, obj, &depth_arg, 1);
-
-  if (is_err(result) || Ant_Exception_Pending(js) || vtype(result) != kTypeString) {
-    Ant_Exception_Set(js, saved);
-    return Ant_Value_Undefined;
+  if (too_deep && stringify_has_shown_props(obj)) return strobj_plain(js, obj, buf, len, n);
+  
+  ant_value_t primitive = js_get_slot(obj, SLOT_PRIMITIVE);
+  if (vtype(primitive) != kTypeUndefined && !lkp_interned(obj, js->intern.constructor).obj) 
+    return strobj_trailing_props(js, obj, buf, len, n + strobj_boxed(js, obj, primitive, buf + n, Ant_Remaining(n, len)));
+  
+  map_iterator_state_t *entries = get_map_iter_state(obj);
+  if (!entries) entries = get_set_iter_state(obj);
+  if (entries && too_deep) {
+    const char *marker = entries->type <= ITER_TYPE_MAP_ENTRIES ? "[Map Iterator]" : "[Set Iterator]";
+    return n + stringify_styled(js, INSPECT_STYLE_SPECIAL, marker, 14, buf + n, Ant_Remaining(n, len));
   }
-
-  Ant_Exception_Set(js, saved);
-
-  return result;
-}
-
-static size_t strobj_circular(char *buf, size_t len, int ref) {
-  return ref > 0 ? (size_t)snprintf(buf, len, "[Circular *%d]", ref) : cpy(buf, len, "[Circular]", 10);
+  if (entries) return strobj_iterator(js, obj, entries, buf, len, n);
+  
+  return strobj_plain(js, obj, buf, len, n);
 }
 
 static size_t strobj_proxy_pair(ant_t *js, ant_value_t obj, const ant_proxy_state_t *proxy, char *buf, size_t len) {
@@ -748,10 +878,10 @@ static size_t strobj_proxy_pair(ant_t *js, ant_value_t obj, const ant_proxy_stat
 
 static size_t strobj_proxy(ant_t *js, ant_value_t obj, const ant_proxy_state_t *proxy, char *buf, size_t len) {
   if (proxy->revoked) return cpy(buf, len, "<Revoked Proxy>", 15);
-  if (js->stringify && (js->stringify->flags & ANT_INSPECT_SHOW_PROXY)) return strobj_proxy_pair(js, obj, proxy, buf, len);
+  if (stringify_has(js, ANT_INSPECT_SHOW_PROXY)) return strobj_proxy_pair(js, obj, proxy, buf, len);
   
   int ref = get_circular_ref(js, proxy->target);
-  if (ref) return strobj_circular(buf, len, ref);
+  if (ref) return stringify_circular(js, ref, buf, len);
   
   size_t n = cpy(buf, len, "Proxy(", 6);
   n += tostr(js, proxy->trap_target, buf + n, Ant_Remaining(n, len));
@@ -765,18 +895,11 @@ static size_t strobj(ant_t *js, ant_value_t obj, char *buf, size_t len) {
   if (proxy) return strobj_proxy(js, obj, proxy, buf, len);
   
   int ref = get_circular_ref(js, obj);
-  if (ref) return strobj_circular(buf, len, ref);
+  if (ref) return stringify_circular(js, ref, buf, len);
   
   push_stringify(js, obj);
   
-  size_t n = 0;
-  ant_value_t custom = strobj_call_custom_inspect(js, obj);
-  if (vtype(custom) == kTypeString) {
-    size_t slen = 0;
-    const char *s = js_getstr(js, custom, &slen);
-    n = cpy(buf, len, s ? s : "", slen);
-  } else n = strobj_body(js, obj, buf, len, 0);
-  
+  size_t n = strobj_body(js, obj, buf, len, 0);
   pop_stringify(js);
   return stringify_ref_label(js, obj, buf, len, n);
 }
@@ -802,12 +925,21 @@ static const uint8_t strstring_escape_tbl[256] = {
   [0x07] = 1, [0x08] = 1, [0x09] = 1, [0x0a] = 1, [0x0b] = 1, [0x0c] = 1, [0x0d] = 1,
   [0x0e] = 1, [0x0f] = 1, [0x10] = 1, [0x11] = 1, [0x12] = 1, [0x13] = 1, [0x14] = 1,
   [0x15] = 1, [0x16] = 1, [0x17] = 1, [0x18] = 1, [0x19] = 1, [0x1a] = 1, [0x1b] = 1,
-  [0x1c] = 1, [0x1d] = 1, [0x1e] = 1, [0x1f] = 1, [0x7f] = 1, ['\\'] = 1,
+  [0x1c] = 1, [0x1d] = 1, [0x1e] = 1, [0x1f] = 1, [0x7f] = 1, ['\\'] = 1, [0xed] = 1,
 };
 
-size_t strstring(ant_t *js, ant_value_t value, char *buf, size_t len) {
-  ant_offset_t slen, off = vstr(js, value, &slen);
-  const char *str = (const char *)(uintptr_t)off;
+static inline bool strstring_is_surrogate(const char *str, size_t left) {
+  return left > 2 && (unsigned char)str[0] == 0xed && (unsigned char)str[1] >= 0xa0;
+}
+
+static ant_offset_t strstring_plain_end(const char *str, ant_offset_t i, ant_offset_t slen, char quote) {
+  for (;; i++) {
+    while (i < slen && !strstring_escape_tbl[(unsigned char)str[i]] && str[i] != quote) i++;
+    if (i >= slen || (unsigned char)str[i] != 0xed || strstring_is_surrogate(str + i, slen - i)) return i;
+  }
+}
+
+__attribute__((noinline)) static size_t strstring_bytes(const char *str, ant_offset_t slen, char *buf, size_t len) {
   char quote = strstring_quote(str, slen);
 
   size_t n = 0; size_t avail = 0;
@@ -821,13 +953,9 @@ size_t strstring(ant_t *js, ant_value_t value, char *buf, size_t len) {
     const char *escaped = NULL;
     
     size_t escaped_len = 2;
-    char scratch[4];
+    char scratch[8];
 
-    while (
-      i < slen &&
-      !strstring_escape_tbl[(unsigned char)str[i]] &&
-      str[i] != quote
-    ) i++;
+    i = strstring_plain_end(str, i, slen, quote);
 
     if (i > start) {
       dst = fixed_buf_write_ptr(buf, len, n, &avail);
@@ -850,7 +978,11 @@ size_t strstring(ant_t *js, ant_value_t value, char *buf, size_t len) {
         scratch[0] = '\\';
 
         if (c == (unsigned char)quote) scratch[1] = quote;
-        else {
+        else if (c == 0xed) {
+          unsigned unit = 0xd000 | (str[i + 1] & 0x3f) << 6 | (str[i + 2] & 0x3f);
+          escaped_len = (size_t)snprintf(scratch, sizeof(scratch), "\\u%04x", unit);
+          i += 2;
+        } else {
           scratch[1] = 'x';
           scratch[2] = "0123456789ABCDEF"[c >> 4];
           scratch[3] = "0123456789ABCDEF"[c & 0x0f];
@@ -871,6 +1003,25 @@ size_t strstring(ant_t *js, ant_value_t value, char *buf, size_t len) {
   n += cpy(dst, avail, &quote, 1);
 
   return n;
+}
+
+size_t strstring(ant_t *js, ant_value_t value, char *buf, size_t len) {
+  ant_offset_t slen, off = vstr(js, value, &slen);
+  return strstring_bytes((const char *)(uintptr_t)off, slen, buf, len);
+}
+
+__attribute__((noinline)) static size_t strstring_cut(ant_t *js, ant_value_t value, bool styled, char *buf, size_t len) {
+  size_t max = js->stringify->options.max_string, length = (size_t)str_utf16_len(js, value);
+  if (length > max) value = js_string_slice(js, value, 0, (double)max);
+  if (is_err(value)) return 0;
+  
+  size_t n = styled ? stringify_style(js, INSPECT_STYLE_STRING, true, buf, len) : 0;
+  n += strstring(js, value, buf + n, Ant_Remaining(n, len));
+  if (styled) n += stringify_style(js, INSPECT_STYLE_STRING, false, buf + n, Ant_Remaining(n, len));
+  if (length <= max) return n;
+  
+  size_t more = length - max;
+  return n + (size_t)snprintf(buf + n, Ant_Remaining(n, len), "... %zu more character%s", more, more == 1 ? "" : "s");
 }
 
 struct func_format {
@@ -981,10 +1132,13 @@ static size_t strfunc(ant_t *js, ant_value_t value, char *buf, size_t len) {
 
 static size_t strfunc_inspect(ant_t *js, ant_value_t value, char *buf, size_t len) {
   int ref = get_circular_ref(js, value);
-  if (ref) return ref > 0 ? (size_t)snprintf(buf, len, "[Circular *%d]", ref) : cpy(buf, len, "[Circular]", 10);
+  if (ref) return stringify_circular(js, ref, buf, len);
 
   push_stringify(js, value);
-  size_t n = strobj_trailing_props(js, value, buf, len, strfunc(js, value, buf, len));
+  size_t n = stringify_style(js, INSPECT_STYLE_SPECIAL, true, buf, len);
+  n += strfunc(js, value, buf + n, Ant_Remaining(n, len));
+  n += stringify_style(js, INSPECT_STYLE_SPECIAL, false, buf + n, Ant_Remaining(n, len));
+  n = strobj_trailing_props(js, value, buf, len, n);
   pop_stringify(js);
   return stringify_ref_label(js, value, buf, len, n);
 }
@@ -1005,8 +1159,10 @@ static size_t strcfunc(ant_t *js, ant_value_t value, char *buf, size_t len) {
 }
 
 static size_t strcfunc_inspect(ant_t *js, ant_value_t value, char *buf, size_t len) {
-  size_t n = strcfunc(js, value, buf, len);
-  if (!js->stringify || !(js->stringify->flags & ANT_INSPECT_SHOW_HIDDEN)) return n;
+  size_t n = stringify_style(js, INSPECT_STYLE_SPECIAL, true, buf, len);
+  n += strcfunc(js, value, buf + n, Ant_Remaining(n, len));
+  n += stringify_style(js, INSPECT_STYLE_SPECIAL, false, buf + n, Ant_Remaining(n, len));
+  if (!stringify_has(js, ANT_INSPECT_SHOW_HIDDEN)) return n;
 
   js_inspect_builder_t builder;
   js_inspect_builder_init_fixed(&builder, js, buf, len, n);
@@ -1016,33 +1172,151 @@ static size_t strcfunc_inspect(ant_t *js, ant_value_t value, char *buf, size_t l
 
 static size_t strpromise(ant_t *js, ant_value_t value, char *buf, size_t len);
 
-size_t tostr(ant_t *js, ant_value_t value, char *buf, size_t len) {
-  if (is_object_type(value) && sv_check_c_stack_overflow(js))
-    return Ant_CopyLiteral(buf, len, "[Object: Inspection interrupted prematurely. Maximum call stack size exceeded.]");
+static size_t stringify_separated(const char *text, size_t text_len, char *buf, size_t len) {
+  size_t start = text[0] == '-', digits = strspn(text + start, "0123456789");
+  size_t point = start + digits;
+  bool plain = digits > 0 && (point == text_len || (text[point] == '.' && strspn(text + point + 1, "0123456789") == text_len - point - 1));
+  if (!plain) return cpy(buf, len, text, text_len);
   
+  size_t n = 0;
+  for (size_t i = 0; i < text_len; i++) {
+    bool gap = i < point ? i > start && (point - i) % 3 == 0 : i > point + 1 && (i - point - 1) % 3 == 0;
+    if (gap) n += cpy(buf + n, Ant_Remaining(n, len), "_", 1);
+    n += cpy(buf + n, Ant_Remaining(n, len), text + i, 1);
+  }
+  
+  return n;
+}
+
+__attribute__((noinline)) static size_t stringify_separated_number(ant_value_t value, char *buf, size_t len) {
+  char text[64];
+  return stringify_separated(text, js_number_to_chars(value, text, sizeof(text)), buf, len);
+}
+
+__attribute__((noinline)) static size_t stringify_separated_bigint(ant_t *js, ant_value_t value, char *buf, size_t len) {
+  size_t digits = strbigint(js, value, NULL, 0);
+  char *text = malloc(digits + 1);
+  if (!text) return 0;
+  defer free(text);
+  
+  return stringify_separated(text, strbigint(js, value, text, digits + 1), buf, len);
+}
+
+static ant_value_t stringify_custom_method(ant_t *js, ant_value_t obj, bool *fallback) {
+  ant_value_t symbol = js->sym.inspect_custom;
+  if (vtype(symbol) == kTypeSymbol && !is_proxy(obj) && lkp_sym_proto(js, obj, (ant_offset_t)vdata(symbol)).obj) {
+    ant_value_t method = js_get_sym(js, obj, symbol);
+    if (is_err(method)) method = js_take_thrown(js, Ant_Value_Undefined);
+    
+    ant_value_t ctor = js_get(js, obj, "constructor");
+    bool prototype = vtype(ctor) == kTypeFunction && js_get(js, ctor, "prototype") == obj;
+    if (is_callable(method)) return prototype ? Ant_Value_Undefined : method;
+  }
+  
+  *fallback = true;
+  if (vtype(obj) != kTypeObject) return Ant_Value_Undefined;
+  return lkp_sym_proto_val(js, obj, (ant_offset_t)vdata(js->sym.inspect_sym));
+}
+
+static ant_value_t stringify_custom_depth(ant_t *js) {
+  const ant_inspect_options_t *options = &js->stringify->options;
+  if (options->max_depth < MAX_STRINGIFY_DEPTH) return Ant_Value_FromNumber(options->max_depth - js->stringify->depth);
+  
+  ant_value_t depth = is_object_type(options->source) ? js_get(js, options->source, "depth") : Ant_Value_Undefined;
+  return vtype(depth) == kTypeNull ? depth : Ant_Value_FromNumber(ANT_INFINITY);
+}
+
+static ant_value_t stringify_call_custom(ant_t *js, ant_value_t obj, ant_value_t method, bool fallback) {
+  GC_ROOT_SCOPE(mark, js);
+  ant_value_t saved = Ant_Exception_Peek(js);
+  GC_ROOT_PIN(js, saved);
+  
+  ant_value_t args[3] = { stringify_custom_depth(js), Ant_Value_Undefined, Ant_Value_Undefined };
+  GC_ROOT_PIN(js, args[1]);
+  
+  bool native = vtype(method) == kTypeBuiltin;
+  if (!native) {
+    args[1] = ant_inspect_user_options(js, &js->stringify->options);
+    args[2] = ant_inspect_function(js);
+  }
+  
+  ant_value_t result = sv_call_value(js, method, obj, args, native ? 1 : 3);
+  bool thrown = is_err(result) || Ant_Exception_Pending(js);
+  
+  js->stringify->failed = thrown && !fallback && stringify_has(js, ANT_INSPECT_THROWS);
+  if (!js->stringify->failed) Ant_Exception_Set(js, saved);
+  
+  return thrown ? obj : result;
+}
+
+static bool stringify_custom(
+  ant_t *js, ant_value_t obj, ant_value_t method, bool fallback,
+  char *buf, size_t len, size_t *written
+) {
+  *written = 0;
+  if (js->stringify->failed) return true;
+  if (vtype(method) != kTypeBuiltin && stringify_has(js, ANT_INSPECT_NO_CUSTOM)) return false;
+  
+  ant_value_t result = Ant_Value_Undefined;
+  GC_ROOT_SCOPE(mark, js);
+  GC_ROOT_PIN(js, result);
+  
+  if (!stringify_recall(js, obj, &result)) {
+    result = stringify_call_custom(js, obj, method, fallback);
+    if (js->stringify->failed) return true;
+    stringify_remember(js, obj, result);
+  }
+  
+  if (result == obj) return false;
+  size_t text_len = 0;
+  const char *text = vtype(result) == kTypeString ? js_getstr(js, result, &text_len) : NULL;
+  *written = text ? cpy(buf, len, text, text_len) : tostr(js, result, buf, len);
+  
+  return true;
+}
+
+ant_value_t stringify_read_getter(ant_t *js, ant_value_t obj, ant_value_t getter, bool *failed) {
+  ant_value_t value;
+  if (stringify_recall(js, obj, &value)) return value;
+  *failed = stringify_recall(js, getter, &value);
+  if (*failed) return value;
+  
+  value = js_call_getter(js, obj, getter);
+  *failed = is_err(value);
+  if (*failed) {
+    ant_offset_t message_len = 0;
+    ant_value_t error = js_take_thrown(js, value);
+    const char *message = is_object_type(error) ? get_str_prop(js, error, "message", 7, &message_len) : NULL;
+    value = js_mkstr(js, message ? message : "", message_len);
+  }
+  
+  stringify_remember(js, *failed ? getter : obj, value);
+  return value;
+}
+
+static inline size_t tostr_primitive(ant_t *js, ant_value_t value, char *buf, size_t len) {
   switch (vtype(value)) {
-    case kTypeUndefined:   return Ant_CopyLiteral(buf, len, "undefined");
-    case kTypeNull:    return Ant_CopyLiteral(buf, len, "null");
-    
-    case kTypeBool: {
-      bool b = vdata(value) & 1;
-      return b ? Ant_CopyLiteral(buf, len, "true") : Ant_CopyLiteral(buf, len, "false");
-    }
-    
-    case kTypeArray:    return strarr(js, value, buf, len);
-    case kTypeObject:   return strobj(js, value, buf, len);
-    case kTypeString:   return strstring(js, value, buf, len);
-    case kTypePromise:  return strpromise(js, value, buf, len);
-    case kTypeFunction: return strfunc_inspect(js, value, buf, len);
-    case kTypeBuiltin:  return strcfunc_inspect(js, value, buf, len);
+    case kTypeUndefined: return Ant_CopyLiteral(buf, len, "undefined");
+    case kTypeNull:      return Ant_CopyLiteral(buf, len, "null");
+    case kTypeBool:      return vdata(value) & 1 ? Ant_CopyLiteral(buf, len, "true") : Ant_CopyLiteral(buf, len, "false");
     
     case kTypeNumber: {
-      if (Ant_Value_AsNumberUnchecked(value) == 0 && signbit(Ant_Value_AsNumberUnchecked(value))) return Ant_CopyLiteral(buf, len, "-0");
+      double number = Ant_Value_AsNumberUnchecked(value);
+      if (number == 0 && signbit(number)) return Ant_CopyLiteral(buf, len, "-0");
+      if (stringify_has(js, ANT_INSPECT_SEPARATORS)) return stringify_separated_number(value, buf, len);
       return js_number_to_chars(value, buf, len);
+    }
+    case kTypeBuiltin:   return strcfunc_inspect(js, value, buf, len);
+    
+    case kTypeString: {
+      ant_offset_t slen, off = vstr(js, value, &slen);
+      if (slen > js->stringify->options.max_string) return strstring_cut(js, value, false, buf, len);
+      return strstring_bytes((const char *)(uintptr_t)off, slen, buf, len);
     }
     
     case kTypeBigInt: {
-      size_t n = strbigint(js, value, buf, len);
+      bool separated = stringify_has(js, ANT_INSPECT_SEPARATORS);
+      size_t n = separated ? stringify_separated_bigint(js, value, buf, len) : strbigint(js, value, buf, len);
       return n + cpy(buf + n, Ant_Remaining(n, len), "n", 1);
     }
     
@@ -1064,18 +1338,57 @@ size_t tostr(ant_t *js, ant_value_t value, char *buf, size_t len) {
       return Ant_CopyLiteral(buf, len, "Symbol()");
     }
     
-    case kTypeGenerator: return strobj(js, mkval(kTypeObject, vdata(value)), buf, len);
     default: return (size_t) snprintf(buf, len, "VTYPE%d", vtype(value));
   }
+}
+
+static size_t tostr_plain(ant_t *js, ant_value_t value, char *buf, size_t len) {
+  return tostr_primitive(js, value, buf, len);
+}
+
+__attribute__((noinline)) static size_t tostr_colored(ant_t *js, ant_value_t value, char *buf, size_t len) {
+  if (vtype(value) == kTypeString) return strstring_cut(js, value, true, buf, len);
+  if (vtype(value) == kTypeBuiltin) return tostr_plain(js, value, buf, len);
+  
+  ant_inspect_style_t style = stringify_value_style(value);
+  size_t n = stringify_style(js, style, true, buf, len);
+  n += tostr_plain(js, value, buf + n, Ant_Remaining(n, len));
+  return n + stringify_style(js, style, false, buf + n, Ant_Remaining(n, len));
+}
+
+__attribute__((noinline)) static size_t tostr_object(ant_t *js, ant_value_t value, char *buf, size_t len) {
+  if (sv_check_c_stack_overflow(js))
+    return Ant_CopyLiteral(buf, len, "[Object: Inspection interrupted prematurely. Maximum call stack size exceeded.]");
+  
+  size_t written;
+  bool fallback = false;
+  ant_value_t method = stringify_custom_method(js, value, &fallback);
+  if (is_callable(method) && stringify_custom(js, value, method, fallback, buf, len, &written)) return written;
+  
+  switch (vtype(value)) {
+    case kTypeArray:     return strarr(js, value, buf, len);
+    case kTypePromise:   return strpromise(js, value, buf, len);
+    case kTypeFunction:  return strfunc_inspect(js, value, buf, len);
+    case kTypeGenerator: return strobj(js, mkval(kTypeObject, vdata(value)), buf, len);
+    default:             return strobj(js, value, buf, len);
+  }
+}
+
+size_t tostr(ant_t *js, ant_value_t value, char *buf, size_t len) {
+  if (is_object_type(value)) return tostr_object(js, value, buf, len);
+  if (stringify_has(js, ANT_INSPECT_COLORS)) return tostr_colored(js, value, buf, len);
+  return tostr_primitive(js, value, buf, len);
 }
 
 static char *tostr_alloc(ant_t *js, ant_value_t value) {
   size_t cap = 64;
   char *buf = calloc(1, cap);
+  uint32_t results = js->stringify->result_index;
   size_t n = tostr(js, value, buf, cap);
   if (n >= cap) {
     free(buf);
     buf = calloc(1, n + 1);
+    js->stringify->result_index = results;
     tostr(js, value, buf, n + 1);
   }
   return buf;
@@ -1131,7 +1444,7 @@ static js_cstr_t js_cstr_render(
       return out;
     }
 
-    size_t new_capacity = capacity * 2;
+    size_t new_capacity = len + 2 > capacity * 2 ? len + 2 : capacity * 2;
     char *next = out.needs_free 
       ? realloc(buf, new_capacity) 
       : calloc(1, new_capacity);
@@ -1155,11 +1468,11 @@ static js_cstr_t js_cstr_render(
 
 static js_cstr_t js_cstr_impl(
   ant_t *js, ant_value_t value, char *stack_buf, size_t stack_size, 
-  bool quote_strings, int max_depth, uint8_t flags
+  bool quote_strings, const ant_inspect_options_t *options
 ) {
   ant_stringify_ctx_t ctx;
-  ant_stringify_enter(js, &ctx, max_depth);
-  ctx.flags = flags;
+  ant_stringify_enter(js, &ctx, options);
+  ctx.keeps_results = true;
   
   js_cstr_t out = js_cstr_render(js, value, stack_buf, stack_size, quote_strings);
   Ant_List_Remove(&ctx);
@@ -1168,15 +1481,15 @@ static js_cstr_t js_cstr_impl(
 }
 
 js_cstr_t js_to_cstr(ant_t *js, ant_value_t value, char *stack_buf, size_t stack_size) {
-  return js_cstr_impl(js, value, stack_buf, stack_size, false, ANT_INSPECT_MAX_DEPTH, 0);
+  return js_cstr_impl(js, value, stack_buf, stack_size, false, &ANT_INSPECT_DEFAULTS);
 }
 
 js_cstr_t js_inspect_cstr(ant_t *js, ant_value_t value, char *stack_buf, size_t stack_size) {
-  return js_cstr_impl(js, value, stack_buf, stack_size, true, ANT_INSPECT_MAX_DEPTH, 0);
+  return js_cstr_impl(js, value, stack_buf, stack_size, true, &ANT_INSPECT_DEFAULTS);
 }
 
-js_cstr_t js_inspect_cstr_opts(ant_t *js, ant_value_t value, char *stack_buf, size_t stack_size, int max_depth, uint8_t flags) {
-  return js_cstr_impl(js, value, stack_buf, stack_size, true, max_depth, flags);
+js_cstr_t js_inspect_cstr_opts(ant_t *js, ant_value_t value, char *stack_buf, size_t stack_size, const ant_inspect_options_t *options) {
+  return js_cstr_impl(js, value, stack_buf, stack_size, true, options);
 }
 
 ant_value_t js_tostring_val(ant_t *js, ant_value_t value) {
@@ -1257,7 +1570,7 @@ static const char *js_str_render(ant_t *js, ant_value_t value) {
     
     if (len < capacity - 1) break;
     
-    capacity *= 2;
+    capacity = len + 2 > capacity * 2 ? len + 2 : capacity * 2;
     buf = (char *)realloc(buf, capacity);
     if (!buf) return "";
   }
@@ -1272,7 +1585,9 @@ static const char *js_str_render(ant_t *js, ant_value_t value) {
 
 const char *js_str(ant_t *js, ant_value_t value) {
   ant_stringify_ctx_t ctx;
-  ant_stringify_enter(js, &ctx, ANT_INSPECT_MAX_DEPTH);
+  ant_stringify_enter(js, &ctx, &ANT_INSPECT_DEFAULTS);
+  ctx.options.max_string = ANT_INSPECT_UNLIMITED;
+  ctx.keeps_results = true;
   
   const char *out = js_str_render(js, value);
   Ant_List_Remove(&ctx);
@@ -1281,30 +1596,23 @@ const char *js_str(ant_t *js, ant_value_t value) {
 }
 
 static size_t strpromise(ant_t *js, ant_value_t value, char *buf, size_t len) {
-  uint32_t pid = js_promise_id(js, value);
   ant_promise_state_t *pd = js_promise_data(js, value, false);
+  bool flat = stringify_has(js, ANT_INSPECT_INLINE);
+  const char *line = flat ? " " : "\n  ";
   
-  const char *content;
-  char *allocated = NULL;
-  
-  if (!pd || pd->state == 0) {
-    content = "<pending>";
-  } else if (pd->state == 2) {
-    char *val = tostr_alloc(js, pd->value);
-    allocated = calloc(1, strlen(val) + 12);
-    sprintf(allocated, "<rejected> %s", val);
-    free(val);
-    content = allocated;
-  } else { content = allocated = tostr_alloc(js, pd->value); }
-  
-  uint32_t trigger_pid = 0;
-  if (pd && vtype(pd->trigger_parent) == kTypePromise) {
-    trigger_pid = js_promise_id(js, pd->trigger_parent);
+  size_t n = (size_t)snprintf(buf, len, "Promise {%s", line);
+  if (!pd || pd->state == 0) n += stringify_styled(js, INSPECT_STYLE_SPECIAL, "<pending>", 9, buf + n, Ant_Remaining(n, len));
+  else {
+    if (pd->state == 2) {
+      n += stringify_styled(js, INSPECT_STYLE_SPECIAL, "<rejected>", 10, buf + n, Ant_Remaining(n, len));
+      n += cpy(buf + n, Ant_Remaining(n, len), " ", 1);
+    }
+    n += tostr(js, pd->value, buf + n, Ant_Remaining(n, len));
   }
-  size_t result = trigger_pid
-    ? (size_t)snprintf(buf, len, "Promise {\n  %s,\n  Symbol(async_id): %u,\n  Symbol(trigger_async_id): %u\n}", content, pid, trigger_pid)
-    : (size_t)snprintf(buf, len, "Promise {\n  %s,\n  Symbol(async_id): %u\n}", content, pid);
   
-  if (allocated) free(allocated);
-  return result;
+  n += (size_t)snprintf(buf + n, Ant_Remaining(n, len), ",%sSymbol(async_id): %u", line, js_promise_id(js, value));
+  if (pd && vtype(pd->trigger_parent) == kTypePromise) 
+    n += (size_t)snprintf(buf + n, Ant_Remaining(n, len), ",%sSymbol(trigger_async_id): %u", line, js_promise_id(js, pd->trigger_parent));
+  
+  return n + cpy(buf + n, Ant_Remaining(n, len), flat ? " }" : "\n}", 2);
 }
