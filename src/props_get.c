@@ -9,7 +9,6 @@
 #include "arguments.h"
 #include "stringify.h"
 #include "protectors.h"
-#include "esm/import.h"
 #include "silver/engine.h"
 #include "modules/proxy.h"
 
@@ -390,8 +389,6 @@ static bool js_try_get_own(ant_t *js, ant_value_t obj, const char *key, size_t k
     return true;
   }
   
-  if (t == kTypeFunction && key_len == 4 && memcmp(key, "meta", 4) == 0 && js_try_import_meta(js, js_func_obj(obj), out)) return true;
-
   if (array_obj_ptr(obj)) {
     if (real_array_obj_ptr(obj) && is_length_key(key, key_len)) {
       *out = Ant_Value_FromNumber((double)get_array_length(js, obj));

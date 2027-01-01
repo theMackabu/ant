@@ -492,14 +492,11 @@ sv_ast_t *parse_primary(sv_parser_t *p) {
         sv_parse_unexpected_token(p);
         return mk(N_EMPTY);
       }
-      sv_ast_t *mem = mk(N_MEMBER);
-      ast_set_left(mem, mk_ident(p, "import", 6));
-      ast_left(mem)->src_off = import_off;
-      ast_left(mem)->src_end = import_off + 6;
-      ast_set_right(mem, parse_dot_property_name(p));
-      mem->src_off = import_off;
-      mem->src_end = ast_right(mem)->src_end;
-      return mem;
+      p->lx.st.consumed = 1;
+      sv_ast_t *n = mk(N_IMPORT_META);
+      n->src_off = import_off;
+      n->src_end = (uint32_t)(p->lx.st.toff + p->lx.st.tlen);
+      return n;
     }
     if (p->lx.st.tok != TOK_LPAREN) {
       sv_parse_unexpected_token(p);

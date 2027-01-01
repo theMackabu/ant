@@ -61,6 +61,7 @@ typedef enum {
   SV_SPECIAL_EVAL_ENV      = 5,
   SV_SPECIAL_STRICT_ENTER  = 6,
   SV_SPECIAL_STRICT_LEAVE  = 7,
+  SV_SPECIAL_IMPORT_META   = 8,
 } sv_special_obj_t;
 
 typedef enum {

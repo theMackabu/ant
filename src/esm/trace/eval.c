@@ -58,10 +58,6 @@ static bool trace_name_is(const char *name, size_t len, const char *literal) {
   return strlen(literal) == len && memcmp(name, literal, len) == 0;
 }
 
-static bool trace_node_is_ident(const sv_ast_t *node, const char *name) {
-  return node && node->type == N_IDENT && ast_str(node) && trace_name_is(ast_str(node), ast_len(node), name);
-}
-
 void trace_scope_push(trace_ctx_t *ctx, bool function) {
   trace_scope_t *scope = trace_alloc(ctx, sizeof(*scope));
   if (!scope) return;
@@ -212,13 +208,7 @@ static bool trace_member_key(trace_ctx_t *ctx, const sv_ast_t *node, const char 
   return true;
 }
 
-static bool trace_node_is_import_meta(const sv_ast_t *node) {
-  return node && node->type == N_MEMBER && !node->flags && trace_node_is_ident(ast_left(node), "import") &&
-    ast_right(node) && ast_str(ast_right(node)) && trace_name_is(ast_str(ast_right(node)), ast_len(ast_right(node)), "meta");
-}
-
 static trace_value_t trace_eval_member(trace_ctx_t *ctx, const sv_ast_t *node) {
-  if (trace_node_is_import_meta(node)) return trace_ref(TRACE_VALUE_META, 0);
   const char *name;
   size_t len;
   if (!trace_member_key(ctx, node, &name, &len)) return trace_unknown();
@@ -428,6 +418,8 @@ trace_value_t trace_eval(trace_ctx_t *ctx, const sv_ast_t *node) {
   case N_BOOL: return trace_bool(ast_numeric(node)->value != 0);
   case N_TEMPLATE: return trace_eval_template(ctx, node);
   case N_IDENT: return trace_eval_ident(ctx, node);
+  case N_IMPORT_META:
+    return trace_ref(TRACE_VALUE_META, 0);
   case N_MEMBER:
   case N_OPTIONAL: return trace_eval_member(ctx, node);
   case N_CALL: return trace_eval_call(ctx, node, false);

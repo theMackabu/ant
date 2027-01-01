@@ -481,11 +481,6 @@ static void emit_get_var_with(
     }
   }
   
-  if (has_module_import_binding(c) && is_ident_str(name, len, "import", 6)) {
-    emit_get_module_import_binding(c);
-    return;
-  }
-  
   emit_atom_op(c, env_resolution_op(c, global_op, eval_op), name, len);
 }
 
@@ -591,10 +586,6 @@ static void emit_set_var_plain(sv_compiler_t *c, const char *name, uint32_t len,
     emit_op(c, keep ? OP_SET_UPVAL : OP_PUT_UPVAL);
     emit_u16(c, (uint16_t)upval);
     emit_export_writes(c, exports);
-    return;
-  }
-  if (has_module_import_binding(c) && is_ident_str(name, len, "import", 6)) {
-    emit_const_assign_error(c, name, len);
     return;
   }
   if (keep) emit_op(c, OP_DUP);

@@ -189,6 +189,11 @@ const largeTree = parseJavaScript(largeSource);
 assert(largeTree.body.length === 1500, 'large syntax trees survive allocation and GC pressure');
 JSON.stringify(largeTree);
 
+const importMeta = parseJavaScript('import.meta.url', { sourceType: 'module' }).body[0].expression.object;
+assert(importMeta.type === 'MetaProperty', 'import.meta is a meta property');
+assert(importMeta.meta.name === 'import' && importMeta.property.name === 'meta', 'import.meta keeps both names');
+assert(importMeta.start === 0 && importMeta.end === 11, 'import.meta covers its source');
+
 const labeled = parseJavaScript('undefined: { globalThis: { break undefined; } }').body[0];
 assert(labeled.label.name === 'undefined', 'a contextual name can label a block');
 assert(labeled.body.body[0].label.name === 'globalThis', 'nested labels keep their own names');

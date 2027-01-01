@@ -527,6 +527,9 @@ static inline ant_value_t sv_op_special_obj(
     case SV_SPECIAL_MODULE_IMPORT:
       vm->stack[vm->sp++] = js_get_module_import_binding(js, frame ? frame->callee : Ant_Value_Undefined);
       return Ant_Value_Undefined;
+    case SV_SPECIAL_IMPORT_META:
+      vm->stack[vm->sp++] = js_get_import_meta(js, frame ? frame->callee : Ant_Value_Undefined);
+      return Ant_Value_Undefined;
     case SV_SPECIAL_NEW_TARGET:
       vm->stack[vm->sp++] = frame ? frame->new_target : Ant_Value_Undefined;
       return Ant_Value_Undefined;

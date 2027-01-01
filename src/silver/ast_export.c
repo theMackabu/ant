@@ -588,9 +588,11 @@ static syntax_exported_t syntax_export_node(
     syntax_set_child(ctx, &out, "quasi", ast_right(node), SYNTAX_ROLE_EXPRESSION);
     syntax_add_common(ctx, &out, "TaggedTemplateExpression");
     return out;
-  case N_NEW_TARGET: {
-    syntax_exported_t meta = syntax_named_identifier(ctx, "new", 3, NULL);
-    syntax_exported_t property = syntax_named_identifier(ctx, "target", 6, NULL);
+  case N_NEW_TARGET:
+  case N_IMPORT_META: {
+    bool import = node->type == N_IMPORT_META;
+    syntax_exported_t meta = syntax_named_identifier(ctx, import ? "import" : "new", import ? 6 : 3, NULL);
+    syntax_exported_t property = syntax_named_identifier(ctx, import ? "meta" : "target", import ? 4 : 6, NULL);
     syntax_set(ctx, out.value, "meta", meta.value);
     syntax_set(ctx, out.value, "property", property.value);
     syntax_add_common(ctx, &out, "MetaProperty");

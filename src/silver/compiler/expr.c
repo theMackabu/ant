@@ -438,6 +438,11 @@ void compile_expr(sv_compiler_t *c, sv_ast_t *node) {
       break;
     }
 
+    case N_IMPORT_META:
+      emit_op(c, OP_SPECIAL_OBJ);
+      emit(c, SV_SPECIAL_IMPORT_META);
+      break;
+
     case N_IDENT:
       if (is_private_name_node(node)) {
         js_mkerr_typed(c->js, JS_ERR_SYNTAX, "Private names may only be used as class member names");

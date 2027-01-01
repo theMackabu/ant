@@ -2161,14 +2161,15 @@ void jit_emit_inline_body(
                                        MIR_new_reg_op(ctx, r_inl_super)));
         } else if (which == SV_SPECIAL_ARGC) {
           mir_load_imm(ctx, jit_func, dst, Ant_Value_FromNumber((double)caller_argc));
-        } else if (which == SV_SPECIAL_MODULE_IMPORT) {
+        } else if (which == SV_SPECIAL_MODULE_IMPORT || which == SV_SPECIAL_IMPORT_META) {
           MIR_append_insn(ctx, jit_func,
-                          MIR_new_call_insn(ctx, 5,
+                          MIR_new_call_insn(ctx, 6,
                                             MIR_new_ref_op(ctx, module_import_proto),
                                             MIR_new_ref_op(ctx, imp_module_import),
                                             MIR_new_reg_op(ctx, dst),
                                             MIR_new_reg_op(ctx, r_js),
-                                            MIR_new_reg_op(ctx, r_inl_closure)));
+                                            MIR_new_reg_op(ctx, r_inl_closure),
+                                            MIR_new_uint_op(ctx, which)));
         } else {
           mir_load_imm(ctx, jit_func, dst, mkval(kTypeUndefined, 0));
         }

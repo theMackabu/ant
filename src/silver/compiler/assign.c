@@ -97,9 +97,6 @@ static bool is_self_append_inplace_safe_ident(sv_compiler_t *c, sv_ast_t *node) 
   if (c->is_arrow && is_ident_str(ast_str(node), ast_len(node), "super", 5))
     return resolve_super_upvalue(c) != -1;
 
-  if (has_module_import_binding(c) && is_ident_str(ast_str(node), ast_len(node), "import", 6))
-    return true;
-
   return false;
 }
 

@@ -6,7 +6,6 @@
 #include "convert.h"
 #include "ptr.h"
 #include "esm/remote.h"
-#include "esm/import.h"
 #include "esm/builtin_bundle.h"
 #include "modules/proxy.h"
 #include "modules/promise.h"
@@ -240,18 +239,9 @@ static void js_set_import_module_ctx(ant_t *js, ant_value_t module_ctx) {
   js_set_slot_wb(js, js_func_obj(import_fn), SLOT_MODULE_CTX, module_ctx);
 }
 
-bool js_try_import_meta(ant_t *js, ant_value_t func_obj, ant_value_t *out) {
-  ant_value_t cfunc = js_get_slot(func_obj, SLOT_CFUNC);
-  if (vtype(cfunc) != kTypeBuiltin) return false;
-  if (!js_cfunc_same_entrypoint(cfunc, js_builtin_import)) return false;
-
-  ant_value_t meta = js_get_module_ctx_import_meta(js_get_execution_module_ctx(js));
-  if (vtype(meta) == kTypeUndefined) meta = js_get_module_ctx_import_meta(js_get_slot(func_obj, SLOT_MODULE_CTX));
-  if (vtype(meta) == kTypeUndefined) meta = js->modules.import_meta;
-  if (vtype(meta) == kTypeUndefined) return false;
-
-  *out = meta;
-  return true;
+ant_value_t js_get_import_meta(ant_t *js, ant_value_t func) {
+  ant_value_t meta = js_get_module_ctx_import_meta(js_get_import_owner_module_ctx(js, func));
+  return vtype(meta) == kTypeUndefined ? js->modules.import_meta : meta;
 }
 
 static ant_value_t builtin_import_meta_resolve(ant_params_t) {
@@ -397,13 +387,9 @@ ant_value_t js_get_module_import_binding(ant_t *js, ant_value_t call_func) {
 
   if (is_object_type(function_proto)) js_set_proto_wb(js, import_obj, function_proto);
   js_set_slot(import_obj, SLOT_CFUNC, Ant_Function_Create(js_builtin_import));
-  
   js_set_slot_wb(js, import_obj, SLOT_MODULE_CTX, module_ctx);
-  setprop_cstr(js, import_obj, "meta", 4, import_meta);
 
-  ant_value_t import_fn = js_obj_to_func(js, import_obj);
-  
-  return import_fn;
+  return js_obj_to_func(js, import_obj);
 }
 
 void js_setup_import_meta(ant_t *js, const char *filename) {

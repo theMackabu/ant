@@ -540,6 +540,7 @@ static bool is_inline_literal_eval_expr(sv_ast_t *node) {
     case N_FUNC:
     case N_CLASS:
     case N_NEW_TARGET:
+    case N_IMPORT_META:
       return true;
     default:
       return false;

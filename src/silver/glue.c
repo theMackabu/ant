@@ -444,8 +444,9 @@ ant_value_t jit_helper_delete_eval_var(
   return sv_env_delete(js, jit_eval_env(js, closure), str, len);
 }
 
-ant_value_t jit_helper_module_import(ant_t *js, sv_closure_t *closure) {
-  return js_get_module_import_binding(js, mkref(kTypeFunction, closure));
+ant_value_t jit_helper_module_import(ant_t *js, sv_closure_t *closure, uint64_t which) {
+  ant_value_t func = mkref(kTypeFunction, closure);
+  return which == SV_SPECIAL_IMPORT_META ? js_get_import_meta(js, func) : js_get_module_import_binding(js, func);
 }
 
 ant_value_t jit_helper_strict_arguments(

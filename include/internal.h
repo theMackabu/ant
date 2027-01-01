@@ -228,6 +228,7 @@ ant_value_t js_to_numeric(ant_t *js, ant_value_t arg);
 ant_value_t js_instance_proto_from_new_target(ant_t *js, ant_value_t fallback_proto, ant_value_t new_target);
 
 ant_value_t js_builtin_import(ant_params_t);
+ant_value_t js_get_import_meta(ant_t *js, ant_value_t func);
 ant_value_t js_get_module_import_binding(ant_t *js, ant_value_t call_func);
 ant_value_t js_create_module_context(ant_t *js, const char *filename, bool is_main);
 
