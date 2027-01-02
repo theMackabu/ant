@@ -67,10 +67,9 @@ for (const capacity of [0, 1, 2]) {
   assert.strictEqual(buffer.toString('hex'), '61aaaa');
 }
 
-/* Buffer#indexOf intentionally searches string needles as Ant's internal
-   WTF-8 bytes, matching Node rather than Buffer.from's UTF-8 export rules. */
-assert.strictEqual(Buffer.from([0xed, 0xa0, 0x80]).indexOf('\ud800'), 0);
-assert.strictEqual(Buffer.from([0xef, 0xbf, 0xbd]).indexOf('\ud800'), -1);
+/* Buffer#indexOf searches string needles by Buffer.from's UTF-8 export rules. */
+assert.strictEqual(Buffer.from([0xed, 0xa0, 0x80]).indexOf('\ud800'), -1);
+assert.strictEqual(Buffer.from([0xef, 0xbf, 0xbd]).indexOf('\ud800'), 0);
 
 /* The validity bits share the existing metadata word with cached UTF-16
    length. Exercise both initialization orders on immutable strings. */

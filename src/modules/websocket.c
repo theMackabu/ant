@@ -809,32 +809,21 @@ static ant_value_t js_websocket_set_binary_type(ant_params_t) {
   return Ant_Value_Undefined;
 }
 
-static bool websocket_bytes_from_value(ant_t *js, ant_value_t value, const uint8_t **bytes, size_t *len, ant_value_t *owned_str) {
-  if (buffer_source_get_bytes(js, value, bytes, len)) {
-    if (owned_str) *owned_str = Ant_Value_Undefined;
-    return true;
-  }
-
-  ant_value_t str = js_tostring_val(js, value);
-  if (is_err(str)) return false;
-  if (owned_str) *owned_str = str;
-  *bytes = (const uint8_t *)js_getstr(js, str, len);
-  return *bytes != NULL;
-}
-
 static ant_value_t js_websocket_send(ant_params_t) {
   websocket_state_t *ws = websocket_data(call_this);
   const uint8_t *bytes = NULL;
+  
   size_t len = 0;
-  ant_value_t keepalive = Ant_Value_Undefined;
   bool binary = false;
 
   if (!ws) return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid WebSocket");
   if (ws->ready_state != WS_OPEN) return js_mkerr_typed(js, JS_ERR_TYPE, "WebSocket is not open");
   if (nargs < 1) return Ant_Value_Undefined;
+  
   binary = buffer_source_get_bytes(js, args[0], &bytes, &len);
-  if (!binary && !websocket_bytes_from_value(js, args[0], &bytes, &len, &keepalive))
-    return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid WebSocket message");
+  
+  if (!binary) bytes = (const uint8_t *)Ant_String_ToUTF8(js, &args[0], &len);
+  if (!binary && !bytes) return js_mkerr_typed(js, JS_ERR_TYPE, "Invalid WebSocket message");
 
   if (ws->is_client) {
     int rc = websocket_client_write_frame(ws, binary ? ANT_WS_OPCODE_BINARY : ANT_WS_OPCODE_TEXT, bytes, len, websocket_write_cb);

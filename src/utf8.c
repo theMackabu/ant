@@ -1,11 +1,15 @@
-#include "utf8.h"
-#include "gc/strings.h"
-#include "unicode.h"
-
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
 #include <stddef.h>
+
+#include "utf8.h"
+#include "unicode.h"
+#include "gc/strings.h"
+#include "string/concat.h"
+#include "string/encoding.h"
+#include "string/flat.h"
+#include "string/utf16.h"
 
 #if defined(__aarch64__) && defined(__ARM_NEON)
 #include <arm_neon.h>
@@ -1384,6 +1388,21 @@ bool wtf8_has_lone_surrogate(const char *str, size_t len) {
     if (first > 0xdbff || !utf8_wtf8_surrogate_at(src, len, pos + 3, &second) || second < 0xdc00) return true;
     p += 5;
   }
+  return false;
+}
+
+bool str_is_well_formed_slow(const char *str, size_t len) {
+  ant_flat_string_t *flat = str_flat_from_bytes(str);
+  if (str_is_ascii(str)) return true;
+  if (flat->meta & STR_META_LONE_SURROGATE) return false;
+
+  if (!wtf8_has_surrogate(str, len)) {
+    flat->meta |= STR_META_WELL_FORMED;
+    return true;
+  }
+
+  if (!wtf8_has_lone_surrogate(str, len)) return true;
+  flat->meta |= STR_META_LONE_SURROGATE;
   return false;
 }
 

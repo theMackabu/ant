@@ -9,7 +9,14 @@
 #include "isolate.h"
 #include "hash.h"
 
-#include "gc/strings.h"
+#include "string/access.h"
+#include "string/concat.h"
+#include "string/encoding.h"
+#include "string/flat.h"
+#include "string/intern.h"
+#include "string/rope.h"
+#include "string/utf16.h"
+
 #include "gc/roots.h"
 #include "silver/ast.h"
 #include "descriptors.h"

@@ -584,9 +584,7 @@ static ant_value_t buffer_index_of(ant_native_params_t, ant_value_t call_this, b
   size_t needle_len = 0;
   uint8_t *owned_needle = NULL;
 
-  if (vtype(search) == kTypeString && encoding == ENC_UTF8)
-    needle = (const uint8_t *)js_getstr(js, search, &needle_len);
-  else if (vtype(search) == kTypeString) {
+  if (vtype(search) == kTypeString) {
     if (encoding == ENC_UNKNOWN) return buffer_unknown_encoding_error(js, encoding_arg);
     ant_value_t encoded = buffer_encode_string(js, search, encoding, &needle, &needle_len, &owned_needle);
     if (is_err(encoded)) return encoded;

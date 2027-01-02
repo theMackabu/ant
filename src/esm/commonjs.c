@@ -6,9 +6,7 @@
 #include "reactor.h"
 #include "errors.h"
 #include "shapes.h"
-
 #include "gc/roots.h"
-#include "gc/strings.h"
 
 #include "esm/loader.h"
 #include "esm/library.h"

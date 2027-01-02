@@ -273,20 +273,17 @@ static bool extract_formdata_body(
 }
 
 static bool extract_string_body(
-  ant_t *js, ant_value_t body_val,
-  uint8_t **out_data, size_t *out_size, char **out_type, ant_value_t *err_out
+  ant_t *js, ant_value_t body_val, uint8_t **out_data, 
+  size_t *out_size, char **out_type, ant_value_t *err_out
 ) {
   size_t len = 0;
-  const char *s = NULL;
-
-  if (vtype(body_val) != kTypeString) {
-  body_val = js_tostring_val(js, body_val);
-  if (is_err(body_val)) {
+  
+  const char *s = Ant_String_ToUTF8(js, &body_val, &len);
+  if (!s) {
     *err_out = body_val;
     return false;
-  }}
+  }
 
-  s = js_getstr(js, body_val, &len);
   if (!copy_body_bytes(js, (const uint8_t *)s, len, out_data, out_size, err_out)) return false;
   *out_type = strdup(RESPONSE_TEXT_CONTENT_TYPE);
   
@@ -770,22 +767,26 @@ static ant_value_t response_apply_body(
         "Failed to construct 'Response': Response with null body status cannot have body");
     }
 
-    const char *body_string = js_getstr(js, body_val, &body_size);
+    const char *body_string = Ant_String_ToUTF8(js, &body_val, &body_size);
+    if (!body_string) return body_val;
+    
     if (resp->body_storage == RESPONSE_BODY_STORAGE_OWNED) {
       free(resp->body_data);
       free(resp->body_type);
     }
+    
     resp->body_data = (uint8_t *)body_string;
     resp->body_size = body_size;
     resp->body_type = (char *)RESPONSE_TEXT_CONTENT_TYPE;
     resp->body_storage = RESPONSE_BODY_STORAGE_BORROWED_STRING;
     resp->body_is_stream = false;
     resp->has_body = true;
+    
     js_set_slot_wb(js, resp_obj, SLOT_DATA, body_val);
-
     const char *header_type = content_type_override
       ? content_type_override
       : resp->body_type;
+    
     if (headers_is_headers(headers)
         ? !response_apply_content_type_data(headers_get_data(headers), header_type)
         : !response_apply_pending_content_type(resp, header_type))

@@ -10,7 +10,9 @@
 
 #include "cage.h"
 #include "gc.h"
-#include "gc/strings.h"
+#include "string/concat.h"
+#include "string/flat.h"
+#include "string/rope.h"
 #include "gc/objects.h"
 #include "pool.h"
 #include "object.h"

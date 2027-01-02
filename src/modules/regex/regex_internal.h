@@ -13,6 +13,7 @@
 #include "ascii.h"
 #include "index.h"
 #include "props.h"
+#include "gc/strings.h"
 #include "silver/call.h"
 #include "protectors.h"
 #include "modules/symbol.h"

@@ -11,6 +11,9 @@
 #include "silver/engine.h"
 #include "silver/eval_env.h"
 #include "jit/entry_stub.h"
+
+#include "modules/host.h"
+#include "modules/microtasks.h"
 #include "modules/regex.h"
 #include "modules/generator.h"
 #include "modules/buffer.h"
@@ -22,10 +25,9 @@
 #include "gc/objects.h"
 #include "gc/verify.h"
 #include "gc/roots.h"
+#include "gc/strings.h"
 #include "gc/weak.h"
 #include "gc/modules.h"
-#include "modules/host.h"
-#include "modules/microtasks.h"
 #include "gc/object_arenas.h"
 #include "gc/parallel.h"
 

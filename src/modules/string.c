@@ -1729,18 +1729,25 @@ static ant_value_t builtin_string_isWellFormed(ant_params_t) {
   return Ant_Value_FromBool(str_is_well_formed((const char *)(uintptr_t)str_off, (size_t)str_len));
 }
 
-static ant_value_t builtin_string_toWellFormed(ant_params_t) {
-  ant_value_t str = Ant_String_CoerceThis(js, call_this, "toWellFormed");
-  if (vtype(str) != kTypeString) return str;
-  ant_offset_t str_len, str_off = vstr(js, str, &str_len);
-  const char *str_ptr = (const char *)(uintptr_t)str_off;
-  if (str_is_well_formed(str_ptr, (size_t)str_len)) return str;
-  size_t len = (size_t)str_len;
-  char *utf8 = wtf8_to_utf8_dup(str_ptr, &len);
-  if (!utf8) return js_mkerr(js, "oom");
+ant_value_t Ant_String_ToUSVString(ant_t *js, ant_value_t value) {
+  ant_value_t str = str_materialize(js, vtype(value) == kTypeString ? value : js_tostring_val(js, value));
+  const ant_flat_string_t *flat = ant_str_flat_ptr(str);
+  if (!flat || str_is_well_formed(flat->bytes, (size_t)flat->len)) return str;
+
+  size_t len = (size_t)flat->len;
+  char *utf8 = wtf8_to_utf8_dup(flat->bytes, &len);
+  if (!utf8) return Ant_Error_CreateOutOfMemory(js);
+  
   ant_value_t result = js_mkstr(js, utf8, len);
   free(utf8);
+  
   return result;
+}
+
+static ant_value_t builtin_string_toWellFormed(ant_params_t) {
+  ant_value_t str = Ant_String_CoerceThis(js, call_this, "toWellFormed");
+  if (vtype(str) == kTypeString) Ant_String_ToUTF8(js, &str, NULL);
+  return str;
 }
 
 static ant_value_t builtin_string_normalize(ant_params_t) {

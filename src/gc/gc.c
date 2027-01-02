@@ -2,18 +2,21 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <time.h>
+
+#include "debug.h"
 #include "shapes.h"
 #include "interrupt.h"
+#include "silver/engine.h"
 
+#include "gc/ropes.h"
+#include "gc/trace.h"
 #include "gc/objects.h"
-#include "gc/object_arenas.h"
 #include "gc/verify.h"
 #include "gc/bigints.h"
 #include "gc/strings.h"
-#include "gc/ropes.h"
-#include "gc/trace.h"
-#include "debug.h"
-#include "silver/engine.h"
+#include "string/flat.h"
+#include "string/rope.h"
+#include "gc/object_arenas.h"
 
 #ifdef ANT_WASM_EMBED
 #include "wasm_embed.h"

@@ -1,7 +1,6 @@
 #pragma once
 
 #include "types.h"
-#include "gc/strings.h"
 #include "regexp/regexp.h"
 #include <string.h>
 

@@ -7,6 +7,7 @@
 #include "errors.h"
 #include "internal.h"
 
+#include "gc/roots.h"
 #include "http/eventsource.h"
 #include "streams/readable.h"
 #include "modules/headers.h"
@@ -50,16 +51,17 @@ static ant_value_t sse_send(ant_params_t) {
   ant_value_t values[SSE_FIELD_COUNT];
   const char *text[SSE_FIELD_COUNT] = { [SSE_DATA] = "" };
 
+  GC_ROOT_SCOPE(mark, js);
   for (int i = 0; i < SSE_FIELD_COUNT; i++) {
     if (is_object_type(input)) values[i] = js_get(js, input, sse_field_names[i]);
     else values[i] = i == SSE_DATA ? input : Ant_Value_Undefined;
+    GC_ROOT_PIN(js, values[i]);
   }
 
   for (int i = 0; i < SSE_FIELD_COUNT; i++) {
     if (is_nullish(values[i])) continue;
-    values[i] = js_tostring_val(js, values[i]);
-    if (is_err(values[i])) return values[i];
-    text[i] = js_getstr(js, values[i], NULL);
+    text[i] = Ant_String_ToUTF8(js, &values[i], NULL);
+    if (!text[i]) return values[i];
   }
 
   size_t len = 0;
@@ -71,11 +73,11 @@ static ant_value_t sse_comment(ant_params_t) {
   ant_value_t controller = sse_controller(call_func);
   if (!is_object_type(controller)) return Ant_Value_Undefined;
 
-  ant_value_t text = nargs > 0 ? js_tostring_val(js, args[0]) : js_mkstr(js, "", 0);
-  if (is_err(text)) return text;
+  const char *text = nargs > 0 ? Ant_String_ToUTF8(js, &args[0], NULL) : "";
+  if (!text) return args[0];
 
   size_t len = 0;
-  char *out = ant_sse_format_comment(js_getstr(js, text, NULL), &len);
+  char *out = ant_sse_format_comment(text, &len);
   return sse_enqueue(js, controller, out, len);
 }
 

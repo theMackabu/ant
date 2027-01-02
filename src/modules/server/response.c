@@ -98,7 +98,7 @@ static bool response_chunk_ready(server_request_t *req) {
 
 static bool response_chunk_bytes(ant_t *js, ant_value_t value, const uint8_t **out, size_t *len) {
   if (vtype(value) == kTypeString) {
-    *out = (const uint8_t *)js_getstr(js, value, len);
+    *out = (const uint8_t *)Ant_String_ToUTF8(js, &value, len);
     if (!*out) *len = 0;
     return true;
   }

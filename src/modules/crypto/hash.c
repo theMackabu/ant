@@ -2,10 +2,10 @@
 
 #include <stddefer.h>
 #include <stdlib.h>
+#include <strings.h>
 #include <openssl/hmac.h>
 
 #include "ant.h"
-#include "cfunc.h"
 #include "errors.h"
 #include "internal.h"
 #include "ptr.h"
@@ -185,11 +185,33 @@ ant_value_t crypto_create_hmac(ant_params_t) {
   return digest_instance(js, DIGEST_HMAC, ctx);
 }
 
+static ant_value_t hash_output_encoding(ant_t *js, ant_value_t *encoding) {
+  if (!is_undefined(*encoding) && vtype(*encoding) != kTypeString) {
+    if (!is_object_type(*encoding)) return Ant_Error_CreateInvalidArgType(js, "options", "of type object", *encoding);
+    *encoding = js_get(js, *encoding, "outputEncoding");
+    if (is_err(*encoding)) return *encoding;
+  }
+
+  if (is_nullish(*encoding)) *encoding = Ant_String_FromLiteral(js, "hex");
+  if (vtype(*encoding) != kTypeString) return Ant_Error_CreateInvalidArgType(js, "outputEncoding", "of type string", *encoding);
+  if (Ant_Buffer_IsEncoding(js, *encoding)) return Ant_Value_Undefined;
+
+  size_t len = 0;
+  const char *name = js_getstr(js, *encoding, &len);
+  if (len == 6 && strncasecmp(name, "buffer", 6) == 0) return Ant_Value_Undefined;
+  
+  return Ant_Error_CreateInvalidArgValue(js, "outputEncoding", NULL, *encoding);
+}
+
 ant_value_t crypto_hash(ant_params_t) {
   if (nargs < 2) return js_mkerr(js, "hash requires algorithm and data");
 
   const EVP_MD *md = NULL;
   ant_value_t err = hash_algorithm(js, args[0], &md);
+  if (is_err(err)) return err;
+
+  ant_value_t encoding = nargs > 2 ? args[2] : Ant_Value_Undefined;
+  err = hash_output_encoding(js, &encoding);
   if (is_err(err)) return err;
 
   crypto_input_t data = {0};
@@ -202,5 +224,5 @@ ant_value_t crypto_hash(ant_params_t) {
   unsigned int digest_len = 0;
   if (EVP_Digest(data.bytes, data.len, digest, &digest_len, md, NULL) != 1) return js_mkerr(js, "Hash failed");
 
-  return crypto_encode_bytes(js, digest, digest_len, nargs > 2 ? args[2] : Ant_Value_Undefined);
+  return crypto_encode_bytes(js, digest, digest_len, encoding);
 }

@@ -1006,10 +1006,11 @@ static ant_value_t get_input_bytes(ant_t *js, ant_value_t val, const uint8_t **o
   
   if (ab && ab->is_detached) return js_mkerr_typed(js, JS_ERR_TYPE, "Cannot perform Construct on a detached ArrayBuffer");
   if (is_object_type(val) && buffer_source_get_bytes(js, val, out_bytes, out_len)) return Ant_Value_Undefined;
-  
+  if (vtype(val) != kTypeString) return js_mkerr_typed(js, JS_ERR_TYPE, "argument must be a string or Buffer");
+
   size_t slen = 0;
-  char *s = js_getstr(js, val, &slen);
-  if (!s) return js_mkerr_typed(js, JS_ERR_TYPE, "argument must be a string or Buffer");
+  char *s = Ant_String_ToUTF8(js, &val, &slen);
+  if (!s) return val;
   
   *out_bytes = (const uint8_t *)s;
   *out_len = slen;

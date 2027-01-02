@@ -11,7 +11,8 @@
 #include "internal.h"
 #include "descriptors.h"
 
-#include "silver/call.h"
+#include "gc/roots.h"
+#include "silver/vm.h"
 #include "modules/formdata.h"
 #include "modules/blob.h"
 #include "modules/iterator.h"
@@ -149,14 +150,6 @@ static ant_value_t entry_to_js_value(ant_t *js, ant_value_t values_arr, fd_entry
   return js_arr_get(js, values_arr, (ant_offset_t)e->val_idx);
 }
 
-static const char *resolve_name(ant_t *js, ant_value_t *name_v) {
-  if (vtype(*name_v) != kTypeString) {
-    *name_v = js_tostring_val(js, *name_v);
-    if (is_err(*name_v)) return NULL;
-  }
-  return js_getstr(js, *name_v, NULL);
-}
-
 static ant_value_t extract_file_entry(
   ant_t *js, fd_data_t *d, ant_value_t values_arr,
   const char *name, ant_value_t val, ant_value_t filename_v, bool is_set
@@ -176,9 +169,9 @@ static ant_value_t extract_file_entry(
     char *fname_owned = NULL;
     
     if (!no_filename_override) {
-      ant_value_t fv = filename_v;
-      if (vtype(fv) != kTypeString) { fv = js_tostring_val(js, fv); if (is_err(fv)) return fv; }
-      fname_owned = strdup(js_getstr(js, fv, NULL));
+      const char *text = Ant_String_ToUTF8(js, &filename_v, NULL);
+      if (!text) return filename_v;
+      fname_owned = strdup(text);
       fname = fname_owned;
     } 
     
@@ -217,15 +210,16 @@ ant_value_t formdata_append_string(ant_t *js, ant_value_t fd, ant_value_t name_v
   fd_data_t *d = get_fd_data(fd);
   if (!d) return js_mkerr(js, "Invalid FormData object");
 
-  const char *name = resolve_name(js, &name_v);
+  GC_ROOT_SCOPE(mark, js);
+  GC_ROOT_PIN(js, name_v);
+
+  const char *name = Ant_String_ToUTF8(js, &name_v, NULL);
   if (!name) return name_v;
 
-  if (vtype(value_v) != kTypeString) {
-    value_v = js_tostring_val(js, value_v);
-    if (is_err(value_v)) return value_v;
-  }
+  const char *text = Ant_String_ToUTF8(js, &value_v, NULL);
+  if (!text) return value_v;
   
-  return fd_append_str(d, name, js_getstr(js, value_v, NULL)) 
+  return fd_append_str(d, name, text) 
     ? Ant_Value_Undefined 
     : Ant_Error_CreateOutOfMemory(js);
 }
@@ -233,20 +227,25 @@ ant_value_t formdata_append_string(ant_t *js, ant_value_t fd, ant_value_t name_v
 ant_value_t formdata_append_file(ant_t *js, ant_value_t fd, ant_value_t name_v, ant_value_t blob_v, ant_value_t filename_v) {
   fd_data_t *d = get_fd_data(fd);
   if (!d) return js_mkerr(js, "Invalid FormData object");
-  const char *name = resolve_name(js, &name_v);
+
+  GC_ROOT_SCOPE(mark, js);
+  GC_ROOT_PIN(js, name_v);
+
+  const char *name = Ant_String_ToUTF8(js, &name_v, NULL);
   if (!name) return name_v;
+  
   ant_value_t values_arr = get_fd_values(fd);
   return extract_file_entry(js, d, values_arr, name, blob_v, filename_v, false);
 }
 
 static ant_value_t js_formdata_append(ant_params_t) {
   if (nargs < 2) return js_mkerr_typed(js, JS_ERR_TYPE, "FormData.append requires 2 arguments");
+  
   fd_data_t *d = get_fd_data(call_this);
   if (!d) return js_mkerr(js, "Invalid FormData object");
 
-  ant_value_t name_v = args[0];
-  const char *name = resolve_name(js, &name_v);
-  if (!name) return name_v;
+  const char *name = Ant_String_ToUTF8(js, &args[0], NULL);
+  if (!name) return args[0];
 
   ant_value_t val = args[1];
   if (is_object_type(val) && blob_get_data(val)) {
@@ -255,8 +254,10 @@ static ant_value_t js_formdata_append(ant_params_t) {
     return extract_file_entry(js, d, values_arr, name, val, fname, false);
   }
 
-  if (vtype(val) != kTypeString) { val = js_tostring_val(js, val); if (is_err(val)) return val; }
-  return fd_append_str(d, name, js_getstr(js, val, NULL)) ? Ant_Value_Undefined : Ant_Error_CreateOutOfMemory(js);
+  const char *text = Ant_String_ToUTF8(js, &val, NULL);
+  if (!text) return val;
+  
+  return fd_append_str(d, name, text) ? Ant_Value_Undefined : Ant_Error_CreateOutOfMemory(js);
 }
 
 static ant_value_t js_formdata_set(ant_params_t) {
@@ -264,9 +265,8 @@ static ant_value_t js_formdata_set(ant_params_t) {
   fd_data_t *d = get_fd_data(call_this);
   if (!d) return js_mkerr(js, "Invalid FormData object");
 
-  ant_value_t name_v = args[0];
-  const char *name = resolve_name(js, &name_v);
-  if (!name) return name_v;
+  const char *name = Ant_String_ToUTF8(js, &args[0], NULL);
+  if (!name) return args[0];
 
   ant_value_t val = args[1];
   if (is_object_type(val) && blob_get_data(val)) {
@@ -275,9 +275,11 @@ static ant_value_t js_formdata_set(ant_params_t) {
     return extract_file_entry(js, d, values_arr, name, val, fname, true);
   }
 
-  if (vtype(val) != kTypeString) { val = js_tostring_val(js, val); if (is_err(val)) return val; }
+  const char *text = Ant_String_ToUTF8(js, &val, NULL);
+  if (!text) return val;
+  
   fd_delete_name(d, name);
-  return fd_append_str(d, name, js_getstr(js, val, NULL)) ? Ant_Value_Undefined : Ant_Error_CreateOutOfMemory(js);
+  return fd_append_str(d, name, text) ? Ant_Value_Undefined : Ant_Error_CreateOutOfMemory(js);
 }
 
 static ant_value_t js_formdata_get(ant_params_t) {
@@ -285,15 +287,14 @@ static ant_value_t js_formdata_get(ant_params_t) {
   fd_data_t *d = get_fd_data(call_this);
   if (!d) return Ant_Value_Null;
 
-  ant_value_t name_v = args[0];
-  const char *name = resolve_name(js, &name_v);
-  if (!name) return name_v;
+  const char *name = Ant_String_ToUTF8(js, &args[0], NULL);
+  if (!name) return args[0];
 
   ant_value_t values_arr = get_fd_values(call_this);
   for (fd_entry_t *e = d->head; e; e = e->next) {
-    if (strcmp(e->name, name) == 0)
-      return entry_to_js_value(js, values_arr, e);
+    if (strcmp(e->name, name) == 0) return entry_to_js_value(js, values_arr, e);
   }
+  
   return Ant_Value_Null;
 }
 
@@ -303,9 +304,8 @@ static ant_value_t js_formdata_get_all(ant_params_t) {
   fd_data_t *d = get_fd_data(call_this);
   if (!d) return result;
 
-  ant_value_t name_v = args[0];
-  const char *name = resolve_name(js, &name_v);
-  if (!name) return name_v;
+  const char *name = Ant_String_ToUTF8(js, &args[0], NULL);
+  if (!name) return args[0];
 
   ant_value_t values_arr = get_fd_values(call_this);
   for (fd_entry_t *e = d->head; e; e = e->next) {
@@ -322,9 +322,8 @@ static ant_value_t js_formdata_has(ant_params_t) {
   fd_data_t *d = get_fd_data(call_this);
   if (!d) return Ant_Value_False;
 
-  ant_value_t name_v = args[0];
-  const char *name = resolve_name(js, &name_v);
-  if (!name) return name_v;
+  const char *name = Ant_String_ToUTF8(js, &args[0], NULL);
+  if (!name) return args[0];
 
   for (fd_entry_t *e = d->head; e; e = e->next) {
     if (strcmp(e->name, name) == 0) return Ant_Value_True;
@@ -337,9 +336,8 @@ static ant_value_t js_formdata_delete(ant_params_t) {
   fd_data_t *d = get_fd_data(call_this);
   if (!d) return Ant_Value_Undefined;
 
-  ant_value_t name_v = args[0];
-  const char *name = resolve_name(js, &name_v);
-  if (!name) return name_v;
+  const char *name = Ant_String_ToUTF8(js, &args[0], NULL);
+  if (!name) return args[0];
 
   fd_delete_name(d, name);
   return Ant_Value_Undefined;

@@ -107,6 +107,7 @@ ant_value_t create_shared_arraybuffer_copy(ant_t *js, const void *bytes, size_t 
 ant_value_t buffer_byte_subarray(ant_t *js, ant_value_t value, size_t begin, size_t end);
 ant_value_t Ant_Buffer_FromString(ant_t *js, ant_value_t value, ant_value_t encoding);
 ant_value_t Ant_Buffer_EncodeString(ant_t *js, ant_value_t value, ant_value_t encoding, const uint8_t **out, size_t *len, uint8_t **owned);
+ant_value_t Ant_Buffer_EncodeStringLoose(ant_t *js, ant_value_t value, ant_value_t encoding, const uint8_t **out, size_t *len, uint8_t **owned);
 ant_value_t Ant_Buffer_FromView(ant_t *js, ant_value_t value);
 ant_value_t Ant_Buffer_UnknownEncodingError(ant_t *js, ant_value_t encoding);
 

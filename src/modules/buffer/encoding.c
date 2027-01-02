@@ -29,21 +29,32 @@ static uint8_t *hex_decode_node_prefix(const char *data, size_t len, size_t *out
   return decoded;
 }
 
+static bool encoding_is(const char *enc, const char *name, size_t len) {
+  for (size_t i = 0; i < len; i++) if (ant_ascii_to_lower((unsigned char)enc[i]) != name[i]) return false;
+  return true;
+}
+
 BufferEncoding parse_encoding(const char *enc, size_t len) {
-  if (len == 3 && strncasecmp(enc, "hex", 3) == 0) return ENC_HEX;
-  if (len == 5 && strncasecmp(enc, "ascii", 5) == 0) return ENC_ASCII;
-  if (len == 6 && strncasecmp(enc, "base64", 6) == 0) return ENC_BASE64;
-  if (len == 9 && strncasecmp(enc, "base64url", 9) == 0) return ENC_BASE64URL;
-  if ((len == 4 && strncasecmp(enc, "utf8", 4) == 0) || (len == 5 && strncasecmp(enc, "utf-8", 5) == 0)) return ENC_UTF8;
-  if ((len == 6 && strncasecmp(enc, "latin1", 6) == 0) || (len == 6 && strncasecmp(enc, "binary", 6) == 0)) return ENC_LATIN1;
-  
-  if (
-    (len == 4 && strncasecmp(enc, "ucs2", 4) == 0) ||
-    (len == 5 && strncasecmp(enc, "ucs-2", 5) == 0) ||
-    (len == 7 && strncasecmp(enc, "utf16le", 7) == 0) ||
-    (len == 8 && strncasecmp(enc, "utf-16le", 8) == 0)
-  ) return ENC_UCS2;
-  
+  switch (len) {
+    case 3: if (encoding_is(enc, "hex", 3)) return ENC_HEX; break;
+    case 4:
+      if (encoding_is(enc, "utf8", 4)) return ENC_UTF8;
+      if (encoding_is(enc, "ucs2", 4)) return ENC_UCS2;
+      break;
+    case 5:
+      if (encoding_is(enc, "utf-8", 5)) return ENC_UTF8;
+      if (encoding_is(enc, "ascii", 5)) return ENC_ASCII;
+      if (encoding_is(enc, "ucs-2", 5)) return ENC_UCS2;
+      break;
+    case 6:
+      if (encoding_is(enc, "base64", 6)) return ENC_BASE64;
+      if (encoding_is(enc, "latin1", 6) || encoding_is(enc, "binary", 6)) return ENC_LATIN1;
+      break;
+    case 7: if (encoding_is(enc, "utf16le", 7)) return ENC_UCS2; break;
+    case 8: if (encoding_is(enc, "utf-16le", 8)) return ENC_UCS2; break;
+    case 9: if (encoding_is(enc, "base64url", 9)) return ENC_BASE64URL; break;
+  }
+
   return ENC_UNKNOWN;
 }
 
@@ -144,11 +155,13 @@ size_t buffer_encode_capacity(ant_t *js, ant_value_t str_value, size_t len, Buff
 ant_value_t buffer_encode_string(
   ant_t *js, ant_value_t str_value, BufferEncoding encoding, const uint8_t **out, size_t *out_len, uint8_t **owned
 ) {
-  size_t len = 0;
-  const char *str = js_getstr(js, str_value, &len);
+  const ant_flat_string_t *flat = ant_str_flat_ptr(str_value);
   *owned = NULL;
 
-  if (encoding == ENC_UTF8 && str_is_valid_utf8(str)) {
+  size_t len = flat ? (size_t)flat->len : 0;
+  const char *str = flat ? flat->bytes : js_getstr(js, str_value, &len);
+
+  if (encoding == ENC_UTF8 && str_is_well_formed(str, len)) {
     *out = (const uint8_t *)str;
     *out_len = len;
     return Ant_Value_Undefined;
@@ -176,6 +189,20 @@ ant_value_t Ant_Buffer_EncodeString(
     ant_value_t result = buffer_require_encoding(js, encoding, &parsed);
     if (is_err(result)) return result;
   }
+
+  return buffer_encode_string(js, value, parsed, out, len, owned);
+}
+
+ant_value_t Ant_Buffer_EncodeStringLoose(
+  ant_t *js, ant_value_t value, ant_value_t encoding, const uint8_t **out, size_t *len, uint8_t **owned
+) {
+  size_t name_len = 0;
+  const char *name = vtype(encoding) == kTypeString ? js_getstr(js, encoding, &name_len) : NULL;
+  BufferEncoding parsed = name ? parse_encoding(name, name_len) : ENC_UTF8;
+
+  if (parsed == ENC_UNKNOWN) parsed = ENC_UTF8;
+  if (parsed == ENC_HEX && (str_utf16_len(js, value) & 1))
+    return Ant_Error_CreateInvalidArgValue(js, "encoding", NULL, encoding);
 
   return buffer_encode_string(js, value, parsed, out, len, owned);
 }

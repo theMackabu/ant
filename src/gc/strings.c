@@ -1,14 +1,22 @@
-#include "gc.h"
-#include "gc/verify.h"
-#include "gc/strings.h"
-#include "utils.h"
-#include "utf8.h"
-#include "numbers.h"
-
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <assert.h>
+
+#include "utils.h"
+#include "utf8.h"
+#include "numbers.h"
+
+#include "gc.h"
+#include "gc/verify.h"
+#include "gc/strings.h"
+
+#include "string/access.h"
+#include "string/concat.h"
+#include "string/flat.h"
+#include "string/intern.h"
+#include "string/rope.h"
+#include "string/utf16.h"
 
 typedef struct {
   uint8_t *bits;

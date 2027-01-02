@@ -1,7 +1,7 @@
 #pragma once
 
 #include "types.h"
-#include "gc/strings.h"
+#include "string/flat.h"
 
 static constexpr uint32_t ANT_STRING_WINDOW_SETS = 4;
 static constexpr uint32_t ANT_STRING_WINDOW_WAYS = 2;

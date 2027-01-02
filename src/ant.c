@@ -11,6 +11,7 @@
 #include "list.h"
 #include "props.h"
 #include "gc/bigints.h"
+#include "gc/strings.h"
 #include "esm/exports.h"
 #include "net/listen_policy.h"
 

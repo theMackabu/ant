@@ -152,15 +152,10 @@ static ant_value_t process_blob_part(ant_t *js, byte_buf_t *buf, ant_value_t par
     return Ant_Value_Undefined;
   }
 
-  ant_value_t str = (t == kTypeString) ? part : js_tostring_val(js, part);
-  if (is_err(str)) return str;
-
-  size_t len;
-  char *s = js_getstr(js, str, &len);
-  if (s && len > 0) {
-    if (!byte_buf_append(buf, (const uint8_t *)s, len))
-      return Ant_Error_CreateOutOfMemory(js);
-  }
+  const char *text = Ant_String_ToUTF8(js, &part, &size);
+  if (!text) return part;
+  if (size > 0 && !byte_buf_append(buf, (const uint8_t *)text, size)) return Ant_Error_CreateOutOfMemory(js);
+  
   return Ant_Value_Undefined;
 }
 
@@ -431,12 +426,8 @@ static ant_value_t js_file_ctor(ant_params_t) {
     if (is_err(r)) { free(buf.buf); return r; }
   }
 
-  ant_value_t name_v = args[1];
-  if (vtype(name_v) != kTypeString) {
-    name_v = js_tostring_val(js, name_v);
-    if (is_err(name_v)) { free(buf.buf); return name_v; }
-  }
-  const char *name_str = js_getstr(js, name_v, NULL);
+  const char *name_str = Ant_String_ToUTF8(js, &args[1], NULL);
+  if (!name_str) { free(buf.buf); return args[1]; }
 
   const char *type_str = "";
   char *type_owned = NULL;
@@ -470,7 +461,7 @@ static ant_value_t js_file_ctor(ant_params_t) {
   free(buf.buf); free(type_owned);
   if (!bd) return Ant_Error_CreateOutOfMemory(js);
 
-  bd->name          = strdup(name_str ? name_str : "");
+  bd->name = strdup(name_str);
   bd->last_modified = last_modified;
 
   ant_value_t obj = Ant_Object_CreateBare(js);

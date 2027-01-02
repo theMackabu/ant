@@ -8,7 +8,6 @@
 #include "internal.h"
 #include "gc.h"
 #include "gc/objects.h"
-#include "gc/strings.h"
 #include <assert.h>
 #include <stdio.h>
 

@@ -207,12 +207,16 @@ ant_value_t child_spawn_sync(ant_native_params_t, child_call_t call, sync_outcom
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "Command must be a string");
 
   size_t cmd_len;
-  char *cmd = js_getstr(js, args[0], &cmd_len);
+  char *cmd = Ant_String_ToUTF8(js, &args[0], &cmd_len);
   char *cmd_str = strndup(cmd, cmd_len);
 
   char **spawn_args = NULL;
   int spawn_argc = 0;
-  char *input = NULL;
+  
+  const uint8_t *input = NULL;
+  uint8_t *input_owned = NULL;
+  defer free(input_owned);
+  
   size_t input_len = 0;
   bool use_shell = call == CHILD_CALL_EXEC_SYNC;
   char *cwd = NULL;
@@ -232,7 +236,7 @@ ant_value_t child_spawn_sync(ant_native_params_t, child_call_t call, sync_outcom
   if (is_special_object(options_arg)) {
     ant_value_t input_val = js_get(js, options_arg, "input");
     
-    if (vtype(input_val) == kTypeString) input = js_getstr(js, input_val, &input_len);
+    if (vtype(input_val) == kTypeString) Ant_Buffer_EncodeString(js, input_val, Ant_Value_Undefined, &input, &input_len, &input_owned);
     if (!use_shell) use_shell = js_truthy(js, js_get(js, options_arg, "shell"));
     
     ant_value_t stdio_val = js_get(js, options_arg, "stdio");
@@ -248,7 +252,7 @@ ant_value_t child_spawn_sync(ant_native_params_t, child_call_t call, sync_outcom
     ant_value_t cwd_val = js_get(js, options_arg, "cwd");
     if (vtype(cwd_val) == kTypeString) {
       size_t cwd_len = 0;
-      char *cwd_s = js_getstr(js, cwd_val, &cwd_len);
+      char *cwd_s = Ant_String_ToUTF8(js, &cwd_val, &cwd_len);
       if (cwd_s) cwd = strndup(cwd_s, cwd_len);
     }
 
@@ -370,8 +374,9 @@ ant_value_t child_spawn_sync(ant_native_params_t, child_call_t call, sync_outcom
   win_sync_reader_t out, err;
   win_sync_writer_t in;
   bool started = win_sync_reader_start(&out, parent_end[CHILD_STREAM_STDOUT]);
+  
   started = win_sync_reader_start(&err, parent_end[CHILD_STREAM_STDERR]) && started;
-  started = win_sync_writer_start(&in, &parent_end[CHILD_STREAM_STDIN], input, input_len) && started;
+  started = win_sync_writer_start(&in, &parent_end[CHILD_STREAM_STDIN], (const char *)input, input_len) && started;
   if (!started) TerminateProcess(pi.hProcess, 1);
 
   bool timed_out = WaitForSingleObject(pi.hProcess, timeout_ms) == WAIT_TIMEOUT;

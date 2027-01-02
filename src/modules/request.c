@@ -452,20 +452,17 @@ static bool extract_formdata_body(
 }
 
 static bool extract_string_body(
-  ant_t *js, ant_value_t body_val,
-  uint8_t **out_data, size_t *out_size, char **out_type, ant_value_t *err_out
+  ant_t *js, ant_value_t body_val, uint8_t **out_data, 
+  size_t *out_size, char **out_type, ant_value_t *err_out
 ) {
   size_t len = 0;
-  const char *s = NULL;
-
-  if (vtype(body_val) != kTypeString) {
-  body_val = js_tostring_val(js, body_val);
-  if (is_err(body_val)) {
+  
+  const char *s = Ant_String_ToUTF8(js, &body_val, &len);
+  if (!s) {
     *err_out = body_val;
     return false;
-  }}
+  }
 
-  s = js_getstr(js, body_val, &len);
   if (!copy_body_bytes(js, (const uint8_t *)s, len, out_data, out_size, err_out)) return false;
   *out_type = strdup("text/plain;charset=UTF-8");
   

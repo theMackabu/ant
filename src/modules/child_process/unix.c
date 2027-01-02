@@ -146,7 +146,8 @@ static void sync_run_exited(ant_process_stage_t *stage, int64_t exit_status, int
 }
 
 typedef struct {
-  const char *input;
+  const uint8_t *input;
+  uint8_t *input_owned;
   size_t input_len;
   char encoding[SYNC_ENCODING_CAP];
   child_options_t run;
@@ -162,7 +163,11 @@ static ant_value_t sync_parse_options(ant_t *js, ant_value_t options, child_call
   ant_value_t parsed = child_parse_options(js, options, call, &opts->run);
   if (is_err(parsed) || !is_special_object(options)) return parsed;
 
-  child_sync_value_bytes(js, js_get(js, options, "input"), &opts->input, &opts->input_len);
+  ant_value_t input = js_get(js, options, "input");
+  if (vtype(input) == kTypeString) input = Ant_Buffer_EncodeString(js, input, Ant_Value_Undefined, &opts->input, &opts->input_len, &opts->input_owned);
+  else buffer_source_get_bytes(js, input, &opts->input, &opts->input_len);
+  if (is_err(input)) return input;
+
   child_sync_output_encoding(js, options, opts->encoding);
   
   ant_value_t stdio_val = js_get(js, options, "stdio");
@@ -218,13 +223,14 @@ static ant_value_t sync_build_result(
 
   return child_sync_finish_outputs(js, outcome, stdout_val, stderr_val, opts->stdio.count);
 }
+
 ant_value_t child_spawn_sync(ant_native_params_t, child_call_t call, sync_outcome_t *outcome) {
   child_sync_outcome_init(outcome);
   if (nargs < 1) return js_mkerr(js, "spawnSync() requires a command");
   if (vtype(args[0]) != kTypeString) return js_mkerr(js, "Command must be a string");
 
   size_t command_len = 0;
-  char *command = js_getstr(js, args[0], &command_len);
+  char *command = Ant_String_ToUTF8(js, &args[0], &command_len);
   if (!command) return js_mkerr(js, "Command must be a string");
   if (memchr(command, '\0', command_len))
     return js_mkerr_typed(js, JS_ERR_TYPE, "Child process command cannot contain NUL bytes");
@@ -238,6 +244,7 @@ ant_value_t child_spawn_sync(ant_native_params_t, child_call_t call, sync_outcom
   ant_value_t parsed = sync_parse_options(js, child_process_options_arg(args, nargs), call, &opts);
   defer child_stdio_spec_free(&opts.stdio);
   defer child_options_free(&opts.run);
+  defer free(opts.input_owned);
   if (is_err(parsed)) return parsed;
 
   outcome->stdio_specified = opts.stdio_specified;

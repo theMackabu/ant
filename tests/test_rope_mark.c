@@ -2,7 +2,6 @@
 #include "internal.h"
 #include "gc/ropes.h"
 #include "gc/objects.h"
-#include "gc/strings.h"
 #include "cage.h"
 #include <assert.h>
 #include <stdio.h>

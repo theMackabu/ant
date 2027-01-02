@@ -6,10 +6,11 @@
 #include <openssl/evp.h>
 
 #include "types.h"
-#include "native_tag.h"
 #include "value.h"
+#include "native_tag.h"
 #include "ant/values.h"
 #include "modules/buffer.h"
+#include "string/encoding.h"
 
 static constexpr uint32_t CRYPTO_KEY_NATIVE_TAG = Ant_NativeTag("CKEY");
 static constexpr unsigned CRYPTO_KEY_USAGE_COUNT = 8;
@@ -130,9 +131,13 @@ static inline bool crypto_input_intact(ant_t *js, ant_value_t value, const crypt
 }
 
 static inline ant_value_t crypto_input_read(ant_t *js, ant_value_t value, ant_value_t encoding, crypto_input_t *out) {
-  if (vtype(value) == kTypeString && vtype(encoding) != kTypeString) {
-    out->bytes = (const uint8_t *)js_getstr(js, value, &out->len);
-    if (out->bytes) return Ant_Value_Undefined;
+  if (vtype(value) == kTypeString) {
+    const ant_flat_string_t *flat = ant_str_flat_ptr(value);
+    if (flat && vtype(encoding) != kTypeString && str_is_well_formed(flat->bytes, (size_t)flat->len)) {
+      out->bytes = (const uint8_t *)flat->bytes;
+      out->len = (size_t)flat->len;
+      return Ant_Value_Undefined;
+    }
   } else if (buffer_source_get_bytes(js, value, &out->bytes, &out->len)) return Ant_Value_Undefined;
 
   return crypto_input_decode(js, value, encoding, out);

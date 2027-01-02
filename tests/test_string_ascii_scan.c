@@ -1,5 +1,5 @@
 // meson test -C build string-ascii-scan
-#include "gc/strings.h"
+#include "string/flat.h"
 #include <assert.h>
 #include <stdio.h>
 #include <sys/mman.h>

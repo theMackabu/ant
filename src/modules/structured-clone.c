@@ -10,7 +10,6 @@
 #include "arrays.h"
 #include "gc/roots.h"
 #include "gc/objects.h"
-#include "gc/strings.h"
 #include "descriptors.h"
 #include "silver/call.h"
 #include "wasm/wasm.h"

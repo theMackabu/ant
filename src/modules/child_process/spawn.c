@@ -115,7 +115,11 @@ ant_value_t child_spawn(
   ant_value_t options_arg, const child_spawn_request_t *request
 ) {
   size_t cmd_len;
-  char *cmd = js_getstr(js, command, &cmd_len);
+  char *cmd = Ant_String_ToUTF8(js, &command, &cmd_len);
+  
+  GC_ROOT_SCOPE(root_mark, js);
+  GC_ROOT_PIN(js, command);
+  
   if (cmd && memchr(cmd, '\0', cmd_len))
     return js_mkerr_typed(js, JS_ERR_TYPE, "Child process command cannot contain NUL bytes");
 
@@ -128,7 +132,6 @@ ant_value_t child_spawn(
   child_stdio_spec_init(&stdio_spec);
   defer child_stdio_spec_free(&stdio_spec);
 
-  GC_ROOT_SCOPE(root_mark, js);
   ant_value_t stdio_val = request->stdio;
   GC_ROOT_PIN(js, stdio_val);
 

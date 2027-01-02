@@ -9,6 +9,7 @@
 #include <string.h>
 #include <limits.h>
 
+#include "internal.h"
 #include "gc/roots.h"
 #include "modules/abort.h"
 #include "modules/fs.h"
@@ -33,8 +34,8 @@ char **child_parse_args(ant_t *js, ant_value_t arr, int *count) {
     snprintf(idx, sizeof(idx), "%d", i);
     ant_value_t val = js_get(js, arr, idx);
     if (vtype(val) == kTypeString) {
-      size_t arg_len;
-      char *arg = js_getstr(js, val, &arg_len);
+      size_t arg_len = 0;
+      char *arg = Ant_String_ToUTF8(js, &val, &arg_len);
       if (arg && memchr(arg, '\0', arg_len)) {
         for (int j = 0; j < i; j++) free(args[j]);
         free(args);
@@ -42,7 +43,7 @@ char **child_parse_args(ant_t *js, ant_value_t arr, int *count) {
         js_mkerr_typed(js, JS_ERR_TYPE, "Child process arguments cannot contain NUL bytes");
         return NULL;
       }
-      args[i] = strndup(arg, arg_len);
+      args[i] = strndup(arg ? arg : "", arg_len);
     } else args[i] = strdup("");
   }
   
@@ -64,7 +65,11 @@ ant_value_t child_process_options_arg(ant_args_t) {
   return Ant_Value_Undefined;
 }
 
-static char *env_entry(ant_t *js, ant_value_t env, const char *key, size_t key_len) {
+static char *env_entry(ant_t *js, ant_value_t env, ant_value_t name) {
+  size_t key_len = 0;
+  const char *key = js_getstr(js, name, &key_len);
+  if (!key || key_len == 0 || memchr(key, '=', key_len)) return NULL;
+
   ant_value_t value = js_getprop_fallback_len(js, env, key, key_len);
   if (is_err(value) || is_undefined(value)) return NULL;
 
@@ -73,21 +78,31 @@ static char *env_entry(ant_t *js, ant_value_t env, const char *key, size_t key_l
     : js_tostring_val(js, value);
   if (is_err(text)) return NULL;
 
+  GC_ROOT_SCOPE(mark, js);
+  GC_ROOT_PIN(js, text);
+  GC_ROOT_PIN(js, name);
+
   size_t len = 0;
-  const char *bytes = js_getstr(js, text, &len);
-  if (memchr(key, '\0', key_len) || (bytes && memchr(bytes, '\0', len))) {
-    char name[128];
-    snprintf(name, sizeof(name), "options.env['%.*s']", 100, key);
-    Ant_Error_CreateInvalidArgValue(js, name, NULL, text);
+  const char *bytes = Ant_String_ToUTF8(js, &text, &len);
+  key = Ant_String_ToUTF8(js, &name, &key_len);
+  if (!bytes || !key) return NULL;
+
+  if (memchr(key, '\0', key_len) || memchr(bytes, '\0', len)) {
+    char label[128];
+    snprintf(label, sizeof(label), "options.env['%.*s']", 100, key);
+    Ant_Error_CreateInvalidArgValue(js, label, NULL, text);
     return NULL;
   }
 
   char *entry = malloc(key_len + len + 2);
   if (!entry) return NULL;
+  
   memcpy(entry, key, key_len);
   entry[key_len] = '=';
+  
   if (len > 0) memcpy(entry + key_len + 1, bytes, len);
   entry[key_len + len + 1] = '\0';
+  
   return entry;
 }
 
@@ -104,11 +119,7 @@ char **child_parse_env(ant_t *js, ant_value_t env_obj) {
   size_t count = 0;
 
   for (ant_offset_t i = 0; env && i < len && !Ant_Exception_Pending(js); i++) {
-    size_t key_len = 0;
-    const char *key = js_getstr(js, js_arr_get(js, keys, i), &key_len);
-    if (!key || key_len == 0 || memchr(key, '=', key_len)) continue;
-    
-    char *entry = env_entry(js, env_obj, key, key_len);
+    char *entry = env_entry(js, env_obj, js_arr_get(js, keys, i));
     if (entry) env[count++] = entry;
   }
 
@@ -135,7 +146,7 @@ static ant_value_t option_get(ant_t *js, ant_value_t options, const char *key) {
 
 static ant_value_t option_text(ant_t *js, const char *name, ant_value_t value, char **out) {
   size_t len = 0;
-  const char *text = js_getstr(js, value, &len);
+  const char *text = Ant_String_ToUTF8(js, &value, &len);
   if (text && memchr(text, '\0', len)) return Ant_Error_CreateInvalidArgValue(js, name, NULL, value);
   *out = strndup(text ? text : "", len);
   return *out ? Ant_Value_Undefined : Ant_Error_CreateOutOfMemory(js);

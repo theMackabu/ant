@@ -2090,7 +2090,7 @@ static ant_value_t env_set(ant_t *js, ant_value_t target, const char *key, size_
   if (is_err(str_val)) return str_val;
   
   size_t val_len = 0;
-  const char *val_str = js_getstr(js, str_val, &val_len);
+  const char *val_str = Ant_String_ToUTF8(js, &str_val, &val_len);
   
   if (!val_str) return Ant_Error_CreateOutOfMemory(js);
   if (!env_name_ok(key, key_len)) return Ant_Value_True;

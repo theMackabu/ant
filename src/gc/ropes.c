@@ -1,14 +1,13 @@
-#include "internal.h"
-#include "gc/objects.h"
-#include "gc/ropes.h"
-#include "gc.h"
-#include "pool.h"
-#include "gc/strings.h"
-
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 #include <assert.h>
+
+#include "gc.h"
+#include "pool.h"
+#include "internal.h"
+#include "gc/objects.h"
+#include "gc/ropes.h"
 
 typedef enum {
   GC_ROPE_POOL_MISC,

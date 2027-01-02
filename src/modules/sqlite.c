@@ -449,7 +449,7 @@ static void sqlite_result(sqlite_db_t *db, sqlite3_context *ctx, ant_value_t val
     }
     case kTypeString: {
       size_t len = 0;
-      const char *str = js_getstr(js, value, &len);
+      const char *str = Ant_String_ToUTF8(js, &value, &len);
       SQ(result_text64)(ctx, str ? str : "", len, SQLITE_TRANSIENT, SQLITE_UTF8);
       return;
     }
@@ -488,14 +488,14 @@ static bool sqlite_opt_flag(ant_t *js, ant_value_t options, const char *key, con
   return true;
 }
 
-static const char *sqlite_string_arg(ant_t *js, ant_value_t value, const char *name, size_t *len, ant_value_t *err) {
-  if (vtype(value) != kTypeString) {
+static const char *sqlite_string_arg(ant_native_params_t, int index, const char *name, size_t *len, ant_value_t *err) {
+  if (nargs <= index || vtype(args[index]) != kTypeString) {
     *err = sqlite_arg_type_error(js, name, "a string");
     return NULL;
   }
-  size_t local = 0;
-  const char *str = js_getstr(js, value, len ? len : &local);
-  if (!str) *err = Ant_Error_CreateOutOfMemory(js);
+
+  const char *str = Ant_String_ToUTF8(js, &args[index], len);
+  if (!str) *err = args[index];
   return str;
 }
 
@@ -506,7 +506,8 @@ static bool sqlite_opt_string(ant_t *js, ant_value_t options, const char *key, c
     return false;
   }
   if (is_undefined(value)) return true;
-  *out = sqlite_string_arg(js, value, label, NULL, err);
+  *out = js_getstr(js, value, NULL);
+  if (!*out) *err = sqlite_arg_type_error(js, label, "a string");
   return *out != NULL;
 }
 
@@ -780,7 +781,7 @@ static ant_value_t sqlite_db_ctor(ant_params_t) {
     if (is_err(path_value)) return path_value;
   }
 
-  const char *path = vtype(path_value) == kTypeString ? js_getstr(js, path_value, &path_len) : NULL;
+  const char *path = vtype(path_value) == kTypeString ? Ant_String_ToUTF8(js, &path_value, &path_len) : NULL;
   if (!path || strlen(path) != path_len) return sqlite_code_error(
     js, JS_ERR_TYPE, "ERR_INVALID_ARG_TYPE",
     "The \"path\" argument must be a string, Uint8Array, or URL without null bytes."
@@ -862,7 +863,7 @@ static ant_value_t sqlite_db_exec(ant_params_t) {
   sqlite_db_t *db = sqlite_db_idle_state(js, call_this, &err);
   if (!db) return err;
 
-  const char *sql = sqlite_string_arg(js, nargs > 0 ? args[0] : Ant_Value_Undefined, "sql", NULL, &err);
+  const char *sql = sqlite_string_arg(js, args, nargs, 0, "sql", NULL, &err);
   if (!sql) return err;
 
   if (SQ_CALL(js, exec, db->db, sql, NULL, NULL, NULL) != SQLITE_OK) return sqlite_take_error(db);
@@ -876,7 +877,7 @@ static ant_value_t sqlite_db_location(ant_params_t) {
 
   const char *name = "main";
   if (nargs > 0 && !is_undefined(args[0])) {
-    name = sqlite_string_arg(js, args[0], "dbName", NULL, &err);
+    name = sqlite_string_arg(js, args, nargs, 0, "dbName", NULL, &err);
     if (!name) return err;
   }
 
@@ -890,7 +891,7 @@ static ant_value_t sqlite_db_prepare(ant_params_t) {
   if (!db) return err;
 
   size_t sql_len = 0;
-  const char *sql = sqlite_string_arg(js, nargs > 0 ? args[0] : Ant_Value_Undefined, "sql", &sql_len, &err);
+  const char *sql = sqlite_string_arg(js, args, nargs, 0, "sql", &sql_len, &err);
   if (!sql) return err;
 
   uint32_t flags = db->flags;
@@ -1006,7 +1007,7 @@ static ant_value_t sqlite_db_function(ant_params_t) {
   sqlite_db_t *db = sqlite_db_idle_state(js, call_this, &err);
   if (!db) return err;
 
-  const char *name = sqlite_string_arg(js, nargs > 0 ? args[0] : Ant_Value_Undefined, "name", NULL, &err);
+  const char *name = sqlite_string_arg(js, args, nargs, 0, "name", NULL, &err);
   if (!name) return err;
 
   ant_value_t options = nargs > 2 ? args[1] : Ant_Value_Undefined;
@@ -1128,7 +1129,7 @@ static ant_value_t sqlite_db_aggregate(ant_params_t) {
   sqlite_db_t *db = sqlite_db_idle_state(js, call_this, &err);
   if (!db) return err;
 
-  const char *name = sqlite_string_arg(js, nargs > 0 ? args[0] : Ant_Value_Undefined, "name", NULL, &err);
+  const char *name = sqlite_string_arg(js, args, nargs, 0, "name", NULL, &err);
   if (!name) return err;
 
   ant_value_t options = nargs > 1 ? args[1] : Ant_Value_Undefined;
@@ -1263,12 +1264,12 @@ static ant_value_t sqlite_db_load_extension(ant_params_t) {
     return sqlite_state_error(js, "extension loading is not allowed");
   if (!SQ_HAS_OP(load_extension)) return sqlite_unsupported(js, "Extension loading");
 
-  const char *path = sqlite_string_arg(js, nargs > 0 ? args[0] : Ant_Value_Undefined, "path", NULL, &err);
+  const char *path = sqlite_string_arg(js, args, nargs, 0, "path", NULL, &err);
   if (!path) return err;
 
   const char *entry = NULL;
   if (nargs > 1 && !is_undefined(args[1])) {
-    entry = sqlite_string_arg(js, args[1], "entryPoint", NULL, &err);
+    entry = sqlite_string_arg(js, args, nargs, 1, "entryPoint", NULL, &err);
     if (!entry) return err;
   }
 
@@ -1317,7 +1318,7 @@ static ant_value_t sqlite_db_serialize(ant_params_t) {
 
   const char *name = "main";
   if (nargs > 0 && !is_undefined(args[0])) {
-    name = sqlite_string_arg(js, args[0], "dbName", NULL, &err);
+    name = sqlite_string_arg(js, args, nargs, 0, "dbName", NULL, &err);
     if (!name) return err;
   }
 
@@ -1671,9 +1672,9 @@ static ant_value_t sqlite_db_create_module(ant_params_t) {
   if (!db) return err;
   if (nargs < 5) return sqlite_arg_type_error(js, "options", "an object");
 
-  const char *name = sqlite_string_arg(js, args[0], "name", NULL, &err);
+  const char *name = sqlite_string_arg(js, args, nargs, 0, "name", NULL, &err);
   if (!name) return err;
-  const char *schema = sqlite_string_arg(js, args[1], "schema", NULL, &err);
+  const char *schema = sqlite_string_arg(js, args, nargs, 1, "schema", NULL, &err);
   if (!schema) return err;
 
   ant_value_t hidden = args[2];
@@ -1763,7 +1764,7 @@ static ant_value_t sqlite_bind_value(ant_t *js, sqlite3_stmt *stmt, int index, a
     }
     case kTypeString: {
       size_t len = 0;
-      const char *str = js_getstr(js, value, &len);
+      const char *str = Ant_String_ToUTF8(js, &value, &len);
       if (!str) return Ant_Error_CreateOutOfMemory(js);
       rc = SQ(bind_text64)(stmt, index, str, len, SQLITE_TRANSIENT, SQLITE_UTF8);
       break;
@@ -2090,7 +2091,7 @@ static ant_value_t sqlite_stmt_stat(ant_params_t) {
   sqlite_stmt_t *st = sqlite_stmt_state(js, call_this, &err);
   if (!st) return err;
 
-  const char *counter = sqlite_string_arg(js, nargs > 0 ? args[0] : Ant_Value_Undefined, "counter", NULL, &err);
+  const char *counter = sqlite_string_arg(js, args, nargs, 0, "counter", NULL, &err);
   if (!counter) return err;
 
   for (size_t i = 0; i < sizeof(sqlite_stat_counters) / sizeof(sqlite_stat_counters[0]); i++) {
@@ -2205,11 +2206,11 @@ static ant_value_t sqlite_backup_init(ant_params_t) {
   if (!db) return err;
   if (nargs < 4) return sqlite_arg_type_error(js, "path", "a string");
 
-  const char *path = sqlite_string_arg(js, args[1], "path", NULL, &err);
+  const char *path = sqlite_string_arg(js, args, nargs, 1, "path", NULL, &err);
   if (!path) return err;
-  const char *source = sqlite_string_arg(js, args[2], "options.source", NULL, &err);
+  const char *source = sqlite_string_arg(js, args, nargs, 2, "options.source", NULL, &err);
   if (!source) return err;
-  const char *target = sqlite_string_arg(js, args[3], "options.target", NULL, &err);
+  const char *target = sqlite_string_arg(js, args, nargs, 3, "options.target", NULL, &err);
   if (!target) return err;
 
   sqlite_backup_t *backup = calloc(1, sizeof(*backup));
